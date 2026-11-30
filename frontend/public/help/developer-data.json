@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "ef3e6815921f3e8b1415acc09be871775317913a5c13284b1544e7e8e14a53ff",
+  "fingerprint": "2666b04baaa60ae1d844db898a61507ca7012d2b6c3e4526576b9628c297d113",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -8634,7 +8634,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:2957\nasync def invoke_listener("
+                  "backend/app/main.py:3012\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -8829,7 +8829,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2957,
+          "line": 3012,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -10299,7 +10299,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:2957\nasync def invoke_listener("
+                  "backend/app/main.py:3012\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -10494,7 +10494,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2957,
+          "line": 3012,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -10652,7 +10652,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:2957\nasync def invoke_listener("
+                  "backend/app/main.py:3012\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -10841,7 +10841,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2957,
+          "line": 3012,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -10999,7 +10999,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:2957\nasync def invoke_listener("
+                  "backend/app/main.py:3012\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -11188,7 +11188,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2957,
+          "line": 3012,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -11350,7 +11350,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:2957\nasync def invoke_listener("
+                  "backend/app/main.py:3012\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -11545,7 +11545,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2957,
+          "line": 3012,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -11707,7 +11707,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:2957\nasync def invoke_listener("
+                  "backend/app/main.py:3012\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -11902,7 +11902,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2957,
+          "line": 3012,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -46402,11 +46402,11 @@
                 ],
                 [
                   "Debug API",
-                  "backend/app/main.py:2674\nasync def start_debug("
+                  "backend/app/main.py:2729\nasync def start_debug("
                 ],
                 [
                   "Trace and metrics API",
-                  "backend/app/main.py:2930\nasync def debug_trace("
+                  "backend/app/main.py:2985\nasync def debug_trace("
                 ],
                 [
                   "Bounded session telemetry",
@@ -46520,13 +46520,13 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2674,
+          "line": 2729,
           "symbol": "async def start_debug(",
           "role": "Debug API"
         },
         {
           "file": "backend/app/main.py",
-          "line": 2930,
+          "line": 2985,
           "symbol": "async def debug_trace(",
           "role": "Trace and metrics API"
         },
@@ -46660,7 +46660,7 @@
                 ],
                 [
                   "Map & Test endpoint",
-                  "backend/app/main.py:2450\ndef mapper_test("
+                  "backend/app/main.py:2505\ndef mapper_test("
                 ],
                 [
                   "Regression suite: mapper_code_general",
@@ -46758,7 +46758,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2450,
+          "line": 2505,
           "symbol": "def mapper_test(",
           "role": "Map & Test endpoint"
         },
@@ -49760,7 +49760,7 @@
                 ],
                 [
                   "Archive orchestration",
-                  "backend/app/main.py:1795\ndef build_deployment_archive("
+                  "backend/app/main.py:1831\ndef build_deployment_archive("
                 ],
                 [
                   "Capability registry",
@@ -49822,7 +49822,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1795,
+          "line": 1831,
           "symbol": "def build_deployment_archive(",
           "role": "Archive orchestration"
         },

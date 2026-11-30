@@ -5561,7 +5561,7 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
     maximumReplicas: packaging?.maximumReplicas || 3,
     cpuTargetPercent: packaging?.cpuTargetPercent || 70,
     serviceType: packaging?.serviceType || "ClusterIP",
-    containerPort: packaging?.containerPort || 8787,
+    containerPort: packaging?.containerPort ?? 0,
     instances: packaging?.instances || 1,
     startOnBoot: packaging?.startOnBoot || false,
     gracefulShutdownSeconds: packaging?.gracefulShutdownSeconds || 60,
@@ -5684,7 +5684,7 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
       {draft.target === "cloud" ? <section className="package-runtime-options">
         <h3>Cloud runtime configuration</h3>
         <label>Container image<input value={draft.image} onChange={(event) => update("image", event.target.value)} placeholder={`mina/${draft.artifact_name}:${draft.version}`}/></label>
-        <label>Container/listener port<input type="number" min="1" max="65535" value={draft.containerPort} onChange={(event) => update("containerPort", Number(event.target.value))}/></label>
+        <label>Primary Service port<input type="number" min="1" max="65535" placeholder="Use listener port" value={draft.containerPort || ""} onChange={(event) => update("containerPort", Number(event.target.value))}/></label>
         <label>Initial replicas<input type="number" min="1" value={draft.replicas} onChange={(event) => update("replicas", Number(event.target.value))}/></label>
         <label>Minimum replicas<input type="number" min="1" value={draft.minimumReplicas} onChange={(event) => update("minimumReplicas", Number(event.target.value))}/></label>
         <label>Maximum replicas<input type="number" min="1" value={draft.maximumReplicas} onChange={(event) => update("maximumReplicas", Number(event.target.value))}/></label>

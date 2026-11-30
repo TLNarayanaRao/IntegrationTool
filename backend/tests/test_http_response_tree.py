@@ -219,7 +219,7 @@ class ResponseTreeTests(unittest.TestCase):
                             worker.wait(timeout=10)
 
     def test_container_entrypoint_binds_override_port_and_reads_mounted_secret(self):
-        from app.main import build_deployment_archive
+        from app.main import build_deployment_archive, deployment_package_files
         from run_container import package_entrypoint
 
         project = fixture(1)
@@ -227,9 +227,23 @@ class ResponseTreeTests(unittest.TestCase):
         project.tasks[0].activities[0].config.update(resourceId='${properties.qa.listener}', port=2)
         project.resources[0].config.update(authentication='Basic', username='order-fixture', password='removed-on-export')
         container_runner = Path(__file__).resolve().parents[1] / 'run_container.py'
-        for mode in ('mpkg', 'python-direct', 'python-engine'):
+        for mode in ('mpkg', 'python-direct', 'python-engine', 'legacy-python'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
-                payload, _, _, manifest = build_deployment_archive(project, 'cloud', ['qa'], ['main'], mode, None)
+                if mode == 'legacy-python':
+                    files = deployment_package_files(project, 'cloud', 'qa')
+                    manifest = json.loads(files['manifest.json'])
+                    legacy_entrypoint = 'application/python/project.py'
+                    manifest.update(runtime='mina-python-source', pythonSource={'entrypoint': legacy_entrypoint, 'formatVersion': 1})
+                    files['manifest.json'] = json.dumps(manifest).encode()
+                    model = json.loads(files.pop('application/project.json'))
+                    files[legacy_entrypoint] = f'from app.models import Project\n\ndef build_project():\n    return Project.model_validate({model!r})\n'.encode()
+                    data = io.BytesIO()
+                    with zipfile.ZipFile(data, 'w') as output:
+                        for name, content in files.items():
+                            output.writestr(name, content)
+                    payload = data.getvalue()
+                else:
+                    payload, _, _, manifest = build_deployment_archive(project, 'cloud', ['qa'], ['main'], mode, None)
                 key = 'resources.server.config.password'
                 self.assertIn(key, manifest['secretKeys'])
                 with zipfile.ZipFile(io.BytesIO(payload)) as archive:
@@ -257,11 +271,12 @@ class ResponseTreeTests(unittest.TestCase):
                     environment.pop('MINA_ENVIRONMENT', None)
                     command = [sys.executable, str(container_runner)]
                 with subprocess.Popen(command, cwd=folder, env=environment, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL) as worker, httpx.Client(trust_env=False, timeout=.5) as client:
+                                      stderr=subprocess.PIPE, text=True) as worker, httpx.Client(trust_env=False, timeout=.5) as client:
                     try:
                         deadline = time.monotonic() + 10
                         while True:
-                            self.assertIsNone(worker.poll(), 'The exported worker exited before listening')
+                            if worker.poll() is not None:
+                                self.fail(f'The exported worker exited before listening: {worker.stderr.read()}')
                             try:
                                 denied = client.get(url)
                                 break
@@ -303,6 +318,72 @@ class ResponseTreeTests(unittest.TestCase):
             self.assertEqual(paths['tasks[0].activities[1].config.apiToken'], '')
             self.assertEqual(paths['resources.server.config.password'], '')
             self.assertTrue(all(b'task-secret-to-remove' not in archive.read(name) for name in archive.namelist()))
+
+    def test_cloud_manifest_ports_follow_packaged_listeners_and_profiles(self):
+        import yaml
+        from app.main import multi_environment_package_files
+        from app.models import SharedResource
+
+        project = fixture('${properties.listener.port}')
+        project.resources.insert(0, SharedResource(id='unused', type='http', name='Unused', config={'port': 9999}))
+        secondary = project.tasks[0].model_copy(deep=True, update={'id': 'secondary', 'name': 'Secondary'})
+        secondary.activities[0].config.update(path='/secondary', port=19082)
+        project.tasks.append(secondary)
+        project.packaging['containerPort'] = 19443
+        for environment, port in [('qa', 19081), ('production', 19083)]:
+            project.properties[environment].append(EnvironmentProperty(key='listener.port', value=str(port)))
+        files = multi_environment_package_files(project, 'cloud', ['qa', 'production'])
+        for environment, port in [('qa', 19081), ('production', 19083)]:
+            root = f'deployment/cloud/profiles/{environment}/'
+            pod = yaml.safe_load(files[root + 'deployment.yaml'])['spec']['template']['spec']['containers'][0]
+            service = yaml.safe_load(files[root + 'service.yaml'])['spec']
+            self.assertEqual(pod['ports'], [
+                {'name': 'http', 'containerPort': port},
+                {'name': 'http-2', 'containerPort': 19082},
+            ])
+            self.assertEqual(service['ports'], [
+                {'name': 'http', 'port': 19443, 'targetPort': 'http'},
+                {'name': 'http-2', 'port': 19082, 'targetPort': 'http-2'},
+            ])
+        self.assertIn(b'EXPOSE 19081 19082 19083\n', files['deployment/cloud/Dockerfile'])
+
+    def test_cloud_default_and_event_only_manifests(self):
+        import yaml
+        from app.main import deployment_package_files
+
+        project = fixture(None)
+        project.resources[0].config.pop('port')
+        files = deployment_package_files(project, 'cloud', 'qa')
+        service = yaml.safe_load(files['deployment/cloud/service.yaml'])['spec']
+        self.assertEqual(service['ports'], [{'name': 'http', 'port': 8080, 'targetPort': 'http'}])
+
+        project.tasks[0].activities[0].type = 'timer'
+        project.tasks[0].activities[0].config = {}
+        files = deployment_package_files(project, 'cloud', 'qa')
+        pod = yaml.safe_load(files['deployment/cloud/deployment.yaml'])['spec']['template']['spec']['containers'][0]
+        for key in ('ports', 'readinessProbe', 'livenessProbe'):
+            self.assertNotIn(key, pod)
+        self.assertNotIn('deployment/cloud/service.yaml', files)
+        self.assertNotIn('service.yaml', yaml.safe_load(files['deployment/cloud/kustomization.yaml'])['resources'])
+        self.assertNotIn(b'EXPOSE ', files['deployment/cloud/Dockerfile'])
+
+    def test_packaging_failure_redacts_typed_and_nested_credentials(self):
+        from app.main import _package_failure
+
+        project = fixture(8080)
+        project.properties['qa'].append(EnvironmentProperty(key='neutral', data_type='password', value='typed-fixture-value'))
+        project.resources[0].config['openApiApiKeySecrets'] = {'custom': 'nested-fixture-value'}
+        project.tasks[0].activities[0].config['auth'] = {'apiKey': 'activity-fixture-value'}
+        secret_values = ('typed-fixture-value', 'nested-fixture-value', 'activity-fixture-value')
+        error = ValueError('Driver unavailable with ' + ', '.join(secret_values))
+        with patch('app.main.append_project_logs') as append, patch('app.main.project_log_info', return_value={'path': 'project.log'}):
+            result = _package_failure(project, ['qa'], error)
+        entry, = append.call_args.args[2]
+        for description in (result.detail, entry['message'], entry['traceback']):
+            self.assertIn('Driver unavailable', description)
+            self.assertEqual(description.count('[REDACTED]'), 3)
+            for value in secret_values:
+                self.assertNotIn(value, description)
 
     def test_optional_defaults_and_legacy_fields(self):
         self.assertEqual(response_message({},'last'),{'statusCode':200,'headers':{},'body':'last'})

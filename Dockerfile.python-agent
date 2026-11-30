@@ -15,7 +15,7 @@ ARG MINA_INSTALL_DB2=false
 RUN if [ "$MINA_INSTALL_DB2" != true ]; then \
         sed -i '/^[[:space:]]*ibm-db[<=>!~]/d' /tmp/backend-requirements.txt; \
     fi \
-    && pip install --no-cache-dir -r /tmp/backend-requirements.txt && pip check
+    && pip install --no-cache-dir -r /tmp/backend-requirements.txt 'aiokafka>=0.12,<1' && pip check
 COPY --from=bridge /bridge/classes /opt/mina/java-bridge/build/classes
 COPY backend/app /opt/mina-runtime/app
 COPY backend/run_container.py backend/run_deployment.py /opt/mina-runtime/

@@ -1405,6 +1405,30 @@ def packaging_task_closure(item: Project, starter_ids: list[str] | None = None,
     return selected, roots, included
 
 PROPERTY_REFERENCE = re.compile(r"\$\{properties\.([^}]+)\}")
+PACKAGE_SECRET_NAME = re.compile(r'password|passwd|secret|token|private.?key|credential|service.?account|api.?key$|access.?key$', re.I)
+
+
+def _cloud_listener_ports(item: Project, environment: str) -> list[int]:
+    properties = _environment_values(item, environment)
+    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+    ports = {}
+    for task in item.tasks:
+        if task.kind != 'starter':
+            continue
+        events = effective_event_activities(task.activities, task.transitions)
+        if not events or events[0].type not in ('http_listener', 'rest', 'soap'):
+            continue
+        event = events[0]
+        settings = {**_resolved_resource_config(item, event, properties), **runtime.resolve(event.config, context)}
+        try:
+            port = int(settings.get('port') or 8080)
+            if not 1 <= port <= 65535:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, f'{task.name} / {event.name} has an invalid listener port in {environment}.') from None
+        ports[port] = None
+    return list(ports)
+
 
 def deployment_property_profile(item: Project, environment: str) -> list[dict]:
     """Return only properties needed by the selected application package.
@@ -1461,6 +1485,11 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
     unknown_artifacts = selected_artifacts - allowed_artifacts
     if unknown_artifacts:
         raise HTTPException(400, f'Unsupported {target} deployment artifacts: {", ".join(sorted(unknown_artifacts))}')
+    listener_ports = []
+    if target == 'cloud' and selected_artifacts & {'dockerfile', 'deployment', 'service'}:
+        listener_ports = _cloud_listener_ports(item, environment)
+    if target == 'cloud' and not listener_ports:
+        selected_artifacts.discard('service')
     artifact = item.packaging.get('artifact_name') or item.id
     version = item.packaging.get('version') or '1.0.0'
     properties = deployment_property_profile(item, environment)
@@ -1531,14 +1560,21 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
         maximum_replicas = max(minimum_replicas, int(item.packaging.get('maximumReplicas') or max(3, minimum_replicas)))
         cpu_target = min(100, max(1, int(item.packaging.get('cpuTargetPercent') or 70)))
         service_type = str(item.packaging.get('serviceType') or 'ClusterIP')
-        discovered_ports: list[int] = []
-        for resource in item.resources:
-            if resource.type != 'http': continue
+        port_names = ['http' if index == 0 else f'http-{index + 1}' for index in range(len(listener_ports))]
+        service_ports = listener_ports.copy()
+        if 'service' in selected_artifacts and item.packaging.get('containerPort'):
             try:
-                port = int(resource.config.get('port') or 0)
-                if 1 <= port <= 65535: discovered_ports.append(port)
-            except (TypeError, ValueError): pass
-        container_port = int(item.packaging.get('containerPort') or (discovered_ports[0] if discovered_ports else 8787))
+                primary = int(item.packaging['containerPort'])
+                if not 1 <= primary <= 65535 or primary in service_ports[1:]:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, 'Enter a valid primary Service port that differs from the other listener ports.') from None
+            service_ports[0] = primary
+        exposed = f'EXPOSE {" ".join(map(str, listener_ports))}\n' if listener_ports else ''
+        pod_ports = '          ports:\n' + ''.join(
+            f'            - name: {name}\n              containerPort: {port}\n'
+            for name, port in zip(port_names, listener_ports)
+        ) if listener_ports else ''
         public_properties = [value for value in properties if value.get('data_type') != 'password']
         config_data = '\n'.join(f'  {value["key"]}: {json.dumps(str(value.get("value", "")))}' for value in public_properties) or '  {}'
         secret_data = json.dumps(json.dumps(dict.fromkeys(secret_keys, '')))
@@ -1551,8 +1587,7 @@ COPY application ./application
 COPY environments ./environments
 COPY manifest.json ./
 RUN python /opt/mina-runtime/run_container.py --check-package
-EXPOSE {container_port}
-USER 10001
+{exposed}USER 10001
 ENTRYPOINT ["python", "/opt/mina-runtime/run_container.py"]
 ''').encode()
         if 'configmap' in selected_artifacts:
@@ -1582,10 +1617,6 @@ stringData:
                 secret_env = '            - name: MINA_SECRET_FILE\n              value: /run/mina/secrets.json\n'
                 secret_mount = '          volumeMounts:\n            - name: mina-secrets\n              mountPath: /run/mina\n              readOnly: true\n'
                 secret_volume = f'      volumes:\n        - name: mina-secrets\n          secret:\n            secretName: {deployment_name}-secrets\n'
-            has_http = any(
-                event.type in ('http_listener', 'rest', 'soap')
-                for task in item.tasks if task.kind == 'starter' for event in effective_event_activities(task.activities, task.transitions)
-            )
             probes = '''          readinessProbe:
             tcpSocket:
               port: http
@@ -1594,7 +1625,7 @@ stringData:
             tcpSocket:
               port: http
             initialDelaySeconds: 15
-''' if has_http else ''
+''' if listener_ports else ''
             files['deployment/cloud/deployment.yaml'] = f'''apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1615,10 +1646,7 @@ spec:
         - name: runtime
           image: {image}
           imagePullPolicy: IfNotPresent
-          ports:
-            - name: http
-              containerPort: {container_port}
-          env:
+{pod_ports}          env:
             - name: MINA_ENVIRONMENT
               value: {json.dumps(environment)}
             - name: MINA_APPLICATION_DIR
@@ -1631,6 +1659,8 @@ spec:
 {secret_volume}
 '''.encode()
         if 'service' in selected_artifacts:
+            service_bindings = ''.join(f'    - name: {name}\n      port: {port}\n      targetPort: {name}\n'
+                                       for name, port in zip(port_names, service_ports))
             files['deployment/cloud/service.yaml'] = f'''apiVersion: v1
 kind: Service
 metadata:
@@ -1640,10 +1670,7 @@ spec:
   selector:
     app.kubernetes.io/name: {deployment_name}
   ports:
-    - name: http
-      port: {container_port}
-      targetPort: http
-'''.encode()
+{service_bindings}'''.encode()
         if 'hpa' in selected_artifacts:
             files['deployment/cloud/hpa.yaml'] = f'''apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
@@ -1769,6 +1796,7 @@ def multi_environment_package_files(item: Project, target: str, environments: li
     project_payload = json.loads(files['application/project.json'])
     project_payload['properties'] = {}
     required_by_environment: dict[str, list[str]] = {}
+    docker_ports: set[int] = set()
     for environment, generated in profiles.items():
         properties = json.loads(generated[f'environments/{environment}.json'])
         project_payload['properties'][environment] = properties
@@ -1782,8 +1810,16 @@ def multi_environment_package_files(item: Project, target: str, environments: li
             relative = name[len(source_root):]
             if target == 'cloud' and relative == 'Dockerfile':
                 files['deployment/cloud/Dockerfile'] = body
+                match = re.search(rb'^EXPOSE ([0-9 ]+)\n', body, re.M)
+                if match:
+                    docker_ports.update(map(int, match[1].split()))
             else: files[f'{profile_root}/{relative}'] = body
         files[f'{profile_root}/secrets.required.json'] = json.dumps({'environment': environment, 'required': required}, indent=2).encode()
+    if docker_ports:
+        name = 'deployment/cloud/Dockerfile'
+        recipe = re.sub(rb'^EXPOSE [0-9 ]+\n', b'', files[name], flags=re.M)
+        exposed = ' '.join(map(str, sorted(docker_ports)))
+        files[name] = recipe.replace(b'USER 10001\n', f'EXPOSE {exposed}\nUSER 10001\n'.encode(), 1)
     files['application/project.json'] = json.dumps(project_payload, indent=2).encode()
     files['deployment/secrets.required.json'] = json.dumps({'profiles': required_by_environment}, indent=2).encode()
     manifest = json.loads(files['manifest.json'])
@@ -1797,10 +1833,15 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     """Build the exact archive used by both download and direct Control Plane deployment."""
     selected, root_tasks, included_tasks = packaging_task_closure(item, starter_ids, environments)
     selected.packaging.pop('sourceFormat', None)
-    files = multi_environment_package_files(selected, target, environments, artifacts)
+    python_export = archive in ('python', 'python-engine', 'python-direct')
+    if python_export and target in DEPLOYMENT_ARTIFACTS and artifacts:
+        unknown = artifacts - DEPLOYMENT_ARTIFACTS[target]
+        if unknown:
+            raise HTTPException(400, f'Unsupported {target} deployment artifacts: {", ".join(sorted(unknown))}')
+    files = multi_environment_package_files(selected, target, environments, set() if python_export else artifacts)
     manifest = json.loads(files['manifest.json'])
     manifest['starterTaskIds'], manifest['includedTaskIds'] = root_tasks, included_tasks
-    if archive in ('python', 'python-engine', 'python-direct'):
+    if python_export:
         from .raw_python import engine_python_files, raw_python_files, python_archive_requirements, python_archive_resource_ids
         # The standard package builder provides exactly the same secret
         # sanitization and selected profile closure.  Its JSON descriptors
@@ -1876,16 +1917,30 @@ def _package_failure(item: Project, environments: list[str], error: Exception) -
     status = error.status_code if isinstance(error, HTTPException) else 500
     detail = str(error.detail if isinstance(error, HTTPException) else error) or type(error).__name__
     trace = ''.join(traceback.format_exception(error))
-    secrets = []
+    secrets = set()
     for values in item.properties.values():
         for prop in values:
-            if any(word in prop.key.lower() for word in ('password', 'secret', 'token', 'private', 'credential')):
-                secrets.append(str(prop.value or ''))
+            if prop.data_type == 'password' or PACKAGE_SECRET_NAME.search(prop.key):
+                secrets.add(str(prop.value or ''))
+
+    def collect(value, sensitive=False):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                collect(child, sensitive or bool(PACKAGE_SECRET_NAME.search(str(key))))
+        elif isinstance(value, list):
+            for child in value:
+                collect(child, sensitive)
+        elif sensitive and isinstance(value, str) and not value.startswith('${properties.'):
+            secrets.add(value)
+
     for resource in item.resources:
-        for key, value in resource.config.items():
-            if any(word in key.lower() for word in ('password', 'secret', 'token', 'private', 'credential')):
-                secrets.append(str(value or ''))
-    for secret in sorted({value for value in secrets if len(value) >= 4}, key=len, reverse=True):
+        collect(resource.config)
+    for task in item.tasks:
+        for activity in task.activities:
+            collect(activity.config)
+        for group in task.groups:
+            collect(group.config)
+    for secret in sorted((value for value in secrets if len(value) >= 4), key=len, reverse=True):
         detail = detail.replace(secret, '[REDACTED]')
         trace = trace.replace(secret, '[REDACTED]')
     # Studio's saved-log button reads the active environment; package-build

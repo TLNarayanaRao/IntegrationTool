@@ -90,7 +90,11 @@ docker build -f deployment/cloud/Dockerfile -t REGISTRY/mina-orders:1.0.0 .
 docker push REGISTRY/mina-orders:1.0.0
 ```
 
-Set that image in the generated `deployment.yaml` and use the generated `configmap.yaml`, `secret.yaml`, and `service.yaml` as applicable. For a multi-environment package use the manifests under `deployment/cloud/profiles/<environment>/`. Fill the `secrets.json` object in the Secret through your secret management process and apply the selected profile to your target namespace. For HTTP, match the generated Service port to the listener configured in the app. Start with one replica and apply the HPA only after qualifying scaling with the actual connector.
+Set that image in the generated `deployment.yaml` and use the generated `configmap.yaml`, `secret.yaml`, and `service.yaml` as applicable. For a multi-environment package use the manifests under `deployment/cloud/profiles/<environment>/`. Fill the `secrets.json` object in the Secret through your secret management process and apply the selected profile to your target namespace.
+
+For HTTP, the generated Deployment and Service use the distinct listener ports resolved for the profile from the selected Starter Tasks. Leave **Primary Service port** blank to publish each listener on its own port. Set it to publish the first listener on a different Service port while preserving its container port. Event-only packages omit the HTTP Service and TCP probes. Start with one replica and apply the HPA only after qualifying scaling with the actual connector.
+
+The shared Python runtime image includes the Kafka client used by Direct Python exports as well as the MINA engine client.
 
 ### Control Plane-managed application
 
