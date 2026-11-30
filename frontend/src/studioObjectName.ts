@@ -2,6 +2,10 @@ export function studioObjectName(value: string): string {
   return value.trim().replace(/\s+/g, "-");
 }
 
+export function newStudioId(): string {
+  return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,"0")).join("");
+}
+
 export type NamedPackageObject = {id:string; name:string; package_path?:string};
 type ObjectCategory = 'tasks' | 'resources' | 'schemas';
 type NamedWorkspace = Record<ObjectCategory, readonly NamedPackageObject[]>;

@@ -252,8 +252,11 @@ class RemainingActivityResources(unittest.TestCase):
         for build, prefix in ((raw_python_files, 'application/native/'), (engine_python_files, 'application/engine/')):
             files = build(project, {'local': []})
             for name in (('amqp.py',) if build is raw_python_files else ('amqp.py', 'google_pubsub.py')):
-                self.assertEqual(files[prefix + name].decode().replace('\r\n', '\n'),
-                    (Path(__file__).parents[1] / 'app' / name).read_text())
+                expected = (Path(__file__).parents[1] / 'app' / name).read_text(encoding='utf-8')
+                if build is raw_python_files and name == 'amqp.py':
+                    expected = expected.replace('from .observability import inject_messaging',
+                                                'from ..observability import inject_messaging')
+                self.assertEqual(files[prefix + name].decode().replace('\r\n', '\n'), expected)
             with tempfile.TemporaryDirectory() as directory:
                 for name, body in files.items():
                     path = Path(directory) / name

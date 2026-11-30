@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from .native.mapping_literals import parse_literal
 from .observability import instrument
-from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, retry_boolean
+from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings, retry_boolean
 from time import perf_counter
+from traceback import format_exception
 
 
 REFERENCE = re.compile(r'^\$\{([^}]+)\}$')
@@ -58,6 +59,15 @@ class Context:
         self.last = result
         self.outputs[activity_id] = {'output': result}
 
+    def record_fault(self, activity_id: str, error: Exception) -> None:
+        self.error = error
+        fault = {'type': getattr(error, 'fault_type', type(error).__name__),
+                 'code': str(getattr(error, 'code', '') or ''), 'message': str(error),
+                 'activityId': activity_id, 'details': getattr(error, 'details', {}) or {},
+                 'stackTrace': ''.join(format_exception(type(error), error, error.__traceback__)),
+                 'cause': getattr(error, 'cause', None)}
+        self.last = self.variables['error'] = fault
+
     def fork(self) -> 'Context':
         """Give a parallel branch its own flow values and shared output index."""
         child = Context(copy.deepcopy(self.input), self.properties, self.resources)
@@ -84,9 +94,11 @@ def lookup(path: str, ctx: Context) -> Any:
     head, _, rest = path.partition('.')
     if head == 'properties' and rest in ctx.properties:
         return ctx.properties[rest]
-    value = {'input': ctx.input, 'last': ctx.last, 'properties': ctx.properties,
-             'vars': ctx.variables, 'activities': ctx.outputs, 'attributes': ctx.attributes}.get(head)
-    if head not in {'input', 'last', 'properties', 'vars', 'activities', 'attributes'}:
+    values = {'input': ctx.input, 'last': ctx.last, 'properties': ctx.properties,
+              'vars': ctx.variables, 'activities': ctx.outputs, 'attributes': ctx.attributes,
+              'context': {'error': ctx.variables.get('error')}}
+    value = values.get(head)
+    if head not in values:
         if head in ctx.outputs: value = ctx.outputs[head].get('output')
         else: raise KeyError(f'Unknown expression root: {head}')
     for part in rest.split('.') if rest else []:
@@ -126,7 +138,8 @@ def mapping_expression(value: Any) -> Any:
 
 def mapping_document(ctx: Context) -> dict:
     return {**(ctx.last if isinstance(ctx.last, dict) else {}), 'input': ctx.input,
-            'last': ctx.last, 'properties': ctx.properties, 'vars': ctx.variables, 'activities': ctx.outputs, 'attributes': ctx.attributes}
+            'last': ctx.last, 'properties': ctx.properties, 'vars': ctx.variables, 'activities': ctx.outputs,
+            'attributes': ctx.attributes, 'context': {'error': ctx.variables.get('error')}}
 
 
 def boundary_value(values, wrapper, fallback):
@@ -238,20 +251,20 @@ def choose_transition(edges: list[dict], source: str, ctx: Context, error: Excep
     for edge in conditional:
         if condition(edge.get('condition'), ctx):
             return edge['target']
-    if conditional:
-        return next((edge['target'] for edge in outgoing if edge.get('type') == 'success_no_match'), None)
-    return next((edge['target'] for edge in outgoing if edge.get('type', 'success') == 'success'), None)
+    otherwise = next((edge['target'] for edge in outgoing if edge.get('type') == 'success_no_match'), None)
+    success = next((edge['target'] for edge in outgoing if edge.get('type') in ('success', None)), None)
+    return (otherwise or success) if conditional else (success or otherwise)
 
 
 @instrument('mina.activity', lambda kind, raw, ctx, activity_id, name: {
     'mina.activity.id': activity_id, 'mina.activity.type': kind, 'mina.mode': 'direct',
 })
 async def execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: str, name: str) -> Any:
-    advanced = {key.removeprefix('advanced.'): value for key, value in ctx.properties.items() if key.startswith('advanced.retry')}
-    advanced.update(resolve(raw.get('advanced') or {}, ctx))
     policy = resolve(raw.get('errorPolicy') or {}, ctx)
     operation = raw.get('operation', '')
-    retry = RetryPlan(outbound_activity(kind, operation), advanced, policy)
+    outbound = outbound_activity(kind, operation)
+    advanced = resolve_advanced_settings(raw.get('advanced') or {}, ctx.properties, outbound, policy, lambda value: resolve(value, ctx))
+    retry = RetryPlan(outbound, advanced, policy)
     circuit = CircuitPlan(kind, operation, advanced)
     if circuit.enabled:
         key = (ctx.environment_name, ctx.task_id, activity_id, kind, operation)
@@ -297,7 +310,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     literal_keys = {'script', 'libraries', 'outputs', 'sourceSchema', 'targetSchema', 'targetSchemaText', 'sourceSchemaText', 'schemaText', '_dataFormatText', 'interfaceSchemaText', 'lookupTables', 'testCases', 'templateHistory', 'contractBaseline', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'sourceCoercions', 'xmlSchemaDocuments'}
     static_config = {
         key: value for key, value in raw.items()
-        if key not in literal_keys and key not in {'inputMappings', 'mappings', 'customFunctions'} and key not in ignored_confirm_handles
+        if key not in literal_keys and key not in {'inputMappings', 'mappings', 'customFunctions', 'advanced', 'errorPolicy'} and key not in ignored_confirm_handles
     }
     cfg = resolve(static_config, ctx)
     cfg.update({key: value for key, value in raw.items() if key in literal_keys})
@@ -315,11 +328,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     operation = str(cfg.get('operation') or '')
     if kind == 'start': return boundary_value(resolved_input, 'payload', ctx.input)
     if kind == 'end': return boundary_value(resolved_input, 'result', ctx.last)
-    if kind == 'catch':
-        if not ctx.error: return ctx.last
-        return {'type': getattr(ctx.error, 'fault_type', type(ctx.error).__name__),
-                'code': str(getattr(ctx.error, 'code', '') or ''), 'message': str(ctx.error),
-                'details': getattr(ctx.error, 'details', {}) or {}, 'stackTrace': ''}
+    if kind == 'catch': return ctx.variables.get('error') or ctx.last
     # CAPABILITY timer START
     if kind == 'timer':
         now = datetime.now(timezone.utc)
@@ -466,11 +475,14 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         return await run_io(activities.file_activity, operation, cfg, ctx.last)
     # CAPABILITY file END
     # CAPABILITY data_formats START
-    if kind in {'xml', 'json', 'flat'}:
+    if kind in {'xml', 'json', 'flat', 'avro'}:
         from . import activities
         from .config import SCHEMAS
         cfg['_formatSchemaAssets'] = [(asset.source_path or asset.name, asset.content) for asset in SCHEMAS.values()
                                       if (asset.source_path or asset.name).lower().endswith('.xsd')]
+        if kind == 'avro':
+            cfg['_avroSchemaAssets'] = {**{asset.name: asset.content for asset in SCHEMAS.values()},
+                                       **{schema_id: asset.content for schema_id, asset in SCHEMAS.items()}}
         return await activities.data_activity_async(kind, operation, cfg, ctx.last, ctx.format_cursors, activity_id)
     # CAPABILITY data_formats END
     # CAPABILITY excel START
@@ -527,8 +539,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY python END
     # CAPABILITY java START
     if kind == 'java':
-        from . import activities
-        return await activities.java_invoke(cfg, ctx.last)
+        from .native.java_activity import java_invoke
+        return await java_invoke(cfg, ctx.last)
     # CAPABILITY java END
     # CAPABILITY kafka START
     if kind == 'kafka':

@@ -57,6 +57,8 @@
   min-height: 0;
   padding: 14px;
 }
+.debug-settings-only { width: min(660px, calc(100vw - 24px)); height: auto; }
+.debug-settings-only > main { display: block; }
 .debug-tools-dialog > header > span { display: flex; align-items: center; gap: 10px; }
 .debug-tools-dialog > header svg { width: 20px; color: #55dff2; }
 .debug-tools-dialog > header b, .debug-tools-dialog > header small { display: block; }
@@ -83,7 +85,23 @@
 .debug-exception { grid-column: 1/-1; border-color: #8c4050; background: #23131b; }
 .debug-exception h3 { color: #ff8197; }
 .debug-tools-dialog > footer { align-items: center; }
+.debug-tools-dialog > header, .debug-tools-dialog > footer { flex: 0 0 auto; flex-wrap: wrap; }
 .debug-tools-dialog > footer span { flex: 1; color: #89a9b8; font-size: 11px; }
+.debug-breakpoint-rule {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  min-inline-size: 0;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  margin: 0 0 8px;
+  padding: 8px;
+}
+.debug-breakpoint-rule legend { overflow-wrap: anywhere; }
+.debug-breakpoint-rule label { display: grid; gap: 3px; min-inline-size: 0; }
+.debug-breakpoint-rule select { width: 100%; min-inline-size: 0; }
+.debug-breakpoint-expression { grid-column: 1 / -1; }
+.debug-breakpoint-rule > button { justify-self: end; }
 @media (max-width:800px) {
   .debug-tools-dialog > main { grid-template-columns: 1fr; }
   .debug-variable-grid { grid-template-columns: 1fr; }

@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { header, waitForPort, protectStudioRequests } = require('./desktop-access.cjs');
+const { registerExportSave } = require('./save-export.cjs');
 
 const desktopStarted = performance.now();
 let mainWindow;
@@ -218,20 +219,7 @@ async function createWindow() {
   if (!startupStatus.failed) publishStartup(3);
 }
 
-ipcMain.handle('mina:save-file', async (_event, options) => {
-  let filePath = options.path;
-  if (!filePath) {
-    const result = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: options.filename,
-      filters: options.filters || [{ name: 'MINA file', extensions: ['mpackage', 'mpkg', 'ifproject', 'ifpackage', 'ifpkg', 'zip', 'json'] }],
-    });
-    if (result.canceled || !result.filePath) return null;
-    filePath = result.filePath;
-  }
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, Buffer.from(options.bytes));
-  return filePath;
-});
+registerExportSave(ipcMain, dialog, () => mainWindow);
 
 ipcMain.handle('mina:select-archive-output', async (_event, options = {}) => {
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -296,9 +284,12 @@ const readProjectFolder = (folderPath) => {
     const target = path.join(folderPath, normalized);
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error(`Missing schema: ${relative}`);
     const metaPath = `${target}.meta.json`;
-    const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : {};
+    const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8')) : {
+      source_path: normalized.split(path.sep).join('/').replace(/^schemas\//i, ''),
+    };
     return { id: meta.id || safeProjectPart(path.basename(normalized, path.extname(normalized))), name: meta.name || path.basename(normalized),
-      content: fs.readFileSync(target, 'utf8'), source_path: meta.source_path || '', package_path: meta.package_path || 'Default' };
+      content: fs.readFileSync(target, 'utf8'), source_path: meta.source_path || '', package_path: meta.package_path || 'Default',
+      ...(meta.sample === true ? { sample: true } : {}) };
   });
   const packaging = layout.packaging ? readJson(layout.packaging, 'packaging') : {};
   const tasks = taskFiles.map((item) => readJson(item, 'task'));
@@ -333,7 +324,7 @@ ipcMain.handle('mina:save-project-folder', async (_event, options) => {
   const taskFiles = tasks.map(item => `tasks/${diskPackagePath(item.package_path)}/${safeProjectPart(item.id)}.json`);
   const resourceFiles = resources.map(item => `resources/connections/${diskPackagePath(item.package_path)}/${safeProjectPart(item.id)}.json`);
   const schemaFiles = schemas.map(item => `schemas/${diskPackagePath(item.package_path)}/${safeProjectPart(item.name || item.id, 'schema.xsd')}`);
-  const savedPaths = [...taskFiles, ...resourceFiles, ...schemaFiles].map(relative => relative.toLowerCase());
+  const savedPaths = [...taskFiles, ...resourceFiles, ...schemaFiles, ...schemaFiles.map(relative => `${relative}.meta.json`)].map(relative => relative.toLowerCase());
   if (new Set(savedPaths).size !== savedPaths.length) throw new Error('Two project objects resolve to the same folder file name.');
   for (const [category, root] of Object.entries(packageRoots)) {
     for (const packagePath of project.object_packages?.[category] || []) {
@@ -355,7 +346,13 @@ ipcMain.handle('mina:save-project-folder', async (_event, options) => {
     layout: { format: 'mina-folder-project', version: 1, tasks: taskFiles, resources: resourceFiles, schemas: schemaFiles, properties: propertyFiles, packaging: 'packaging/packaging.json' } };
   tasks.forEach((item, index) => writeProjectJson(path.join(folderPath, taskFiles[index]), item));
   resources.forEach((item, index) => writeProjectJson(path.join(folderPath, resourceFiles[index]), item));
-  schemas.forEach((item, index) => { const target = path.join(folderPath, schemaFiles[index]); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, item.content || '', 'utf8'); writeProjectJson(`${target}.meta.json`, { id: item.id, name: item.name, source_path: item.source_path, package_path: item.package_path }); });
+  schemas.forEach((item, index) => {
+    const target = path.join(folderPath, schemaFiles[index]);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, item.content || '', 'utf8');
+    const { id, name, source_path, package_path, sample } = item;
+    writeProjectJson(`${target}.meta.json`, { id, name, source_path, package_path, ...(sample === true ? { sample: true } : {}) });
+  });
   Object.entries(properties).forEach(([environment, values], index) => writeProjectJson(path.join(folderPath, propertyFiles[index]), { environment, values }));
   writeProjectJson(path.join(folderPath, 'packaging', 'packaging.json'), project.packaging || {});
   writeProjectJson(path.join(folderPath, 'project.json'), metadata);

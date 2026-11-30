@@ -1,14 +1,19 @@
 import ExecutionDock from "./ExecutionDock";
+import ExecutionHistory from "./ExecutionHistory";
+import { debugShortcut, debugShortcuts } from "./debugShortcuts";
 import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
+import DeploymentExplorer from "./DeploymentExplorer";
+import "./workspace-tabs.css";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
 import EventContracts from "./EventContracts";
 import DebugTraceDialog from "./DebugTraceDialog";
+import { breakpointKey, toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
 import DebugInputCases from "./DebugInputCases";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
-import { propertyReferences, type LaunchMode, type LaunchOptions, type SubtaskInputFormat } from "./executionSetup";
+import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import ApiBlueprint from "./ApiBlueprint";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraStoryChange } from "./JiraStoryDialog";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
@@ -17,18 +22,19 @@ import { isEventActivity, taskEntryActivities, taskEntryLabels, taskEntryMode } 
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, connectionIconUrl } from "./studioIcons";
-import { resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
+import { newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
-import { ArrowLeft, ArrowRight, Focus, Maximize } from "lucide-react";
+import { ArrowLeft, ArrowRight, Focus, Maximize, Server } from "lucide-react";
 import EditorNavigation, { RecentLocations } from "./EditorNavigation";
 import ProjectSearch from "./ProjectSearchDialog";
 import { describeGroupWiring, groupCatalog, groupCategories, groupTypes, type GroupType } from "./groupDesigner";
 import type { InputTargetRequest } from "./InputTargetSearch";
+import type { InputTarget } from "./inputTargetNavigation";
 import ValidationReview, { type ValidationIssue } from "./ValidationReview";
 import type { ReferenceTarget, SearchLocation } from "./projectSearch";
 import ExecutionAnalytics from "./ExecutionAnalytics";
 import { transitionLanes } from "./transitionIndex";
-import React, { Component, ErrorInfo, useEffect, useMemo, useRef, useState } from "react";
+import React, { Component, ErrorInfo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
 import { createRoot } from "react-dom/client";
@@ -85,6 +91,8 @@ import {
   Zap,
 } from "lucide-react";
 import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
+import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContractRefresh";
+import { sampleMappingImpact } from "./sampleMappingImpact";
 import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
 import { activityCircuitDefaults, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, newEndpointDraft, type EndpointConfig } from "./HttpEndpointSetup";
@@ -161,6 +169,7 @@ type Kind =
   | "xml"
   | "json"
   | "flat"
+  | "avro"
   | "mapper"
   | "native_map"
   | "script_transform"
@@ -625,6 +634,8 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
         label: "Render JSON",
         asset: "json-render.svg",
       },
+      { type: "avro", operation: "parse", label: "Parse Avro", asset: "data-parse.svg" },
+      { type: "avro", operation: "render", label: "Render Avro", asset: "data-render.svg" },
       { type: "flat", operation: "parse", label: "Parse Data", asset: "data-parse.svg" },
       {
         type: "flat",
@@ -1515,47 +1526,95 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   });
   return issues;
 };
-const validateProjectDefinition = (project: Project) => {
-  const issues = project.tasks.flatMap((task) => validateTaskDefinition(project, task));
+type PackageValidationScope = {
+  includedTaskIds: string[];
+  environments: string[];
+  taskIdsByEnvironment?: Record<string, string[]>;
+};
+const validateProjectDefinition = (project: Project, scope?: PackageValidationScope) => {
+  const includedIds = scope && new Set(scope.includedTaskIds);
+  const tasks = includedIds ? project.tasks.filter(task => includedIds.has(task.id)) : project.tasks;
+  const taskIdsByEnvironment = new Map(scope?.environments.map(environment =>
+    [environment, new Set(scope.taskIdsByEnvironment?.[environment] ?? scope.includedTaskIds)]));
+  const issues = scope ? tasks.flatMap(task => scope.environments.flatMap(environment =>
+    taskIdsByEnvironment.get(environment)?.has(task.id) ? validateTaskDefinition(project, task, environment).map(issue => ({
+      ...issue, id: `${environment}:${issue.id}`, message: scope.environments.length > 1 ? `[${environment}] ${issue.message}` : issue.message,
+    })) : [])) : tasks.flatMap(task => validateTaskDefinition(project, task));
   for (const category of ["tasks","resources","schemas"] as const) for (const item of project[category]) {
+    if (includedIds && category === "tasks" && !includedIds.has(item.id)) continue;
     const message = workspaceNameConflict(project,item.name,packagePath(item.package_path),{category,id:item.id});
     if (message) issues.push({id:`duplicate-name-${category}-${item.id}`,severity:"error",category:"Project Explorer",message,
       remedy:"Rename the object or move it to a different package.", ...(category === "tasks" ? {taskId:item.id} : {target:{kind:category === "resources" ? "resource" : "schema", id:item.id}})});
   }
   const sapRegistrations = new Map<string, { taskId: string; activityId: string; name: string }>();
-  project.tasks.forEach((task) => task.activities.filter((activity) => activity.type === "sap" && activity.config.operation === "rfc_bapi_listener").forEach((activity) => {
+  tasks.forEach((task) => task.activities.filter((activity) => activity.type === "sap" && activity.config.operation === "rfc_bapi_listener").forEach((activity) => {
     const key = `${activity.config.resourceId || ""}|${String(activity.config.functionName || "").trim().toUpperCase()}`;
     const previous = sapRegistrations.get(key);
     if (previous && activity.config.functionName) issues.push({ id: `sap-listener-${task.id}-${activity.id}`, severity: "error", category: "SAP RFC/BAPI", message: `${activity.name} duplicates ${previous.name} for the same SAP connection and RFC/BAPI.`, remedy: "Use one listener registration for each RFC/BAPI and SAP server connection.", taskId: task.id, activityId: activity.id });
     else sapRegistrations.set(key, { taskId: task.id, activityId: activity.id, name: activity.name });
   }));
-  const environments = Object.entries(project.properties);
+  const environments = Object.entries(project.properties).filter(([name]) => !scope || scope.environments.includes(name));
   const canonical = new Set((project.properties.local || environments[0]?.[1] || []).map((item) => item.key));
   environments.forEach(([environment, properties]) => {
     const keys = new Set(properties.map((item) => item.key));
     canonical.forEach((key) => { if (!keys.has(key)) issues.push({ id: `property-${environment}-${key}`, severity: "warning", category: "Properties", message: `${environment}.properties is missing ${key}.`, remedy: "Add the property so mappings behave consistently in every environment.", target:{kind:"properties", id:environment} }); });
   });
-  const referenced = new Set([
-    ...project.tasks.flatMap((task) => task.activities.flatMap((activity) => propertyReferences(activity.config))),
-    ...project.resources.flatMap((resource) => propertyReferences(resource.config)),
-  ]);
-  referenced.forEach((key) => environments.forEach(([environment, properties]) => {
-    if (!properties.some((item) => item.key === key)) issues.push({ id: `mapping-${environment}-${key}`, severity: "mapping", category: "Property mapping", message: `${key} is referenced but missing from ${environment}.properties.`, remedy: "Create the property or replace the expression with a valid project property.", target:{kind:"properties", id:environment} });
-  }));
+  const resourceReferences = project.resources.flatMap((resource) => propertyReferences(resource.config));
+  const taskReferences = new Map(tasks.map(task =>
+    [task.id, task.activities.flatMap(activity => propertyReferences(activity.config))]));
+  environments.forEach(([environment, properties]) => {
+    const profileTaskIds = taskIdsByEnvironment.get(environment);
+    const referenced = new Set(resourceReferences);
+    for (const [taskId, keys] of taskReferences) {
+      if (!profileTaskIds || profileTaskIds.has(taskId)) keys.forEach(key => referenced.add(key));
+    }
+    const keys = new Set(properties.map(item => item.key));
+    referenced.forEach(key => {
+      if (!keys.has(key)) issues.push({ id: `mapping-${environment}-${key}`, severity: "mapping", category: "Property mapping", message: `${key} is referenced but missing from ${environment}.properties.`, remedy: "Create the property or replace the expression with a valid project property.", target:{kind:"properties", id:environment} });
+    });
+  });
   if (!project.name.trim()) issues.push({ id: "project-name", severity: "error", category: "Project", message: "Application name is empty.", remedy: "Rename the application.", target:{kind:"application"} });
   if (!project.packaging?.artifact_name || !project.packaging?.version) issues.push({ id: "packaging", severity: "warning", category: "Packaging", message: "Packaging metadata is incomplete.", remedy: "Configure artifact name and version under Packaging.", target:{kind:"packaging"} });
   return issues;
 };
-function App() {
-  const [project, setProjectState] = useState<Project>(initial),
-    [selected, setSelected] = useState("Start"),
-    [selectedIds, setSelectedIds] = useState<string[]>(["Start"]),
+type WorkspaceEntry = { project: Project; saved: boolean; handle?: any; message?: string };
+type WorkspaceStatus = { name: string; dirty: boolean; active: boolean; isDirty: () => boolean;
+  save: () => Promise<unknown>; discard: () => Promise<void> };
+type WorkspaceAppearance = ReturnType<typeof useFontPreferences> & {
+  theme: string; setTheme: React.Dispatch<React.SetStateAction<string>>;
+  plainMode: "light" | "dark"; setPlainMode: React.Dispatch<React.SetStateAction<"light" | "dark">>;
+};
+type WorkspaceActions = {
+  open: (entry: WorkspaceEntry) => void;
+  focusOpen: (id: string) => boolean;
+  ids: () => string[];
+  close: (id: string) => void;
+  requestClose: (id: string) => void;
+  home: () => void;
+  savedProjects: () => void;
+  deployments: () => void;
+  exit: () => void;
+  update: (id: string, value: WorkspaceStatus) => void;
+};
+
+type ExecutionBatch = { id: string; mode: "run" | "debug"; active: boolean; tasks: {taskId: string; name: string; status: string}[]; view?: any };
+
+function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; entry?: WorkspaceEntry; appearance: WorkspaceAppearance }) {
+  const initialProject = entry?.project || initial;
+  const initialSelection = initialProject.tasks.find(task => task.id === initialProject.active_task_id)?.activities[0]?.id || "";
+  const [project, setProjectState] = useState<Project>(initialProject),
+    [selected, setSelected] = useState(initialSelection),
+    [selectedIds, setSelectedIds] = useState<string[]>(initialSelection ? [initialSelection] : []),
     [selectedEdge, setSelectedEdge] = useState<string | null>(null),
     [selectedResource, setSelectedResource] = useState<string | null>(null),
-    [logs, setLogs] = useState<any[]>([]),
+    [logs, setLogs] = useState<any[]>(entry?.message ? [{ level: "INFO", message: entry.message }] : []),
     [open, setOpen] = useState<Record<string, boolean>>({
       Tasks: true,
       Resources: true,
+      Connections: true,
+      Packaging: true,
+      Schemas: true,
+      Properties: true,
       "Starters & Tasks": true,
       File: true,
       "EMS": true,
@@ -1583,8 +1642,8 @@ function App() {
     [debugState, setDebugState] = useState<any>(null),
     [jobDataOpen, setJobDataOpen] = useState(false),
     [debugToolsOpen, setDebugToolsOpen] = useState(false),
-    [launchMode, setLaunchMode] = useState<LaunchMode | null>(null),
-    [launchTaskId, setLaunchTaskId] = useState<string>(),
+    [launchMode, setLaunchMode] = useState<SetupMode | null>(null),
+    [launchTaskId, setLaunchTaskId] = useState(""),
     [executionEnvironment, setExecutionEnvironment] = useState<string>(),
     [debugTraceTab, setDebugTraceTab] = useState<"threads" | "metrics" | null>(null),
     [debugReview, setDebugReview] = useState<{ projectId: string; sessionId: string } | null>(null),
@@ -1594,14 +1653,14 @@ function App() {
     [endpoints, setEndpoints] = useState<any[]>([]),
     [runtimeState, setRuntimeState] = useState<any>(null),
     [systemLogInfo, setSystemLogInfo] = useState<any>(null),
-    [breakpoints, setBreakpoints] = useState<string[]>([]),
-    [breakpointConditions, setBreakpointConditions] = useState<Record<string, string>>({}),
+    [breakpointProfile, setBreakpointProfile] = useState<{ projectId: string; rules: DebugBreakpointRule[] } | null>(null),
     [debugWatches, setDebugWatches] = useState<string[]>([]),
     [pauseOnDebugError, setPauseOnDebugError] = useState(true),
     [busy, setBusy] = useState(false),
     [workStatus, setWorkStatus] = useState(""),
     [zoom, setZoom] = useState(1),
     [validation, setValidation] = useState<{ projectId: string; taskId?: string; title: string; issues: ValidationIssue[]; open: boolean } | null>(null),
+    [sampleWarnings, setSampleWarnings] = useState<{ projectId: string; name: string; issues: ValidationIssue[]; open: boolean } | null>(null),
     [inputTarget, setInputTarget] = useState<(InputTargetRequest & { projectId: string; taskId: string; activityId: string }) | null>(null),
     [connectionDraft, setConnectionDraft] = useState<{ source: string; x: number; y: number } | null>(null),
     [selectionBox, setSelectionBox] = useState<{ startX: number; startY: number; x: number; y: number; pointerId: number; baseIds: string[] } | null>(null),
@@ -1609,15 +1668,22 @@ function App() {
     [edgeRewire, setEdgeRewire] = useState<{ edgeId: string; endpoint: "source" | "target"; fixedId: string; x: number; y: number } | null>(null),
     [groupEditor, setGroupEditor] = useState<string | "new" | null>(null),
     [newGroup, setNewGroup] = useState<{ draft: GroupDefinition; children: string[] } | null>(null),
-    [openTaskIds, setOpenTaskIds] = useState<string[]>([initial.active_task_id]),
+    [openTaskIds, setOpenTaskIds] = useState<string[]>([initialProject.active_task_id]),
     [taskTabMenu, setTaskTabMenu] = useState<{ taskId: string; x: number; y: number } | null>(null);
   const [utilityMode, setUtilityMode] = useState<UtilityMode | null>(null);
+  const breakpointRules = useMemo(() => breakpointProfile?.projectId === project.id ? breakpointProfile.rules : [], [breakpointProfile, project.id]);
   const [executionPanelOpen, setExecutionPanelOpen] = useState(false);
   const [autoExecutionPanel, setAutoExecutionPanel] = useState(false);
   const [keepExecutionPanelOpen, setKeepExecutionPanelOpen] = useState(false);
   const executionAttempt = useRef(0);
+  const [executionBatch, setExecutionBatch] = useState<ExecutionBatch | null>(null);
+  const [batchTaskId, setBatchTaskId] = useState("");
+  const selectedBatchTask = useRef("");
+  const batchStartRequest = useRef<Promise<Response> | null>(null);
   const debugActionRevision = useRef(0);
+  const keyboardDebugAction = useRef<string | null>(null);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [historyProject, setHistoryProject] = useState<string>();
   const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget } | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [closedTaskIds, setClosedTaskIds] = useState<string[]>([]);
@@ -1631,13 +1697,14 @@ function App() {
     pendingBase: Project | null;
     timer: number | null;
     restoring: boolean;
-  }>({ past: [], future: [], current: structuredClone(initial), pendingBase: null, timer: null, restoring: false });
+  }>({ past: [], future: [], current: initialProject, pendingBase: null, timer: null, restoring: false });
   const observedProject = useRef(project);
   const latestProject = useRef(project);
   latestProject.current = project;
   const autosaveTimer = useRef<number | null>(null);
   const projectWrites = useRef<Promise<unknown>>(Promise.resolve());
-  const lastRuntimeWrite = useRef<{id:string;body:string}|null>(null);
+  const lastRuntimeWrite = useRef<{id:string;body:string}|null>(entry?.saved
+    ? {id:initialProject.id,body:JSON.stringify(initialProject)} : null);
   const writeProject = (id: string, body: string, autosave = false) => {
     const write = projectWrites.current.then(() => fetch(`/api/projects/${id}`, {
       method: "PUT",
@@ -1647,16 +1714,16 @@ function App() {
     projectWrites.current = write.catch(() => {});
     return write;
   };
-  const savedProjectSnapshot = useRef(JSON.stringify(initial));
-  const pendingLeaveAction = useRef<(() => void) | null>(null);
+  const savedProjectSnapshot = useRef(entry && !entry.saved ? "" : JSON.stringify(initialProject));
   const canvas = useRef<HTMLDivElement>(null),
     fileInput = useRef<HTMLInputElement>(null),
     bwDataFormatInput = useRef<HTMLInputElement>(null),
     bwDataFormatPackage = useRef(DEFAULT_PACKAGE),
+    schemaImportMode = useRef<"auto" | "sample" | "schema">("auto"),
     drag = useRef<any>(null),
     activityClipboard = useRef<{ activities: Node[]; transitions: Edge[] } | null>(null),
     explorerClipboard = useRef<{ type: string; value: any } | null>(null),
-    projectFileHandle = useRef<any>(null);
+    projectFileHandle = useRef<any>(entry?.handle ?? null);
   const [dragPreview, setDragPreview] = useState<{ projectId: string; taskId: string; positions: Record<string, Node['position']> } | null>(null);
   const [libraryDialogMode, setLibraryDialogMode] = useState<LibraryDialogMode | null>(null);
   const [eventContractsOpen, setEventContractsOpen] = useState(false);
@@ -1779,26 +1846,8 @@ function App() {
     return schemaId;
   };
   const createGroup = () => addGroup("scope", undefined, true);
-  const [closed, setClosed] = useState(true),
-    [theme, setTheme] = useState(
-      () => {
-        const saved = localStorage.getItem("mina-theme");
-        return saved === "plain-bw" ? "plain-system" : saved || "midnight";
-      },
-    );
-  const [unsavedPrompt, setUnsavedPrompt] = useState(false);
-  const { screenFont, setScreenFont, configFont, setConfigFont } = useFontPreferences();
-  const [plainMode, setPlainMode] = useState<"light" | "dark">(() =>
-    localStorage.getItem("mina-plain-theme-mode") === "dark" ? "dark" : "light");
-  useEffect(() => {
-    localStorage.setItem("mina-plain-theme-mode", plainMode);
-    if (theme !== "plain-system") { document.body.dataset.plainMode = plainMode; return; }
-    const system = window.matchMedia("(prefers-color-scheme: dark)");
-    const update = () => { document.body.dataset.plainMode = system.matches ? "dark" : "light"; };
-    update();
-    system.addEventListener("change", update);
-    return () => system.removeEventListener("change", update);
-  }, [theme, plainMode]);
+  const closed = !entry;
+  const { theme, setTheme, plainMode, setPlainMode, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
   const projectSnapshot = useMemo(() => JSON.stringify(project), [project]);
   const projectDirty = projectSnapshot !== savedProjectSnapshot.current;
   const wireLanes = useMemo(() => transitionLanes(edges), [edges]);
@@ -1948,25 +1997,15 @@ function App() {
     window.addEventListener("keydown", keyboardHistory);
     return () => window.removeEventListener("keydown", keyboardHistory);
   }, [project, historyVersion]);
-  useEffect(() => {
-    document.body.dataset.theme = theme;
-    localStorage.setItem("mina-theme", theme);
-  }, [theme]);
   useEffect(() => localStorage.setItem("mina-explorer-width", String(explorerWidth)), [explorerWidth]);
-  useEffect(() => {setSystemLogInfo(null); setExecutionEnvironment(undefined);}, [project.id]);
   useEffect(() => {
     const missingEnd = project.tasks.some((item) => !item.activities.some(isTaskTerminal));
     if (missingEnd) setProject((current) => ({ ...current, tasks: current.tasks.map(ensureTaskEnd), process: undefined }));
   }, [project.id, project.tasks.map((item) => `${item.id}:${item.activities.some(isTaskTerminal)}`).join("|")]);
-  const editorProjectId = useRef(initial.id);
   useEffect(() => {
     const available = new Set(project.tasks.map((item) => item.id));
-    const changedProject = editorProjectId.current !== project.id;
-    editorProjectId.current = project.id;
-    setOpenTaskIds((current) => {
-      return changedProject && available.has(project.active_task_id) ? [project.active_task_id] : current.filter((id) => available.has(id));
-    });
-    setClosedTaskIds(current => changedProject ? [] : current.filter(id => available.has(id)));
+    setOpenTaskIds(current => current.filter(id => available.has(id)));
+    setClosedTaskIds(current => current.filter(id => available.has(id)));
   }, [project.id, project.active_task_id, project.tasks.map((item) => item.id).join("|")]);
   useEffect(() => {
     if (!taskTabMenu) return;
@@ -1974,20 +2013,49 @@ function App() {
     window.addEventListener("pointerdown", dismiss);
     return () => window.removeEventListener("pointerdown", dismiss);
   }, [taskTabMenu]);
-  useEffect(
-    () =>
-      setOpen((o) => ({
-        ...o,
-        Connections: true,
-        Packaging: true,
-        Schemas: true,
-        Properties: true,
-      })),
-    [],
-  );
   const finishedDebug = ["completed", "failed", "stopped"].includes(debugState?.status);
+  const batchId = executionBatch?.id;
+  const batchActive = executionBatch?.active;
   useEffect(() => {
-    if (finishedDebug || (!busy && !endpoints.length && !debugState?.sessionId)) return;
+    if (!batchId || !batchTaskId) return;
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      const attempt = executionAttempt.current;
+      const revision = debugActionRevision.current;
+      try {
+        const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}/execution-batch/${batchId}?task_id=${encodeURIComponent(batchTaskId)}`, {signal:controller.signal});
+        const current = () => !controller.signal.aborted && attempt === executionAttempt.current &&
+          revision === debugActionRevision.current && selectedBatchTask.current === batchTaskId;
+        if (!current()) return;
+        if (!response.ok) {
+          if (response.status === 404) {
+            setExecutionBatch(null); setDebugState(null); setRuntimeState(null); setEndpoints([]); setExecutionOutputs({});
+            setLogs([{level:"WARN", kind:"runtime", message:"The runtime no longer has this execution batch."}]);
+          }
+          return;
+        }
+        const snapshot: ExecutionBatch = await response.json();
+        if (!current()) return;
+        const {view, ...summary} = snapshot;
+        setExecutionBatch(summary);
+        if (view) {
+          setDebugState(view.sessionId ? view : null);
+          if (view.sessionId) setDebugReview(current => current?.sessionId === view.sessionId ? current : {projectId:project.id, sessionId:view.sessionId});
+          setRuntimeState(view); setLogs(view.logs || []); setEndpoints(view.endpoints || []);
+          setExecutionOutputs(view.activityOutputs || {});
+        }
+      } catch { /* Retry the next refresh while the batch is active. */ }
+      finally { pending = false; }
+    };
+    void refresh();
+    const timer = batchActive ? window.setInterval(refresh, 750) : undefined;
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [project.id, batchId, batchTaskId, batchActive]);
+  useEffect(() => {
+    if (batchId || selectedBatchTask.current || finishedDebug || (!busy && !endpoints.length && !debugState?.sessionId)) return;
     let cancelled = false;
     let refreshing = false;
     const refreshRuntime = async () => {
@@ -2025,7 +2093,7 @@ function App() {
     void refreshRuntime();
     const timer = window.setInterval(refreshRuntime, 750);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [project.id, busy, endpoints.length, debugState?.sessionId, finishedDebug]);
+  }, [project.id, busy, endpoints.length, debugState?.sessionId, finishedDebug, batchId]);
   useEffect(() => {
     let frame = 0;
     let preview: typeof dragPreview = null;
@@ -2201,12 +2269,9 @@ function App() {
       window.removeEventListener("pointercancel", up);
     };
   }, []);
-  const [navigation, setNavigation] = useState<StudioNavigation>({ entries: [], index: -1 });
+  const [navigation, setNavigation] = useState<StudioNavigation>(() => entry && initialProject.active_task_id
+    ? { entries: [{kind:"task", id:initialProject.active_task_id}], index:0 } : { entries:[], index:-1 });
   const explorerTree = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const entries: StudioLocation[] = !closed && project.active_task_id ? [{ kind: "task", id: project.active_task_id }] : [];
-    setNavigation({ entries, index: entries.length - 1 });
-  }, [project.id, closed]);
   const recordNavigation = (location: StudioLocation) => setNavigation(current => rememberLocation(current, location));
   const revealExplorer = (location: StudioLocation, category?: PackageCategory, path?: string) => {
     if (category) {
@@ -2617,7 +2682,7 @@ function App() {
     });
     const firstCatch = activityReferenceName(`Catch ${selectedTypes[0]}`);
     setSelected(firstCatch); setSelectedIds([firstCatch]); setSelectedEdge(null);
-    setLogs([{ level: "INFO", message: `Catch AI generated ${selectedTypes.length} exception handler block${selectedTypes.length === 1 ? "" : "s"} with code, message, details, and stack-trace mappings.` }]);
+    setLogs([{ level: "INFO", message: `Build Catch generated ${selectedTypes.length} exception handler block${selectedTypes.length === 1 ? "" : "s"} with code, message, details, and stack-trace mappings.` }]);
   };
   useEffect(() => { setCatchAIOpen(null); }, [project.id, task.id]);
   const openCatchAI = () => {
@@ -2633,7 +2698,7 @@ function App() {
         config: { operation: "catch", catchAll: true, errorType: "", errorCode: "", advanced: advancedDefaults() },
       };
       mutateTask((current) => ({ ...current, activities: [...current.activities, catchNode] }));
-      setLogs([{ level: "INFO", message: "Added a Catch block and opened Catch AI. Select task exceptions to generate mapped handlers." }]);
+      setLogs([{ level: "INFO", message: "Added a Catch block and opened Build Catch. Select task exceptions to generate mapped handlers." }]);
     }
     setSelected(catchId); setSelectedIds([catchId]); setSelectedEdge(null); setSelectedResource(null);
     setCatchAIOpen(catchId); setMenu(null);
@@ -2710,6 +2775,7 @@ function App() {
     setLogs([{ level: issues.some((item) => item.severity === "error") ? "ERROR" : issues.length ? "WARN" : "INFO", message: issues.length ? `${title}: ${issues.length} finding${issues.length === 1 ? "" : "s"}.` : `${title}: no errors or missing mappings.` }]);
   };
   const currentValidation = validation?.projectId === project.id ? validation : null;
+  const currentSampleWarnings = sampleWarnings?.projectId === project.id ? sampleWarnings : null;
   const refreshValidation = () => currentValidation?.taskId
     ? runValidation("task", currentValidation.taskId)
     : runValidation("project");
@@ -2731,12 +2797,22 @@ function App() {
     }
     return navigationLabel({ kind: "task", id: taskId, activityId }) ?? navigationLabel({ kind: "task", id: taskId });
   };
+  const openInputMapping = (taskId: string, activityId?: string, field?: InputTarget) => {
+    selectTask(taskId, activityId);
+    setActiveTab("input");
+    if (activityId && field) {
+      const request = { ...field, projectId: project.id, taskId, activityId,
+        handled: () => setInputTarget(current => current === request ? null : current) };
+      setInputTarget(request);
+    }
+  };
   const openFinding = ({ taskId, activityId, target }: ValidationIssue) => {
     closeValidation();
     if (target?.kind === "properties") setPropertyEditor(target.id);
     else if (target?.kind === "packaging") setPackageOpen(true);
     else if (target?.kind === "application") setRenameOpen(true);
     else if (target?.kind === "resource" || target?.kind === "schema") navigateTo({ kind: target.kind, id: target.id });
+    else if (taskId && target?.kind === "input") openInputMapping(taskId, activityId, target.field);
     else if (taskId) {
       selectTask(taskId, activityId);
       if (target?.kind === "transition") {
@@ -2746,13 +2822,6 @@ function App() {
         setExecutionPanelOpen(false);
         setMonitorMode("normal");
         setActiveTab("configuration");
-      } else if (target?.kind === "input") {
-        setActiveTab("input");
-        if (activityId && target.field) {
-          const request = { ...target.field, projectId: project.id, taskId, activityId,
-            handled: () => setInputTarget(current => current === request ? null : current) };
-          setInputTarget(request);
-        }
       }
     }
   };
@@ -2760,17 +2829,11 @@ function App() {
     const suppliedName = typeof requestedName === "string" ? requestedName : undefined;
     const name = studioObjectName(suppliedName ?? prompt("New application name", "New-Integration-Application") ?? "");
     if (!name) return;
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `project-${Date.now()}`;
+    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
+    const id = `${base}-${newStudioId()}`;
     const next = structuredClone(initial);
-    next.id = id; next.name = name; next.description = ""; next.resources = []; next.schemas = []; next.custom_functions = []; next.properties = structuredClone(envs); next.packaging = { ...next.packaging, artifact_name: id }; next.tasks = [newSubtask()]; next.active_task_id = "main";
-    const replace = () => {
-      projectFileHandle.current = null;
-      savedProjectSnapshot.current = "";
-      setProject(next); setSelected("Start"); setSelectedIds(["Start"]); setSelectedEdge(null); setSelectedResource(null); setClosed(false);
-      setLogs([{ level: "INFO", message: `Created new project ${name}. Save to persist it.` }]);
-    };
-    if (projectDirty) { pendingLeaveAction.current = replace; setUnsavedPrompt(true); return; }
-    replace();
+    next.id = id; next.name = name; next.description = ""; next.resources = []; next.schemas = []; next.custom_functions = []; next.properties = structuredClone(envs); next.packaging = { ...next.packaging, artifact_name: base }; next.tasks = [newSubtask()]; next.active_task_id = "main";
+    workspace.open({ project: next, saved: false, message: `Created new project ${name}.` });
   };
   useEffect(() => {
     const removeSelection = (event: KeyboardEvent) => {
@@ -2787,14 +2850,14 @@ function App() {
   useEffect(() => {
     const shortcuts = (event: KeyboardEvent) => {
       if (!closed && !event.repeat && (event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey &&
-          event.key.toLowerCase() === "p" && !document.querySelector(".viewport-modal-layer")) {
+          event.key.toLowerCase() === "p" && !visibleStudioElement(".viewport-modal-layer")) {
         event.preventDefault();
         setMenu(null);
         setCommandsOpen(true);
         return;
       }
       if (!closed && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f" &&
-          !document.querySelector(".viewport-modal-layer")) {
+          !visibleStudioElement(".viewport-modal-layer")) {
         event.preventDefault();
         setMenu(null);
         setProjectSearch({});
@@ -2829,6 +2892,7 @@ function App() {
   };
   const hostApiBlueprint = async (taskId:string) => {
     const attempt = ++executionAttempt.current;
+    selectedBatchTask.current = ""; setExecutionBatch(null);
     selectTask(taskId); setAutoExecutionPanel(true); setExecutionPanelOpen(true); setMonitorMode("normal");
     setDebugState(null); setRuntimeState({status:"starting"}); setBusy(true);
     setLogs([{level:"INFO",kind:"runtime",message:"Starting API host…"}]);setEndpoints([]);setExecutionOutputs({});
@@ -2853,7 +2917,8 @@ function App() {
       window.clearTimeout(autosaveTimer.current);
       autosaveTimer.current = null;
     }
-    const response = await writeProject(project.id, JSON.stringify(normalizeProject(project)));
+    const saving = latestProject.current;
+    const response = await writeProject(saving.id, JSON.stringify(normalizeProject(saving)));
     const contentType = response.headers.get("content-type") || "";
     if (!contentType.includes("application/json")) throw new Error("The project API returned HTML instead of project JSON. Verify the local runtime is running on port 8787.");
     const output = await response.json();
@@ -2861,7 +2926,7 @@ function App() {
     const normalized = normalizeProject(output);
     savedProjectSnapshot.current = JSON.stringify(normalized);
     lastRuntimeWrite.current={id:normalized.id,body:JSON.stringify(normalized)};
-    setProject(current => current === project ? normalized : current);
+    setProject(current => current === saving ? normalized : current);
     return output;
   };
   const fetchProjectFile = async (format: "package" | "json") => {
@@ -2888,7 +2953,7 @@ function App() {
       const blob = await fetchProjectFile(format);
       if (window.minaDesktop) {
         const existingPath = format === "package" && !forceNew && typeof handle === "string" ? handle : undefined;
-        const filePath = await window.minaDesktop.saveFile({ path: existingPath, filename, bytes: [...new Uint8Array(await blob.arrayBuffer())], filters: [{ name: format === "package" ? "MINA Project" : "MINA JSON", extensions: [extension] }] });
+        const filePath = await window.minaDesktop.saveFile({ path: existingPath, filename, bytes: new Uint8Array(await blob.arrayBuffer()), filters: [{ name: format === "package" ? "MINA Project" : "MINA JSON", extensions: [extension] }] });
         if (!filePath) { setLogs([{ level: "INFO", message: "Project file save cancelled." }]); return; }
         if (format === "package") { projectFileHandle.current = filePath; localStorage.setItem(`mina-project-path:${project.id}`, filePath); }
         setLogs([{ level: "INFO", message: `Saved complete project to ${filePath}.` }]);
@@ -2909,7 +2974,7 @@ function App() {
     setWorkStatus("Saving project workspace…");
     try {
       const projectView = await persistProject();
-      const saved = {...projectView, tasks: projectView.tasks.filter((item: Task) => !item.library_origin),
+      const saved: Project = {...projectView, tasks: projectView.tasks.filter((item: Task) => !item.library_origin),
         resources: projectView.resources.filter((item: any) => !item.library_origin),
         schemas: projectView.schemas.filter((item: any) => !item.library_origin)};
       const folderName = projectFilename("").replace(/\.$/, "");
@@ -2938,16 +3003,25 @@ function App() {
       };
       const taskPaths = saved.tasks.map((item: any) => `tasks/${item.id}.json`);
       const resourcePaths = saved.resources.map((item: any) => `resources/connections/${item.id}.json`);
-      const schemaPaths = saved.schemas.map((item: any) => `schemas/${item.source_path || item.name}`);
+      const schemaParts = saved.schemas.map(item => {
+        const parts = String(item.source_path || item.name).split("/");
+        if (parts.some(part => !part || part === "." || part === ".." || /[\\:]/.test(part))) throw new Error(`Invalid schema path: ${item.name}`);
+        return ["schemas", ...parts];
+      });
+      const schemaPaths = schemaParts.map(parts => parts.join("/"));
+      const pathsWithMetadata = schemaPaths.flatMap(path => [path.toLowerCase(), `${path.toLowerCase()}.meta.json`]);
+      if (new Set(pathsWithMetadata).size !== pathsWithMetadata.length) throw new Error("Two schemas resolve to the same folder file name.");
       const propertyPaths = Object.keys(saved.properties).map((environment) => `properties/${environment}.json`);
       const metadata: any = { ...saved, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, layout: { version: 1, tasks: taskPaths, resources: resourcePaths, schemas: schemaPaths, properties: propertyPaths, packaging: "packaging/packaging.json" } };
       await write(["project.json"], JSON.stringify(metadata, null, 2));
       await Promise.all(saved.tasks.map((item: any) => write(["tasks", `${item.id}.json`], JSON.stringify(item, null, 2))));
       await Promise.all(saved.resources.map((item: any) => write(["resources", "connections", `${item.id}.json`], JSON.stringify(item, null, 2))));
-      await Promise.all(saved.schemas.map((item: any) => {
-        const parts = String(item.source_path || item.name).split("/");
-        if (parts.some(part => !part || part === "." || part === ".." || /[\\:]/.test(part))) throw new Error(`Invalid schema path: ${item.name}`);
-        return write(["schemas", ...parts], item.content || "");
+      await Promise.all(saved.schemas.map(async (item, index) => {
+        const parts = schemaParts[index];
+        const { id, name, source_path, package_path, sample } = item;
+        await write(parts, item.content || "");
+        await write([...parts.slice(0, -1), `${parts[parts.length - 1]}.meta.json`],
+          JSON.stringify({ id, name, source_path, package_path, ...(sample === true ? { sample: true } : {}) }, null, 2));
       }));
       await Promise.all(Object.entries(saved.properties).map(([environment, values]) => write(["properties", `${environment}.json`], JSON.stringify({ environment, values }, null, 2))));
       await write(["packaging", "packaging.json"], JSON.stringify(saved.packaging, null, 2));
@@ -2959,20 +3033,37 @@ function App() {
   const save = () => saveProjectFolder();
   const exportProject = () => saveProjectFile("package", true);
   const saveJsonFile = () => saveProjectFile("json", true);
+  const regularPackageFormat = (requested: string) =>
+    [requested, project.packaging?.format].find(format => ["mpkg", "ifpkg", "zip", "tar.gz", "ear"].includes(format)) ?? "mpkg";
+  const validatePackage = async (settings: Record<string, any>, action: "Package" | "Deployment") => {
+    let scope: PackageValidationScope | undefined;
+    if (["python", "python-engine", "python-direct"].includes(settings.format)) {
+      const response = await fetch(`/api/projects/${project.id}/package/scope`, {
+        method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({
+          project, starterTaskIds: settings.starterTaskIds,
+          environments: settings.environments?.length ? settings.environments : [settings.environment || project.active_environment],
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not resolve the Python package task scope.");
+      scope = result;
+    }
+    const issues = validateProjectDefinition(project, scope);
+    const count = issues.filter(item => item.severity === "error").length;
+    if (count) {
+      showValidation(issues);
+      throw new Error(`${action} blocked by ${count} ${scope ? "selected package" : "project"} validation error${count === 1 ? "" : "s"}.`);
+    }
+  };
   const buildDeploymentPackage = async (settings: Record<string, any>) => {
     setWorkStatus("Validating and building deployment package…");
     try {
-      const issues = validateProjectDefinition(project);
-      const blocking = issues.filter((item) => item.severity === "error");
-      if (blocking.length) {
-        showValidation(issues);
-        throw new Error(`Package blocked by ${blocking.length} project validation error${blocking.length === 1 ? "" : "s"}.`);
-      }
+      await validatePackage(settings, "Package");
       const { credential, secretsText, controlPlaneUrl, caCertificatePath, outputPath, format: requestedFormat, ...persistedSettings } = settings;
       // Python source export is an explicit one-off action. Never persist it
       // as the project's default archive format, or normal Export would
       // unexpectedly create another Python archive.
-      const regularFormat = ["mpkg", "ifpkg", "zip", "tar.gz", "ear"].includes(requestedFormat) ? requestedFormat : ( ["mpkg", "ifpkg", "zip", "tar.gz", "ear"].includes(project.packaging?.format) ? project.packaging.format : "mpkg" );
+      const regularFormat = regularPackageFormat(requestedFormat);
       const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(detail.detail || `Unable to save packaging configuration (HTTP ${saved.status}).`); }
@@ -2982,9 +3073,9 @@ function App() {
       const response = await fetch(`/api/projects/${project.id}/package?${query}`);
       if (!response.ok) { const detail = await response.json().catch(() => ({})); throw new Error(detail.detail || `Package generation failed (HTTP ${response.status}). Check the project log for details.`); }
       const blob = await response.blob(), disposition = response.headers.get("content-disposition") || "";
-      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || `${settings.artifact_name}-${settings.version}.${settings.format.startsWith("python") ? "pympkg" : settings.format}`;
+      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || `${settings.artifact_name}-${settings.version}-${settings.target}${settings.format === "python-direct" ? "-direct" : ""}.${settings.format.startsWith("python") ? "pympkg" : settings.format}`;
       if (window.minaDesktop) {
-        const filePath = await window.minaDesktop.saveFile({ path: outputPath?.trim() || undefined, filename, bytes: [...new Uint8Array(await blob.arrayBuffer())], filters: [{ name: "MINA Deployment Package", extensions: [filename.endsWith(".tar.gz") ? "tar.gz" : filename.split(".").pop() || "mpkg"] }] });
+        const filePath = await window.minaDesktop.saveFile({ path: outputPath?.trim() || undefined, filename, bytes: new Uint8Array(await blob.arrayBuffer()), filters: [{ name: "MINA Deployment Package", extensions: [filename.endsWith(".tar.gz") ? "tar.gz" : filename.split(".").pop() || "mpkg"] }] });
         if (!filePath) return;
         setLogs([{ level: "INFO", message: `Created ${settings.target} deployment package: ${filePath}` }]);
       } else browserDownload(blob, filename);
@@ -2997,17 +3088,13 @@ function App() {
   const deployDeploymentPackage = async (settings: Record<string, any>) => {
     setWorkStatus("Packaging and deploying through the Control Plane…");
     try {
-      const issues = validateProjectDefinition(project), blocking = issues.filter((item) => item.severity === "error");
-      if (blocking.length) {
-        showValidation(issues);
-        throw new Error(`Deployment blocked by ${blocking.length} project validation error${blocking.length === 1 ? "" : "s"}.`);
-      }
+      await validatePackage(settings, "Deployment");
       let secrets: Record<string, string> = {};
       try { secrets = settings.secretsText?.trim() ? JSON.parse(settings.secretsText) : {}; }
       catch { throw new Error("Deployment secrets must be a JSON object of property names and values."); }
       if (!secrets || Array.isArray(secrets) || typeof secrets !== "object") throw new Error("Deployment secrets must be a JSON object.");
       const { credential, secretsText, controlPlaneUrl, caCertificatePath, format: requestedFormat, ...persistedSettings } = settings;
-      const regularFormat = ["mpkg", "ifpkg", "zip", "tar.gz", "ear"].includes(requestedFormat) ? requestedFormat : "mpkg";
+      const regularFormat = regularPackageFormat(requestedFormat);
       const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) throw new Error("Unable to save packaging configuration.");
@@ -3032,7 +3119,8 @@ function App() {
       throw error;
     } finally { setWorkStatus(""); }
   };
-  const openExecutionSetup = (mode: LaunchMode, taskId = project.active_task_id) => {
+  const openExecutionSetup = (mode: SetupMode, taskId = editorOpen ? project.active_task_id : "") => {
+    if (executionActive) return;
     setLaunchTaskId(taskId);
     setLaunchMode(mode);
   };
@@ -3046,6 +3134,57 @@ function App() {
     if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not validate Start input.");
     return result;
   };
+  const runRequest = (taskId: string, environment: string, launch?: LaunchOptions) => ({
+    input: launch ? launch.input : {}, environment, task_id: taskId, retain_history_input: launch?.retainHistoryInput ?? false,
+    ...(launch?.testSubtask ? {test_subtask: true, input_format: launch.inputFormat === "xml" ? "xml" : undefined} : {}),
+  });
+  const debugRequest = (taskId: string, environment: string, testMode: boolean, launch?: LaunchOptions) => ({
+    input: launch?.input ?? {}, environment, task_id: taskId,
+    breakpoint_rules: breakpointRules.filter(rule => project.tasks.some(item => item.id === rule.task_id && item.activities.some(node => node.id === rule.activity_id))),
+    test_mode: launch?.debugTestMode ?? (testMode || !!launch), pause_at_entry: launch?.pauseAtEntry ?? !!launch,
+    retain_history_input: launch?.retainHistoryInput ?? false, capture_trace: launch?.capture ?? true,
+    watches: debugWatches, pause_on_error: pauseOnDebugError,
+  });
+  const focusBatchTask = (id: string) => {
+    selectedBatchTask.current = id; setBatchTaskId(id);
+    setDebugState(null); setDebugReview(null); setDebugTraceTab(null); setDebugCommandError(""); setJobDataOpen(false); setDebugToolsOpen(false);
+    setRuntimeState(null); setLogs([]); setExecutionOutputs({}); setEndpoints([]);
+    selectTask(id); setExecutionPanelOpen(true); setMonitorMode("normal");
+  };
+  const runBatch = async (launches: TaskLaunch[]) => {
+    const attempt = ++executionAttempt.current;
+    const first = launches[0];
+    const mode = first.mode === "debug" ? "debug" : "run";
+    setExecutionBatch(null);
+    focusBatchTask(first.taskId);
+    setAutoExecutionPanel(false); setExecutionEnvironment(first.options.environment); setBusy(true);
+    const logs = [{level:"INFO", kind:"runtime", message:`Starting ${launches.length} tasks…`}];
+    setLogs(logs); setRuntimeState({status:"starting", logs});
+    let request: Promise<Response> | undefined;
+    try {
+      await persistProject();
+      if (attempt !== executionAttempt.current) return;
+      const tasks = launches.map(({taskId, options}) => mode === "debug"
+        ? debugRequest(taskId, options.environment, false, options) : runRequest(taskId, options.environment, options));
+      request = fetch(`/api/projects/${encodeURIComponent(project.id)}/execution-batch`, {
+        method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({mode,tasks}),
+      });
+      batchStartRequest.current = request;
+      const response = await request;
+      const result = await response.json();
+      if (attempt !== executionAttempt.current) return;
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not launch the selected tasks.");
+      setExecutionBatch(result);
+    } catch (error) {
+      if (attempt !== executionAttempt.current) return;
+      selectedBatchTask.current = "";
+      const logs = [{level:"ERROR", kind:"runtime", message:error instanceof Error ? error.message : "Failed to start the execution batch."}];
+      setLogs(logs); setRuntimeState({status:"failed", logs});
+    } finally {
+      if (batchStartRequest.current === request) batchStartRequest.current = null;
+      if (attempt === executionAttempt.current) setBusy(false);
+    }
+  };
   const run = async (requestedTaskId?: unknown, launch?: LaunchOptions) => {
       if (!editorOpen && typeof requestedTaskId !== "string") { setLogs([{level: "INFO", message: "Open a task from Project Explorer before running it."}]); return; }
       const taskId = typeof requestedTaskId === "string" ? requestedTaskId : task.id;
@@ -3056,6 +3195,7 @@ function App() {
         return;
       }
       const attempt = ++executionAttempt.current;
+      selectedBatchTask.current = ""; setExecutionBatch(null);
       setExecutionEnvironment(environment);
       if (!editorOpen || project.active_task_id !== taskId) selectTask(taskId);
       setAutoExecutionPanel(!launch?.testSubtask); setExecutionPanelOpen(true); setMonitorMode("normal");
@@ -3069,12 +3209,7 @@ function App() {
         const r = await fetch(`/api/projects/${project.id}/run`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            input: launch ? launch.input : {},
-            environment,
-            task_id: taskId,
-            ...(launch?.testSubtask ? {test_subtask: true, input_format: launch.inputFormat === "xml" ? "xml" : undefined} : {}),
-          }),
+          body: JSON.stringify(runRequest(taskId, environment, launch)),
         }),
           out = await r.json();
         if (attempt !== executionAttempt.current) return;
@@ -3092,6 +3227,7 @@ function App() {
     debug = async (requestedTaskId?: unknown, testMode = false, launch?: LaunchOptions) => {
       if (!editorOpen && typeof requestedTaskId !== "string") { setLogs([{level: "INFO", message: "Open a task from Project Explorer before debugging it."}]); return; }
       const attempt = ++executionAttempt.current;
+      selectedBatchTask.current = ""; setExecutionBatch(null);
       const taskId = typeof requestedTaskId === "string" ? requestedTaskId : task.id;
       const environment = launch?.environment || project.active_environment;
       setExecutionEnvironment(environment);
@@ -3110,18 +3246,7 @@ function App() {
         const r = await fetch(`/api/projects/${project.id}/debug`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            input: launch?.input ?? {},
-            environment,
-            task_id: taskId,
-            breakpoints,
-            breakpoint_conditions: breakpointConditions,
-            test_mode: testMode || !!launch,
-            pause_at_entry: !!launch,
-            capture_trace: launch?.capture ?? true,
-            watches: debugWatches,
-            pause_on_error: pauseOnDebugError,
-          }),
+          body: JSON.stringify(debugRequest(taskId, environment, testMode, launch)),
         }),
           out = await r.json();
         if (attempt !== executionAttempt.current) return;
@@ -3160,6 +3285,7 @@ function App() {
     debugAction = async (action: string, options: Record<string, any> = {}) => {
       if (!debugState) return;
       const attempt = executionAttempt.current;
+      const batchTask = selectedBatchTask.current;
       setDebugCommandError("");
       let out;
       try {
@@ -3169,10 +3295,10 @@ function App() {
         out = await response.json();
         if (!response.ok) throw new Error(typeof out.detail === "string" ? out.detail : `Debugger action failed (HTTP ${response.status})`);
       } catch (error) {
-        if (attempt === executionAttempt.current) setDebugCommandError(error instanceof Error ? error.message : "Debugger action failed.");
+        if (attempt === executionAttempt.current && batchTask === selectedBatchTask.current) setDebugCommandError(error instanceof Error ? error.message : "Debugger action failed.");
         return null;
       }
-      if (attempt !== executionAttempt.current) return null;
+      if (attempt !== executionAttempt.current || batchTask !== selectedBatchTask.current) return null;
       debugActionRevision.current++;
       if (out.status === "stopped") {
         setDebugState(null); setExecutionOutputs({}); setEndpoints([]);
@@ -3187,6 +3313,13 @@ function App() {
         openTaskLocation(out.currentTaskId);
       return out;
     };
+  const toggleActivityBreakpoint = (activityId: string, phase: DebugBreakpointPhase | 'both') => {
+    const rules = toggleBreakpointRules(breakpointRules, task.id, activityId, phase);
+    if (rules.length > 500) { setDebugCommandError("This project already has 500 debugger rules. Remove a rule before adding another."); return; }
+    setBreakpointProfile({ projectId: project.id, rules });
+    if (debugState && !["completed", "failed", "stopped", "stopping"].includes(debugState.status))
+      void debugAction("configure", { breakpoint_rules: rules });
+  };
   const logEnvironment = executionEnvironment || project.active_environment;
   const loadSystemLogs = async () => {
     setWorkStatus("Loading saved project logs…");
@@ -3212,7 +3345,7 @@ function App() {
       setLogs((current) => [...current, { level: "ERROR", message: error?.message || "Unable to download saved logs" }]);
     }
   };
-  const executionActive = busy || (debugState
+  const executionActive = busy || (executionBatch ? executionBatch.active : debugState
     ? !["completed", "failed", "stopped"].includes(debugState.status)
     : endpoints.length > 0 || ["running", "listening", "paused"].includes(runtimeState?.status));
   const traceSessionId = debugReview?.projectId === project.id ? debugReview.sessionId : null;
@@ -3222,12 +3355,6 @@ function App() {
       setAutoExecutionPanel(false);
     }
   }, [autoExecutionPanel,busy,keepExecutionPanelOpen,debugState?.status,runtimeState?.status]);
-  useEffect(() => {
-    executionAttempt.current++;
-    setExecutionPanelOpen(false); setAutoExecutionPanel(false); setMonitorMode("normal");
-    setLaunchMode(null); setDebugTraceTab(null);
-    setBusy(false); setDebugState(null); setRuntimeState(null); setEndpoints([]); setExecutionOutputs({});
-  }, [project.id]);
   const inspectActivity = (id: string, ids: string[] = [id]) => {
     setSelected(id); setSelectedIds(ids); setSelectedEdge(null); setSelectedResource(null);
     setExecutionPanelOpen(false); setMonitorMode("normal"); setActiveTab("configuration");
@@ -3265,7 +3392,9 @@ function App() {
     const attempt = ++executionAttempt.current;
     if (!keepExecutionPanelOpen) { setExecutionPanelOpen(false); setMonitorMode("normal"); }
     setAutoExecutionPanel(false);
-    const sessionId = debugState?.sessionId;
+    const sessionId = executionBatch ? undefined : debugState?.sessionId;
+    const pendingBatch = batchStartRequest.current;
+    if (!executionBatch) selectedBatchTask.current = "";
     // Stop is optimistic in the UI so a busy connector cannot leave the
     // Windows renderer looking active while backend cleanup is in progress.
     setWorkStatus("Stopping application and releasing resources…");
@@ -3276,6 +3405,7 @@ function App() {
       // These endpoints are idempotent and intentionally run together. The
       // project stop must never wait behind a debugger Continue request.
       const requests: Promise<Response>[] = [];
+      if (pendingBatch) await pendingBatch.catch(() => undefined);
       if (sessionId) requests.push(fetch(`/api/debug/${sessionId}/action`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "stop" }) }));
       const projectStopIndex = requests.length;
       requests.push(fetch(`/api/projects/${project.id}/stop`, { method: "POST" }));
@@ -3288,6 +3418,7 @@ function App() {
         ? await debugResult.value.json().catch(() => null) : null;
       if (attempt !== executionAttempt.current) return;
       const finalLogs = debugStop?.logs?.length ? debugStop.logs : stopped.logs || [];
+      setExecutionBatch(current => current ? {...current, active:false} : current);
       setDebugState(null); setBusy(false); setEndpoints([]); setExecutionOutputs({});
       setRuntimeState({ ...stopped, status: "stopped", logs: finalLogs }); setLogs(finalLogs);
     } catch (error: any) {
@@ -3297,11 +3428,12 @@ function App() {
       setRuntimeState({status:"failed",logs:entries}); setLogs(entries);
     } finally { if (attempt === executionAttempt.current) setWorkStatus(""); }
   };
-  const importProject = async (file: File) => {
+  const importProject = async (file: File, handle?: any) => {
     setWorkStatus(`Loading project ${file.name}…`);
     try {
       const data = new FormData();
       data.append("file", file);
+      workspace.ids().forEach(id => data.append("open_project_ids", id));
       const r = await fetch("/api/projects/import", {
           method: "POST",
           body: data,
@@ -3309,21 +3441,12 @@ function App() {
       const contentType = r.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) { setLogs([{ level: "ERROR", message: "Import failed because the runtime returned HTML instead of project JSON." }]); return; }
       const out = await r.json();
+      if (r.status === 409 && out.detail?.code === "project_open" && workspace.focusOpen(out.detail.projectId))
+        return { id: out.detail.projectId };
       if (r.ok) {
-        const normalized = normalizeProject(out);
-        savedProjectSnapshot.current = JSON.stringify(normalized);
-        setProject(seedAddedProtocols(undefined, normalized));
-        setOpenTaskIds([normalized.active_task_id]);
-        setClosedTaskIds([]);
-        setClosed(false);
-        const first = normalized.tasks.find(task => task.id === normalized.active_task_id)?.activities[0]?.id || "";
-        setSelected(first); setSelectedIds(first ? [first] : []);
-        projectFileHandle.current = null;
-        setLogs([
-          ...(String(out.id).startsWith("bw-")
-            ? String(out.description || "").split("\n").map((message, index) => ({ level: index ? "WARN" : "INFO", message }))
-            : [{ level: "INFO", message: `Imported complete project ${out.name}.` }]),
-        ]);
+        const normalized = seedAddedProtocols(undefined, normalizeProject(out));
+        workspace.open({ project: normalized, saved: true, handle: String(out.id).startsWith("bw-") ? undefined : handle,
+          message: String(out.id).startsWith("bw-") ? String(out.description || "") : `Imported complete project ${out.name}.` });
         return out;
       } else setLogs([{ level: "ERROR", message: out.detail }]);
       return null;
@@ -3340,22 +3463,17 @@ function App() {
       if (!selectedFile) return;
       if (selectedFile.kind === "folder" && selectedFile.project) {
         const projectValue = selectedFile.project as any;
+        if (workspace.focusOpen(projectValue.id)) return;
         const response = await fetch(`/api/projects/${projectValue.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(projectValue) });
         const imported = await response.json();
         if (!response.ok) { setLogs([{ level: "ERROR", message: imported.detail || "Unable to open project folder" }]); return; }
-        const normalized = normalizeProject(imported);
-        savedProjectSnapshot.current = JSON.stringify(normalized); setProject(seedAddedProtocols(undefined, normalized)); setClosed(false);
-        const first = normalized.tasks?.[0]?.activities?.[0]?.id || "";
-        setSelected(first); setSelectedIds(first ? [first] : []);
-        projectFileHandle.current = selectedFile.path;
         localStorage.setItem(`mina-project-path:${imported.id}`, selectedFile.path);
-        setLogs([{ level: "INFO", message: `Opened complete project folder ${selectedFile.path}.` }]);
+        workspace.open({ project: seedAddedProtocols(undefined, normalizeProject(imported)), saved: true, handle: selectedFile.path,
+          message: `Opened complete project folder ${selectedFile.path}.` });
         return;
       }
       if (!selectedFile.bytes) return;
-      const imported = await importProject(new File([new Uint8Array(selectedFile.bytes)], selectedFile.name));
-      projectFileHandle.current = null;
-      if (imported?.id) localStorage.removeItem(`mina-project-path:${imported.id}`);
+      await importProject(new File([new Uint8Array(selectedFile.bytes)], selectedFile.name));
       return;
     }
     const picker = (window as any).showOpenFilePicker;
@@ -3363,8 +3481,7 @@ function App() {
     try {
       const [handle] = await picker({ multiple: false, types: [{ description: "MINA Project", accept: { "application/zip": [".mpackage", ".mpkg", ".ifproject", ".ifpackage", ".ifpkg", ".zip"], "application/json": [".json"], "application/xml": [".bwp"] } }] });
       const file = await handle.getFile();
-      const imported = await importProject(file);
-      if (imported && !String(imported.id).startsWith("bw-")) projectFileHandle.current = handle;
+      await importProject(file, handle);
     } catch (error: any) {
       if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: error?.message || "Project import failed" }]);
     }
@@ -3380,16 +3497,13 @@ function App() {
       const selected = await window.minaDesktop.openProjectFolder();
       if (!selected?.project) return;
       const projectValue = selected.project as any;
+      if (workspace.focusOpen(projectValue.id)) return;
       const response = await fetch(`/api/projects/${projectValue.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(projectValue) });
       const imported = await response.json();
       if (!response.ok) throw new Error(imported.detail || "Unable to open project folder");
-      const normalized = normalizeProject(imported);
-      savedProjectSnapshot.current = JSON.stringify(normalized); setProject(seedAddedProtocols(undefined, normalized)); setClosed(false);
-      const first = normalized.tasks?.[0]?.activities?.[0]?.id || "";
-      setSelected(first); setSelectedIds(first ? [first] : []);
-      projectFileHandle.current = selected.path;
       localStorage.setItem(`mina-project-path:${imported.id}`, selected.path);
-      setLogs([{ level: "INFO", message: `Opened complete project folder ${selected.path}.` }]);
+      workspace.open({ project: seedAddedProtocols(undefined, normalizeProject(imported)), saved: true, handle: selected.path,
+        message: `Opened complete project folder ${selected.path}.` });
     } catch (error: any) {
       if (error?.name !== "AbortError") setLogs([{ level: "ERROR", message: error?.message || "Project folder import failed" }]);
     } finally { setWorkStatus(""); }
@@ -3406,6 +3520,7 @@ function App() {
     void saveProjectFile("package", true, type);
   };
   const deleteCurrent = async () => {
+      if (executionActive) { setLogs([{ level: "WARN", message: "Stop this project's execution before deleting it." }]); setMenu(null); return; }
       if (
         !confirm(
           `Delete ${project.name} from backend JSON storage? This cannot be undone.`,
@@ -3416,45 +3531,31 @@ function App() {
         method: "DELETE",
       });
       if (r.ok) {
-        setClosed(true);
-        setValidation(null);
-        setLogs([]);
+        workspace.close(project.id);
       }
     };
   const closeProject = () => {
-      const close = () => { setClosed(true); setMenu(null); setValidation(null); };
-      if (projectDirty) { pendingLeaveAction.current = close; setUnsavedPrompt(true); return; }
-      close();
+      if (executionActive) { setLogs([{ level: "WARN", message: "Stop this project's execution before closing its tab." }]); setMenu(null); return; }
+      setMenu(null);
+      workspace.requestClose(project.id);
     };
-  const exitStudio = () => {
-    const exit = () => {
-      if (window.minaDesktop?.completeWindowClose) void window.minaDesktop.completeWindowClose();
-      else window.close();
-    };
-    if (projectDirty) { pendingLeaveAction.current = exit; setUnsavedPrompt(true); return; }
-    exit();
-  };
-  useEffect(() => {
-    if (!window.minaDesktop?.onWindowCloseRequested) return;
-    return window.minaDesktop.onWindowCloseRequested(() => {
-      // A second native-close click while the modal is already open must not
-      // replace the pending save/discard action.
-      if (!unsavedPrompt) exitStudio();
-    });
-  }, [projectDirty, unsavedPrompt]);
-  const resolveUnsavedPrompt = async (choice: "save" | "discard" | "cancel") => {
-    if (choice === "cancel") { pendingLeaveAction.current = null; setUnsavedPrompt(false); return; }
-    const action = pendingLeaveAction.current;
-    if (choice === "save") {
-      try { await persistProject(); } catch (error: any) { setLogs([{ level: "ERROR", message: error?.message || "Unable to save project changes." }]); return; }
+  const exitStudio = workspace.exit;
+  const discardProject = async () => {
+    if (autosaveTimer.current !== null) {
+      window.clearTimeout(autosaveTimer.current);
+      autosaveTimer.current = null;
     }
-    pendingLeaveAction.current = null; setUnsavedPrompt(false); action?.();
+    await projectWrites.current;
+    const baseline = savedProjectSnapshot.current;
+    if (lastRuntimeWrite.current?.id !== project.id || lastRuntimeWrite.current.body === baseline) return;
+    const response = baseline ? await writeProject(project.id, baseline) :
+      await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {method:"DELETE"});
+    if (!response.ok && (baseline || response.status !== 404)) throw new Error("Could not discard the project changes.");
   };
   useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => { if (!projectDirty) return; event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [projectDirty]);
+    if (!closed) workspace.update(project.id, { name: project.name, dirty: projectDirty, active: executionActive,
+      isDirty: () => JSON.stringify(latestProject.current) !== savedProjectSnapshot.current, save: persistProject, discard: discardProject });
+  }, [workspace, closed, project, projectDirty, executionActive]);
   const explorerCopy = (type: string, id?: string) => {
     const value = type === "task" ? project.tasks.find((item) => item.id === id)
       : type === "resource" ? project.resources.find((item) => item.id === id)
@@ -3491,11 +3592,11 @@ function App() {
     } else { setLogs([{ level: "WARN", message: `A ${copied.type} cannot be pasted into ${target}.` }]); return; }
     setLogs([{ level: "INFO", message: `Pasted ${copied.type} into ${target}.` }]);
   };
-  const importBwDataFormat = async (file: File, path: string) => {
+  const importBwDataFormat = async (file: File, path: string, mode = "auto") => {
     const form = new FormData();
     form.append("file", file);
     try {
-      const response = await fetch("/api/schemas/import-format-assets", { method: "POST", body: form });
+      const response = await fetch(`/api/schemas/import-format-assets?mode=${encodeURIComponent(mode)}&retain_document=true`, { method: "POST", body: form });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "Import failed.");
       const assets = (result.schemas as SchemaDoc[]).map(asset => ({...asset, package_path:path}));
@@ -3609,13 +3710,21 @@ function App() {
   };
   useEffect(() => {
     const projectFileShortcuts = (event: KeyboardEvent) => {
-      if (closed || document.querySelector(".viewport-modal-layer")) return;
-      if (editorOpen && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && ["F5", "F6"].includes(event.key)) {
+      if (closed || visibleStudioElement(".viewport-modal-layer")) return;
+      const step = debugState?.status === "paused" && debugShortcut(event);
+      if (step && !eventBelongsToEditableControl(event)) {
         event.preventDefault();
-        if (!executionActive && !event.repeat) {
-          if (event.key === "F5") void run();
-          else void debug();
-        }
+        const session = debugState.sessionId;
+        if (event.repeat || keyboardDebugAction.current === session || (step.action === "step_out" && (debugState.callStack?.length || 0) < 2)) return;
+        keyboardDebugAction.current = session;
+        void debugAction(step.action).finally(() => {
+          if (keyboardDebugAction.current === session) keyboardDebugAction.current = null;
+        });
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && ["F5", "F6"].includes(event.key)) {
+        event.preventDefault();
+        if (!event.repeat) openExecutionSetup(event.key === "F5" ? "run" : "debug");
         return;
       }
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
@@ -3626,11 +3735,13 @@ function App() {
     };
     window.addEventListener("keydown", projectFileShortcuts);
     return () => window.removeEventListener("keydown", projectFileShortcuts);
-  }, [project, closed, editorOpen, executionActive, breakpoints, breakpointConditions, debugWatches, pauseOnDebugError]);
+  }, [project, closed, editorOpen, executionActive, breakpointRules, debugWatches, pauseOnDebugError,
+    debugState?.status, debugState?.sessionId, debugState?.callStack?.length, openTaskIds]);
   const openExecutionMonitor = () => { setExecutionPanelOpen(true); setMonitorMode("normal"); };
   const executionConsole = executionPanelOpen ? <ExecutionDock mode={monitorMode}>
         <div className="pane-title"><span>EXECUTION / DEBUG</span><span className="monitor-actions">
           <button title="Execution analytics" aria-label="Execution analytics" onClick={() => setAnalyticsOpen(true)}><Activity/></button>
+          <button title="Execution history" aria-label="Execution history" onClick={() => setHistoryProject(project.id)}><BookOpen/></button>
           <button title="Stop execution" aria-label="Stop execution" disabled={!executionActive} onClick={stopExecution}><Square/></button>
           <button title="Close execution panel" onClick={() => { setExecutionPanelOpen(false); setMonitorMode("normal"); }}>×</button>
           <button title="Load saved project logs" onClick={loadSystemLogs}><HardDrive/></button>
@@ -3692,6 +3803,7 @@ function App() {
           key={savedLogView ? "saved" : "execution"}
           entries={savedLogView ? savedLogView.entries || [] : executionLogEntries}
           active={executionActive && !savedLogView}
+          dropped={savedLogView ? 0 : debugState?.logEntriesDropped || 0}
           resolveActivity={resolveLogActivity}
           taskName={taskId => project.tasks.find(item => item.id === taskId)?.name}
           onOpenActivity={selectTask}
@@ -3717,12 +3829,14 @@ function App() {
       ...themeOptions.map((option) => ({ label: `Theme · ${option.label}`, detail: option.detail, icon: option.value === theme ? CheckCircle2 : Workflow, action: () => setTheme(option.value) })),
   ];
   const runCommands: StudioCommand[] = [
-      { label: "Run Active Task", detail: task.kind === "subtask" ? "Open the Subtask test setup" : `${task.name} · ${project.active_environment}`, icon: Zap, shortcut: "F5", action: run, disabled: executionActive || !editorOpen },
-      { label: "Start Debugging", detail: "Honor configured breakpoints", icon: Bug, shortcut: "F6", action: debug, disabled: executionActive || !editorOpen },
+      { label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: executionActive },
+      { label: "Start Debugging", detail: "Choose a task to debug with configured breakpoints", icon: Bug, shortcut: "F6", action: () => openExecutionSetup("debug"), disabled: executionActive },
+      { label: "Debug Breakpoints", detail: "Configure task breakpoints, hit counts, and logpoints", icon: Bug,
+        action: () => { setDebugToolsSection(0); setDebugToolsOpen(true); } },
       { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
-      { label: "Execution Setup", detail: "Choose a task and environment and review execution readiness", icon: Settings2, action: () => openExecutionSetup(editorOpen && task.kind === "subtask" ? "subtask" : "run"), disabled: executionActive },
+      { label: "Execution Setup", detail: "Choose a task and environment and review execution readiness", icon: Settings2, action: () => openExecutionSetup("run"), disabled: executionActive },
       { label: "Test Subtask", detail: "Validate Start input and run a Subtask directly", icon: CirclePlay, action: () => openExecutionSetup("subtask"), disabled: executionActive || !project.tasks.some(item => item.kind === "subtask" && !item.library_origin) },
-      { label: "Debug with Input", detail: "Start a task paused with a JSON payload", icon: Bug, action: () => openExecutionSetup("debug"), disabled: executionActive },
+      { label: "Debug with Input", detail: "Start a task paused with a JSON payload", icon: Bug, action: () => openExecutionSetup("debug-input"), disabled: executionActive },
       { label: "Start Activity Testing", detail: "Start paused; provide test data without automatically starting listeners", icon: Bug, action: () => debug(undefined, true), disabled: executionActive || !editorOpen },
       { label: "Validate Current Task", detail: "Check flow, mappings, connections, and configuration", icon: ShieldCheck, action: () => runValidation("task"), disabled: !editorOpen },
       { label: "Validate Project", detail: "Check every task, environment, mapping, and package", icon: ShieldCheck, action: () => runValidation("project") },
@@ -3736,6 +3850,7 @@ function App() {
       { label: "Configuration", detail: "Move focus to activity configuration", icon: Settings2, action: () => focusStudioPanel(".config"), disabled: !editorOpen || executionPanelOpen },
       { label: "Reopen Closed Task Tab", detail: lastClosedTask ? lastClosedTask.name : "No recently closed task tabs", icon: Undo2, action: reopenTaskTab, disabled: !lastClosedTask },
       { label: "Execution & Debug", detail: "Open runtime output", icon: Bug, action: () => { setExecutionPanelOpen(true); window.setTimeout(() => focusStudioPanel(".monitor"), 0); } },
+      { label: "Execution History", detail: "Open previous Run and Debug executions", icon: BookOpen, action: () => setHistoryProject(project.id) },
       { label: "Debug Trace & Metrics", detail: "Inspect the latest debug session's paths and timings", icon: Activity, action: () => setDebugTraceTab("threads"), disabled: !traceSessionId },
       { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
       { label: "XML Viewer", detail: "Windowed large-file XML viewer and pretty printer", icon: CodeXml, action: () => setUtilityMode("xml") },
@@ -3757,19 +3872,8 @@ function App() {
       const next = seedAddedProtocols(undefined, normalizeProject({
         ...change.draft, id: `${base}-${suffix}`, packaging: { ...change.draft.packaging, artifact_name: base },
       }));
-      const replace = () => {
-        setJiraStoryOpen(false);
-        projectFileHandle.current = null;
-        savedProjectSnapshot.current = "";
-        setProject(next);
-        setOpenTaskIds([next.active_task_id]);
-        setClosedTaskIds([]);
-        setSelected(""); setSelectedIds([]); setSelectedEdge(null); setSelectedResource(null);
-        setClosed(false);
-        setLogs([{ level: "INFO", message: `Created ${name} from a Jira story. Validate the project and save it.` }]);
-      };
-      if (!closed && projectDirty) { pendingLeaveAction.current = replace; setUnsavedPrompt(true); }
-      else replace();
+      setJiraStoryOpen(false);
+      workspace.open({ project: next, saved: false, message: `Created ${name} from a Jira story. Validate the project and save it.` });
       return;
     }
 
@@ -3872,6 +3976,8 @@ function App() {
         importProject={importProject}
         importFromFileSystem={importFromFileSystem}
         importProjectFolder={importProjectFolder}
+        openSavedProjects={workspace.savedProjects}
+        openDeployments={workspace.deployments}
         theme={theme}
         setTheme={setTheme}
         plainMode={plainMode}
@@ -3886,7 +3992,7 @@ function App() {
           <Workflow /> MINA
         </div>
         <div className="menu-root"><button className={menu === "file" ? "active" : ""} onClick={(e) => { e.stopPropagation(); setMenu(menu === "file" ? null : "file"); }}>File</button>
-          {menu === "file" && <FileMenu stop={(e: React.MouseEvent) => e.stopPropagation()} newProject={newProject} exitStudio={exitStudio} save={save} saveJson={saveJsonFile} exportProject={exportGenericProject} importProject={openGenericProject} importProjectFolder={importProjectFolder} openLibraries={openLibraries} openProjects={closeProject} sampleProjects={() => setSampleGalleryOpen(true)} catchAI={openCatchAI} closeProject={closeProject} deleteProject={deleteCurrent}/>}</div>
+          {menu === "file" && <FileMenu stop={(e: React.MouseEvent) => e.stopPropagation()} newProject={newProject} exitStudio={exitStudio} save={save} saveJson={saveJsonFile} exportProject={exportGenericProject} importProject={openGenericProject} importProjectFolder={importProjectFolder} openLibraries={openLibraries} openProjects={() => { setMenu(null); workspace.savedProjects(); }} deployments={() => { setMenu(null); workspace.deployments(); }} sampleProjects={() => setSampleGalleryOpen(true)} catchAI={openCatchAI} closeProject={closeProject} deleteProject={deleteCurrent}/>}</div>
         <TopMenu label="Edit" open={menu === "edit"} toggle={(e: React.MouseEvent) => { e.stopPropagation(); setMenu(menu === "edit" ? null : "edit"); }} commands={editCommands}/>
         <TopMenu label="View" open={menu === "view"} toggle={(e: React.MouseEvent) => { e.stopPropagation(); setMenu(menu === "view" ? null : "view"); }} commands={viewCommands}/>
         <TopMenu label="Run" open={menu === "run"} toggle={(e: React.MouseEvent) => { e.stopPropagation(); setMenu(menu === "run" ? null : "run"); }} commands={runCommands}/>
@@ -3902,7 +4008,8 @@ function App() {
       <StudioRibbon
         selectedCount={selectedIds.length}
         newProject={newProject}
-        openProject={closeProject}
+        openProject={workspace.savedProjects}
+        deployments={workspace.deployments}
         importProject={importFromFileSystem}
         openProjectSource={openGenericProject}
         importProjectFolder={importProjectFolder}
@@ -3912,12 +4019,14 @@ function App() {
         packageProject={() => setPackageOpen(true)}
         sampleProjects={() => setSampleGalleryOpen(true)}
         closeProject={closeProject}
-        run={run}
-        debug={debug}
+        run={() => openExecutionSetup("run")}
+        debug={() => openExecutionSetup("debug")}
+        debugBreakpoints={() => { setDebugToolsSection(0); setDebugToolsOpen(true); }}
         stop={stopExecution}
         executionMonitor={openExecutionMonitor}
+        executionHistory={() => setHistoryProject(project.id)}
         executionAnalytics={() => setAnalyticsOpen(true)}
-        executionSetup={() => openExecutionSetup(editorOpen && task.kind === "subtask" ? "subtask" : "run")}
+        executionSetup={() => openExecutionSetup("run")}
         navigation={navigationActions}
         projectSearch={() => setProjectSearch({})}
         executionActive={executionActive}
@@ -3940,11 +4049,16 @@ function App() {
       />
       {debugState && !["completed", "failed", "stopped"].includes(debugState.status) && <DebugRibbon state={debugState} act={debugAction} stop={stopExecution} openLogs={() => { setExecutionPanelOpen(true); setMonitorMode("normal"); }} openJobData={() => setJobDataOpen(true)} openTools={(section: number) => { setDebugToolsSection(section); setDebugToolsOpen(true); }} runToSelected={() => selected && debugAction("run_to", { activity_id: selected, task_id: task.id })} canRunTo={!!selected} openTrace={setDebugTraceTab} inspectCurrent={() => inspectDebugActivity(debugState.currentTaskId, debugState.currentActivityId)} />}
       {debugState && debugCommandError && <div className="debug-command-error" role="alert">{debugCommandError}<button type="button" onClick={() => setDebugCommandError("")} aria-label="Dismiss debugger message">×</button></div>}
+      {executionBatch && <label className="execution-batch-select">Execution task
+        <select value={batchTaskId} onChange={event => focusBatchTask(event.target.value)}>
+          {executionBatch.tasks.map(item => <option key={item.taskId} value={item.taskId}>{item.name} · {item.status}</option>)}
+        </select>
+      </label>}
       </div>
        <header>
          <IntegrationBrandArtwork className="studio-brand-art" />
         <nav className="crumb studio-breadcrumb" aria-label="Workspace location">
-          <button type="button" onClick={closeProject}>Projects</button><ChevronRight aria-hidden="true"/>
+          <button type="button" onClick={workspace.savedProjects}>Projects</button><ChevronRight aria-hidden="true"/>
           <button type="button" title={project.name} onClick={() => navigateTo({ kind: "project" })}>{project.name}</button>
           {currentLocation?.kind !== "project" && breadcrumbCategory && breadcrumbPath && breadcrumbPath.split("/").map((part, index, parts) => {
             const path = parts.slice(0, index + 1).join("/");
@@ -4240,7 +4354,7 @@ function App() {
           </span>
         </div>
         {debugState && jobDataOpen && <DebugJobData state={debugState} tasks={project.tasks} onClose={() => setJobDataOpen(false)} />}
-        {debugState && debugToolsOpen && <DebugToolsDialog tasks={project.tasks} onDownload={browserDownload} initialSection={debugToolsSection} state={debugState} activities={nodes} breakpoints={breakpoints} conditions={breakpointConditions} watches={debugWatches} pauseOnError={pauseOnDebugError} act={debugAction} onApply={(next: any) => { setBreakpoints(next.breakpoints); setBreakpointConditions(next.conditions); setDebugWatches(next.watches); setPauseOnDebugError(next.pauseOnError); }} onClose={() => setDebugToolsOpen(false)} />}
+        {debugToolsOpen && <DebugToolsDialog tasks={project.tasks} onDownload={browserDownload} initialSection={debugToolsSection} state={debugState || {status:"idle"}} offline={!debugState} activities={nodes} rules={breakpointRules} watches={debugWatches} pauseOnError={pauseOnDebugError} act={debugAction} onApply={(next: any) => { setBreakpointProfile({ projectId: project.id, rules: next.rules }); setDebugWatches(next.watches); setPauseOnDebugError(next.pauseOnError); }} onClose={() => setDebugToolsOpen(false)} />}
         <div
           className="canvas"
           ref={canvas}
@@ -4403,13 +4517,13 @@ function App() {
                       const target = calledTask(n);
                       if (target && !target.library_origin) { selectTask(target.id); return; }
                     }
-                    setBreakpoints((b) => b.includes(n.id) ? b.filter((x) => x !== n.id) : [...b, n.id]);
+                    toggleActivityBreakpoint(n.id, 'before');
                   }}
                 >
                   <span className="node-icon">
                     {ai(activityIconAsset(n, canvasDefinitions))}
                   </span>
-                  {breakpoints.includes(n.id) && <i className="breakpoint" />}
+                  {breakpointRules.some(rule => rule.task_id === task.id && rule.activity_id === n.id) && <i className="breakpoint" aria-label="Debug breakpoint or logpoint configured" />}
                   {executionOutputs[n.id] && <i className="runtime-complete-dot" aria-label="Activity executed" />}
                   <strong>{n.name}</strong>
                   <span
@@ -4473,9 +4587,11 @@ function App() {
           </div>
           {node ? (
             <ActivityEditor
+              projectId={project.id}
               node={node}
               task={task}
               inputTargetRequest={inputTarget?.projectId === project.id && inputTarget.taskId === task.id && inputTarget.activityId === node.id ? inputTarget : undefined}
+              removedInputTargets={currentSampleWarnings?.issues.flatMap(issue => issue.taskId === task.id && issue.activityId === node.id && issue.target?.kind === "input" && issue.target.field?.removed ? [issue.target.field] : [])}
               resources={project.resources.filter(item => !item.library_origin || item.library_origin.public)}
               tasks={project.tasks.filter(item => !item.library_origin || item.library_origin.public)}
               schemas={project.schemas.filter(item => !item.library_origin || item.library_origin.public)}
@@ -4552,7 +4668,18 @@ function App() {
           setEventContractsOpen(false);
         } : undefined}/>}
       {analyticsOpen && <ExecutionAnalytics key={project.id} projectId={project.id} projectName={project.name} tasks={project.tasks} logs={logs} runtimeState={runtimeState} debugState={debugState} onClose={() => setAnalyticsOpen(false)} onInspect={(taskId: string, activityId: string) => { const target = project.tasks.find(item => item.id === taskId && item.activities.some(activity => activity.id === activityId)) || project.tasks.find(item => item.activities.some(activity => activity.id === activityId)); if (target) { selectTask(target.id, activityId); setAnalyticsOpen(false); } }}/>}
-      {launchMode && <ExecutionSetupDialog key={project.id} project={project} initialTask={launchTaskId || project.active_task_id}
+      {historyProject === project.id && <ExecutionHistory key={project.id} projectId={project.id}
+        taskIds={project.tasks.filter(item => !item.library_origin).map(item => item.id)} environments={Object.keys(project.properties)} busy={executionActive}
+        onClose={() => setHistoryProject(undefined)} onInspect={(taskId, activityId) => {
+          if (!logActivityIndex.get(taskId)?.has(activityId)) return false;
+          selectTask(taskId, activityId); setHistoryProject(undefined); return true;
+        }} onReplay={(mode, taskId, options) => {
+          if (executionActive) return;
+          setHistoryProject(undefined);
+          if (mode === "debug") void debug(taskId, false, options);
+          else void run(taskId, options);
+        }}/>}
+      {launchMode && <ExecutionSetupDialog key={project.id} project={project} initialTask={launchTaskId}
         initialMode={launchMode} activeEnvironment={project.active_environment} busy={executionActive}
         checkSubtaskInput={checkSubtaskInput}
         validate={(taskIds, environment) => project.tasks.filter(item => taskIds.includes(item.id)).flatMap(item => validateTaskDefinition(project, item, environment))}
@@ -4564,9 +4691,11 @@ function App() {
         }}
         onProperties={environment => {setLaunchMode(null); setPropertyEditor(environment);}}
         onClose={() => setLaunchMode(null)}
-        onStart={(mode, taskId, options) => {
+        onStart={launches => {
           if (executionActive) return;
           setLaunchMode(null);
+          if (launches.length > 1) { void runBatch(launches); return; }
+          const {mode, taskId, options} = launches[0];
           if (mode !== "debug") void run(taskId, options);
           else void debug(taskId, false, options);
         }}/>}
@@ -4579,6 +4708,7 @@ function App() {
         <span className="status-product"><Workflow/> MINA Studio</span>
         <span className="status-context">{project.name}{editorOpen ? ` · ${task.name}` : ""}</span>
         <span className="status-spacer"/>
+        {currentSampleWarnings && <button type="button" className="sample-mapping-warning-button" onClick={() => setSampleWarnings({ ...currentSampleWarnings, open: true })}><AlertTriangle aria-hidden="true"/> Sample mapping warnings</button>}
         <span className="status-environment">{project.active_environment.toUpperCase()}</span>
         <RuntimeStatus work={designerWork} projectId={project.id} watching={executionActive} debugStatus={debugState?.status} debugActivities={debugActivityNames}/>
       </footer>
@@ -4591,8 +4721,8 @@ function App() {
           e.target.files?.[0] && importProject(e.target.files[0])
         }
       />
-      <input hidden ref={bwDataFormatInput} type="file" accept=".xsd,.dataformat,.dataformatresource,.dataformatsharedresource,.zip"
-        onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importBwDataFormat(file, bwDataFormatPackage.current); }}/>
+      <input hidden ref={bwDataFormatInput} type="file" accept=".xsd,.json,.schema,.xml,.avsc,.dataformat,.dataformatresource,.dataformatsharedresource,.zip"
+        onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importBwDataFormat(file, bwDataFormatPackage.current, schemaImportMode.current); }}/>
       {typeof menu === "object" && menu && (
         <Context
           menu={menu}
@@ -4611,14 +4741,14 @@ function App() {
             },
             renameArtifact: () => setRenameArtifactOpen(true),
             moveToPackage: (category: PackageCategory) => setObjectPackageDialog({category, itemId:menu.id, moving:packagePath(menu.path)}),
-            run: (id?: string) => run(id), debug: (id?: string) => debug(id), validate: (id?: string) => { if (id) selectTask(id); runValidation(id ? "task" : "project", id); },
+            run: (id?: string) => openExecutionSetup("run", id), debug: (id?: string) => openExecutionSetup("debug", id), validate: (id?: string) => { if (id) selectTask(id); runValidation(id ? "task" : "project", id); },
             properties: (type: string, id?: string) => { if (type === "application") setRenameOpen(true); else if (type === "task" && id) selectTask(id); else if (type === "activity" && id) { inspectActivity(id); } else if (type === "resource" && id) navigateTo({ kind: "resource", id }); else if (type === "schema" && id) navigateTo({ kind: "schema", id }); else if (type === "property" && id) setPropertyEditor(id); else if (type === "packaging" || type === "artifact") setPackageOpen(true); },
             copyActivity: copySelection, cutActivity: cutSelection, pasteActivity: pasteSelection,
             deleteActivity: deleteSelectedActivity,
-            toggleBreakpoint: (id: string) => setBreakpoints((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]),
+            toggleBreakpoint: toggleActivityBreakpoint,
             groupActivity: createGroup,
             newSchema: () => { setSchemaPackage(packagePath(menu.path)); setSchemaEditor("new"); },
-            importBwDataFormat: () => { bwDataFormatPackage.current = packagePath(menu.path); bwDataFormatInput.current?.click(); }, newEnvironment: () => {
+            importBwDataFormat: (mode: "auto" | "sample" | "schema" = "auto") => { schemaImportMode.current = mode; bwDataFormatPackage.current = packagePath(menu.path); bwDataFormatInput.current?.click(); }, newEnvironment: () => {
               const name = studioObjectName(prompt("New environment name") ?? "").toLowerCase();
               if (name) setProject(current => Object.prototype.hasOwnProperty.call(current.properties, name) ? current : {
                 ...current,
@@ -4775,17 +4905,31 @@ function App() {
           validateName={name => workspaceNameConflict(project, name, schemaEditor === "new" ? schemaPackage : packagePath(schemaEditor.package_path),
             schemaEditor === "new" ? undefined : {category:"schemas",id:schemaEditor.id})}
           onClose={() => setSchemaEditor(null)}
-          onSave={(s) => {
-            setProject((p) => ({
-              ...p,
-              schemas: [...p.schemas.filter((x) => x.id !== s.id), {
-                ...s,
-                source_path: p.schemas.find(x => x.id === s.id)?.source_path || "",
-                package_path: schemaEditor === "new" ? schemaPackage : packagePath(schemaEditor.package_path),
-              }],
-            }));
-            recordNavigation({ kind: "schema", id: s.id });
-            setSchemaEditor(null);
+          onSave={(s, signal) => {
+            const save = (prepared?: { asset: SchemaDoc; apply: (tasks: Project['tasks']) => Project['tasks'] }) => {
+              if (signal?.aborted) return;
+              const asset = prepared?.asset ?? s;
+              const refreshTasks = prepared?.apply;
+              const refreshed = refreshTasks?.(project.tasks);
+              if (refreshed && refreshed !== project.tasks) {
+                const schemas = project.schemas.map(item => item.id === s.id ? { ...item, ...asset } : item);
+                const issues = sampleMappingImpact(project, refreshed, schemas);
+                if (issues.length) setSampleWarnings({ projectId: project.id, name: s.name, issues, open: true });
+              }
+              setProject((p) => p.id !== project.id ? p : ({
+                ...p,
+                tasks: p.tasks === project.tasks && refreshed ? refreshed : refreshTasks ? refreshTasks(p.tasks) : p.tasks,
+                schemas: [...p.schemas.filter((x) => x.id !== s.id), {
+                  ...asset,
+                  source_path: p.schemas.find(x => x.id === s.id)?.source_path || "",
+                  package_path: schemaEditor === "new" ? schemaPackage : packagePath(schemaEditor.package_path),
+                }],
+              }));
+              recordNavigation({ kind: "schema", id: s.id });
+              setSchemaEditor(null);
+            };
+            const refresh = schemaEditor === "new" ? undefined : prepareSampleContractRefresh(project.tasks, schemaEditor, s, signal, project.schemas);
+            return refresh ? refresh.then(save) : save();
           }}
         />
       )}
@@ -4854,6 +4998,14 @@ function App() {
         title={currentValidation.title} open={currentValidation.open}
         issues={currentValidation.open ? currentValidation.issues.map(issue => ({ issue, location: findingLocation(issue) })) : []}
         onClose={closeValidation} onRefresh={refreshValidation} onOpen={openFinding}/>}
+      {currentSampleWarnings && <ValidationReview key={`sample-warnings:${currentSampleWarnings.name}`} sampleWarnings
+        title={`Sample mapping warnings · ${currentSampleWarnings.name}`} open={currentSampleWarnings.open}
+        issues={currentSampleWarnings.open ? currentSampleWarnings.issues.map(issue => ({ issue, location: findingLocation(issue) })) : []}
+        onClose={() => setSampleWarnings({ ...currentSampleWarnings, open: false })}
+        onOpen={issue => {
+          setSampleWarnings({ ...currentSampleWarnings, open: false });
+          if (issue.taskId && issue.target?.kind === "input") openInputMapping(issue.taskId, issue.activityId, issue.target.field);
+        }}/>}
       {catchAIOpen && <CatchAIDialog key={`${project.id}:${task.id}:${catchAIOpen}:${possibleTaskExceptions(task,project.tasks,project.schemas || []).join("|")}`} options={possibleTaskExceptions(task,project.tasks,project.schemas || [])} onClose={() => setCatchAIOpen(null)} onApply={(types: string[]) => { createExceptionHandlers(catchAIOpen, types); setCatchAIOpen(null); }}/>}
       {openSourceOpen && <OpenProjectSourceDialog onClose={() => setOpenSourceOpen(false)} onFile={(type: any) => { setOpenSourceOpen(false); void importFromFileSystem(type); }} onFolder={() => { setOpenSourceOpen(false); void importProjectFolder(); }}/>}
       {exportSourceOpen && <OpenProjectSourceDialog title="Export MINA project" actionLabel="Export" onClose={() => setExportSourceOpen(false)} onFile={(type: any) => { setExportSourceOpen(false); exportGenericProject(type); }} onFolder={() => { setExportSourceOpen(false); exportGenericProject("folder"); }} exportMode/>}
@@ -4887,6 +5039,12 @@ function App() {
           onSave={(name: string) => {
             const id = renameExplorerItem.id;
             setProject(current => {
+              if (renamedCategory === "schemas") {
+                const schema = current.schemas.find(item => item.id === id);
+                if (!schema) return current;
+                return { ...current, tasks: relinkRenamedSchema(current.tasks, schema, name, current.schemas),
+                  schemas: current.schemas.map(item => item.id === id ? { ...item, name } : item) };
+              }
               if (renamedCategory) return {...current, [renamedCategory]:current[renamedCategory].map(item => item.id === id ? {...item,name} : item)};
               const properties = {...current.properties};
               if (name === id || !properties[id]) return current;
@@ -4897,7 +5055,6 @@ function App() {
           }}
         />
       )}
-      {unsavedPrompt && <ModalLayer className="modal-backdrop"><div className="runtime-modal"><header><b>Unsaved changes</b><button onClick={() => resolveUnsavedPrompt("cancel")} aria-label="Cancel">×</button></header><main><p>{project.name} has changes that have not been saved. What would you like to do?</p></main><footer><button onClick={() => resolveUnsavedPrompt("cancel")}>Cancel</button><button onClick={() => resolveUnsavedPrompt("discard")}>Discard changes</button><button className="primary" onClick={() => void resolveUnsavedPrompt("save")}>Save and continue</button></footer></div></ModalLayer>}
     </div>
   );
 }
@@ -5148,7 +5305,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
 function CatchAIDialog({ options, onClose, onApply }: any) {
   const [selected, setSelected] = useState<string[]>([]);
   const toggle = (value: string) => setSelected((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal catch-ai-dialog"><header><span><WandSparkles/><b>AI Catch · Select exceptions</b></span><button aria-label="Close AI Catch" onClick={onClose}>×</button></header><main><p>Select exceptions from the current process and its called tasks. The Studio will create Catch → Throw mappings automatically.</p><div className="catch-ai-modal-list">{options.map((value: string) => <label key={value} className={selected.includes(value) ? "selected" : ""}><input type="checkbox" checked={selected.includes(value)} onChange={() => toggle(value)}/><ShieldAlert/><span><b>{value}</b><small>Map type, code, message, details, and stack trace</small></span></label>)}</div></main><footer><button onClick={() => setSelected(options)}>Select all</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><WandSparkles/> Handle selected</button></footer></div></ModalLayer>;
+  return <ModalLayer className="modal-backdrop"><div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title"><header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header><main><p>Select exceptions from the current process and its called tasks. The Studio will create Catch → Throw mappings automatically.</p><div className="catch-ai-modal-list">{options.map((value: string) => <label key={value} className={selected.includes(value) ? "selected" : ""}><input type="checkbox" checked={selected.includes(value)} onChange={() => toggle(value)}/><ShieldAlert/><span><b>{value}</b><small>Map type, code, message, details, and stack trace</small></span></label>)}</div></main><footer><button onClick={() => setSelected(options)}>Select all</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><ShieldAlert/> Handle selected</button></footer></div></ModalLayer>;
 }
 type AIProposal = {
   scope: "task" | "project";
@@ -5564,7 +5721,7 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
 }
 function StudioRibbon(props: any) {
   const command = (label: string, Icon: any, action: (() => void) | undefined, disabled = false, emphasis = false, title = label) =>
-    <button type="button" className={emphasis ? "emphasis" : ""} disabled={disabled} onClick={(event) => { event.stopPropagation(); action?.(); }} title={title}><Icon/><span>{label}</span></button>;
+    <button type="button" className={emphasis ? "emphasis" : ""} disabled={disabled} onClick={action} title={title}><Icon/><span>{label}</span></button>;
   return <ResponsiveRibbon label="Studio ribbon" sections={[
     {label:"Project", icon:FolderOpen, commands:<>
       {command("New", IntegrationApplicationIcon, props.newProject)}{command("Open", FolderOpen, props.openProjectSource || props.importProject)}
@@ -5576,6 +5733,9 @@ function StudioRibbon(props: any) {
       {command("Event Contracts", CodeXml, props.eventContracts)}
       {command("Close", Square, props.closeProject)}
     </>},
+    {label:"Deployment", icon:Server, commands:<>
+      {command("Deployment Explorer", Server, props.deployments)}
+    </>},
     {label:"Navigate", icon:ArrowLeft, commands:<>
       {command("Back", ArrowLeft, props.navigation.back, !props.navigation.back)}
       {command("Forward", ArrowRight, props.navigation.forward, !props.navigation.forward)}
@@ -5585,20 +5745,24 @@ function StudioRibbon(props: any) {
     </>},
     {label:"AI", icon:WandSparkles, commands:<>
       {command("AI Build", WandSparkles, props.aiBuild)}
-      {command("AI Catch", WandSparkles, props.catchAI)}
+      {command("Build Catch", ShieldAlert, props.catchAI)}
       {command("Jira Story", Ticket, props.jiraStory, props.executionActive)}
     </>},
-    {label:"Runtime", icon:Zap, commands:<>
+    {label:"Design", icon:Workflow, commands:<>
       {command("API Blueprint", Globe, props.apiBlueprint, props.executionActive)}
-      {command("Execution Setup", Settings2, props.executionSetup, props.executionActive)}
-      {command("Run", Zap, props.run, props.executionActive)}
-      {command("Debug", Bug, props.debug, props.executionActive)}
-      {command("Stop", Square, props.stop, !props.executionActive, props.executionActive)}
-      {command("Execution Monitor", BookOpen, props.executionMonitor)}
-      {command("Execution Analytics", Activity, props.executionAnalytics)}
       {command("Validate Task", ShieldCheck, props.validateTask)}
       {command("Validate Project", CheckCircle2, props.validateProject)}
       {props.reviewValidation && command("Review Findings", ShieldCheck, props.reviewValidation)}
+    </>},
+    {label:"Runtime", icon:Zap, commands:<>
+      {command("Execution Setup", Settings2, props.executionSetup, props.executionActive)}
+      {command("Run", Zap, props.run, props.executionActive)}
+      {command("Debug", Bug, props.debug, props.executionActive)}
+      {command("Debug Breakpoints", Bug, props.debugBreakpoints)}
+      {command("Stop", Square, props.stop, !props.executionActive, props.executionActive)}
+      {command("Execution Monitor", BookOpen, props.executionMonitor)}
+      {command("Execution History", BookOpen, props.executionHistory)}
+      {command("Execution Analytics", Activity, props.executionAnalytics)}
     </>},
     {label:"Edit", icon:Scissors, commands:<>{command("Undo", Undo2, props.undo)}{command("Cut", Scissors, props.cut, !props.selectedCount)}{command("Copy", ClipboardCopy, props.copy, !props.selectedCount)}{command("Paste", ClipboardPaste, props.paste)}</>},
     {label:"Arrange", caption:"Arrange " + props.selectedCount + " selected", icon:AlignVerticalSpaceAround, commands:<>{command("Align Vertical", AlignVerticalSpaceAround, props.alignVertical, props.selectedCount < 2)}{command("Align Horizontal", AlignHorizontalSpaceAround, props.alignHorizontal, props.selectedCount < 2)}{command("Move Up", ArrowUp, props.moveUp, !props.selectedCount)}{command("Move Down", ArrowDown, props.moveDown, !props.selectedCount)}</>},
@@ -5901,8 +6065,11 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
     </ModalLayer>
   );
 }
+function visibleStudioElement(selector: string) {
+  return [...document.querySelectorAll<HTMLElement>(selector)].find(item => item.getClientRects().length);
+}
 function focusStudioPanel(selector: string) {
-  const element = document.querySelector<HTMLElement>(selector);
+  const element = visibleStudioElement(selector);
   if (!element) return;
   element.tabIndex = -1;
   element.focus({ preventScroll: false });
@@ -5914,7 +6081,7 @@ function TopMenu({ label, open, toggle, commands }: {label: string; open: boolea
   return <div className="menu-root"><button className={open ? "active" : ""} onClick={toggle}>{label}</button>{open && <div className="menu-dropdown command-menu glossy-menu" onClick={(event) => event.stopPropagation()}>{commands.map(command => <button key={command.label} disabled={command.disabled} onClick={(event) => { command.action(); toggle(event); }}><command.icon/><span><b>{command.label}</b><small>{command.detail}</small></span>{command.shortcut && <kbd>{command.shortcut}</kbd>}</button>)}</div>}</div>;
 }
 function HelpDialog({ mode, onClose }: any) {
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal help-dialog"><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span><kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
+  return <ModalLayer className="modal-backdrop"><div className="runtime-modal help-dialog"><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span>{Object.entries(debugShortcuts).map(([key, command]) => <React.Fragment key={key}><kbd>{key}</kbd><span>{command.label} while paused</span></React.Fragment>)}<kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
 }
 function FileMenu({
   stop,
@@ -5927,6 +6094,7 @@ function FileMenu({
   importProjectFolder,
   openLibraries,
   openProjects,
+  deployments,
   sampleProjects,
   catchAI,
   closeProject,
@@ -5980,6 +6148,7 @@ function FileMenu({
           Open Saved Project<small>Projects stored by the runtime</small>
         </span>
       </button>
+      <button onClick={go(deployments)}><Server/><span>Deployment Explorer<small>View applications deployed to a Control Plane</small></span></button>
       <button onClick={go(sampleProjects)}>
         <BookOpen />
         <span>
@@ -5987,9 +6156,9 @@ function FileMenu({
         </span>
       </button>
       <button onClick={go(catchAI)}>
-        <WandSparkles />
+        <ShieldAlert />
         <span>
-          AI Catch Blocks<small>Analyze task exceptions and generate mapped handlers</small>
+          Build Catch<small>Analyze task exceptions and generate mapped handlers</small>
         </span>
       </button>
       <hr />
@@ -6094,7 +6263,7 @@ function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
     </svg>
   </div>;
 }
-function ProjectWelcome({ createProject, jiraStory, importProject, importFromFileSystem, importProjectFolder, theme, setTheme, plainMode, setPlainMode }: any) {
+function ProjectWelcome({ createProject, jiraStory, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, theme, setTheme, plainMode, setPlainMode }: any) {
   const input = useRef<HTMLInputElement>(null), [createOpen, setCreateOpen] = useState(false), [samplesOpen, setSamplesOpen] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [name, setName] = useState("New Integration Application"), [importing, setImporting] = useState(false);
   const beginImport = async () => {
     if (!window.minaDesktop && !(window as any).showOpenFilePicker) { input.current?.click(); return; }
@@ -6110,10 +6279,14 @@ function ProjectWelcome({ createProject, jiraStory, importProject, importFromFil
   const submitCreate = (event: React.FormEvent) => {
     event.preventDefault();
     const value = name.trim();
-    if (value) createProject(value);
+    if (value) { setCreateOpen(false); createProject(value); }
   };
   return <div className="project-home mina-launch-home">
-     <header><IntegrationBrandArtwork className="home-brand-art"/><ThemePicker theme={theme} setTheme={setTheme} plainMode={plainMode} setPlainMode={setPlainMode}/></header>
+     <header><IntegrationBrandArtwork className="home-brand-art"/><div className="workspace-home-actions">
+       <button type="button" onClick={openSavedProjects}>Saved projects</button>
+       <button type="button" onClick={openDeployments}>Deployment Explorer</button>
+       <ThemePicker theme={theme} setTheme={setTheme} plainMode={plainMode} setPlainMode={setPlainMode}/>
+     </div></header>
      <main>
       <section className="mina-live-map" aria-label="System integration map">
         <div className="home-grid"/><div className="home-aurora one"/><div className="home-aurora two"/>
@@ -6200,9 +6373,9 @@ function Context({
       {item("Cut", "Copy then remove activity", Scissors, actions.cutActivity)}
       {item("Paste", "Paste copied activity", ClipboardPaste, actions.pasteActivity)}
       <div className="context-submenu-heading">Toggle breakpoint</div>
-      {item("Before", "Toggle breakpoint before activity", Bug, () => actions.toggleBreakpoint(menu.id))}
-      {item("After", "Toggle breakpoint after activity", Bug, () => actions.toggleBreakpoint(menu.id))}
-      {item("Both", "Toggle before and after breakpoint", Bug, () => actions.toggleBreakpoint(menu.id))}
+      {item("Before", "Toggle breakpoint before activity", Bug, () => actions.toggleBreakpoint(menu.id, 'before'))}
+      {item("After", "Toggle breakpoint after activity", Bug, () => actions.toggleBreakpoint(menu.id, 'after'))}
+      {item("Both", "Toggle before and after breakpoint", Bug, () => actions.toggleBreakpoint(menu.id, 'both'))}
       <div className="context-submenu-heading">Groups</div>
       {item("Add to Group…", "If, While, For Each, Repeat, Scope, Transaction, and more", Workflow, actions.groupActivity)}
       {item("Delete", "Remove activity and its transitions", Trash2, actions.deleteActivity)}
@@ -6255,10 +6428,11 @@ function Context({
           </button>
         </>
       )}
-      {menu.type === "application" && <>{item("New Project", "Create another integration application", IntegrationApplicationIcon, actions.newProject)}{item("Run Active Task", "Execute the current task", Zap, () => actions.run())}{item("Debug Active Task", "Start a debug session", Bug, () => actions.debug())}</>}
+      {menu.type === "application" && <>{item("New Project", "Create another integration application", IntegrationApplicationIcon, actions.newProject)}{item("Run Task", "Choose a task to run", Zap, () => actions.run())}{item("Debug Task", "Choose a task to debug", Bug, () => actions.debug())}</>}
       {menu.type === "task" && <>{item("Run Task", "Execute this task", Zap, () => actions.run(menu.id))}{item("Debug Task", "Debug this task", Bug, () => actions.debug(menu.id))}{item("Validate Task", "Validate configuration and mappings", ShieldCheck, () => actions.validate(menu.id))}</>}
       {menu.type === "schemas" && item("New XSD Schema", "Open the schema designer", CodeXml, actions.newSchema)}
-      {menu.type === "schemas" && item("Import XSD or Data Format", "Import schema files or a shared data layout", CodeXml, actions.importBwDataFormat)}
+      {menu.type === "schemas" && item("Import Schema or Data Format", "Load XSD, JSON Schema, XML, Avro .avsc, or a Data Format", CodeXml, () => actions.importBwDataFormat("auto"))}
+      {menu.type === "schemas" && item("Infer Schema from Sample", "Load a JSON or XML payload and generate its schema", Upload, () => actions.importBwDataFormat("sample"))}
       {menu.type === "properties" && item("New Environment", "Create another properties environment", Plus, actions.newEnvironment)}
       {["packaging", "artifact"].includes(menu.type) && item("Configure Package", "Open deployment packaging", Package, actions.package)}
       {menu.type === "resources" && (
@@ -7653,9 +7827,9 @@ function EdgeConfig({ edge, properties, update, onDelete }: any) {
     setTesting(false);
   };
   return <div className="transition-editor">
-    <header><label>Transition type<select value={edge.type || "success"} onChange={(event) => update({ type: event.target.value })}><option value="success">Success</option><option value="success_condition">Success with condition</option><option value="success_no_match">Success with no matching condition</option><option value="error">Error</option></select></label><label className="transition-label">Canvas label <small>optional</small><input value={edge.label || ""} onChange={(event) => update({ label: event.target.value })} placeholder="Plain transition" maxLength={80}/></label><label className="transition-color">Line color<input type="color" aria-label="Transition color" value={/^#[0-9a-f]{6}$/i.test(edge.color || "") ? edge.color : "#5b7590"} onChange={(event) => update({ color: event.target.value })}/></label><button type="button" className="transition-color-reset" onClick={() => update({ color: "" })} disabled={!edge.color}>Reset color</button><button className="delete-transition" title="Delete selected transition (Delete or Backspace)" onClick={onDelete}><Trash2/> Delete Transition</button></header>
+    <header><label>Transition type<select value={edge.type || "success"} onChange={(event) => update({ type: event.target.value })}><option value="success">Success</option><option value="success_condition">Success with condition</option><option value="success_no_match">Otherwise</option><option value="error">Error</option></select></label><label className="transition-label">Canvas label <small>optional</small><input value={edge.label || ""} onChange={(event) => update({ label: event.target.value })} placeholder="Plain transition" maxLength={80}/></label><label className="transition-color">Line color<input type="color" aria-label="Transition color" value={/^#[0-9a-f]{6}$/i.test(edge.color || "") ? edge.color : "#5b7590"} onChange={(event) => update({ color: event.target.value })}/></label><button type="button" className="transition-color-reset" onClick={() => update({ color: "" })} disabled={!edge.color}>Reset color</button><button className="delete-transition" title="Delete selected transition (Delete or Backspace)" onClick={onDelete}><Trash2/> Delete Transition</button></header>
     {edge.type === "success_condition" && <div className="condition-workbench"><section><h4>CONDITION EXPRESSION</h4><textarea aria-label="Transition condition expression" value={edge.condition || ""} onChange={(event) => update({ condition: event.target.value })} placeholder='contains(${last.status}, "READY") and ${last.amount} > 0'/><div className="condition-functions"><b>Functions</b>{functions.map((name) => <button key={name} onClick={() => update({ condition: `${edge.condition || ""}${edge.condition ? " " : ""}${name}` })}>{name}</button>)}</div><div className="condition-paths"><b>Paths</b>{paths.map((path) => <button key={path} onClick={() => update({ condition: `${edge.condition || ""}${edge.condition ? " " : ""}${path}` })}>{path}</button>)}</div></section><section><h4>EVALUATE PATH / FUNCTION</h4><textarea aria-label="Condition sample context" value={sample} onChange={(event) => setSample(event.target.value)} spellCheck={false}/><button className="evaluate-condition" onClick={evaluate} disabled={testing}><CirclePlay/> {testing ? "Evaluating…" : "Evaluate condition"}</button>{result !== null && <output className={result === true ? "true" : result === false ? "false" : "error"}>{typeof result === "boolean" ? `Result: ${result}` : String(result)}</output>}</section></div>}
-    {edge.type !== "success_condition" && <p className="transition-help">{edge.type === "success_no_match" ? "Runs when no conditional Success transition from the activity matches." : edge.type === "error" ? "Runs when the source activity raises an unhandled error." : "Runs whenever the source activity completes successfully."}</p>}
+    {edge.type !== "success_condition" && <p className="transition-help">{edge.type === "success_no_match" ? "Runs when none of the conditions on the source activity match. Plain Success transitions can also run." : edge.type === "error" ? "Runs when the source activity raises an unhandled error." : "Runs whenever the source activity completes successfully."}</p>}
   </div>;
 }
 function ConnectionConfig({ resource, update }: any) {
@@ -7687,14 +7861,17 @@ function ConnectionConfig({ resource, update }: any) {
   );
 }
 
-function DebugToolsDialog({ state, tasks, activities, breakpoints, conditions, watches, pauseOnError, act, onApply, onClose, onDownload, initialSection = 5 }: any) {
+function DebugToolsDialog({ state, tasks, activities, rules, watches, pauseOnError, act, onApply, onClose, onDownload, offline = false, initialSection = 5 }: any) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const section = dialogRef.current?.querySelectorAll<HTMLElement>(".debug-tool-section")[initialSection];
     section?.scrollIntoView({ block: "start" });
     section?.querySelector<HTMLElement>("input, textarea, select")?.focus({ preventScroll: true });
   }, [initialSection]);
-  const [conditionDraft, setConditionDraft] = useState<Record<string, string>>({ ...conditions });
+  const [ruleDraft, setRuleDraft] = useState<DebugBreakpointRule[]>(rules);
+  const hitCounts = useMemo(() => new Map<string, number>((state.breakpointHits || []).map(
+    (hit: Pick<DebugBreakpointRule, 'task_id' | 'activity_id' | 'phase'> & { count: number }) => [breakpointKey(hit), hit.count])), [state.breakpointHits]);
+  const patchRule = (key: string, patch: Partial<DebugBreakpointRule>) => setRuleDraft(current => current.map(rule => breakpointKey(rule) === key ? { ...rule, ...patch } : rule));
   const [watchText, setWatchText] = useState((watches || []).join("\n"));
   const [pauseDraft, setPauseDraft] = useState(!!pauseOnError);
   const [expression, setExpression] = useState("${last}");
@@ -7702,9 +7879,19 @@ function DebugToolsDialog({ state, tasks, activities, breakpoints, conditions, w
   const [editValue, setEditValue] = useState("");
   const parsedWatches = watchText.split(/\r?\n/).map((item: string) => item.trim()).filter(Boolean);
   const apply = async () => {
-    const next = { breakpoints: [...breakpoints], conditions: conditionDraft, watches: parsedWatches, pauseOnError: pauseDraft };
-    onApply(next);
-    await act("configure", { breakpoints: next.breakpoints, breakpoint_conditions: next.conditions, watches: next.watches, pause_on_error: next.pauseOnError });
+    setToolError(""); setToolMessage("");
+    if (ruleDraft.some(rule => !Number.isInteger(rule.every) || rule.every < 1 || rule.every > 1000000)) {
+      setToolError("Choose a whole number from 1 to 1,000,000 for Every N matches.");
+      return;
+    }
+    const next = { rules: ruleDraft, watches: parsedWatches, pauseOnError: pauseDraft };
+    setToolBusy(true);
+    try {
+      if (offline || await act("configure", { breakpoint_rules: next.rules, watches: next.watches, pause_on_error: next.pauseOnError })) {
+        onApply(next);
+        setToolMessage("Debugger settings applied.");
+      } else setToolError("The debugger could not apply these settings.");
+    } finally { setToolBusy(false); }
   };
   const setRuntimeValue = async () => {
     let value: any = editValue;
@@ -7757,11 +7944,27 @@ function DebugToolsDialog({ state, tasks, activities, breakpoints, conditions, w
     } catch (error: any) { setToolError(error.message || "Check the activity test inputs."); }
   };
   const formatted = (value: any) => value === undefined ? "(not available)" : JSON.stringify(value, null, 2);
-  return <ModalLayer className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div ref={dialogRef} className="runtime-modal debug-tools-dialog">
-    <header><span><Bug/><span><b>Debug & Activity Testing</b><small>Preview mapped inputs, test one activity, or supply a mock result</small></span></span><button aria-label="Close debug tools" onClick={onClose}>×</button></header>
+  return <ModalLayer className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div ref={dialogRef} role="dialog" aria-modal="true" aria-label={offline ? "Debug Breakpoints" : "Debug and Activity Testing"} className={`runtime-modal debug-tools-dialog${offline ? ' debug-settings-only' : ''}`}>
+    <header><span><Bug/><span><b>{offline ? "Debug Breakpoints" : "Debug & Activity Testing"}</b>{!offline && <small>Preview mapped inputs, test one activity, or supply a mock result</small>}</span></span><button aria-label="Close debug tools" onClick={onClose}>×</button></header>
     <main>
-      <section className="debug-tool-section"><h3>BREAKPOINTS</h3><label className="debug-check"><input type="checkbox" checked={pauseDraft} onChange={(event) => setPauseDraft(event.target.checked)}/> Pause when an activity throws an error</label>{breakpoints.length ? breakpoints.map((id: string) => { const activity = activities.find((item: any) => item.id === id); return <label key={id}><span>{activity?.name || id}<small>{id}</small></span><input value={conditionDraft[id] || ""} placeholder="Optional condition, e.g. ${last.amount} > 100" onChange={(event) => setConditionDraft((current) => ({ ...current, [id]: event.target.value }))}/></label>; }) : <p>Add a breakpoint from an activity’s context menu. Empty conditions always pause.</p>}</section>
-      <section className="debug-tool-section"><h3>WATCH EXPRESSIONS</h3><textarea value={watchText} onChange={(event) => setWatchText(event.target.value)} placeholder={'One expression per line\n${last.orderId}\n${vars.retryCount}'}/><div className="debug-watch-results">{(state.watchValues || []).map((item: any) => <article key={item.expression}><code>{item.expression}</code><pre>{item.error || formatted(item.value)}</pre></article>)}</div></section>
+      <section className="debug-tool-section"><h3>BREAKPOINTS AND LOGPOINTS</h3>
+        <label className="debug-check"><input type="checkbox" checked={pauseDraft} onChange={(event) => setPauseDraft(event.target.checked)}/> Pause when an activity throws an error</label>
+        {ruleDraft.length ? ruleDraft.map(rule => {
+          const key = breakpointKey(rule);
+          const owner = tasks.find((item: Task) => item.id === rule.task_id);
+          const activity = owner?.activities.find((item: Node) => item.id === rule.activity_id);
+          const count = hitCounts.get(key) || 0;
+          return <fieldset key={key} className="debug-breakpoint-rule"><legend>{owner?.name || rule.task_id} / {activity?.name || rule.activity_id} · {rule.phase === 'before' ? 'Before' : 'After'}</legend>
+            <label>Action<select value={rule.mode} onChange={event => patchRule(key, { mode: event.target.value as DebugBreakpointRule['mode'] })}><option value="pause">Pause</option><option value="log">Log only</option></select></label>
+            <label>Every N matches<input type="number" min="1" max="1000000" step="1" value={rule.every || ""} onChange={event => patchRule(key, { every: Number(event.target.value) })}/></label>
+            <label className="debug-breakpoint-expression">Condition<input value={rule.condition} maxLength={4096} placeholder="Optional, e.g. ${last.amount} > 100" onChange={event => patchRule(key, { condition: event.target.value })}/></label>
+            {rule.mode === 'log' && <label className="debug-breakpoint-expression">Log expression<input value={rule.log_expression} maxLength={4096} placeholder="Optional, e.g. ${last.orderId}" onChange={event => patchRule(key, { log_expression: event.target.value })}/></label>}
+            <small>{count} {count === 1 ? 'match' : 'matches'} this session</small>
+            <button type="button" onClick={() => setRuleDraft(current => current.filter(item => breakpointKey(item) !== key))}>Remove rule</button>
+          </fieldset>;
+        }) : <p>Add a breakpoint from an activity’s context menu. Use Log only to record a match without pausing.</p>}
+      </section>
+      {!offline && <><section className="debug-tool-section"><h3>WATCH EXPRESSIONS</h3><textarea value={watchText} onChange={(event) => setWatchText(event.target.value)} placeholder={'One expression per line\n${last.orderId}\n${vars.retryCount}'}/><div className="debug-watch-results">{(state.watchValues || []).map((item: any) => <article key={item.expression}><code>{item.expression}</code><pre>{item.error || formatted(item.value)}</pre></article>)}</div></section>
       <section className="debug-tool-section"><h3>LIVE VARIABLES</h3><div className="debug-variable-grid"><DebugPayloadEditor title="INPUT" value={state.variables?.input}/><DebugPayloadEditor title="LAST OUTPUT" value={state.variables?.last}/><DebugPayloadEditor title="VARIABLES" value={state.variables?.vars}/><DebugPayloadEditor title="PROCESS CONTEXT" value={state.variables?.context}/></div></section>
       <section className="debug-tool-section debug-evaluate"><h3>EVALUATE</h3><div><input value={expression} onChange={(event) => setExpression(event.target.value)} placeholder="${last.customer.id}"/><button onClick={() => act("evaluate", { expression })}>Evaluate</button></div>{state.lastEvaluation && <pre>{state.lastEvaluation.error || formatted(state.lastEvaluation.value)}</pre>}</section>
       <section className="debug-tool-section debug-edit"><h3>EDIT PAUSED VALUE</h3><p>Replace input or last with an object, array, text, or null. Use vars.name or input.field to change a child value. Input and last are separate values.</p><div><input aria-label="Debug value path" value={editPath} onChange={(event) => setEditPath(event.target.value)} placeholder="input, last, or vars.retryCount"/><input aria-label="Debug value" value={editValue} onChange={(event) => setEditValue(event.target.value)} placeholder='JSON or text value'/><button disabled={state.status !== "paused" || toolBusy} onClick={setRuntimeValue}>Set value</button></div></section>
@@ -7781,14 +7984,14 @@ function DebugToolsDialog({ state, tasks, activities, breakpoints, conditions, w
         <label>Input field overrides (JSON object; applied after mappings)<textarea value={testFields} onChange={event => setTestFields(event.target.value)} placeholder={'{"message":"test", "destination":"test.queue"}'} spellCheck={false}/></label>
         <label>Output assertion (optional)<input value={assertion} onChange={event => setAssertion(event.target.value)} placeholder="${last.count} > 0"/></label>
         <label>Run-once timeout (seconds)<input type="number" min="0.1" max="60" step="0.1" value={testTimeout} onChange={event => setTestTimeout(event.target.value)}/></label>
-        <div className="debug-test-actions"><button disabled={state.status !== "paused" || toolBusy || !selectedTestActivity} onClick={() => test("preview_activity")}>Preview inputs</button><button disabled={state.status !== "paused" || toolBusy || !selectedTestActivity} onClick={() => test("test_activity")}>Run once (real)</button><button disabled={state.status !== "paused" || toolBusy || testTask !== state.currentTaskId || selectedTestActivity?.id !== state.currentActivityId} onClick={() => test("mock_step")}>Use mock output & step</button><button disabled={toolBusy} onClick={() => { selectTestTarget(state.currentTaskId, state.currentActivityId || ""); setPayloadFormat("json"); setTestInput(formatted(state.variables?.last)); }}>Load paused activity</button></div>
+        <div className="debug-test-actions"><button disabled={state.status !== "paused" || toolBusy || !selectedTestActivity} onClick={() => test("preview_activity")}>Preview inputs</button><button disabled={state.status !== "paused" || toolBusy || !selectedTestActivity} onClick={() => test("test_activity")}>Run once (real)</button><button disabled={state.status !== "paused" || state.pausePhase === "after" || toolBusy || testTask !== state.currentTaskId || selectedTestActivity?.id !== state.currentActivityId} onClick={() => test("mock_step")}>Use mock output & step</button><button disabled={toolBusy} onClick={() => { selectTestTarget(state.currentTaskId, state.currentActivityId || ""); setPayloadFormat("json"); setTestInput(formatted(state.variables?.last)); }}>Load paused activity</button></div>
         {state.lastActivityTest && <><h3>LAST TEST RESULT</h3><pre>{formatted(state.lastActivityTest)}</pre></>}
         {!!state.testHistory?.length && <details><summary>Recent test results ({state.testHistory.length})</summary><pre>{formatted(state.testHistory)}</pre></details>}
         </div></div>
-      </section>
+      </section></>}
       {toolError && <p role="alert" className="editor-error">{toolError}</p>}{toolMessage && <p role="status">{toolMessage}</p>}
       {state.lastException && <section className="debug-tool-section debug-exception"><h3>LAST EXCEPTION</h3><pre>{formatted(state.lastException)}</pre></section>}
-    </main><footer><span>Pause reason: <b>{state.pauseReason || "none"}</b></span><button onClick={onClose}>Close</button><button className="primary" onClick={apply}>Apply debugger settings</button></footer>
+    </main><footer>{!offline && <span>Pause reason: <b>{state.pauseReason || "none"}</b></span>}<button onClick={onClose}>Close</button><button className="primary" disabled={toolBusy} onClick={apply}>Apply debugger settings</button></footer>
   </div></ModalLayer>;
 }
 
@@ -7797,18 +8000,18 @@ function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runTo
   const stopping = state.status === "stopping";
   const command = (label: string, Icon: any, action: () => void, disabled = false, title = label) =>
     <button type="button" disabled={disabled} onClick={action} title={title} aria-label={label}><Icon/><span>{label}</span></button>;
-  return <ResponsiveRibbon label="Debug ribbon" status={<div className="debug-ribbon-status"><Bug/><b>DEBUG</b><span role="status">{state.pauseRequested ? "Pausing…" : state.status === "listening" ? "Waiting for event" : state.status}</span></div>} sections={[
+  return <ResponsiveRibbon label="Debug ribbon" status={<div className="debug-ribbon-status"><Bug/><b>DEBUG</b><span role="status">{state.pauseRequested ? "Pausing…" : state.status === "listening" ? "Waiting for event" : paused && state.pausePhase === "after" ? "Paused after activity" : state.status}</span></div>} sections={[
     {label:"Execution", icon:CirclePlay, commands:<>
-      {command("Continue", CirclePlay, () => act("continue"), !paused)}
+      {command("Continue", CirclePlay, () => act("continue"), !paused, "Continue (F8)")}
       {command("Ignore Breakpoints", SkipForward, () => act("continue_without_breakpoints"), !paused, "Continue without breakpoints for this command")}
       {command("Pause", Pause, () => act("pause"), state.status !== "running" || state.pauseRequested, "Pause before the next activity")}
       {state.listenerMode && command(state.breakOnNextEvent ? "Cancel Next Event Break" : "Break on Next Event", Bug, () => act("break_next_event"), stopping)}
       {command("Stop", Square, stop, stopping, "Stop debugging and clean up resources")}
     </>},
     {label:"Step", caption:"Step & Navigate", icon:SkipForward, commands:<>
-      {command("Step In", ArrowDown, () => act("step_in"), !paused)}
-      {command("Step Over", SkipForward, () => act("step_over"), !paused)}
-      {command("Step Out", ArrowUp, () => act("step_out"), !paused || state.callStack?.length < 2)}
+      {command("Step In", ArrowDown, () => act("step_in"), !paused, "Step In (F7)")}
+      {command("Step Over", SkipForward, () => act("step_over"), !paused, "Step Over (Shift+F8)")}
+      {command("Step Out", ArrowUp, () => act("step_out"), !paused || (state.callStack?.length || 0) < 2, "Step Out (Shift+F7)")}
       {command("Run to Selected", CirclePlay, runToSelected, !paused || !canRunTo)}
       {command("Go to Current Activity", Workflow, inspectCurrent, !state.currentActivityId || stopping)}
     </>},
@@ -7827,8 +8030,219 @@ function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runTo
       {command("Preview Inputs", Search, () => openTools(5), !paused, "Open the test bench to provide data and preview resolved inputs")}
       {command("Test Activity", CheckCircle2, () => openTools(5), !paused, "Open the test bench to configure and run a real activity test")}
       {command("Input Cases", Braces, () => openTools(5), false, "Generate fixtures and check saved cases against the task contract")}
-      {command("Mock Output", WandSparkles, () => openTools(5), !paused, "Open the test bench to supply mock output and step")}
+      {command("Mock Output", WandSparkles, () => openTools(5), !paused || state.pausePhase === "after", "Open the test bench to supply mock output and step")}
     </>},
   ]}/>;
 }
-createRoot(document.getElementById("root")!).render(<StudioErrorBoundary><App /></StudioErrorBoundary>);
+const ProjectEditor = React.memo(App);
+
+function StudioWorkspace() {
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const tabStrip = useRef<HTMLDivElement>(null);
+  const activeTab = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const strip = tabStrip.current, tab = activeTab.current;
+    if (!strip || !tab) return;
+    const reveal = () => {
+      const bounds = strip.getBoundingClientRect(), selected = tab.getBoundingClientRect();
+      const left = selected.left - bounds.left, right = selected.right - bounds.right;
+      if (left < 0) strip.scrollLeft += Math.floor(left);
+      else if (right > 0 && selected.width <= bounds.width) strip.scrollLeft += Math.ceil(right);
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [activeId]);
+  const entriesRef = useRef<WorkspaceEntry[]>([]);
+  const statuses = useRef(new Map<string, WorkspaceStatus>());
+  const [, refreshStatus] = useState(0);
+  const [dialog, setDialog] = useState<"saved" | "deployments" | null>(null);
+  const [pending, setPending] = useState<{ ids: string[]; exit: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const { screenFont, setScreenFont, configFont, setConfigFont } = useFontPreferences();
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem("mina-theme");
+    return saved === "plain-bw" ? "plain-system" : saved || "midnight";
+  });
+  const [plainMode, setPlainMode] = useState<"light" | "dark">(() =>
+    localStorage.getItem("mina-plain-theme-mode") === "dark" ? "dark" : "light");
+  useEffect(() => {
+    document.body.dataset.theme = theme;
+    localStorage.setItem("mina-theme", theme);
+    localStorage.setItem("mina-plain-theme-mode", plainMode);
+    if (theme !== "plain-system") { document.body.dataset.plainMode = plainMode; return; }
+    const system = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => { document.body.dataset.plainMode = system.matches ? "dark" : "light"; };
+    update();
+    system.addEventListener("change", update);
+    return () => system.removeEventListener("change", update);
+  }, [theme,plainMode]);
+  const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode}),
+    [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode]);
+  const allowExit = useRef(false);
+  const finishExit = () => {
+    allowExit.current = true;
+    if (window.minaDesktop?.completeWindowClose) void window.minaDesktop.completeWindowClose();
+    else window.close();
+  };
+  const workspace = useMemo<WorkspaceActions>(() => ({
+    open(entry) {
+      const id = entry.project.id;
+      const existing = entriesRef.current.find(item => item.project.id.toLowerCase() === id.toLowerCase());
+      if (!existing) {
+        entriesRef.current = [...entriesRef.current, entry];
+        setEntries(entriesRef.current);
+      }
+      setActiveId(existing?.project.id || id);
+      setDialog(null);
+    },
+    focusOpen(id) {
+      const existing = entriesRef.current.find(entry => entry.project.id.toLowerCase() === id.toLowerCase());
+      if (!existing) return false;
+      setActiveId(existing.project.id);
+      setDialog(null);
+      return true;
+    },
+    ids: () => entriesRef.current.map(entry => entry.project.id),
+    close(id) {
+      const index = entriesRef.current.findIndex(entry => entry.project.id === id);
+      if (index < 0) return;
+      entriesRef.current = entriesRef.current.filter(entry => entry.project.id !== id);
+      statuses.current.delete(id);
+      setEntries(entriesRef.current);
+      setActiveId(current => current === id ? entriesRef.current[Math.min(index, entriesRef.current.length - 1)]?.project.id || null : current);
+    },
+    requestClose(id) {
+      const status = statuses.current.get(id);
+      if (status?.active) return;
+      if (status?.isDirty() ?? !entriesRef.current.find(entry => entry.project.id === id)?.saved) {
+        setError(""); setPending({ ids: [id], exit: false });
+      } else workspace.close(id);
+    },
+    home: () => setActiveId(null),
+    savedProjects: () => setDialog("saved"),
+    deployments: () => setDialog("deployments"),
+    exit() {
+      const ids = entriesRef.current.filter(entry => statuses.current.get(entry.project.id)?.isDirty() ?? !entry.saved).map(entry => entry.project.id);
+      if (!ids.length) finishExit();
+      else { setError(""); setPending(value => value || { ids, exit: true }); }
+    },
+    update(id, value) {
+      if (!entriesRef.current.some(entry => entry.project.id === id)) return;
+      const previous = statuses.current.get(id);
+      statuses.current.set(id, value);
+      if (previous?.dirty !== value.dirty || previous?.name !== value.name || previous?.active !== value.active)
+        refreshStatus(version => version + 1);
+    },
+  }), []);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (allowExit.current || !entriesRef.current.some(entry => statuses.current.get(entry.project.id)?.isDirty() ?? !entry.saved)) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const off = window.minaDesktop?.onWindowCloseRequested(workspace.exit);
+    window.addEventListener("beforeunload", warn);
+    return () => { off?.(); window.removeEventListener("beforeunload", warn); };
+  }, [workspace]);
+  const resolveClose = async (save: boolean) => {
+    if (!pending) return;
+    setSaving(true); setError("");
+    try {
+      for (const id of pending.ids) {
+        const status = statuses.current.get(id);
+        if (!save && !status) continue;
+        if (!status) throw new Error("Open the project tab and try saving again.");
+        if (save) await status.save();
+        else await status.discard();
+      }
+      if (pending.exit) finishExit();
+      else pending.ids.forEach(workspace.close);
+      setPending(null);
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not save the project."); }
+    finally { setSaving(false); }
+  };
+  return <div className={`studio-workspace${entries.length ? " has-workspace-tabs" : ""}`}>
+    {entries.length > 0 && <nav className="workspace-tabs" aria-label="Open projects">
+      <button type="button" className="workspace-tab-home" aria-pressed={!activeId} onClick={workspace.home}>Home</button>
+      <div className="workspace-project-tabs" ref={tabStrip}>{entries.map(({project, saved}) => {
+        const status = statuses.current.get(project.id);
+        const label = status?.name || project.name;
+        return <div className="workspace-tab" key={project.id} data-active={project.id === activeId}
+          ref={project.id === activeId ? activeTab : undefined}>
+          <button type="button" aria-pressed={project.id === activeId} onClick={() => setActiveId(project.id)} title={label}>
+            <IntegrationApplicationIcon/><span>{label}</span>{(status?.dirty ?? !saved) && <span className="workspace-dirty" title="Unsaved changes">●</span>}
+            {status?.active && <small title="Execution active">Active</small>}
+          </button>
+          <button type="button" aria-label={`Close ${label}`} title={status?.active ? "Stop execution before closing" : `Close ${label}`}
+            disabled={status?.active} onClick={() => workspace.requestClose(project.id)}>×</button>
+        </div>;
+      })}</div>
+      <button type="button" className="workspace-open-saved" onClick={workspace.savedProjects}><FolderOpen/> Saved projects</button>
+    </nav>}
+    <React.Activity mode={activeId ? "hidden" : "visible"}><ProjectEditor workspace={workspace} appearance={appearance}/></React.Activity>
+    {entries.map(entry => <React.Activity key={entry.project.id} mode={activeId === entry.project.id ? "visible" : "hidden"}>
+      <ProjectEditor workspace={workspace} entry={entry} appearance={appearance}/>
+    </React.Activity>)}
+    {dialog === "saved" && <SavedProjects open={workspace.open} focusOpen={workspace.focusOpen} onClose={() => setDialog(null)}/>}
+    {dialog === "deployments" && <DeploymentExplorer onClose={() => setDialog(null)}/>}
+    {pending && <ModalLayer><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Unsaved projects">
+      <header><b>{pending.exit ? "Save projects before exiting?" : "Save project before closing?"}</b>
+        <button type="button" aria-label="Cancel closing" disabled={saving} onClick={() => setPending(null)}>×</button></header>
+      <main><ul>{pending.ids.map(id => <li key={id}>{statuses.current.get(id)?.name || entries.find(entry => entry.project.id === id)?.project.name}</li>)}</ul>
+        {error && <p role="alert">{error}</p>}</main>
+      <footer><button type="button" disabled={saving} onClick={() => setPending(null)}>Cancel</button>
+        <button type="button" disabled={saving} onClick={() => void resolveClose(false)}>Discard changes</button>
+        <button type="button" className="primary" disabled={saving} onClick={() => void resolveClose(true)}>{saving ? "Saving…" : "Save and close"}</button></footer>
+    </div></ModalLayer>}
+  </div>;
+}
+
+function SavedProjects({ open, focusOpen, onClose }: {
+  open: WorkspaceActions["open"]; focusOpen: WorkspaceActions["focusOpen"]; onClose: () => void;
+}) {
+  const [projects, setProjects] = useState<{ id: string; name: string; environment: string }[]>();
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const requests = useMemo(() => new AbortController(), []);
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const response = await fetch("/api/workspace/projects", { signal: requests.signal });
+        if (!response.ok) throw new Error("Could not load saved projects.");
+        setProjects(await response.json());
+      } catch (failure) { if (!requests.signal.aborted) setError(String(failure)); }
+    };
+    void load();
+    return () => requests.abort();
+  }, [requests]);
+  const loadProject = async (id: string) => {
+    if (focusOpen(id)) return;
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { signal: requests.signal });
+      if (!response.ok) throw new Error("Could not open the saved project.");
+      open({ project: normalizeProject(await response.json()), saved: true });
+    } catch (failure) { if (!requests.signal.aborted) setError(String(failure)); }
+    finally { if (!requests.signal.aborted) setBusy(false); }
+  };
+  const filtered = projects?.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  return <ModalLayer><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Saved projects">
+    <header><b>Saved projects</b><button type="button" aria-label="Close saved projects" onClick={onClose}>×</button></header>
+    <main><label>Find a project<input value={filter} onChange={event => setFilter(event.target.value)} autoFocus/></label>
+      {error && <p role="alert">{error}</p>}
+      {!projects && !error && <p role="status">Loading projects…</p>}
+      {filtered && !filtered.length && <p>No matching saved projects.</p>}
+      <div className="saved-workspace-projects">{filtered?.map(item => <button type="button" key={item.id} disabled={busy} onClick={() => void loadProject(item.id)}>
+        <IntegrationApplicationIcon/><span>{item.name}</span><small>{item.environment}</small>
+      </button>)}</div>
+    </main><footer><button type="button" onClick={onClose}>Close</button></footer>
+  </div></ModalLayer>;
+}
+
+createRoot(document.getElementById("root")!).render(<StudioErrorBoundary><StudioWorkspace /></StudioErrorBoundary>);

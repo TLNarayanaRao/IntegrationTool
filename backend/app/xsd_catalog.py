@@ -26,6 +26,18 @@ def schema_selection(source):
 def inherit_schema_selection(source, snapshot):
     """Reload a project asset while preserving the activity's selected entry."""
     if not isinstance(snapshot,str):return source
+    if 'document-contract' in snapshot and SELECTION[1:-1] in snapshot and snapshot.lstrip().startswith('<'):
+        schema_selection(snapshot)
+        root = etree.fromstring(snapshot.encode(), etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
+        if root.tag == XS + 'schema' and root.get(SELECTION + 'document-contract') == 'true':
+            return snapshot
+    if '"x-mina-document-contract"' in snapshot and snapshot.lstrip().startswith('{'):
+        import json
+        try:
+            if json.loads(snapshot).get('x-mina-document-contract') is True:
+                return snapshot
+        except (ValueError, AttributeError):
+            pass
     choice,_=schema_selection(snapshot)
     if not choice:return source
     schema_selection(source)  # Apply the same offline/size checks before parsing.

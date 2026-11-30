@@ -76,7 +76,15 @@ export function selectXsdStructure(text: string, selection?: string) {
   root.setAttributeNS(XSD_SELECTION_NS,'minaSelection:element',`{${ns}}${element.getAttribute('name')}`);
   return new XMLSerializer().serializeToString(doc);
 }
+export function inferredDocumentContract(snapshot: unknown): boolean {
+  if (typeof snapshot !== 'string' || !snapshot.includes('document-contract')) return false;
+  if (documentFor(snapshot)?.documentElement.getAttributeNS(XSD_SELECTION_NS, 'document-contract') === 'true') return true;
+  if (!snapshot.trimStart().startsWith('{')) return false;
+  try { return JSON.parse(snapshot)['x-mina-document-contract'] === true; } catch { return false; }
+}
+
 export function selectedSchemaText(source: string, snapshot?: string) {
+  if (snapshot && inferredDocumentContract(snapshot)) return snapshot;
   const selection=snapshot && xsdSelection(snapshot);
   if (!selection) return source;
   const cached=resolvedCache.find(item=>item.source===source&&item.selection===selection);

@@ -48,6 +48,21 @@ the application archive separately through Studio or the Control Plane, select i
 environment, and provide its secrets and connection settings. For the single-host
 install, select Data Plane `localhost`, namespace `default`, and **Integration Runtime**.
 
+To inspect a running Control Plane from Studio, open **Deployment Explorer**
+from the Deployment ribbon or File menu. Enter the HTTPS URL and access key for
+each environment. Use a local HTTP URL for a Control Plane on the same machine
+as the Studio backend. Studio remembers the connection name and URL. Re-enter
+the key when reconnecting or changing the URL. The inventory shows the applications visible to the
+key, their state, health, environment, data plane, namespace, and instance count.
+Refreshing a connection keeps its search and environment filters when the
+selected environment is still present.
+
+You can qualify either Python archive from a clean directory without a Studio
+checkout. Run `python path/to/application.pympkg --check`, then run a specific
+task with `--task <task-id> --environment <packaged-profile>`. In a managed
+deployment, stopping every starter leaves the worker idle. Starting a starter
+again opens its listener or resumes its schedule with the same deployment settings.
+
 ## 2. Prepare the software on Windows
 
 From the repository root in PowerShell:

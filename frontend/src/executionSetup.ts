@@ -1,8 +1,11 @@
 import { taskEntryActivities } from "./taskEntry";
 
 export type LaunchMode = "run" | "debug" | "subtask";
+export type SetupMode = LaunchMode | "debug-input";
 export type SubtaskInputFormat = "json" | "xml";
-export type LaunchOptions = { input: unknown; environment: string; capture: boolean; testSubtask?: boolean; inputFormat?: SubtaskInputFormat };
+export type LaunchOptions = { input: unknown; environment: string; capture: boolean; testSubtask?: boolean; inputFormat?: SubtaskInputFormat; retainHistoryInput?: boolean; debugTestMode?: boolean; pauseAtEntry?: boolean };
+export type TaskLaunch = {mode: LaunchMode; taskId: string; options: LaunchOptions};
+export const maxLaunchTasks = 50;
 export type SubtaskInputReport = {
   format: "none" | "json" | "xsd";
   name?: string;
@@ -26,6 +29,15 @@ export type LaunchProject = {
   resources: Connection[];
   properties: Record<string, { key: string; value: unknown }[]>;
 };
+
+export function launchTaskChoices(tasks: LaunchTask[], mode: SetupMode) {
+  return tasks.filter(task => !task.library_origin && (task.kind === "subtask" || mode !== "subtask" && task.kind === "starter"));
+}
+
+export function selectedLaunchMode(mode: SetupMode, task?: LaunchTask): LaunchMode {
+  if (mode === "debug-input") return "debug";
+  return mode === "run" && task?.kind === "subtask" ? "subtask" : mode;
+}
 
 export function parseLaunchInput(source: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(source);

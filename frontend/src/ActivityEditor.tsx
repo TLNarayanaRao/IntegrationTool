@@ -1,3 +1,4 @@
+import { avroMappingSchema, hasXsdDependencies, isAvroSchemaAsset, isXsdSchema, projectSchemaContract } from "./schemaAssets";
 import XPathFunctionPalette from "./XPathFunctionPalette";
 import {designerXPathFunctions} from "./xpathPalette";
 import XsdStructurePicker from "./XsdStructurePicker";
@@ -36,7 +37,7 @@ import {mappingSchemaDefinition} from "./mapperSchemaSample";
 import {activityMappingRules, activityMappingsFromRules, autoMapLoopChildren, emptyRepeatOccurrence, mapActivityRepeatingDrop, mapRepeatingDrop, relativeLoopExpression, expandLoopExpression, removeRepeatOccurrence, removeMappingSubtree, type RepeatingDropMode} from "./mapperLoopMappings";
 import { hasInputValue, missingRequiredInputs } from "./requiredInputMappings";
 import InputTargetSearch, { useInputTargetSearch } from "./InputTargetSearch";
-import type { InputTarget } from "./inputTargetNavigation";
+import { removedInputTargetKey, type InputTarget } from "./inputTargetNavigation";
 import { isEventActivity } from "./taskEntry";
 import { activityGuidance } from "./activityGuidance";
 import { activityCircuitDefaults, activityCircuitErrors, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
@@ -913,6 +914,27 @@ export function activityContract(n: any): Contract {
     output: [d("workbook", "Workbook result", "object"), d("workbook.fileName", "Workbook file name"), d("workbook.sheetCount", "Worksheet count", "integer"), d("workbook.sheets", "Worksheets/tabs", "array"), d("workbook.sheets.name", "Worksheet name"), d("workbook.sheets.headers", "Column headers", "array"), d("workbook.sheets.rows", "Nested JSON row data", "array")],
     errors: [{ type: "EXCEL_READ", description: "The workbook, requested worksheet, or cell data could not be read." }],
   };
+  if (n.type === "avro") {
+    const parsing = op === "parse";
+    return {
+      configuration: [],
+      input: [
+        ...(parsing ? [d("avroBytes", "Avro data", "base64", false, "Map base64 data or a binary output from a previous activity. If omitted, reads the previous output.")]
+          : [d("value", "Value or records", "json", false, "Map a value for datum mode or an array of records for container mode. If omitted, uses the previous output.")]),
+        d("avroSchema", "Avro writer schema", "json", !n.config.avroSchemaId && (!parsing || ["datum", "single-object"].includes(n.config.avroMode)), "Map an Avro schema object or .avsc JSON text to override the selected project writer schema."),
+        d("avroMode", "Avro mode", "string", false, "Override the default with container, datum, or single-object."),
+        ...(parsing ? [d("avroReaderSchema", "Reader schema", "json", false, "Optional reader schema for Avro schema evolution. Avro applies reader defaults and field aliases.")]
+          : [d("avroCodec", "Compression codec", "string", false, "Use null (default) or deflate for containers. Raw datums are uncompressed.")]),
+      ],
+      output: [
+        ...(parsing ? [d("value", "Decoded value", "json", false, "An array of records for a container or one value for a raw datum.")]
+          : [d("avroBytes", "Base64 Avro data", "base64", false, "Serialized Avro bytes encoded as base64 for mapping to a binary file or message."),
+             d("byteCount", "Byte count", "integer", false, "Length of the Avro data before base64 encoding.")]),
+        d("recordCount", "Record count", "integer", false, "Number of records processed for a container, or one for a raw datum."),
+      ],
+      errors: [{ type: parsing ? "AvroParseException" : "AvroRenderException", description: "The Avro bytes, schemas, or mapped values could not be processed." }],
+    };
+  }
   if (n.type === "xml" || n.type === "json" || n.type === "flat") {
     const format = n.type.toUpperCase();
     const parsing = op === "parse";
@@ -1691,6 +1713,19 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
       : schemaFields;
     return parsing ? { ...contract, output: [...contract.output.filter(field => !fields.some(candidate => candidate.key === field.key)), ...fields] } : { ...contract, input: [...contract.input.filter(field => !fields.some(candidate => candidate.key === field.key)), ...fields] };
   }
+  if (node.type === "avro") {
+    const parsing = node.config.operation === "parse";
+    const schemaId = (parsing && node.config.avroReaderSchemaId) || node.config.avroSchemaId;
+    const asset = schemas.find(item => item.id === schemaId || item.name === schemaId);
+    if (!asset) return contract;
+    try {
+      const record = avroMappingSchema(asset.content);
+      const value = ["datum", "single-object"].includes(node.config.avroMode) ? record : { type: "array", items: record };
+      const fields = schemaDataFields(JSON.stringify({ type: "object", properties: { value } }));
+      return parsing ? { ...contract, output: [...fields, ...contract.output.filter(field => field.key !== "value")] }
+        : { ...contract, input: [...fields, ...contract.input.filter(field => field.key !== "value")] };
+    } catch { return contract; }
+  }
   if (node.type === "snowflake" && node.config?.entityMetadata?.columns?.length) {
     const columns = node.config.entityMetadata.columns.map((column: any) => d(column.name, column.name, column.xsdType || "string", !!column.notNull));
     if (node.config.operation === "query") return { ...contract, output: [d("rows", "Query result records", "array"), ...columns.map((field: DataField) => ({ ...field, key: `rows.${field.key}` })), d("rowCount", "Rows returned", "integer")] };
@@ -1834,6 +1869,7 @@ const activityDocumentation: Record<string, { summary: string; behavior: string 
   log: { summary: "Writes a structured application log event.", behavior: "Message, level, and payload accept constants or dynamic mappings. Advanced automatic payload logging can be used when a dedicated Log activity is unnecessary." },
   xml: { summary: "Parses XML text into an XSD-defined tree or renders an XSD-defined tree as XML.", behavior: "Parse XML accepts serialized XML in Input and defines its published tree in Output Editor. Render XML defines and maps its source tree in Input Editor, then emits xmlString (or binary output when selected)." },
   json: { summary: "Converts between serialized JSON and a schema-defined activity tree.", behavior: "Parse JSON accepts jsonString and publishes the structure selected in Output Editor. Render JSON maps the structure selected in Input Editor and emits jsonString." },
+  avro: { summary: "Parses or renders schema-based Apache Avro data.", behavior: "Select project Avro writer and reader schemas or map them dynamically in Input. A container carries its writer schema and returns an array of records. Raw datum and single-object modes use an explicit writer schema. Single-object mode checks the writer fingerprint. Render Avro emits base64 bytes and a record count." },
   flat: { summary: "Parses/renders delimited and fixed-width data with nested records, HDT groups and bounded file streaming.", behavior: "Select streaming, nested/HDT grouping and validation in Configuration; map paths, recordLayouts and wholeFileRules dynamically in Input. Streaming Parse/Render returns file/count metadata. Trailer controls and whole-file counts, totals, disk-backed uniqueness and optional full XSD validation complete before atomic publication. Complete-file XSD replaces batch XSD checks for that stream. Continue on record errors supports bounded recovery; framing/control errors remain fatal." },
 };
 
@@ -1944,7 +1980,7 @@ function requiredInputDefaults(
   return { fields, defaults };
 }
 
-export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:any[], resources:any[]) {
+export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:any[], resources:any[], requiredOnly = false) {
   const config = node.config || {}, issues: Array<{ path: string; error: string; target?: InputTarget }> = [];
   const mapper = isMapperActivity(node.type);
   const contract = mapper ? undefined : resolvedActivityContract(node, task, tasks, schemas, resources);
@@ -1959,7 +1995,7 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
       issues.push({ ...issue, error: "Required input is missing. Map a value or configure a supported default." });
     }
   }
-  if (!rules.length) return issues;
+  if (requiredOnly || !rules.length) return issues;
   const paths = mappingCompletionPaths(upstreamActivitySources(node, task, tasks, schemas, resources));
   const check = (target: InputTarget, value:any, constant = false) => {
     const expression = constant || value && typeof value === 'object' ? JSON.stringify(value)
@@ -1990,7 +2026,17 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
   return issues;
 }
 
+export function mappingImpactFields(node: any, task: any, tasks: any[], schemas: any[], resources: any[]) {
+  const config = node.config || {};
+  if (isMapperActivity(node.type)) return {
+    input: mapperSchemaFields(config, schemas), source: mapperSourceSchemaFields(config, schemas), output: mapperOutputFields(config, schemas),
+  };
+  const contract = resolvedActivityContract(node, task, tasks, schemas, resources);
+  return { input: dataTreeRows(runtimeMappableInputs(node, contract)), source: [], output: dataTreeRows(contract.output) };
+}
+
 export default function ActivityEditor({
+  projectId,
   node,
   task,
   resources,
@@ -2003,6 +2049,7 @@ export default function ActivityEditor({
   navigateTask,
   createConnection,
   inputTargetRequest,
+  removedInputTargets,
   tab,
   update,
 }: any) {
@@ -2010,8 +2057,8 @@ export default function ActivityEditor({
   const contract = useMemo(() => resolvedActivityContract(node, task, tasks, schemas || [], resources || []),
     [node, task, tasks, schemas, resources]),
     storedConfig = node.config || {},
-    selectedTargetSchema = isMapperActivity(node.type) && storedConfig.targetSchemaId ? (schemas || []).find((schema: any) => schema.id === storedConfig.targetSchemaId) : undefined,
-    cfg = selectedTargetSchema ? { ...storedConfig, targetSchema: {}, targetSchemaText: selectedTargetSchema.content } : storedConfig,
+    selectedTargetSchema = isMapperActivity(node.type) && storedConfig.targetSchemaId ? (schemas || []).find((schema: any) => schema.id === storedConfig.targetSchemaId || schema.name === storedConfig.targetSchemaId) : undefined,
+    cfg = selectedTargetSchema ? { ...storedConfig, targetSchemaId: selectedTargetSchema.id, targetSchema: {}, targetSchemaText: selectedSchemaText(selectedTargetSchema.content, storedConfig.targetSchemaText) } : storedConfig,
     selectedSapConnection = node.type === "sap" ? resources.find((resource: any) => resource.id === cfg.resourceId) : null,
     selectedSapConfig = selectedSapConnection?.config || {},
     derivedConfiguration = node.type === "sap" && cfg.operation === "idoc_listener" ? {
@@ -2147,7 +2194,7 @@ export default function ActivityEditor({
         {node.type === "catch" && <CatchAIEditor nodeId={`${task?.id}:${node.id}`} exceptionTypes={exceptionTypes} handleExceptions={handleExceptions}/>}
         {isMapperActivity(node.type) && (
           <>
-            <TransformSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
+            <TransformSchemaEditor key={node.id} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
             <TransformPoliciesEditor config={cfg} nativeOnly={node.type === "native_map"} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
 
           </>
@@ -2167,6 +2214,7 @@ export default function ActivityEditor({
             </button>
         {mapperOpen && (
           <MapperStudio
+            caseScope={JSON.stringify([projectId,task?.id,node.id])}
             config={cfg}
             nativeOnly={node.type === "native_map"}
             sources={upstreamSources}
@@ -2178,12 +2226,13 @@ export default function ActivityEditor({
               setMapperOpen(false);
             }}
           />
-        )}</>} config={cfg} schemas={schemas || []} setSourceCoercions={(value:any) => set("sourceCoercions", value)} properties={properties} sources={upstreamSources} runtimeVariables={groupVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} setMappings={(value: any) => set("mappings", value)} saveInputDraft={(mappings: any[], sourceCoercions: any) => update({config: {...cfg, mappings, sourceCoercions}})} inputTargetRequest={inputTargetRequest}/>
+        )}</>} config={cfg} schemas={schemas || []} setSourceCoercions={(value:any) => set("sourceCoercions", value)} properties={properties} sources={upstreamSources} runtimeVariables={groupVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} setMappings={(value: any) => set("mappings", value)} saveInputDraft={(mappings: any[], sourceCoercions: any) => update({config: {...cfg, mappings, sourceCoercions}})} inputTargetRequest={inputTargetRequest} removedInputTargets={removedInputTargets}/>
     ) : (
       <InputEditor
         key={`${task?.id}:${node.id}`}
         node={node}
         inputTargetRequest={inputTargetRequest}
+        removedInputTargets={removedInputTargets}
         fields={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? contract.input : runtimeMappableInputs(node, contract)}
         mappings={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? httpInputMappings(cfg) : isParseRender(node) ? formatInputMappings(cfg, contract).values : cfg.inputMappings || {}}
         set={(v: any) => {
@@ -2200,7 +2249,8 @@ export default function ActivityEditor({
         runtimeVariables={groupVariables}
         customFunctions={customFunctions}
         updateCustomFunctions={updateCustomFunctions}
-        before={isParseRender(node) ? <><div className="contract-grid">{nameField}</div>{cfg.operation !== "parse" && !(node.type === "json" && cfg.schemaType === "Generic") && <DataContractSchemaEditor node={node} config={cfg} schemas={schemas || []} direction="input" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}</> : null}
+        before={node.type === "avro" ? <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
+          : isParseRender(node) ? <><div className="contract-grid">{nameField}</div>{cfg.operation !== "parse" && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="input" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}</> : null}
       />
     );
   if (tab === "map_test" && isMapperActivity(node.type))
@@ -2208,7 +2258,7 @@ export default function ActivityEditor({
   if (tab === "map_test" && node.type === "script_transform")
     return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
-    return isMapperActivity(node.type) ? <TransformOutputEditor config={cfg} schemas={schemas}/> : <OutputEditor fields={contract.output} config={cfg} set={set} before={(["xml", "json", "flat"].includes(node.type) && cfg.operation === "parse" && !(node.type === "json" && cfg.schemaType === "Generic")) ? <DataContractSchemaEditor node={node} config={cfg} schemas={schemas || []} direction="output" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/> : null}/>;
+    return isMapperActivity(node.type) ? <TransformOutputEditor config={cfg} schemas={schemas}/> : <OutputEditor fields={contract.output} config={cfg} set={set} before={(["xml", "json", "flat"].includes(node.type) && cfg.operation === "parse") ? <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="output" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/> : null}/>;
   if (tab === "advanced")
     return (
       <AdvancedEditor
@@ -2244,10 +2294,10 @@ function CatchAIEditor({ nodeId, exceptionTypes, handleExceptions }: any) {
   useEffect(() => setSelected([]), [nodeId, exceptionKey]);
   const toggle = (type: string) => setSelected((current) => current.includes(type) ? current.filter((item) => item !== type) : [...current, type]);
   return <section className="catch-ai-editor">
-    <header><WandSparkles/><span><b>Catch AI · Task exception analyzer</b></span><i>{exceptionTypes.length} FOUND</i></header>
+    <header><ShieldAlert/><span><b>Build Catch · Task exception analyzer</b></span><i>{exceptionTypes.length} FOUND</i></header>
     <div className="catch-ai-actions"><button type="button" onClick={() => setSelected(exceptionTypes)}>Select all</button><button type="button" onClick={() => setSelected([])}>Clear</button></div>
     <div className="catch-ai-types">{exceptionTypes.map((type: string) => <label key={type} className={selected.includes(type) ? "selected" : ""}><input type="checkbox" checked={selected.includes(type)} onChange={() => toggle(type)}/><ShieldAlert/><span><b>{type}</b></span></label>)}</div>
-    <footer><span>Generated Throw activities map the caught error type, code, message, details, and stack trace automatically.</span><button type="button" disabled={!selected.length} onClick={() => handleExceptions?.(selected)}><WandSparkles/> Handle {selected.length || "selected"} exception{selected.length === 1 ? "" : "s"}</button></footer>
+    <footer><span>Generated Throw activities map the caught error type, code, message, details, and stack trace automatically.</span><button type="button" disabled={!selected.length} onClick={() => handleExceptions?.(selected)}><ShieldAlert/> Handle {selected.length || "selected"} exception{selected.length === 1 ? "" : "s"}</button></footer>
   </section>;
 }
 
@@ -2404,16 +2454,26 @@ function InlineMapperFields({ text, save }: { text: string; save: (text: string)
 }
 
 function TransformSchemaEditor({ config, schemas, setConfig }: any) {
-  const choose = (id: string) => {
+  const [schemaStatus, setSchemaStatus] = useState({busy: false, error: ""});
+  const choose = (id: string, control?: HTMLSelectElement) => {
     if (id === "inline") {
       setConfig({ targetSchemaId: "", targetSchemaText: config.targetSchemaText || "{\n  \"type\": \"object\",\n  \"properties\": {}\n}" });
       return;
     }
     const schema = schemas.find((item: any) => item.id === id);
-    if (schema) setConfig({ targetSchemaId: schema.id, targetSchema: {}, targetSchemaText: selectXsdStructure(schema.content) });
+    if (schema) {
+      const apply = (content: string) => setConfig({ targetSchemaId: schema.id, targetSchema: {}, targetSchemaText: selectXsdStructure(content) });
+      const contract = projectSchemaContract(schema);
+      if (typeof contract === "string") { setSchemaStatus({busy: false, error: ""}); apply(contract); }
+      else {
+        setSchemaStatus({busy: true, error: ""});
+        void contract.then(content => { if (control?.isConnected === false) return; apply(content); setSchemaStatus({busy: false, error: ""}); },
+          error => setSchemaStatus({busy: false, error: error.message}));
+      }
+    }
   };
   const id = config.targetSchemaId || "inline", text = id === "inline" ? config.targetSchemaText || JSON.stringify(config.targetSchema || {}, null, 2) : "";
-  return <div className="transform-schema-editor"><div className="transform-schema-heading"><Braces/><span><b>TARGET TRANSFORMATION CONTRACT</b></span></div><div className="transform-schema-columns single"><section><header><span><b>Target schema</b></span><select aria-label="Target schema" value={id} onChange={(event) => choose(event.target.value)}><option value="inline">Inline schema…</option>{schemas.map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header><XsdStructurePicker label="Target structure" text={schemas.find((schema:any)=>schema.id===config.targetSchemaId)?.content ? selectedSchemaText(schemas.find((schema:any)=>schema.id===config.targetSchemaId).content,config.targetSchemaText) : text} onChange={targetSchemaText=>setConfig({targetSchemaText})}/>{id === "inline" && <><InlineMapperFields text={text} save={targetSchemaText => setConfig({targetSchemaId:"", targetSchemaText})}/><details><summary>Edit inline schema</summary><textarea aria-label="Target inline schema" value={text} onChange={(event) => setConfig({ targetSchemaId: "", targetSchemaText: event.target.value })} placeholder="Paste target JSON Schema or XSD here…" spellCheck={false}/></details><SchemaHierarchyPreview text={text}/></>}</section></div></div>;
+  return <div className="transform-schema-editor"><div className="transform-schema-heading"><Braces/><span><b>TARGET TRANSFORMATION CONTRACT</b></span></div><div className="transform-schema-columns single"><section><header><span><b>Target schema</b></span><select aria-label="Target schema" disabled={schemaStatus.busy} value={id} onChange={(event) => choose(event.target.value, event.currentTarget)}><option value="inline">Inline schema…</option>{schemas.filter((schema: any) => !isAvroSchemaAsset(schema)).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header>{schemaStatus.error && <p role="alert">{schemaStatus.error}</p>}<XsdStructurePicker label="Target structure" text={schemas.find((schema:any)=>schema.id===config.targetSchemaId)?.content ? selectedSchemaText(schemas.find((schema:any)=>schema.id===config.targetSchemaId).content,config.targetSchemaText) : text} onChange={targetSchemaText=>setConfig({targetSchemaText})}/>{id === "inline" && <><InlineMapperFields text={text} save={targetSchemaText => setConfig({targetSchemaId:"", targetSchemaText})}/><details><summary>Edit inline schema</summary><textarea aria-label="Target inline schema" value={text} onChange={(event) => setConfig({ targetSchemaId: "", targetSchemaText: event.target.value })} placeholder="Paste target JSON Schema or XSD here…" spellCheck={false}/></details><SchemaHierarchyPreview text={text}/></>}</section></div></div>;
 }
 
 const mapperSourceTypes = ["string", "int", "integer", "long", "short", "byte", "number", "decimal", "double", "float", "boolean", "date", "datetime", "time"];
@@ -2539,24 +2599,51 @@ function TaskBoundarySchemaEditor({ node, config, schemas, setConfig }: any) {
     if (schema) setConfig({ interfaceSchemaId: schema.id, interfaceSchemaText: selectXsdStructure(schema.content) });
   };
   const selected = config.interfaceSchemaId || (config.interfaceSchemaText ? "inline" : ""), start = node.type === "start";
-  return <div className="transform-schema-editor task-interface-editor"><div className="transform-schema-heading"><Braces/><span><b>{start ? "TASK INPUT INTERFACE" : "TASK RETURN INTERFACE"}</b></span></div><div className="transform-schema-columns single"><section><header><span><b>{start ? "Input schema" : "Output schema"}</b></span><select aria-label={start ? "Task input schema" : "Task output schema"} value={selected} onChange={(event) => choose(event.target.value)}><option value="">Generic object</option><option value="inline">Inline schema…</option>{schemas.map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header><XsdStructurePicker label={start ? "Task input structure" : "Task output structure"} text={schemas.find((schema:any)=>schema.id===selected)?.content ? selectedSchemaText(schemas.find((schema:any)=>schema.id===selected).content,config.interfaceSchemaText) : config.interfaceSchemaText || ""} onChange={interfaceSchemaText=>setConfig({interfaceSchemaText})}/>{selected === "inline" && <><details><summary>Edit inline schema</summary><textarea aria-label={start ? "Task input inline schema" : "Task output inline schema"} value={config.interfaceSchemaText || ""} onChange={(event) => setConfig({ interfaceSchemaId: "", interfaceSchemaText: event.target.value })} placeholder="Paste JSON Schema or XSD here…" spellCheck={false}/></details><SchemaHierarchyPreview text={config.interfaceSchemaText || ""}/></>}</section></div></div>;
+  return <div className="transform-schema-editor task-interface-editor"><div className="transform-schema-heading"><Braces/><span><b>{start ? "TASK INPUT INTERFACE" : "TASK RETURN INTERFACE"}</b></span></div><div className="transform-schema-columns single"><section><header><span><b>{start ? "Input schema" : "Output schema"}</b></span><select aria-label={start ? "Task input schema" : "Task output schema"} value={selected} onChange={(event) => choose(event.target.value)}><option value="">Generic object</option><option value="inline">Inline schema…</option>{schemas.filter((schema: any) => !isAvroSchemaAsset(schema)).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header><XsdStructurePicker label={start ? "Task input structure" : "Task output structure"} text={schemas.find((schema:any)=>schema.id===selected)?.content ? selectedSchemaText(schemas.find((schema:any)=>schema.id===selected).content,config.interfaceSchemaText) : config.interfaceSchemaText || ""} onChange={interfaceSchemaText=>setConfig({interfaceSchemaText})}/>{selected === "inline" && <><details><summary>Edit inline schema</summary><textarea aria-label={start ? "Task input inline schema" : "Task output inline schema"} value={config.interfaceSchemaText || ""} onChange={(event) => setConfig({ interfaceSchemaId: "", interfaceSchemaText: event.target.value })} placeholder="Paste JSON Schema or XSD here…" spellCheck={false}/></details><SchemaHierarchyPreview text={config.interfaceSchemaText || ""}/></>}</section></div></div>;
+}
+
+function AvroSchemaEditor({ config, schemas, setConfig }: any) {
+  const assets = schemas.filter(isAvroSchemaAsset);
+  const selector = (key: string, label: string) => <label>{label}<select value={config[key] || ""} onChange={event => setConfig({[key]: event.target.value})}>
+    <option value="">{key === "avroReaderSchemaId" ? "Use the writer structure" : "Map a schema or use the container header"}</option>
+    {assets.map((asset: any) => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
+    {config[key] && !assets.some((asset: any) => asset.id === config[key]) && <option value={config[key]}>Missing Avro schema</option>}
+  </select></label>;
+  return <section className="contract-grid" aria-label="Avro project schemas">
+    <label>Default Avro mode<select value={config.avroMode || "container"} onChange={event => setConfig({avroMode: event.target.value})}>
+      <option value="container">Container file</option><option value="datum">Binary datum</option><option value="single-object">Single-object encoding</option>
+    </select></label>
+    {selector("avroSchemaId", "Project writer schema")}
+    {config.operation === "parse" && selector("avroReaderSchemaId", "Project reader schema")}
+  </section>;
 }
 
 function DataContractSchemaEditor({ node, config, schemas, direction, setConfig }: any) {
-  const selected = config.schemaId || (config.schemaText ? "inline" : "");
+  const [schemaStatus, setSchemaStatus] = useState({busy: false, error: ""});
   const projectSchema = activitySchemaAsset(node, schemas);
+  const selected = config.schemaId ? projectSchema?.id || config.schemaId : config.schemaText ? "inline" : "";
   const text = activitySchemaText(node,schemas);
   const format = node.type === "flat" ? "data record" : node.type.toUpperCase();
-  const choose = (id: string) => {
+  const choose = (id: string, control?: HTMLSelectElement) => {
     if (!id) { setConfig({ schemaId: "", schemaText: "" }); return; }
     if (id === "inline") {
       setConfig({ schemaId: "", schemaText: config.schemaText || "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n  <xs:element name=\"root\" type=\"xs:string\"/>\n</xs:schema>" });
       return;
     }
     const asset=schemas.find((schema:any)=>schema.id===id);
-    setConfig({ schemaId: id, schemaText: selectXsdStructure(asset?.content || "") });
+    if (!asset) return;
+    const flag = direction === "output" ? "validateOutput" : "validateInput";
+    const apply = (content: string) => setConfig({ schemaId: id, schemaText: selectXsdStructure(content),
+      ...(node.type === "json" ? { schemaType: isXsdSchema(content) ? "XSD" : "Native JSON", [flag]: config[flag] ?? true } : {}) });
+    const contract = projectSchemaContract(asset, node.type !== "json");
+    if (typeof contract === "string") { setSchemaStatus({busy: false, error: ""}); apply(contract); }
+    else {
+      setSchemaStatus({busy: true, error: ""});
+      void contract.then(content => { if (control?.isConnected === false) return; apply(content); setSchemaStatus({busy: false, error: ""}); },
+        error => setSchemaStatus({busy: false, error: error.message}));
+    }
   };
-  return <div className="transform-schema-editor data-contract-editor"><div className="transform-schema-heading"><Braces/><span><b>{direction === "input" ? "INPUT EDITOR" : "OUTPUT EDITOR"} · {format} CONTRACT</b></span></div><div className="transform-schema-columns single"><section><header><span><b>Structure schema</b></span><select aria-label={`${direction} structure schema`} value={selected} onChange={(event) => choose(event.target.value)}><option value="">{!selected && projectSchema ? `From shared Data Format: ${projectSchema.name}` : "Select schema…"}</option><option value="inline">Inline schema…</option>{schemas.filter((schema:any) => !sharedDataFormat(schema.id, [schema])).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header><XsdStructurePicker label={`${direction} structure`} text={text} onChange={schemaText=>setConfig({schemaText})}/>{selected === "inline" && <details><summary>Edit inline schema</summary><textarea aria-label={`Inline ${direction} schema`} value={config.schemaText || ""} onChange={(event) => setConfig({ schemaId: "", schemaText: event.target.value })} placeholder="Paste an inline XSD or JSON Schema here…" spellCheck={false}/></details>}<SchemaHierarchyPreview text={text} schemaPath={projectSchema?.source_path || projectSchema?.name} schemaDocuments={schemas}/></section></div></div>;
+  return <div className="transform-schema-editor data-contract-editor"><div className="transform-schema-heading"><Braces/><span><b>{direction === "input" ? "INPUT EDITOR" : "OUTPUT EDITOR"} · {format} CONTRACT</b></span></div><div className="transform-schema-columns single"><section><header><span><b>Structure schema</b></span><select aria-label={`${direction} structure schema`} disabled={schemaStatus.busy} value={selected} onChange={(event) => choose(event.target.value, event.currentTarget)}><option value="">{!selected && projectSchema ? `From shared Data Format: ${projectSchema.name}` : "Select schema…"}</option><option value="inline">Inline schema…</option>{schemas.filter((schema:any) => !isAvroSchemaAsset(schema) && !sharedDataFormat(schema.id, [schema])).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header>{schemaStatus.error && <p role="alert">{schemaStatus.error}</p>}<XsdStructurePicker label={`${direction} structure`} text={text} onChange={schemaText=>setConfig({schemaText})}/>{selected === "inline" && <details><summary>Edit inline schema</summary><textarea aria-label={`Inline ${direction} schema`} value={config.schemaText || ""} onChange={(event) => setConfig({ schemaId: "", schemaText: event.target.value })} placeholder="Paste an inline XSD or JSON Schema here…" spellCheck={false}/></details>}<SchemaHierarchyPreview text={text} schemaPath={projectSchema?.source_path || projectSchema?.name} schemaDocuments={schemas}/></section></div></div>;
 }
 
 function SchemaHierarchyPreview({ text, schemaPath, schemaDocuments }: { text: string; schemaPath?: string; schemaDocuments?: any[] }) {
@@ -2765,11 +2852,12 @@ function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas
   }
   return cache.current;
 }
-export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = []): ActivitySource[] {
-  if (!node || !task) return [];
+export function upstreamActivityDistances(node: any, task: any) {
+  const distance = new Map<string, number>();
+  if (!node || !task) return distance;
   const reverse = new Map<string, string[]>();
   (task.transitions || []).forEach((edge: any) => reverse.set(edge.target, [...(reverse.get(edge.target) || []), edge.source]));
-  const distance = new Map<string, number>(), queue: Array<{ id: string; distance: number }> = [{ id: node.id, distance: 0 }];
+  const queue: Array<{ id: string; distance: number }> = [{ id: node.id, distance: 0 }];
   while (queue.length) {
     const current = queue.shift()!;
     for (const source of reverse.get(current.id) || []) {
@@ -2778,6 +2866,10 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
       distance.set(source, nextDistance); queue.push({ id: source, distance: nextDistance });
     }
   }
+  return distance;
+}
+export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = []): ActivitySource[] {
+  const distance = upstreamActivityDistances(node, task);
   return [...distance.entries()].map(([id, pathDistance]) => {
     const activity = (task.activities || []).find((item: any) => item.id === id);
     if (!activity) return null;
@@ -3056,7 +3148,29 @@ function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, du
   </div>;
 }
 
-function InputEditor({ node, fields, mappings, set, properties, sources, runtimeVariables = [], customFunctions, updateCustomFunctions, before, inputTargetRequest, expanded = false }: any) {
+function RemovedInputMappings({ targets, fields, rules, jumpKey, onRemove }: {
+  targets?: InputTarget[]; fields: Array<{ path: string }>; rules: any[]; jumpKey?: string; onRemove: (rules: any[]) => void;
+}) {
+  const removed = targets?.flatMap(target => {
+    if (fields.some(field => field.path === target.path)) return [];
+    const rule = rules.find(rule => rule.target === target.path && rule.occurrenceId === target.occurrenceId);
+    return rule ? [{ target, rule }] : [];
+  });
+  if (!removed?.length) return null;
+  return <section className="sample-removed-mappings" aria-label="Mappings to removed fields">
+    <strong>Mappings to removed fields</strong>
+    {removed.map(({ target, rule }) => {
+      const key = removedInputTargetKey(target);
+      const value = rule.inputValue ?? (rule.operator ? rule : rule.constant !== undefined ? rule.constant : rule.source);
+      return <div key={key} tabIndex={-1} data-input-row={key} data-input-jump={jumpKey === key || undefined}>
+        <label><code>{target.path}</code><textarea rows={1} readOnly value={typeof value === 'string' ? value : JSON.stringify(value, null, 2)}/></label>
+        <button type="button" onClick={() => onRemove(removeMappingSubtree(rules, target.path, target.occurrenceId, !!rule.duplicateOf))}>Remove mapping</button>
+      </div>;
+    })}
+  </section>;
+}
+
+function InputEditor({ node, fields, mappings, set, properties, sources, runtimeVariables = [], customFunctions, updateCustomFunctions, before, inputTargetRequest, removedInputTargets, expanded = false }: any) {
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
   const requestTree = node.type === "http" || node.type === "http_response" || (node.type === "rest" && node.config?.operation === "invoke");
   const buildRows = (values:DataField[]) => dataTreeRows(values).map(field => ({...field,
@@ -3167,6 +3281,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, runtime
       {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
       {displayRows.length > 0 && <InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
         collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}/>}
+      <RemovedInputMappings targets={removedInputTargets} fields={rows} rules={rules} jumpKey={targetSearch.jumpKey} onRemove={rules => set(activityMappingsFromRules(rules))}/>
       <div className="input-contract-tree"><header><Braces/><b>{node.name}</b></header>{targetSearch.rows.map(row => {
         if (!targetSearch.active && row.ancestors.some(key => tree.collapsed.has(key))) return null;
         const field = row.field;
@@ -3541,7 +3656,7 @@ function MapperCoercionEditor({ values, schemas, sources, sourcePaths, mappings,
     </select></label>
     <label>Coercion schema<select value={schemaId} onChange={event=>{
       const id = event.target.value;setSchemaId(id);setSchema(selectXsdStructure(schemas.find(asset=>asset.id===id)?.content || ""));setType("");
-    }}><option value="">Inline or cardinality only</option>{schemas.map(asset=><option key={asset.id} value={asset.id}>{asset.name}</option>)}</select></label>
+    }}><option value="">Inline or cardinality only</option>{schemas.filter((schema: any) => !isAvroSchemaAsset(schema)).map(asset=><option key={asset.id} value={asset.id}>{asset.name}</option>)}</select></label>
     <XsdStructurePicker label="Source view structure" text={schema} onChange={value=>{setSchema(value);setType("");}}/>
     {!schemaId && <label>Inline coercion contract<textarea value={schema} onChange={event=>{setSchema(event.target.value);setType("");}} spellCheck={false}/></label>}
     {!!types.length && <label>XSD complex type<select value={type} onChange={event=>setType(event.target.value)}>
@@ -3750,12 +3865,15 @@ function RepeatingDropDialog({ drop, close, finish }: { drop: RepeatingDrop; clo
   </ModalLayer>;
 }
 
-function TransformInputEditor({ config, properties, sources, schemas = [], setSourceCoercions, runtimeVariables = [], setMappings, saveInputDraft, customFunctions, updateCustomFunctions, expanded = false, actions, editorTitle = "DataCompose · Expanded Input Editor", inputTargetRequest }: any) {
-  const sourcePaths=useMemo(()=>{
-    const asset=schemas.find((schema:any)=>schema.id===config.sourceSchemaId);
-    return transformSchemaFields({targetSchemaText:asset ? selectedSchemaText(asset.content,config.sourceSchemaText) : config.sourceSchemaText,
-      targetSchema:config.sourceSchema,schemaPath:asset?.source_path || asset?.name,schemaDocuments:schemas}).map(field=>'last.'+field.path);
-  },[config.sourceSchemaText,config.sourceSchema,config.sourceSchemaId,schemas]);
+function mapperSourceSchemaFields(config: any, schemas: any[]) {
+  const asset = schemas.find(schema => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
+  return transformSchemaFields({targetSchemaText: asset ? selectedSchemaText(asset.content, config.sourceSchemaText) : config.sourceSchemaText,
+    targetSchema: config.sourceSchema, schemaPath: asset?.source_path || asset?.name, schemaDocuments: schemas});
+}
+
+function TransformInputEditor({ config, properties, sources, schemas = [], setSourceCoercions, runtimeVariables = [], setMappings, saveInputDraft, customFunctions, updateCustomFunctions, expanded = false, actions, editorTitle = "DataCompose · Expanded Input Editor", inputTargetRequest, removedInputTargets }: any) {
+  const sourcePaths = useMemo(() => mapperSourceSchemaFields(config, schemas).map(field => 'last.' + field.path),
+    [config.sourceSchemaText,config.sourceSchema,config.sourceSchemaId,schemas]);
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
   const fields = useMemo<SchemaTreeField[]>(() => mapperSchemaFields(config, schemas), [config.targetSchemaText, config.targetSchema, config.targetSchemaId, schemas]), resize = useSourcePaneWidth(expanded ? 360 : 280), tree = useTreeCollapse(), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(fields[0]?.path || ""), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any[]>([]), mappings = Array.isArray(config.mappings) ? config.mappings : [];
   const [selectedConnectionsOnly, setSelectedConnectionsOnly] = useState(false);
@@ -3863,6 +3981,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     {visualMapping && setSourceCoercions && <MapperCoercionEditor values={config.sourceCoercions || {}} schemas={schemas} sources={sources} sourcePaths={sourcePaths} mappings={mappings} update={setSourceCoercions}/>}
     {visualMapping && <MapperXPathBuilder config={config} savedSource={selectedRule?.select || selectedRule?.source} target={selected} targetType={selectedField?.type}
       apply={canApplyXPath ? source => updateRule(selected,selectedOccurrence,{source,select:selectedLoop ? source : undefined,constant:undefined}) : undefined}/>}
+    <RemovedInputMappings targets={removedInputTargets} fields={fields} rules={mappings} jumpKey={targetSearch.jumpKey} onRemove={setMappings}/>
     <div className="target-schema-tree">{targetSearch.rows.map(row => {
     if (!targetSearch.active && row.ancestors.some(key => tree.collapsed.has(key))) return null;
     const field = row.field, rule = row.rule, structural = structuralPaths.has(field.path) || isComplexSchemaType(field.type), canMapStructure = structural && field.repeating;
@@ -3898,7 +4017,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
   }}><TransformInputEditor config={{ ...config, mappings: draftMappings, sourceCoercions: draftSourceCoercions }} schemas={schemas} editorTitle={editorTitle} properties={properties} sources={sources} runtimeVariables={runtimeVariables} setMappings={setDraftMappings} setSourceCoercions={setSourceCoercions && setDraftSourceCoercions} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} expanded/></ExpandedInputMappingDialog>}</>;
 }
 function mapperSchemaFields(config: any, schemas: any[]) {
-  const asset = schemas.find(schema => schema.id === config.targetSchemaId);
+  const asset = schemas.find(schema => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
   return transformSchemaFields(asset ? {...config, targetSchemaText: selectedSchemaText(asset.content,config.targetSchemaText), schemaPath: asset.source_path || asset.name,
     schemaDocuments: schemas} : config);
 }
@@ -3924,22 +4043,25 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
 
 function TransformMapTestEditor({ node, config, schemas = [], customFunctions = [], setConfig }: any) {
   const selectedTarget = schemas.find((schema: any) => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
-  const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content,config.targetSchemaText) : config.targetSchemaText || "";
+  const selectedSource = schemas.find((schema: any) => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
+  const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content, config.targetSchemaText)
+    : config.targetSchemaText || (typeof config.targetSchema === "string" ? config.targetSchema : "");
+  const sourceSchemaText = selectedSource ? selectedSchemaText(selectedSource.content, config.sourceSchemaText) : config.sourceSchemaText;
   const initialInput = config.sampleInput ?? {};
   const [inputText, setInputText] = useState(() => typeof initialInput === "string" && initialInput.trimStart().startsWith("<") ? initialInput : JSON.stringify(initialInput, null, 2));
   const [outputText, setOutputText] = useState(() => config.lastTestOutputText ?? (config.lastTestOutput !== undefined ? JSON.stringify(config.lastTestOutput, null, 2) : ""));
   const [status, setStatus] = useState<"idle" | "running" | "valid" | "error">("idle");
   const [message, setMessage] = useState("Enter representative input data, then execute the mappings saved in the Input tab.");
   const mappings = Array.isArray(config.mappings) ? config.mappings : [];
-  const xmlSchemaDocuments = useMemo(() => config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
+  const xmlSchemaDocuments = useMemo(() => hasXsdDependencies(targetSchemaText) || config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
     ? {...config.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)} : undefined,
-    [config.xmlStylesheet, config.generatedXmlBinding, config.sourceCoercions, config.nativeXmlOutput, config.xmlSchemaDocuments, schemas]);
+    [targetSchemaText, config.xmlStylesheet, config.generatedXmlBinding, config.sourceCoercions, config.nativeXmlOutput, config.xmlSchemaDocuments, schemas]);
   const xmlTargetSchemaPath = selectedTarget?.source_path || selectedTarget?.name || config.xmlTargetSchemaPath;
   const run = async () => {
     setStatus("running"); setMessage("Executing mapping rules and formulas…");
     try {
       const input = inputText.trimStart().startsWith("<") ? inputText : JSON.parse(inputText);
-      const response = await fetch("/api/mapper/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input, mappings, targetSchema: targetSchemaText || config.targetSchema || {}, targetSchemaText, options: { ...config, nativeOnly: node.type === "native_map", customFunctions, xmlSchemaDocuments, xmlTargetSchemaPath } }) });
+      const response = await fetch("/api/mapper/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input, mappings, targetSchema: targetSchemaText || config.targetSchema || {}, targetSchemaText, options: { ...config, nativeOnly: node.type === "native_map", customFunctions, sourceSchemaText, xmlSchemaDocuments, xmlTargetSchemaPath } }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || result.message || "Mapping test failed");
       setOutputText(result.outputText ?? (typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? {}, null, 2)));
@@ -4021,14 +4143,16 @@ function AdvancedEditor({ node, value, properties, set }: any) {
   const supportsCircuit = supportsActivityCircuit(node.type, operation);
   const defaults = {
       logPayload: "${properties.advanced.logPayload}",
-      retryEnabled: "${properties.advanced.retryEnabled}",
-      retryCount: "${properties.advanced.retryCount}",
-      retryIntervalSeconds: "${properties.advanced.retryIntervalSeconds}",
-      retryBackoff: "fixed",
-      retryMaxIntervalSeconds: "",
-      retryMaxElapsedSeconds: 0,
-      retryJitter: false,
-      retryFaultTypes: "",
+      ...(outbound ? {
+        retryEnabled: "${properties.advanced.retryEnabled}",
+        retryCount: "${properties.advanced.retryCount}",
+        retryIntervalSeconds: "${properties.advanced.retryIntervalSeconds}",
+        retryBackoff: "fixed",
+        retryMaxIntervalSeconds: "",
+        retryMaxElapsedSeconds: 0,
+        retryJitter: false,
+        retryFaultTypes: "",
+      } : {}),
       ...(supportsCircuit ? activityCircuitDefaults : {}),
     },
     advanced = { ...defaults, ...value },
@@ -4038,23 +4162,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
     visibleLogProperties = properties.filter((property: any) => {
       const query = logPropertySearch.trim().toLowerCase();
       return !query || property.key.toLowerCase().includes(query) || String(property.value ?? "").toLowerCase().includes(query);
-    }),
-    resolvedRetry = (() => {
-      const match = String(advanced.retryEnabled).match(/^\$\{properties\.([^}]+)\}$/);
-      return match
-        ? properties.find((item: any) => item.key === match[1])?.value
-        : advanced.retryEnabled;
-    })(),
-    retryDisabled = !(
-      resolvedRetry === true ||
-      ["true", "1", "yes", "on"].includes(String(resolvedRetry).toLowerCase())
-    );
-  useEffect(() => {
-    if (outbound || !value || !("retryEnabled" in value || "retryCount" in value || "retryIntervalSeconds" in value)) return;
-    const applicable = { ...value };
-    Object.keys(applicable).filter(key => key.startsWith("retry")).forEach(key => delete applicable[key]);
-    set(applicable);
-  }, [node.id, outbound, value.retryEnabled, value.retryCount, value.retryIntervalSeconds]);
+    });
   const suggestions = [
     "true",
     "false",
@@ -4116,7 +4224,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
           </header>
           <div className="advanced-grid">
             <label className="advanced-tree-field">
-              Retry{" "}
+              Retry enabled{" "}
               <input
                 list="advanced-property-values"
                 value={advanced.retryEnabled}
@@ -4127,7 +4235,6 @@ function AdvancedEditor({ node, value, properties, set }: any) {
             <label className="advanced-tree-field">
               Retry count{" "}
               <input
-                disabled={retryDisabled}
                 value={advanced.retryCount}
                 onChange={(e) => change("retryCount", e.target.value)}
               />
@@ -4136,17 +4243,16 @@ function AdvancedEditor({ node, value, properties, set }: any) {
             <label className="advanced-tree-field">
               Retry interval (seconds){" "}
               <input
-                disabled={retryDisabled}
                 value={advanced.retryIntervalSeconds}
                 onChange={(e) => change("retryIntervalSeconds", e.target.value)}
               />
 
             </label>
-            <label className="advanced-tree-field">Retry backoff<select disabled={retryDisabled} value={advanced.retryBackoff} onChange={e => change("retryBackoff", e.target.value)}><option value="fixed">Fixed interval</option><option value="exponential">Exponential backoff</option></select></label>
-            <label className="advanced-tree-field">Maximum retry interval (seconds)<input disabled={retryDisabled} value={advanced.retryMaxIntervalSeconds} placeholder="300 or the base interval, whichever is greater" onChange={e => change("retryMaxIntervalSeconds", e.target.value)}/></label>
-            <label className="advanced-tree-field">Retry time budget (seconds, 0 unlimited)<input disabled={retryDisabled} value={advanced.retryMaxElapsedSeconds} onChange={e => change("retryMaxElapsedSeconds", e.target.value)}/></label>
-            <label className="advanced-tree-field">Randomize retry delay<input type="checkbox" disabled={retryDisabled} checked={advanced.retryJitter === true || String(advanced.retryJitter).toLowerCase() === "true"} onChange={e => change("retryJitter", e.target.checked)}/></label>
-            <label className="advanced-tree-field">Retry fault types or codes<input disabled={retryDisabled} value={advanced.retryFaultTypes} placeholder="All faults, or comma-separated names" onChange={e => change("retryFaultTypes", e.target.value)}/></label>
+            <label className="advanced-tree-field">Retry backoff<select value={advanced.retryBackoff} onChange={e => change("retryBackoff", e.target.value)}><option value="fixed">Fixed interval</option><option value="exponential">Exponential backoff</option></select></label>
+            <label className="advanced-tree-field">Maximum retry interval (seconds)<input value={advanced.retryMaxIntervalSeconds} placeholder="300 or the base interval, whichever is greater" onChange={e => change("retryMaxIntervalSeconds", e.target.value)}/></label>
+            <label className="advanced-tree-field">Retry time budget (seconds, 0 unlimited)<input value={advanced.retryMaxElapsedSeconds} onChange={e => change("retryMaxElapsedSeconds", e.target.value)}/></label>
+            <label className="advanced-tree-field">Randomize retry delay<input type="checkbox" checked={advanced.retryJitter === true || String(advanced.retryJitter).toLowerCase() === "true"} onChange={e => change("retryJitter", e.target.checked)}/></label>
+            <label className="advanced-tree-field">Retry fault types or codes<input value={advanced.retryFaultTypes} placeholder="All faults, or comma-separated names" onChange={e => change("retryFaultTypes", e.target.value)}/></label>
           </div>
           <p>Up to 100 additional attempts. The retry budget prevents starting another attempt after its limit; it does not interrupt an in-flight request. Enable retries for writes only when the destination can safely handle duplicates.</p>
         </article>}

@@ -130,6 +130,23 @@ def list_projects() -> list[Project]:
     return sorted(projects, key=lambda item: item.name.lower())
 
 @synchronized
+def list_project_summaries() -> list[dict[str, str]]:
+    summaries = {}
+    for descriptor in PROJECTS_DIR.glob('*/project.json'):
+        try:
+            item = json.loads(descriptor.read_text(encoding='utf-8'))
+            if not isinstance(item.get('id'), str) or not isinstance(item.get('name'), str):
+                continue
+            summaries[item['id']] = {'id': item['id'], 'name': item['name'],
+                                     'environment': item.get('active_environment') or 'local'}
+        except (OSError, ValueError, AttributeError):
+            continue
+    for item in legacy_projects():
+        summaries.setdefault(item.id, {'id': item.id, 'name': item.name, 'environment': item.active_environment})
+    return sorted(summaries.values(), key=lambda item: item['name'].casefold())
+
+
+@synchronized
 def delete_project(project_id: str) -> bool:
     folder = project_dir(project_id)
     deleted = folder.exists()

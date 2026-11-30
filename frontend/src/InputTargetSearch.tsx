@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
-import { filterInputTargets, locateInputTarget, type InputTarget } from "./inputTargetNavigation";
+import { filterInputTargets, locateInputTarget, removedInputTargetKey, type InputTarget } from "./inputTargetNavigation";
 import type { MappingTreeRow } from "./mappingTree";
 
 export type InputTargetRequest = InputTarget & { handled: () => void };
@@ -18,8 +18,11 @@ export function useInputTargetSearch(
   useEffect(() => {
     if (!request) return;
     const frame = requestAnimationFrame(() => {
+      const removedKey = request.removed ? removedInputTargetKey(request) : undefined;
       const row = locateInputTarget(rows, request);
-      if (row) {
+      if (removedKey && root.current?.querySelector(`[data-input-row="${CSS.escape(removedKey)}"]`)) {
+        setJump({ key: removedKey });
+      } else if (row) {
         setQuery("");
         expand(row.ancestors);
         select(row);
@@ -28,14 +31,15 @@ export function useInputTargetSearch(
       request.handled();
     });
     return () => cancelAnimationFrame(frame);
-  }, [request, rows, expand, select]);
+  }, [request, rows, expand, select, root]);
 
   useLayoutEffect(() => {
     if (!jump) return;
     const row = root.current?.querySelector<HTMLElement>(`[data-input-row="${CSS.escape(jump.key)}"]`);
     if (!row) return;
     row.scrollIntoView({ block: "nearest", inline: "nearest" });
-    const editor = row.querySelector<HTMLElement>("input:not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])");
+    const editor = row.querySelector<HTMLElement>("input:not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly])")
+      ?? (jump.key.startsWith('removed:') ? row.querySelector('textarea') : undefined);
     (editor ?? row).focus({ preventScroll: true });
   }, [jump, root]);
 

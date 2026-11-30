@@ -13,7 +13,7 @@
 .execution-summary { min-width:0; overflow:auto; border-right:1px solid var(--line); }
 .execution-summary:empty { display:none; }
 .execution-log-view { display:flex; flex-direction:column; min-height:0; min-width:0; }
-.execution-log-controls { display:flex; flex-wrap:wrap; align-items:center; gap:5px; padding:5px 10px; border-bottom:1px solid var(--line); }
+.execution-log-controls { display:flex; flex-wrap:wrap; align-items:center; gap:5px; padding:5px 10px; border-bottom:1px solid var(--line); max-height:50%; overflow:auto; flex-shrink:0; }
 .execution-log-controls input { min-width:7em; flex:1; }
 .execution-log-controls button[aria-pressed="true"], .execution-log-links button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
 .execution-log-controls small { color:var(--muted); }
@@ -28,6 +28,9 @@
 .execution-timing-list th small { display:block; font-weight:normal; }
 .execution-timing-list td.execution-log-links { display:table-cell; min-width:7em; }
 .execution-timing-list td button { margin:2px; }
+.execution-problems article { padding:8px 2px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.execution-problems article > small { display:block; margin-block-start:2px; }
+.execution-problems article > p { margin-block:4px 6px; color:var(--text); }
 .execution-console > .run-state { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .execution-console .keep-execution-panel { display:inline-flex; align-items:center; gap:5px; margin-inline-start:auto; }
 .execution-log-list { min-width:0; min-height:0; overflow:auto; padding:5px 10px; }

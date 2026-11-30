@@ -15,11 +15,23 @@ def retry_boolean(value):
     return value if isinstance(value, bool) else str(value).strip().lower() in ('true', '1', 'yes', 'on')
 
 
+def resolve_advanced_settings(config, properties, outbound, policy, resolve):
+    settings = {**{key.removeprefix('advanced.'): value for key, value in properties.items() if key.startswith('advanced.retry')},
+                **config}
+    resolved = {key: resolve(value) for key, value in settings.items() if not key.startswith('retry')}
+    if outbound and policy.get('action') != 'retry':
+        enabled = resolve(settings.get('retryEnabled'))
+        resolved['retryEnabled'] = enabled
+        if retry_boolean(enabled):
+            resolved.update({key: resolve(value) for key, value in settings.items() if key.startswith('retry') and key != 'retryEnabled'})
+    return resolved
+
+
 def outbound_activity(kind, operation=''):
     if kind in ('http', 'jdbc', 'snowflake', 'ftp', 'sftp'): return True
     operations = {
         'amqp': {'send', 'get', 'dead_letter'},
-        'ems': {'send', 'publish', 'request_reply', 'reply'},
+        'ems': {'send', 'publish', 'queue_sender', 'topic_publisher', 'request_reply', 'reply'},
         'jms': {'send_message', 'get_queue_message', 'request_reply', 'reply_message'},
         'kafka': {'publish', 'send', 'get'}, 'pubsub': {'publish'},
         'rest': {'invoke'}, 'soap': {'request_reply'},
@@ -61,12 +73,16 @@ class RetryPlan:
         self.backoff = 'fixed'
         self.jitter = False
         self.faults = set()
-        enabled = outbound and retry_boolean(advanced.get('retryEnabled', False))
         if policy.get('action') == 'retry':
             settings = policy
             self.count = self.number(settings, 'retryCount', 0, 0, 100, integer=True)
             self.interval = self.number(settings, 'retryDelay', 0, 0, 86400000) / 1000
-        elif enabled:
+        elif outbound:
+            enabled = advanced.get('retryEnabled')
+            if enabled is None or str(enabled).strip().lower() in ('', 'false', '0', 'no', 'off'):
+                return
+            if not retry_boolean(enabled):
+                raise RetryConfigurationError('Retry enabled must resolve to true or false')
             settings = advanced
             self.count = self.number(settings, 'retryCount', 3, 0, 100, integer=True)
             self.interval = self.number(settings, 'retryIntervalSeconds', 60, 0, 86400)

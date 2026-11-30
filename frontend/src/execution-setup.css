@@ -21,6 +21,13 @@
 .execution-setup h2 { margin: 0; font-size: 1.15em; }
 .execution-setup header svg { display: block; width: 1em; height: 1em; }
 .execution-setup main { min-height: 0; overflow: auto; padding: 0.6em 0.9em; }
+.execution-task-list { min-width: 0; max-height: 10em; overflow: auto; border: 1px solid var(--line); border-radius: 4px; margin: 0 0 0.7em; }
+.execution-setup .execution-task-list label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.55em; padding: 0.28em 0; }
+.execution-task-list span { overflow-wrap: anywhere; }
+.execution-task-list small { color: var(--muted); }
+.execution-task-configure { margin-bottom: 0.7em; }
+.execution-batch-select { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em; padding: 0.35em 0.8em; color: var(--text); background: var(--panel); }
+.execution-batch-select select { max-width: min(100%, 30em); color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; font: inherit; padding: 0.3em; }
 .execution-setup label { display: grid; gap: 0.3em; min-width: 0; }
 .execution-setup-controls label { flex: 1 1 9em; }
 .execution-setup :is(select, textarea, button, input[type="file"]) {

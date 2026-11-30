@@ -1,5 +1,27 @@
 # Activity circuit breakers
 
+## Activity retries and transitions
+
+On supported activities, open **Advanced → Retry enabled** and use `true`,
+`false`, or a Boolean expression. **Retry count** is the number of attempts
+after the first call. A count of `0` makes one call. Set the interval in
+seconds. When retries are disabled, the saved count and interval can still
+be edited. A non-Boolean retry-enable value reports a configuration fault.
+The separate Errors-tab retry policy takes precedence when explicitly set.
+
+| Transition | When it runs |
+| --- | --- |
+| Success | After successful completion, including success after a retry. |
+| Success with condition | After success when its condition is true. Multiple true conditions can run in parallel. |
+| Otherwise | When conditional paths exist and none match. Plain Success paths can run alongside it. A sole Otherwise path can also handle success. |
+| Error | When a failure remains after the activity's retry and error policy. The handler can map the fault from `last`, `vars.error`, or `context.error`. |
+
+An explicit activity Error transition takes precedence over group retry and
+task-level Catch. Coordinate activity retries with connector-level retries and
+use idempotency when a repeat can cause external side effects.
+
+## Circuit breakers
+
 Use **Activity → Advanced → Activity circuit breaker** on an outbound database,
 messaging, file-transfer or SAP activity to give a failing dependency time to
 recover. The policy starts disabled. HTTP, REST and SOAP keep their existing

@@ -36,10 +36,12 @@ test('expanded execution views use the viewport modal layer; normal execution st
 test('a finished debugger releases Run and Debug even when its initial runtime snapshot was paused',async()=>{
   const app=await readFile(new URL('../src/main.tsx',import.meta.url),'utf8');
   const expression=app.match(/const executionActive = ([\s\S]*?);/)[1];
-  const active=status=>vm.runInNewContext(expression,{busy:false,debugState:{status},endpoints:[],runtimeState:{status:'paused'}});
+  const active=(status,executionBatch=null)=>vm.runInNewContext(expression,{busy:false,executionBatch,debugState:{status},endpoints:[],runtimeState:{status:'paused'}});
   assert.equal(active('paused'),true);
   assert.equal(active('running'),true);
   for(const status of ['completed','failed','stopped']) assert.equal(active(status),false);
+  assert.equal(active('completed',{active:true}),true);
+  assert.equal(active('paused',{active:false}),false);
 });
 
 test('inspecting an activity restores its configuration without changing the debug session',async()=>{

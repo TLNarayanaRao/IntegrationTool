@@ -1,22 +1,32 @@
 from __future__ import annotations
 import asyncio,os
+from reprlib import repr as short_repr
 from collections import defaultdict, deque
+from contextvars import ContextVar
 from copy import deepcopy
 from .debug_trace import DebugTrace
 from .execution_analytics import PUBLISH_PHASES, publish_phases
 from .flow_graph import parallel_plan
 from time import perf_counter
 from uuid import uuid4
-from .models import Project, find_subtask
+from .models import CONTINUOUS_EVENT_OPERATIONS, DebugBreakpointRule, Project, find_subtask, is_event_activity
 from .runtime import WorkflowRuntime
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
 from .time_utils import log_timestamp
 
+_activity_log_context = ContextVar('debug_activity_log_context', default=None)
+
 class _DebugLogs(list):
-    def __init__(self,values,limit):
-        super().__init__(values);self.limit=limit;self.dropped=0
+    def __init__(self,values,limit,session_id):
+        super().__init__(values);self.limit=limit;self.dropped=0;self.session_id=session_id
     def append(self,value):
+        scope = _activity_log_context.get()
+        if scope is not None and scope['sessionId'] == self.session_id:
+            value = dict(value)
+            for key, field in scope.items():
+                if value.get(key) is None:
+                    value[key] = field
         super().append(value)
         excess=max(0,len(self)-self.limit)
         if excess:del self[:excess];self.dropped+=excess
@@ -36,7 +46,8 @@ class DebugManager:
         self.trace_limit = limit('MINA_DEBUG_TRACE_LIMIT', 5000)
 
     def _prune_history(self,current):
-        terminal=[key for key,state in self.sessions.items() if state.get('status') in ('completed','failed','stopped')]
+        terminal=[key for key,state in self.sessions.items()
+                  if state.get('status') in ('completed','failed','stopped') and not state.get('_retainForBatch')]
         excess=max(0,len(terminal)-self.history_limit)
         for key in terminal:
             if not excess:break
@@ -125,23 +136,23 @@ class DebugManager:
         state['trace'].event(frame, 'redirect', activityId=frame['activityId'], targetActivityId=target, reason=reason)
         frame['activityId'] = target
 
-    def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True):
+    def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True, *, breakpoint_rules=None):
         task = next((item for item in project.tasks if item.id == task_id), None)
         if not task: raise ValueError('Task not found')
         if task.library_origin: raise ValueError('Debug a project task that calls this library subtask.')
         incoming = {edge.target for edge in task.transitions}
         root_activities = [item for item in task.activities if item.id not in incoming]
-        starters = [item for item in root_activities if item.type in ('start','timer','http_listener') or (item.type in ('rest','soap','ems','jms','kafka','pubsub') and item.config.get('operation') in ('receiver','service','receive','receive_message','subscribe','queue_receiver','topic_subscriber'))]
+        starters = [item for item in root_activities if is_event_activity(item)]
         starters = starters or [item for item in task.activities if item.id not in incoming]
         if not starters: raise ValueError('Task has no starting activity')
         session_id = str(uuid4())
         execution_state = {'activities': {}, 'tasks': {task.id: {'name': task.name, 'input': deepcopy(initial), 'activities': {}}}}
         logs = [{'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug session started: {project.name} / {task.name}', 'taskId': task.id, 'sessionId': session_id}]
-        logs=_DebugLogs(logs,self.log_limit)
+        logs=_DebugLogs(logs,self.log_limit,session_id)
         group_plans = self.runtime.compile_groups(task)
         context = {'input': initial, 'vars': {}, 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}}
         operation = starters[0].config.get('operation')
-        continuous_listener = starters[0].type in ('timer', 'file', 'ems', 'jms', 'amqp', 'kafka', 'pubsub', 'sap') and operation in ('schedule', 'poll', 'queue_receiver', 'topic_subscriber', 'receive_message', 'receive', 'get', 'subscribe', 'idoc_listener', 'rfc_bapi_listener')
+        continuous_listener = operation in CONTINUOUS_EVENT_OPERATIONS.get(starters[0].type, ())
         self.sessions[session_id] = {
             'id': session_id, 'project': project, 'environment': environment, 'executionState': execution_state,
             'frames': [{'taskId': task.id, 'activityId': starters[0].id, 'context': context}],
@@ -157,6 +168,7 @@ class DebugManager:
         }
         if continuous_listener:
             logs.append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'listener', 'message': f'{starters[0].name} is ready and waiting for events', 'activityId': starters[0].id, 'taskId': task.id, 'sessionId': session_id})
+        self._configure_breakpoint_rules(self.sessions[session_id], breakpoint_rules or [])
         return self.view(self.sessions[session_id])
 
     def _evaluate(self, expression: str, ctx: dict):
@@ -168,8 +180,63 @@ class DebugManager:
             return self.runtime.resolve('${' + expression + '}', ctx)
         return self.runtime.resolve(expression, ctx)
 
-    def _breakpoint_hit(self, state: dict, activity) -> bool:
-        if not activity or activity.id not in state.get('breakpoints', set()): return False
+    @staticmethod
+    def _configure_breakpoint_rules(state, rules):
+        previous = state.get('breakpointRules', {})
+        counters = state.get('breakpointHits', {})
+        normalized = [DebugBreakpointRule.model_validate(rule) for rule in rules]
+        updated = {(rule.task_id, rule.activity_id, rule.phase): rule.model_dump() for rule in normalized}
+        state['breakpointRules'] = updated
+        state['breakpointHits'] = {key: count for key, count in counters.items()
+                                   if key in updated and updated[key] == previous.get(key)}
+
+    @staticmethod
+    def _log_location(state, frame, activity=None):
+        location = {'sessionId': state['id'], 'debugJob': state['trace'].job, 'threadId': frame.get('threadId'),
+                    'taskId': frame['taskId']}
+        if activity is not None:
+            location.update(activityId=activity.id, activityName=activity.name)
+        return location
+
+    def _breakpoint_hit(self, state: dict, activity, frame=None, phase='before') -> bool:
+        if not activity or state.get('_ignoreBreakpoints'):
+            return False
+        frame = frame or state['frames'][-1]
+        key = frame['taskId'], activity.id, phase
+        rule = state.get('breakpointRules', {}).get(key)
+        if rule is not None:
+            context = frame['context']
+            tags = self._log_location(state, frame, activity)
+            try:
+                if rule['condition'].strip() and not self.runtime.condition(rule['condition'], context):
+                    return False
+            except Exception as exc:
+                state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', **tags,
+                                      'message': f'Breakpoint condition on {activity.name} failed: {exc}'})
+                if rule['mode'] == 'log':
+                    return False
+                state['pauseReason'] = f'breakpoint-condition-error:{activity.id}'
+                return True
+            count = state['breakpointHits'].get(key, 0) + 1
+            state['breakpointHits'][key] = count
+            if count % rule['every']:
+                return False
+            if rule['mode'] == 'log':
+                level = 'INFO'
+                message = f'Logpoint {phase} {activity.name} (match {count})'
+                if rule['log_expression'].strip():
+                    try:
+                        message += ': ' + short_repr(self._evaluate(rule['log_expression'], context))
+                    except Exception as exc:
+                        level = 'WARN'
+                        message += ': ' + str(exc)[:400]
+                state['logs'].append({'time': log_timestamp(), 'level': level, 'kind': 'debug', **tags, 'message': message})
+                return False
+            state['pauseReason'] = f'breakpoint-{phase}:{activity.id}'
+            return True
+        if phase != 'before':
+            return False
+        if activity.id not in state.get('breakpoints', set()): return False
         expression = str(state.get('breakpointConditions', {}).get(activity.id) or '').strip()
         if not expression:
             state['pauseReason'] = f'breakpoint:{activity.id}'
@@ -178,7 +245,7 @@ class DebugManager:
         try:
             matched = bool(self.runtime.condition(expression, frame['context'])) if frame else False
         except Exception as exc:
-            state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', 'message': f'Conditional breakpoint on {activity.name} could not be evaluated: {exc}', 'activityId': activity.id})
+            state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', 'message': f'Conditional breakpoint on {activity.name} could not be evaluated: {exc}', **self._log_location(state, frame, activity)})
             matched = True
         if matched: state['pauseReason'] = f'conditional-breakpoint:{activity.id}'
         return matched
@@ -218,7 +285,8 @@ class DebugManager:
         trace.resume()
         trace.set_thread(frame.get('threadId'), 'active')
         now = log_timestamp()
-        arrival = {'time': now, 'level': 'INFO', 'kind': 'event', 'message': f'Event received: {task.name} / {activity.name}', 'activityId': activity.id, 'taskId': task.id, 'sessionId': session_id}
+        location = self._log_location(state, frame, activity)
+        arrival = {'time': now, 'level': 'INFO', 'kind': 'event', 'message': f'Event received: {task.name} / {activity.name}', **location}
         self.runtime.record_activity_output(activity, output, ctx, output)
         operation = activity.config.get('operation') or activity.type
         idoc = activity.type == 'sap' and operation == 'idoc_listener'
@@ -238,15 +306,22 @@ class DebugManager:
             if activity.type == 'sap' and ctx.get('transport') is not None:
                 ctx['transport']['eventFailed'] = True
             message = f'{activity.name} has no matching outgoing transition'
-            state['logs'].append({'time': now, 'level': 'ERROR', 'kind': 'event', 'message': message, 'activityId': activity.id, 'taskId': task.id})
+            state['logs'].append({'time': now, 'level': 'ERROR', 'kind': 'event', 'message': message, **location})
             trace.finish_job('failed')
             from .debug_http import finish_request
             finish_request(state, message)
             self.rearm_listener(state, complete_request=False)
             return self.view(state)
+        next_event = state.pop('breakOnNextEvent', False)
+        if self._breakpoint_hit(state, activity, frame, 'after'):
+            frame['pendingSuccess'] = True
+            frame['pendingListenerEdges'] = chosen_edges
+            state['status'] = 'paused'
+            trace.suspend()
+            return self.view(state)
         self._schedule_branches(state, frame, task, chosen_edges)
         self._settle_branches(state)
-        if state.pop('breakOnNextEvent', False):
+        if next_event:
             state['status'] = 'paused'
             state['pauseReason'] = 'next-event'
             trace.suspend()
@@ -271,6 +346,8 @@ class DebugManager:
             activity = next((item for item in task.activities if item.id == activity_id), None)
             if not activity: raise ValueError('Select an activity in the selected process')
             if action == 'mock_step':
+                if frame.get('pendingSuccess'):
+                    raise ValueError('Mock output can only be supplied before an activity executes')
                 if task.id != frame['taskId'] or activity_id != frame['activityId']:
                     raise ValueError('Mock output can only be supplied for the currently paused activity')
                 if 'value' not in options: raise ValueError('Supply a mock output value')
@@ -328,6 +405,7 @@ class DebugManager:
         if action == 'configure':
             if options.get('breakpoints') is not None: state['breakpoints'] = set(options['breakpoints'])
             if options.get('breakpoint_conditions') is not None: state['breakpointConditions'] = dict(options['breakpoint_conditions'])
+            if options.get('breakpoint_rules') is not None: self._configure_breakpoint_rules(state, options['breakpoint_rules'])
             if options.get('watches') is not None: state['watches'] = list(dict.fromkeys(item for item in options['watches'] if str(item).strip()))
             if options.get('pause_on_error') is not None: state['pauseOnError'] = bool(options['pause_on_error'])
             return self.view(state)
@@ -394,6 +472,9 @@ class DebugManager:
     async def _drive(self, state, action, options, *, check_entry=False):
         if state.get('_driver'):
             raise ValueError('The debugger is already executing. Pause it before stepping.')
+        if state.get('pauseReason') == 'entry' and state.get('frames'):
+            frame = state['frames'][-1]
+            check_entry = check_entry or (frame['taskId'], frame['activityId'], 'before') in state.get('breakpointRules', {})
         state['_driver'] = asyncio.current_task()
         state['status'] = 'running'
         trace = state['trace']
@@ -408,12 +489,26 @@ class DebugManager:
         over = action == 'step_over'
         out = action in ('step_out', 'jump_out')
         state['_autoContinue'] = not (enter or over)
+        state['_ignoreBreakpoints'] = action == 'continue_without_breakpoints'
         try:
             inspect_current = check_entry
             while state['status'] == 'running' and not state.get('stopRequested'):
                 if state.pop('pauseRequested', False):
                     state.update(status='paused', pauseReason='user')
                     break
+                frame = state['frames'][-1]
+                if frame.pop('pendingSuccess', False):
+                    task = frame['context']['_process']
+                    listener_edges = frame.pop('pendingListenerEdges', None)
+                    if listener_edges is None:
+                        await self._follow_success(state, frame, task, self.current_activity(state))
+                    else:
+                        self._schedule_branches(state, frame, task, listener_edges)
+                    self._settle_branches(state)
+                    if out and state['status'] == 'running' and len(state['frames']) < initial_depth:
+                        state.update(status='paused', pauseReason=action)
+                    inspect_current = True
+                    continue
                 if inspect_current or action == 'run_to':
                     current = self.current_activity(state)
                     if (current and action == 'run_to' and current.id == options['activity_id']
@@ -443,6 +538,7 @@ class DebugManager:
         finally:
             state.pop('_driver', None)
             state.pop('_autoContinue', None)
+            state.pop('_ignoreBreakpoints', None)
             if state['status'] != 'running':
                 state.pop('pauseRequested', None)
             trace.suspend()
@@ -527,7 +623,8 @@ class DebugManager:
         activity = next(item for item in task.activities if item.id == frame['activityId'])
         if '_mockOutput' in state and state.get('_mockActivityId') != activity.id:
             raise ValueError('Group scheduling changed the current activity; supply mock output at its next pause')
-        state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'activity', 'message': f'Activity started: {task.name} / {activity.name}', 'activityId': activity.id, 'taskId': task.id, 'activityType': activity.type, 'operation': activity.config.get('operation') or activity.type})
+        location = self._log_location(state, frame, activity)
+        state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'activity', 'message': f'Activity started: {task.name} / {activity.name}', **location, 'activityType': activity.type, 'operation': activity.config.get('operation') or activity.type})
         activity_started = perf_counter()
         trace = state['trace']
         trace.event(frame, 'activity_start', activityId=activity.id, activityName=activity.name)
@@ -548,7 +645,7 @@ class DebugManager:
                     mapped = self.runtime.unwrap_boundary(values, 'payload', ctx['last'])
                     child_context = {**ctx, 'input': mapped, 'last': mapped, 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], 'jdbcTransactions': {}, 'formatCursors': {}}
                     ctx['tasks'].setdefault(target.id, {'name': target.name, 'activities': {}})
-                    state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'call', 'message': f'Entering Sub Task: {target.name}', 'activityId': activity.id, 'taskId': task.id, 'calledTaskId': target.id})
+                    state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'call', 'message': f'Entering Sub Task: {target.name}', **location, 'calledTaskId': target.id})
                     ctx['tasks'][target.id]['input'] = mapped
                     child_thread = trace.new_thread('subtask', target, starter.id, frame.get('threadId'))
                     trace.event(frame, 'call', activityId=activity.id, targetTaskId=target.id,
@@ -565,9 +662,13 @@ class DebugManager:
             if mocked:
                 ctx['last'] = state.pop('_mockOutput')
                 state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'debug',
-                                     'message': f'Mock output supplied: {activity.name}', 'activityId': activity.id})
+                                     'message': f'Mock output supplied: {activity.name}', **location})
             else:
-                ctx['last'] = await self.runtime.execute_with_policy(activity, ctx)
+                token = _activity_log_context.set(location)
+                try:
+                    ctx['last'] = await self.runtime.execute_with_policy(activity, ctx)
+                finally:
+                    _activity_log_context.reset(token)
         except Exception as exc:
             duration = (perf_counter() - activity_started) * 1000
             timing_scope = 'call_setup' if activity.type == 'call_task' else None
@@ -586,7 +687,7 @@ class DebugManager:
             return
         duration = round((perf_counter() - activity_started) * 1000, 3)
         trace.activity(frame, activity, 'mocked' if mocked else 'completed', duration)
-        state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'activity', 'message': f'Activity completed: {task.name} / {activity.name} in {duration:.3f} ms', 'activityId': activity.id, 'activityName': activity.name, 'activityType': activity.type, 'taskId': task.id, 'durationMs': duration})
+        state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'activity', 'message': f'Activity completed: {task.name} / {activity.name} in {duration:.3f} ms', **location, 'activityType': activity.type, 'durationMs': duration})
         if activity.type in ('ems', 'jms', 'pubsub') and isinstance(ctx['last'], dict):
             timing = publish_phases(ctx['last'].get('publishTiming'))
             if timing:
@@ -594,12 +695,12 @@ class DebugManager:
                 breakdown = ', '.join(f'{PUBLISH_PHASES[key]} {value:.3f} ms' for key, value in timing.items() if key != 'totalMs')
                 state['logs'][-1]['message'] += f' ({breakdown})'
         self.runtime.record_activity_output(activity, ctx['last'], ctx, activity_input)
-        await self._follow_success(state, frame, task, activity)
+        await self._after_success(state, frame, task, activity)
 
     async def _handle_fault(self, state, frame, task, activity, error, duration, timing_scope=None):
         trace = state['trace']
         trace.activity(frame, activity, 'failed', duration)
-        state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {error}', 'activityId': activity.id, 'activityName': activity.name, 'activityType': activity.type, 'taskId': task.id, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
+        state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {error}', **self._log_location(state, frame, activity), 'activityType': activity.type, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
         ctx = frame['context']
         plans = state['groupPlans'][task.id]
         fault = self.runtime.fault_payload(error, activity.id)
@@ -636,13 +737,19 @@ class DebugManager:
             trace.set_thread(part['thread'], 'skipped')
             pending.extend(part.get('branches', []))
 
+    async def _after_success(self, state, frame, task, activity):
+        if self._breakpoint_hit(state, activity, frame, 'after'):
+            frame['pendingSuccess'] = True
+            state['status'] = 'paused'
+            return
+        await self._follow_success(state, frame, task, activity)
+
     async def _follow_success(self, state, frame, task, activity):
         ctx = frame['context']
         plans = state['groupPlans'][task.id]
         outgoing = [edge for edge in task.transitions if edge.source == activity.id]
-        edges = self.runtime.select_group_transitions(self.runtime.eligible_success_transitions(outgoing, ctx), ctx, plans)
-        if activity.type in ('end', 'http_response'):
-            edges = []
+        edges = [] if activity.type in ('end', 'http_response') else self.runtime.select_group_transitions(
+            self.runtime.eligible_success_transitions(outgoing, ctx), ctx, plans)
         target = await self.runtime.leave_group_boundaries(activity.id, edges[0].target if edges else None, ctx, plans)
         if target is None:
             await self._complete_frame(state, frame, task)
@@ -663,7 +770,7 @@ class DebugManager:
         project = state['project']
         if not state['frames']:
             state.update(output=output, status='completed')
-            state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}'})
+            state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}', **self._log_location(state, completed)})
             return
         parent = state['frames'][-1]
         parent['context']['last'] = output
@@ -676,12 +783,12 @@ class DebugManager:
         state['logs'].append({
             'time': log_timestamp(), 'level': 'INFO', 'kind': 'activity',
             'message': f'Activity completed: {parent_task.name} / {call.name} (call setup {duration:.3f} ms)',
-            'activityId': call.id, 'activityName': call.name, 'activityType': call.type,
-            'taskId': parent_task.id, 'durationMs': duration, 'timingScope': 'call_setup',
+            **self._log_location(state, parent, call), 'activityType': call.type,
+            'durationMs': duration, 'timingScope': 'call_setup',
         })
         parent['context']['_activityMetadata'] = {'calledTaskId': task.id}
         self.runtime.record_activity_output(call, output, parent['context'], completed['callInput'])
-        await self._follow_success(state, parent, parent_task, call)
+        await self._after_success(state, parent, parent_task, call)
 
     def current_activity(self, state):
         if not state['frames']: return None
@@ -716,6 +823,9 @@ class DebugManager:
             try: watch_values.append({'expression': expression, 'value': self._evaluate(expression, ctx)})
             except Exception as exc: watch_values.append({'expression': expression, 'error': str(exc)})
         return {'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
+                'pausePhase': 'after' if frame and frame.get('pendingSuccess') else 'before' if state['status'] == 'paused' else None,
+                'breakpointHits': [{'task_id': task_id, 'activity_id': activity_id, 'phase': phase, 'count': count}
+                                   for (task_id, activity_id, phase), count in state.get('breakpointHits', {}).items()],
                 'activeThreadId': frame.get('threadId') if frame and state['status'] in ('paused', 'running') else None,
                 'entryTaskId': state['entryTaskId'], 'listenerMode': state['listenerMode'], 'breakOnNextEvent': state.get('breakOnNextEvent', False),
                 'pauseRequested': state.get('pauseRequested', False),

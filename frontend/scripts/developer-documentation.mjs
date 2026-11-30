@@ -7,8 +7,10 @@ const table=(columns,rows)=>({kind:'table',columns,rows});
 const rt='backend/app/runtime.py', ui='frontend/src/main.tsx', ed='frontend/src/ActivityEditor.tsx';
 const raw='backend/app/raw_python.py', core='backend/app/raw_python_support/core.py';
 const formats='backend/app/data_formats.py';
+const avro='backend/app/avro_activity.py';
+const java='backend/app/java_activity.py';
 const connectors='backend/app/raw_python_support/connectors.py', acts='backend/app/raw_python_support/activities.py';
-export const developerSources=[ui,ed,rt,raw,core,connectors,acts,
+export const developerSources=[ui,ed,rt,raw,core,connectors,acts,avro,java,
  'backend/app/mapping_documents.py','backend/tests/test_mapping_documents.py','backend/tests/test_mapping_records.py','scripts/mapper-standards-qa.py',
  'backend/app/mapper_document_xslt.py','backend/tests/test_mapper_document_xslt.py',
  'backend/app/mapper_assistant.py','backend/tests/test_mapper_assistant.py','scripts/mapper-assistant-qa.py',
@@ -94,12 +96,13 @@ export function developerPages(activities,groups,functions,sources){
   pubsub:[rt,'async def messaging(','Pub/Sub publish/receive dispatch',connectors,'async def pubsub('],
   xml:[formats,'def parse_xml_activity(','XML parse; render_xml_activity handles render',acts,'def data_activity('],
   json:[formats,'def json_activity(','JSON parse/render and validation',acts,'def data_activity('],
+  avro:[avro,'def run_avro(','Avro container and binary datum encoding, decoding and schema resolution',acts,'def data_activity_async('],
   flat:[formats,'def flat_data(','Flat record parse/render',acts,'def data_activity('],
   excel:[rt,'def read_excel(','Workbook reading',acts,'def excel_read('],
   native_map:['backend/app/mapper.py','def execute(','Native rule evaluation and XML rendering',core,'async def execute('],
   mapper:['backend/app/mapper.py','def execute(','Schema mapping engine',core,'async def execute('],
   script_transform:['backend/app/script_transform.py','def execute_details(','Transformation script parser and evaluator',core,'async def execute('],
-  java:[rt,'async def java_worker(','Java invocation worker',acts,'async def java_invoke('],
+  java:[rt,'async def java_worker(','Java invocation worker',java,'async def java_invoke('],
   python:[rt,'async def python_worker(','Python invocation worker',acts,'async def python_invoke('],
   http:[rt,"if activity.type == 'http' or",'HTTP client request',acts,'def http_request('],
   rest:[rt,"if activity.type == 'http' or",'REST outbound request; inbound path enters invoke_listener',acts,'def http_request('],

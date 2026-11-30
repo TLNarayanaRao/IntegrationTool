@@ -12,7 +12,9 @@ export type ExecutionLogEntry = {
   activityName?: string;
   correlationId?: string;
   runId?: string;
-  threadId?: string;
+  sessionId?: string;
+  debugJob?: number;
+  threadId?: string | number;
   transitionId?: string;
   durationMs?: number;
   timingScope?: string;
@@ -29,15 +31,50 @@ const severity = (entry: ExecutionLogEntry) => {
 
 type ActivityLocation = { taskId: string; activityId: string };
 
-export function filterExecutionLogs(entries: ExecutionLogEntry[], level: string, query: string, correlation: string, activity?: ActivityLocation) {
+function executionScope(entry: ExecutionLogEntry) {
+  if (entry.sessionId && entry.debugJob) return { key: JSON.stringify(["debug", entry.sessionId, entry.debugJob]), label: `Debug job ${entry.debugJob} · ${entry.sessionId.slice(0, 8)}` };
+  if (entry.runId) return { key: JSON.stringify(["run", entry.runId]), label: `Run ${entry.runId.slice(0, 8)}` };
+  return undefined;
+}
+
+export function recentExecutionScopes(entries: ExecutionLogEntry[]) {
+  const scopes = new Map<string, string>();
+  for (let index = entries.length - 1; index >= 0 && scopes.size < 100; index--) {
+    const scope = executionScope(entries[index]);
+    if (scope && !scopes.has(scope.key)) scopes.set(scope.key, scope.label);
+  }
+  return scopes;
+}
+
+function problemKey(entry: ExecutionLogEntry) {
+  const level = severity(entry);
+  if (level !== "ERROR" && level !== "WARN") return undefined;
+  const activity = entry.runtimeActivityId || entry.activityId;
+  return JSON.stringify([level, entry.taskId || "", activity || "", activity ? "" : entry.kind || ""]);
+}
+
+export function summarizeExecutionProblems(entries: ExecutionLogEntry[]) {
+  const groups = new Map<string, { key: string; level: string; count: number; latest: ExecutionLogEntry }>();
+  for (const entry of entries) {
+    const key = problemKey(entry);
+    if (!key) continue;
+    const group = groups.get(key);
+    groups.set(key, { key, level: severity(entry), count: (group?.count || 0) + 1, latest: entry });
+  }
+  return [...groups.values()].sort((a, b) => Number(b.level === "ERROR") - Number(a.level === "ERROR") || b.count - a.count);
+}
+
+export function filterExecutionLogs(entries: ExecutionLogEntry[], level: string, query: string, correlation: string, activity?: ActivityLocation, scope = "", problem = "") {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   return entries.filter(entry => {
     if (level && severity(entry) !== level) return false;
     if (correlation && entry.correlationId !== correlation) return false;
+    if (scope && executionScope(entry)?.key !== scope) return false;
+    if (problem && problemKey(entry) !== problem) return false;
     if (activity && (entry.taskId !== activity.taskId || (entry.runtimeActivityId || entry.activityId) !== activity.activityId)) return false;
     if (!terms.length) return true;
     const text = [entry.message, entry.activityName, entry.taskName, entry.taskId, entry.activityId, entry.runtimeActivityId,
-      entry.kind, entry.correlationId, entry.runId, entry.threadId, entry.transitionId].join(" ").toLowerCase();
+      entry.kind, entry.correlationId, entry.runId, entry.sessionId, entry.debugJob, entry.threadId, entry.transitionId].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   });
 }
@@ -49,7 +86,7 @@ export function summarizeActivityTimings(entries: ExecutionLogEntry[]) {
   for (const entry of entries) {
     const { taskId, durationMs } = entry;
     const activityId = entry.runtimeActivityId || entry.activityId;
-    if (entry.kind !== "activity" || !taskId || !activityId ||
+    if (!["activity", "event"].includes(entry.kind || "") || !taskId || !activityId ||
       typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) continue;
     const scope = entry.timingScope || "";
     const key = JSON.stringify([taskId, activityId, scope]);
@@ -65,8 +102,8 @@ export function summarizeActivityTimings(entries: ExecutionLogEntry[]) {
 }
 
 export function executionLogReport(entries: ExecutionLogEntry[]) {
-  return entries.map(({ time, level, kind, taskId, runtimeActivityId, activityId, activityName, correlationId, runId, threadId, transitionId, durationMs }) =>
-    JSON.stringify({ time, level, kind, taskId, runtimeActivityId, activityId, activityName, correlationId, runId, threadId, transitionId, durationMs }),
+  return entries.map(({ time, level, kind, taskId, runtimeActivityId, activityId, activityName, correlationId, runId, sessionId, debugJob, threadId, transitionId, durationMs }) =>
+    JSON.stringify({ time, level, kind, taskId, runtimeActivityId, activityId, activityName, correlationId, runId, sessionId, debugJob, threadId, transitionId, durationMs }),
   ).join("\n") + "\n";
 }
 
@@ -78,24 +115,31 @@ function LogPayload({ value }: { value: unknown }) {
   </details>;
 }
 
-export default function ExecutionLogView({ entries, active, onDownload, resolveActivity, onOpenActivity, taskName }: {
+export default function ExecutionLogView({ entries, active, onDownload, resolveActivity, onOpenActivity, taskName, dropped = 0 }: {
   entries: ExecutionLogEntry[];
   active: boolean;
   onDownload: (report: string) => void;
   resolveActivity: (entry: ExecutionLogEntry) => { taskId: string; activityId: string } | undefined;
   onOpenActivity: (taskId: string, activityId: string) => void;
   taskName?: (taskId: string) => string | undefined;
+  dropped?: number;
 }) {
   const [query, setQuery] = useState("");
   const [level, setLevel] = useState("");
   const [correlation, setCorrelation] = useState("");
   const [follow, setFollow] = useState(true);
   const [limit, setLimit] = useState(pageSize);
-  const [view, setView] = useState<"logs" | "timings">("logs");
+  const [view, setView] = useState<"logs" | "timings" | "problems">("logs");
+  const [scope, setScope] = useState("");
+  const [problem, setProblem] = useState("");
   const [activity, setActivity] = useState<(ActivityLocation & { activityName: string })>();
   const [order, setOrder] = useState<"maxMs" | "totalMs" | "failures">("maxMs");
   const scroll = useRef<HTMLDivElement>(null);
-  const matches = useMemo(() => filterExecutionLogs(entries, level, query, correlation, activity), [entries, level, query, correlation, activity]);
+  const scopes = useMemo(() => recentExecutionScopes(entries), [entries]);
+  const matches = useMemo(() => filterExecutionLogs(entries, level, query, correlation, activity, scope, problem), [entries, level, query, correlation, activity, scope, problem]);
+  const problemEntries = useMemo(() => view === "problems" ? matches.filter(entry => problemKey(entry)) : [], [matches, view]);
+  const problems = useMemo(() => summarizeExecutionProblems(problemEntries), [problemEntries]);
+  const exportEntries = view === "problems" ? problemEntries : matches;
   const timings = useMemo(() => view === "timings" ? summarizeActivityTimings(matches)
     .sort((left, right) => right[order] - left[order] || right.maxMs - left.maxMs) : [], [matches, order, view]);
   const offset = Math.max(0, matches.length - limit);
@@ -111,21 +155,44 @@ export default function ExecutionLogView({ entries, active, onDownload, resolveA
         <option value="">All levels</option><option value="ERROR">Errors</option><option value="WARN">Warnings</option>
         <option value="INFO">Info</option><option value="DEBUG">Debug</option><option value="TRACE">Trace</option>
       </select>
-      <select aria-label="Execution view" value={view} onChange={event => setView(event.target.value === "timings" ? "timings" : "logs")}>
-        <option value="logs">Logs</option><option value="timings">Activity timings</option>
+      <select aria-label="Execution view" value={view} onChange={event => { setView(event.target.value as typeof view); setProblem(""); }}>
+        <option value="logs">Logs</option><option value="problems">Problems</option><option value="timings">Activity timings</option>
       </select>
+      {(scopes.size > 0 || scope) && <select aria-label="Run or Debug job" value={scope} onChange={event => { setScope(event.target.value); setLimit(pageSize); }}>
+        <option value="">All runs and jobs</option>
+        {scope && !scopes.has(scope) && <option value={scope}>Previously selected execution</option>}
+        {[...scopes].map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+      </select>}
       {view === "timings" ? <select aria-label="Sort activity timings" value={order} onChange={event => setOrder(event.target.value as typeof order)}>
         <option value="maxMs">Longest invocation</option><option value="totalMs">Total time</option><option value="failures">Most failures</option>
-      </select> : <button type="button" aria-pressed={follow} onClick={() => setFollow(!follow)}>{follow ? "Following latest" : "Follow latest"}</button>}
-      <button type="button" disabled={!matches.length} title="Download timing and identifiers for all matching rows" onClick={() => onDownload(executionLogReport(matches))}>Export metadata</button>
+      </select> : view === "logs" && <button type="button" aria-pressed={follow} onClick={() => setFollow(!follow)}>{follow ? "Following latest" : "Follow latest"}</button>}
+      <button type="button" disabled={!exportEntries.length} title="Download timing and identifiers for matching rows" onClick={() => onDownload(executionLogReport(exportEntries))}>Export metadata</button>
       {view === "logs" && !!offset && <button type="button" onClick={() => { setFollow(false); setLimit(limit + pageSize); }}>Show older matches</button>}
       {correlation && <button type="button" className="execution-correlation" title={correlation}
         onClick={() => { setCorrelation(""); setLimit(pageSize); }}>Clear correlation filter</button>}
       {activity && <button type="button" onClick={() => { setActivity(undefined); setLimit(pageSize); }}>Clear activity filter ({activity.activityName})</button>}
+      {problem && <button type="button" onClick={() => { setProblem(""); setLimit(pageSize); }}>Clear problem filter</button>}
+      {dropped > 0 && <small>{dropped.toLocaleString()} older log entries rolled out of this session</small>}
       {view === "logs" && <small>{matches.length - offset} shown · {matches.length} matching · {entries.length} available</small>}
     </div>
-    {view === "timings" ? <div className="execution-timing-list">
-      <p>Based on matching activity completion and failure logs. {Math.min(100, timings.length)} of {timings.length} timing groups shown.</p>
+    {view === "problems" ? <div className="execution-timing-list execution-problems">
+      <p>{problems.length ? `${Math.min(100, problems.length)} of ${problems.length} problem groups shown` : "No errors or warnings match the filters."}</p>
+      {problems.slice(0, 100).map(({ key, level, count, latest }) => {
+        const location = resolveActivity(latest);
+        const task = latest.taskId && (taskName?.(latest.taskId) || latest.taskName || latest.taskId);
+        const activityName = latest.activityName || latest.runtimeActivityId || latest.activityId;
+        return <article key={key}>
+          <strong>{level === "ERROR" ? "Error" : "Warning"} · {count} {count === 1 ? "entry" : "entries"}</strong>
+          <small>{[task, activityName].filter(Boolean).join(" / ") || latest.kind || "Execution"}</small>
+          <p>{latest.message}</p>
+          <div className="execution-log-links">
+            <button type="button" onClick={() => { setProblem(key); setLimit(pageSize); setView("logs"); }}>Show logs</button>
+            {location && <button type="button" onClick={() => onOpenActivity(location.taskId, location.activityId)}>Open activity</button>}
+          </div>
+        </article>;
+      })}
+    </div> : view === "timings" ? <div className="execution-timing-list">
+      <p>Based on matching activity and listener timing logs. {Math.min(100, timings.length)} of {timings.length} timing groups shown.</p>
       {timings.length > 0 && <table aria-label="Activity timings">
         <thead><tr><th scope="col">Task / Activity</th><th scope="col">Invocations</th><th scope="col">Failures</th>
           <th scope="col">Average (ms)</th><th scope="col">Longest (ms)</th><th scope="col">Total (ms)</th><th scope="col">Actions</th></tr></thead>
@@ -150,6 +217,7 @@ export default function ExecutionLogView({ entries, active, onDownload, resolveA
         return <div className={`log ${severity(entry).toLowerCase()}`}
           key={`${entry.time || ""}:${entry.runId || ""}:${entry.runtimeActivityId || ""}:${offset + index}`}>
           <small>{entry.time ? new Date(entry.time).toLocaleTimeString() : ""} {entry.level}
+            {entry.threadId !== undefined && entry.threadId !== null ? ` · Thread ${entry.threadId}` : ""}
             {typeof entry.durationMs === "number" ? ` · ${entry.durationMs.toFixed(1)} ms` : ""}</small>
           <p>{entry.message}</p>
           <div className="execution-log-links">

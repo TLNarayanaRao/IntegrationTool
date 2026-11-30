@@ -3,14 +3,17 @@ import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import SubtaskInputEditor from "./SubtaskInputEditor";
 import { decodeSubtaskXmlFile, guidedInputFields, newSubtaskInputDraft, readSubtaskInput, selectedSubtaskFile, subtaskInputFormat, type FileInputMethod, type SubtaskInputDraft } from "./subtaskInput";
-import { executionReadiness, launchEntry, parseLaunchInput, type LaunchMode, type LaunchOptions, type LaunchProject, type SubtaskInputFormat, type SubtaskInputReport } from "./executionSetup";
+import { executionReadiness, launchEntry, launchTaskChoices, maxLaunchTasks, parseLaunchInput, selectedLaunchMode, type LaunchProject, type LaunchTask, type SetupMode, type SubtaskInputFormat, type SubtaskInputReport, type TaskLaunch } from "./executionSetup";
 import type { ValidationIssue } from "./ValidationReview";
 import "./execution-setup.css";
+
+type TaskInput = {payload?: string; report?: SubtaskInputReport; draft?: SubtaskInputDraft};
+const emptyDraft = newSubtaskInputDraft();
 
 export default function ExecutionSetupDialog({ project, initialTask, initialMode, activeEnvironment, busy, validate, checkSubtaskInput, onFinding, onConnection, onProperties, onStart, onClose }: {
   project: LaunchProject;
   initialTask: string;
-  initialMode: LaunchMode;
+  initialMode: SetupMode;
   activeEnvironment: string;
   busy: boolean;
   validate: (taskIds: string[], environment: string) => ValidationIssue[];
@@ -18,69 +21,101 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   onFinding: (issue: ValidationIssue) => void;
   onConnection: (id: string, environment: string) => void;
   onProperties: (environment: string) => void;
-  onStart: (mode: LaunchMode, taskId: string, options: LaunchOptions) => void;
+  onStart: (launches: TaskLaunch[]) => void;
   onClose: () => void;
 }) {
   const title = useId();
-  const [mode, setMode] = useState(initialMode);
+  const [setupMode, setSetupMode] = useState(initialMode);
+  const [selectedIds, setSelectedIds] = useState<string[]>(initialTask ? [initialTask] : []);
   const [taskId, setTaskId] = useState(initialTask);
   const [environment, setEnvironment] = useState(activeEnvironment);
-  const [payload, setPayload] = useState("{}");
+  const [inputs, setInputs] = useState<Record<string, TaskInput>>({});
   const [capture, setCapture] = useState(true);
+  const [retainHistoryInput, setRetainHistoryInput] = useState(false);
   const [error, setError] = useState("");
-  const [inputReport, setInputReport] = useState<SubtaskInputReport>();
-  const [subtaskDraft, setSubtaskDraft] = useState(() => newSubtaskInputDraft());
   const [inputCheck, setInputCheck] = useState<string[]>();
   const [checking, setChecking] = useState(false);
   const [contractError, setContractError] = useState("");
-  const inputFileRevision = useRef({file:0, "xml-file":0});
+  const inputFileRevision = useRef(new Map<string, number>());
+  const validation = useRef<AbortController | null>(null);
+  useEffect(() => () => validation.current?.abort(), []);
   const checkInput = useRef(checkSubtaskInput);
   checkInput.current = checkSubtaskInput;
   const [view, setView] = useState<"launch" | "readiness">("launch");
   const environments = Object.keys(project.properties);
   const profile = environments.includes(environment) ? environment : environments[0] || "";
-  const choices = project.tasks.filter(task => !task.library_origin && (mode === "debug" || task.kind === (mode === "subtask" ? "subtask" : "starter")));
-  const task = choices.find(item => item.id === taskId) ?? choices[0];
+  const choices = launchTaskChoices(project.tasks, setupMode);
+  const selectedTasks = choices.filter(item => selectedIds.includes(item.id));
+  const task = selectedTasks.find(item => item.id === taskId) || selectedTasks[0];
+  const mode = selectedLaunchMode(setupMode, task);
+  const debugWithInput = setupMode === "debug-input";
   const selectedId = task?.id;
   const entry = task && launchEntry(task);
-  const acceptsInput = !!task && (mode !== "run" || entry?.kind === "once");
+  const canSupplyInput = (candidate: LaunchTask) => selectedLaunchMode(setupMode, candidate) === "subtask" || debugWithInput || launchEntry(candidate).kind === "once";
+  const acceptsInput = !!task && canSupplyInput(task);
+  const input = selectedId ? inputs[selectedId] : undefined;
+  const inputReport = input?.report;
+  const subtaskDraft = input?.draft || emptyDraft;
+  const payload = input?.payload ?? "{}";
+  const toggleTask = (id: string, checked: boolean) => {
+    setSelectedIds(current => checked ? [...current, id] : current.filter(value => value !== id));
+    if (checked) setTaskId(id);
+    setError(""); setInputCheck(undefined);
+  };
+  const changeMode = (next: SetupMode) => {
+    const eligible = new Set(launchTaskChoices(project.tasks, next).map(item => item.id));
+    setSelectedIds(current => current.filter(id => eligible.has(id)));
+    setSetupMode(next);
+    setError(""); setInputCheck(undefined);
+  };
   const readiness = useMemo(() => view === "readiness" && task && profile ? executionReadiness(project, task, profile) : null, [project, task, profile, view]);
   const findings = useMemo(() => readiness ? validate(readiness.taskIds, profile) : [], [profile, readiness, validate]);
   const inputFields = useMemo(() => inputReport ? guidedInputFields(inputReport) : [], [inputReport]);
   useEffect(() => {
-    setInputReport(undefined);
     setInputCheck(undefined);
     setContractError("");
-    if (mode !== "subtask" || !selectedId) return;
+    if (mode !== "subtask" || !selectedId || inputReport) return;
     const controller = new AbortController();
     checkInput.current(selectedId, undefined, undefined, controller.signal).then(report => {
       if (!controller.signal.aborted) {
-        setInputReport(report);
-        setSubtaskDraft(newSubtaskInputDraft(report));
+        setInputs(current => ({...current, [selectedId]: {...current[selectedId], report, draft:current[selectedId]?.draft || newSubtaskInputDraft(report)}}));
       }
     }).catch(problem => {
       if (!controller.signal.aborted) setContractError(problem instanceof Error ? problem.message : String(problem));
     });
-    return () => { controller.abort(); inputFileRevision.current.file++; inputFileRevision.current["xml-file"]++; };
-  }, [mode, selectedId]);
+    return () => controller.abort();
+  }, [mode, selectedId, inputReport]);
+  const updateDraftFor = (id: string, update: SetStateAction<SubtaskInputDraft>) => {
+    setInputs(current => {
+      const previous = current[id];
+      const draft = typeof update === "function" ? update(previous?.draft || emptyDraft) : update;
+      return {...current, [id]: {...previous, draft}};
+    });
+  };
   const updateSubtaskDraft = (update: SetStateAction<SubtaskInputDraft>) => {
-    setSubtaskDraft(update);
+    if (selectedId) updateDraftFor(selectedId, update);
     setError("");
     setInputCheck(undefined);
   };
   const loadSubtaskFile = async (file: File, method: FileInputMethod) => {
-    const revision = ++inputFileRevision.current[method];
+    if (!selectedId) return;
+    const key = JSON.stringify([selectedId, method]);
+    const revision = (inputFileRevision.current.get(key) || 0) + 1;
+    inputFileRevision.current.set(key, revision);
     updateSubtaskDraft(current => ({...current, [method]:{name:file.name}}));
     try {
       const text = (method === "xml-file" ? decodeSubtaskXmlFile(await file.arrayBuffer()) : await file.text()).replace(/^\uFEFF/, "");
-      if (revision === inputFileRevision.current[method]) updateSubtaskDraft(current => ({...current, [method]:{name:file.name, text}}));
+      if (revision === inputFileRevision.current.get(key)) updateDraftFor(selectedId, current => ({...current, [method]:{name:file.name, text}}));
     } catch {
-      if (revision === inputFileRevision.current[method]) updateSubtaskDraft(current => ({
+      if (revision === inputFileRevision.current.get(key)) updateDraftFor(selectedId, current => ({
         ...current, [method]:{name:file.name, error:method === "xml-file" ? "Could not read this XML file. Check its encoding or save it as UTF-8." : "The selected file could not be read."},
       }));
     }
   };
-  const changePayload = (text: string) => { setPayload(text); setError(""); setInputCheck(undefined); };
+  const changePayload = (text: string) => {
+    if (selectedId) setInputs(current => ({...current, [selectedId]: {...current[selectedId], payload:text}}));
+    setError(""); setInputCheck(undefined);
+  };
   const parseInput = (text: string) => {
     try { return mode === "subtask" ? JSON.parse(text) as unknown : parseLaunchInput(text); }
     catch (problem) {
@@ -90,33 +125,49 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   };
   const selectedFile = selectedSubtaskFile(subtaskDraft);
   const readingFile = !!selectedFile && selectedFile.text === undefined && !selectedFile.error;
-  const blocked = busy || checking || !task || !profile || mode === "run" && entry?.kind === "invalid" || mode === "subtask" && (!inputReport || readingFile);
+  const invalidStarter = selectedTasks.find(item => selectedLaunchMode(setupMode, item) === "run" && launchEntry(item).kind === "invalid");
+  const blocked = busy || checking || !task || !profile || !!invalidStarter || readingFile || (mode === "subtask" && !inputReport);
   const start = async (validateOnly = false) => {
-    if (blocked || !task) return;
-    let input: unknown;
-    try {
-      input = mode === "subtask" ? readSubtaskInput(subtaskDraft, inputFields) : acceptsInput && payload.trim() ? parseInput(payload) : {};
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : String(problem));
-      setView("launch");
-      return;
-    }
-    if (input === undefined) { setView("launch"); return; }
-    const inputFormat = mode === "subtask" ? subtaskInputFormat(subtaskDraft.method) : undefined;
-    if (mode === "subtask") {
-      setError("");
-      setChecking(true);
+    if (blocked || !task || validation.current) return;
+    const controller = new AbortController();
+    validation.current = controller;
+    setError("");
+    setChecking(true);
+    const launches: TaskLaunch[] = [];
+    for (const candidate of validateOnly ? [task] : selectedTasks) {
       try {
-        const result = await checkSubtaskInput(task.id, input, inputFormat);
-        setInputCheck(result.errors);
-        if (result.errors.length) { setView("launch"); return; }
+        const candidateMode = selectedLaunchMode(setupMode, candidate);
+        const saved = inputs[candidate.id];
+        const draft = saved?.draft || emptyDraft;
+        const text = saved?.payload || "{}";
+        const supplied = canSupplyInput(candidate);
+        const input = candidateMode === "subtask"
+          ? readSubtaskInput(draft, saved?.report ? guidedInputFields(saved.report) : [])
+          : supplied ? parseLaunchInput(text.trim() || "{}") : {};
+        const inputFormat = candidateMode === "subtask" ? subtaskInputFormat(draft.method) : undefined;
+        if (candidateMode === "subtask") {
+          const result = await checkSubtaskInput(candidate.id, input, inputFormat, controller.signal);
+          if (controller.signal.aborted) return;
+          if (validateOnly) setInputCheck(result.errors);
+          if (result.errors.length && !validateOnly) throw new Error(result.errors.join(" · "));
+        }
+        launches.push({mode:candidateMode, taskId:candidate.id, options:{input, environment:profile, capture,
+          testSubtask:candidateMode === "subtask", inputFormat, retainHistoryInput:supplied && retainHistoryInput,
+          ...(candidateMode === "debug" ? {debugTestMode:debugWithInput, pauseAtEntry:debugWithInput} : {}),
+        }});
       } catch (problem) {
-        setError(problem instanceof Error ? problem.message : String(problem));
+        if (controller.signal.aborted) return;
+        setTaskId(candidate.id);
+        setError(`${candidate.name}: ${problem instanceof SyntaxError ? "Enter valid JSON before launching." : problem instanceof Error ? problem.message : String(problem)}`);
         setView("launch");
+        setChecking(false);
+        validation.current = null;
         return;
-      } finally { setChecking(false); }
+      }
     }
-    if (!validateOnly) onStart(mode, task.id, {input, environment: profile, capture, testSubtask: mode === "subtask", inputFormat});
+    setChecking(false);
+    validation.current = null;
+    if (!validateOnly) onStart(launches);
   };
 
   return <ModalLayer><form className="execution-setup" role="dialog" aria-modal="true" aria-labelledby={title}
@@ -136,12 +187,8 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
     }}>
     <header><h2 id={title}>Execution Setup</h2><button type="button" aria-label="Close execution setup" onClick={onClose}><X aria-hidden="true"/></button></header>
     <div className="execution-setup-controls">
-      <label>Mode<select autoFocus disabled={checking} value={mode} onChange={event => {setMode(event.target.value as LaunchMode); setError("");}}>
-        <option value="run">Run</option><option value="subtask">Test Subtask</option><option value="debug">Debug with Input</option>
-      </select></label>
-      <label>Task<select disabled={checking} value={task?.id || ""} onChange={event => {setTaskId(event.target.value); setError("");}}>
-        {!choices.length && <option value="">No eligible tasks</option>}
-        {choices.map(item => <option key={item.id} value={item.id}>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</option>)}
+      <label>Mode<select disabled={checking} value={setupMode} onChange={event => changeMode(event.target.value as SetupMode)}>
+        <option value="run">Run</option><option value="subtask">Test Subtask</option><option value="debug">Debug</option><option value="debug-input">Debug with Input</option>
       </select></label>
       <label>Environment<select disabled={checking} value={profile} onChange={event => setEnvironment(event.target.value)}>
         {!environments.length && <option value="">No environment profiles</option>}
@@ -153,12 +200,29 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
       <button type="button" aria-pressed={view === "readiness"} onClick={() => setView("readiness")}>Readiness</button>
     </nav>
     <main>
+      <fieldset className="execution-task-list" disabled={checking}>
+        <legend>Tasks · {selectedTasks.length} selected</legend>
+        {choices.map((item, index) => <label key={item.id}>
+          <input type="checkbox" aria-label={`${item.package_path ? `${item.package_path} / ` : ""}${item.name}`}
+            autoFocus={index === 0} checked={selectedIds.includes(item.id)}
+            disabled={!selectedIds.includes(item.id) && selectedTasks.length >= maxLaunchTasks}
+            onChange={event => toggleTask(item.id, event.target.checked)}/>
+          <span>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</span><small>{item.kind === "starter" ? "Starter" : "Subtask"}</small>
+        </label>)}
+        {!choices.length && <p>No eligible tasks.</p>}
+      </fieldset>
+      {selectedTasks.length >= maxLaunchTasks && <p>Choose up to {maxLaunchTasks} tasks per launch.</p>}
+      {selectedTasks.length > 1 && <label className="execution-task-configure">Configure task<select value={selectedId} disabled={checking}
+        onChange={event => {setTaskId(event.target.value); setError("");}}>
+        {selectedTasks.map(item => <option key={item.id} value={item.id}>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</option>)}
+      </select></label>}
       {view === "launch" && <>
-        {mode === "debug" && task && <p>Debug starts paused at the selected task entry. No live listener is started.</p>}
-        {mode === "run" && entry?.kind === "invalid" && <p role="alert">This Starter Task needs exactly one entry activity. Review its flow before running.</p>}
+        {!task && <p>Select a task to configure this execution.</p>}
+        {debugWithInput && task && <p>Debug starts paused at the selected task entry without starting a live listener.</p>}
+        {setupMode === "debug" && task && <p>{entry?.kind === "listener" || entry?.kind === "schedule" ? "Debug starts the selected live entry and waits for an event." : "Debug uses the configured breakpoints and pause settings."}</p>}
+        {invalidStarter && <p role="alert">{invalidStarter.name} needs exactly one starter entry activity. Review its flow before running.</p>}
         {mode === "run" && entry?.kind === "listener" && <p><strong>{entry.name}</strong> will start a live receiver. The sender supplies input when an event arrives.</p>}
         {mode === "run" && entry?.kind === "schedule" && <p><strong>{entry.name}</strong> will start the configured schedule. The timer supplies each event.</p>}
-        {mode === "run" && !task && <p>Choose Test Subtask to run a Subtask directly, or create a Starter Task for an event flow.</p>}
         {mode === "subtask" && task && <>
           <p>Runs this Subtask from its Start activity using the selected environment. Its activities execute normally.</p>
           {!inputReport && !contractError && <p role="status">Loading Start input structure…</p>}
@@ -218,9 +282,12 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
       {view === "readiness" && !readiness && <p>Select a task and an environment to review dependencies.</p>}
     </main>
     <footer>
+      {selectedTasks.some(canSupplyInput) && <label><input type="checkbox" checked={retainHistoryInput} onChange={event => setRetainHistoryInput(event.target.checked)}/> Save input in execution history</label>}
       <button type="button" onClick={onClose}>Cancel</button>
       <button type="submit" className="primary" disabled={blocked}>
-        {checking ? "Validating…" : mode === "subtask" ? "Run Subtask test" : mode === "debug" ? "Start paused" : entry?.kind === "listener" ? "Start listener" : entry?.kind === "schedule" ? "Start schedule" : "Run task"}
+        {checking ? "Validating…" : selectedTasks.length > 1
+          ? `${mode === "debug" ? "Debug" : "Run"} ${selectedTasks.length} tasks`
+          : mode === "subtask" ? "Run Subtask test" : mode === "debug" ? debugWithInput ? "Start paused" : "Start Debugging" : entry?.kind === "listener" ? "Start listener" : entry?.kind === "schedule" ? "Start schedule" : "Run task"}
       </button>
     </footer>
   </form></ModalLayer>;

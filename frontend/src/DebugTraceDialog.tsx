@@ -18,7 +18,7 @@ type TraceThread = {
   taskName: string; entryActivityId: string | null; status: string; steps: number;
 };
 type Report = {
-  status: string; olderBefore: number | null; threads: TraceThread[]; events: TraceEvent[];
+  status: string; olderBefore: number | null; threads: TraceThread[]; events: TraceEvent[]; jobs?: number[];
   metrics: {
     capture: boolean; activeMs: number; activityMs: number; lastJobMs: number; maxJobMs: number;
     jobs: Counts; activities: Counts; jobsPerSecond: number; wallJobsPerSecond: number; wallWindowMs: number; activitiesPerSecond: number;
@@ -37,6 +37,8 @@ const time = (ms: number) => ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.
 export default function DebugTraceDialog({ sessionId, live, activeThreadId, tasks, initialTab, onClose, onInspect }: Props) {
   const [tab, setTab] = useState(initialTab);
   const [thread, setThread] = useState("");
+  const [job, setJob] = useState("");
+  const [faultsOnly, setFaultsOnly] = useState(false);
   const [cursors, setCursors] = useState<number[]>([]);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
@@ -48,6 +50,8 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
     const controller = new AbortController();
     const query = new URLSearchParams({ limit: "150" });
     if (thread) query.set("thread", thread);
+    if (job) query.set("job", job);
+    if (faultsOnly) query.set("faults_only", "true");
     if (before !== undefined) query.set("before", String(before));
     let pending = false;
     const load = async () => {
@@ -67,7 +71,7 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
     void load();
     const timer = live && before === undefined ? window.setInterval(load, 1000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [before, live, refresh, thread, url]);
+  }, [before, faultsOnly, job, live, refresh, thread, url]);
 
   const taskName = (taskId: string) => tasks.find(task => task.id === taskId)?.name || taskId;
   const activityName = (taskId: string, activityId?: string) =>
@@ -77,6 +81,12 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
     : null;
   const selectThread = (id: string) => { setThread(id); setCursors([]); };
   const metrics = report?.metrics;
+  const exportQuery = new URLSearchParams({download:"true"});
+  if (tab === "threads") {
+    if (thread) exportQuery.set("thread", thread);
+    if (job) exportQuery.set("job", job);
+    if (faultsOnly) exportQuery.set("faults_only", "true");
+  }
 
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal debug-trace-dialog" role="dialog" aria-modal="true" aria-labelledby="debug-trace-title">
     <header><b id="debug-trace-title">Debug Trace & Metrics</b><button type="button" onClick={onClose} aria-label="Close trace">×</button></header>
@@ -93,14 +103,20 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
         {!metrics.capture && <p>Path recording was turned off when this session started. Metrics are available.</p>}
         {metrics.capture && <>
           <div className="debug-trace-toolbar">
+            <label>Job <select value={job} onChange={event => { setJob(event.target.value); setThread(""); setCursors([]); }}>
+              <option value="">All jobs</option>
+              {job && !report.jobs?.includes(Number(job)) && <option value={job}>Job {job}</option>}
+              {report.jobs?.map(id => <option key={id} value={id}>Job {id}</option>)}
+            </select></label>
             <label>Workflow thread <select value={thread} onChange={event => selectThread(event.target.value)}>
               <option value="">All threads</option>
               {thread && !report.threads.some(item => String(item.id) === thread) && <option value={thread}>Thread {thread}</option>}
-              {report.threads.map(item => <option key={item.id} value={String(item.id)}>
+              {report.threads.filter(item => !job || item.job === Number(job)).map(item => <option key={item.id} value={String(item.id)}>
                 {item.id === activeThreadId ? "Current · " : ""}Job {item.job} · #{item.id} {item.kind} · {item.taskName} · {item.status}
               </option>)}
             </select></label>
-            {activeThreadId && <button type="button" onClick={() => selectThread(String(activeThreadId))}>Current thread</button>}
+            <label><input type="checkbox" checked={faultsOnly} onChange={event => { setFaultsOnly(event.target.checked); setCursors([]); }}/> Faults only</label>
+            {activeThreadId && <button type="button" onClick={() => { setJob(""); setFaultsOnly(false); selectThread(String(activeThreadId)); }}>Current thread</button>}
             <span>{metrics.threadCount} threads · {metrics.eventCount} events</span>
           </div>
           {thread && report.threads.filter(item => String(item.id) === thread).map(item =>
@@ -123,7 +139,7 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
               <th scope="col">Event</th><th scope="col">Worker TID</th><th scope="col">Since start</th>
               <th scope="col">Execution path</th><th scope="col">Result</th>
             </tr></thead><tbody>{report.events.map(event => <tr key={event.sequence}>
-              <td>{event.sequence} · #{event.threadId}</td><td>{event.workerThreadId}</td><td>{time(event.elapsedMs)}</td>
+              <td>Job {event.job} · {event.sequence} · #{event.threadId}</td><td>{event.workerThreadId}</td><td>{time(event.elapsedMs)}</td>
               <td><small>{taskName(event.taskId)}</small> {inspect(event.taskId, event.activityId, event.activityName)}
                 {event.targetActivityId && <> → {inspect(event.targetTaskId || event.taskId, event.targetActivityId)}</>}
                 {event.targetThreadId && <> · <button type="button" className="debug-trace-link" onClick={() => selectThread(String(event.targetThreadId))}>#{event.targetThreadId}</button></>}
@@ -164,6 +180,6 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
         </table></div>}
       </>}
     </main>
-    <footer><a href={`${url}?download=true`} download>Download report (JSON)</a><button type="button" onClick={onClose}>Close</button></footer>
+    <footer><a href={`${url}?${exportQuery}`} download>Download {tab === "threads" && (job || thread || faultsOnly) ? "filtered " : ""}report (JSON)</a><button type="button" onClick={onClose}>Close</button></footer>
   </div></ModalLayer>;
 }

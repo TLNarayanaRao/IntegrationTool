@@ -21,6 +21,95 @@ class DebugTestingTests(unittest.IsolatedAsyncioTestCase):
                             {'id': 'b', 'source': 'log', 'target': 'end'}]}])
         self.session = self.manager.start(self.project, 'main', {'message': 'original'}, {}, {}, [])['sessionId']
 
+    async def rules(self, *rules):
+        action = DebugAction(action='configure', breakpoint_rules=list(rules))
+        return await self.manager.action(self.session, action.action, action.model_dump(exclude={'action'}, exclude_unset=True))
+
+    async def test_before_and_after_breakpoints_do_not_repeat_the_activity(self):
+        await self.rules(*[dict(task_id='main', activity_id='log', phase=phase) for phase in ('before', 'after')])
+        before = await self.manager.action(self.session, 'continue')
+        self.assertEqual((before['status'], before['currentActivityId'], before['pausePhase']), ('paused', 'log', 'before'))
+        self.assertNotIn('log', before['activityOutputs'])
+        after = await self.manager.action(self.session, 'continue')
+        self.assertEqual((after['status'], after['currentActivityId'], after['pausePhase']), ('paused', 'log', 'after'))
+        self.assertIn('log', after['activityOutputs'])
+        with self.assertRaisesRegex(ValueError, 'before an activity executes'):
+            await self.manager.action(self.session, 'mock_step', {'activity_id': 'log', 'value': {}})
+        finished = await self.manager.action(self.session, 'step_over')
+        self.assertEqual(finished['status'], 'completed')
+        self.assertEqual(sum(entry.get('activityId') == 'log' and entry['message'].startswith('Activity started:') for entry in finished['logs']), 1)
+
+    async def test_after_call_and_child_breakpoints_keep_task_scope(self):
+        task = self.project.tasks[0]
+        child = task.model_copy(deep=True, update={'id': 'child', 'name': 'Child', 'kind': 'subtask'})
+        self.project.tasks.append(child)
+        task.activities.insert(1, type(task.activities[0])(id='call', name='Call', type='call_task', config={'taskId':'child'}))
+        task.transitions[0].target = 'call'
+        task.transitions.append(type(task.transitions[0])(id='c', source='call', target='log'))
+        await self.rules(dict(task_id='child', activity_id='log'), dict(task_id='main', activity_id='call', phase='after'))
+        child_pause = await self.manager.action(self.session, 'continue')
+        self.assertEqual((child_pause['currentTaskId'], child_pause['currentActivityId']), ('child', 'log'))
+        after_call = await self.manager.action(self.session, 'continue')
+        self.assertEqual((after_call['currentTaskId'], after_call['currentActivityId'], after_call['pausePhase']), ('main', 'call', 'after'))
+        self.assertEqual((await self.manager.action(self.session, 'continue'))['status'], 'completed')
+
+    async def test_logpoints_and_breakpoints_count_only_matching_visits(self):
+        task = self.project.tasks[0]
+        task.transitions.append(type(task.transitions[0])(id='loop', source='log', target='log', type='success_condition', condition='${vars.count} < 3'))
+        task.transitions[1].type = 'success_no_match'
+        await self.rules(dict(task_id='main', activity_id='log', phase='after', mode='log', every=2, log_expression='${vars.count}'),
+                         dict(task_id='main', activity_id='log', phase='before', condition='${vars.count} > 0', every=2))
+        execute = self.runtime.execute_with_policy
+
+        async def count_activity(activity, context):
+            if activity.id == 'log':
+                context['vars']['count'] = context['vars'].get('count', 0) + 1
+            else:
+                context['vars'].setdefault('count', 0)
+            return await execute(activity, context)
+
+        with patch.object(self.runtime, 'execute_with_policy', side_effect=count_activity):
+            paused = await self.manager.action(self.session, 'continue')
+            self.assertEqual((paused['currentActivityId'], paused['pausePhase']), ('log', 'before'))
+            self.assertEqual(paused['variables']['vars']['count'], 2)
+            self.assertEqual([entry['message'] for entry in paused['logs'] if entry['message'].startswith('Logpoint')],
+                             ['Logpoint after Log (match 2): 2'])
+            self.assertEqual({hit['phase']: hit['count'] for hit in paused['breakpointHits']}, {'before': 2, 'after': 2})
+            completed = await self.manager.action(self.session, 'continue_without_breakpoints')
+            self.assertEqual(completed['status'], 'completed')
+            self.assertEqual(completed['breakpointHits'], paused['breakpointHits'])
+
+    async def test_listener_after_rule_pauses_at_intake_and_rearms(self):
+        project = Project(id='listener', name='Listener', tasks=[{'id': 'main', 'name': 'Main', 'kind': 'starter',
+            'activities': [{'id': 'receive', 'name': 'Receive', 'type': 'basic', 'config': {'operation': 'sqs_receive'}},
+                           {'id': 'end', 'name': 'End', 'type': 'end'}],
+            'transitions': [{'id': 'edge', 'source': 'receive', 'target': 'end'}]}])
+        session = self.manager.start(project, 'main', {}, {}, {}, [], breakpoint_rules=[
+            {'task_id': 'main', 'activity_id': 'receive', 'phase': 'after'}])['sessionId']
+        paused = await self.manager.trigger_event(session, {'orderId': 7})
+        self.assertEqual((paused['status'], paused['currentActivityId'], paused['pausePhase']), ('paused', 'receive', 'after'))
+        self.assertEqual(paused['variables']['last'], {'orderId': 7})
+        resumed = await self.manager.action(session, 'continue')
+        self.assertEqual(resumed['status'], 'listening')
+        self.assertEqual(resumed['output'], {'orderId': 7})
+        self.assertEqual(resumed['breakpointHits'][0]['count'], 1)
+
+    async def test_listener_jobs_tag_runtime_messages_with_independent_ids(self):
+        project = Project(id='log-scope', name='Log Scope', tasks=[{'id': 'main', 'name': 'Main', 'kind': 'starter',
+            'activities': [{'id': 'receive', 'name': 'Receive', 'type': 'basic', 'config': {'operation': 'sqs_receive'}},
+                           {'id': 'log', 'name': 'Check Order', 'type': 'log', 'config': {'level': 'WARN', 'message': 'Check order'}},
+                           {'id': 'end', 'name': 'End', 'type': 'end'}],
+            'transitions': [{'id': 'first', 'source': 'receive', 'target': 'log'},
+                            {'id': 'second', 'source': 'log', 'target': 'end'}]}])
+        session = self.manager.start(project, 'main', {}, {}, {}, [])['sessionId']
+        await self.manager.trigger_event(session, {'orderId': 10})
+        view = await self.manager.trigger_event(session, {'orderId': 11})
+        warnings = [entry for entry in view['logs'] if entry['level'] == 'WARN']
+        self.assertEqual([(entry['sessionId'], entry['debugJob'], entry['taskId'], entry['activityId']) for entry in warnings],
+                         [(session, 1, 'main', 'log'), (session, 2, 'main', 'log')])
+        self.assertEqual([(entry['debugJob'], entry['threadId']) for entry in warnings],
+                         [(entry['debugJob'], entry['threadId']) for entry in view['logs'] if entry.get('kind') == 'event'])
+
     async def test_whole_payload_replacement_and_null(self):
         for value in ([1, 2], 'text', None, {'id': 3}):
             options = DebugAction(action='set_value', path='input', value=value).model_dump(exclude={'action'}, exclude_unset=True)

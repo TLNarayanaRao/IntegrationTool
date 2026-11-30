@@ -1,5 +1,5 @@
 from __future__ import annotations
-import ast, asyncio, base64, copy, csv, ftplib, gzip, hashlib, importlib.util, io, json, logging, math, os, re, shlex, shutil, sqlite3, sys, tempfile, threading, traceback, uuid
+import ast, asyncio, base64, copy, csv, ftplib, gzip, hashlib, importlib.util, io, json, logging, math, os, re, shlex, shutil, sqlite3, sys, threading, traceback, uuid
 from datetime import datetime, timezone, timedelta
 from contextlib import nullcontext
 from pathlib import Path
@@ -9,7 +9,7 @@ from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, find_subtask
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
-from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, apply_function, evaluate_condition, get_path, rewrite_references, validate_output, execute as execute_mapping, execute_async as execute_mapping_async
+from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, apply_function, evaluate_condition, get_path, has_linked_xsd, rewrite_references, validate_output, execute as execute_mapping, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
 from .sap import sap_adapter
@@ -18,7 +18,7 @@ from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders
 from .mapping_literals import parse_literal
-from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity
+from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings
 from .http_transport import request as http_request, merged as merge_http_config
 from .message_state import operate as mediation_operation
 from .observability import inject_messaging, instrument, messaging_carrier, trace_fields
@@ -56,8 +56,9 @@ class WorkflowRuntime(DataFormats):
     def active_activities(self, project_id: str) -> list[dict]:
         return [dict(activity) for activity in self._active_activity.values() if activity['projectId'] == project_id]
 
-    def execution_snapshot(self, project_id: str) -> dict | None:
-        executions = [value for value in self._active_execution.values() if value['projectId'] == project_id]
+    def execution_snapshot(self, project_id: str, task_id: str | None = None) -> dict | None:
+        executions = [value for value in self._active_execution.values()
+                      if value['projectId'] == project_id and (task_id is None or value['taskId'] == task_id)]
         if not executions: return None
         logs = [dict(entry) for execution in executions for entry in list(execution['logs'])[-1000:]]
         logs.sort(key=lambda entry: str(entry.get('time') or ''))
@@ -596,10 +597,12 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
+        if execution_capture is not None:
+            execution_capture.update(run_id=run_id, started_at=log_timestamp(started), logs=logs)
         correlation_id = str(initial.get('correlationId') or initial.get('correlation_id') or run_id) if isinstance(initial, dict) else run_id
         if branch_context is not None:
             meta = branch_context['context']
@@ -624,7 +627,7 @@ class WorkflowRuntime(DataFormats):
             context['vars'] = copy.deepcopy(branch_context['vars'])
             context['context'].update(branch_context['context'])
         if project and not protected:
-            self._active_execution[run_id] = {'projectId':project.id,'logs':logs,'activities':activity_outputs,'tasks':task_outputs}
+            self._active_execution[run_id] = {'projectId':project.id,'taskId':process.id,'logs':logs,'activities':activity_outputs,'tasks':task_outputs}
         self.log(logs, 'INFO', f'Job started: {process.name}', kind='lifecycle', correlationId=correlation_id, runId=run_id, startedAt=log_timestamp(started))
         def finish(status: str, output: dict) -> RunResult:
             self._active_execution.pop(run_id, None)
@@ -651,6 +654,9 @@ class WorkflowRuntime(DataFormats):
             return finish('failed', {})
         current = starts[0]
         triggered_event_pending = event_output is not _NO_EVENT_OUTPUT and current.id == entry_activity_id
+        def record_route(target, reason):
+            self.log(logs, 'DEBUG', f'{current.name} -> {activity_by_id[target].name} ({reason})', kind='trace',
+                     taskId=process.id, runtimeActivityId=current.id, targetActivityId=target, route=reason)
         try:
             step_count = 0
             while True:
@@ -663,6 +669,7 @@ class WorkflowRuntime(DataFormats):
                 except Exception as exc: entered, boundary_error = current.id, exc
                 if entered is None: break
                 if entered != current.id:
+                    record_route(entered, 'group boundary')
                     current = activity_by_id[entered]; continue
                 activity_started = perf_counter()
                 operation = str(current.config.get('operation') or current.type)
@@ -710,10 +717,12 @@ class WorkflowRuntime(DataFormats):
                     if not chosen:
                         retry_target = await self.recover_group_fault(context, group_plans, fault)
                         if retry_target:
+                            record_route(retry_target, 'group recovery')
                             current = activity_by_id[retry_target]
                             continue
                         caught = self.route_catch(process.activities, context, fault)
                         if not caught: raise error
+                        record_route(caught.id, 'catch')
                         current = caught
                         continue
                 else:
@@ -723,14 +732,17 @@ class WorkflowRuntime(DataFormats):
                 if not chosen_edges:
                     target_id = await self.leave_group_boundaries(current.id, None, context, group_plans, success=not error)
                     if target_id:
+                        record_route(target_id, 'group loop')
                         current = activity_by_id[target_id]; continue
                     if context.get('groupStack'): raise RuntimeErrorWithLogs(f'{current.name} has no matching outgoing transition')
                     break
                 for edge in chosen_edges:
-                    self.log(logs, 'DEBUG', f'Transition selected: {current.name} -> {activity_by_id[edge.target].name} ({edge.type})', kind='trace', runtimeActivityId=current.id, transitionId=edge.id, parallel=len(chosen_edges) > 1)
+                    self.log(logs, 'DEBUG', f'Transition selected: {current.name} -> {activity_by_id[edge.target].name} ({edge.type})', kind='trace', taskId=process.id, runtimeActivityId=current.id, targetActivityId=edge.target, transitionId=edge.id, transitionType=edge.type, transitionLabel=edge.label, parallel=len(chosen_edges) > 1)
                 if len(chosen_edges) == 1:
                     target_id = await self.leave_group_boundaries(current.id, chosen_edges[0].target, context, group_plans, success=not error)
                     if target_id is None: break
+                    if target_id != chosen_edges[0].target:
+                        record_route(target_id, 'group redirect')
                     current = activity_by_id[target_id]
                 else:
                     # A task may have multiple eligible success edges.  They are
@@ -758,7 +770,7 @@ class WorkflowRuntime(DataFormats):
                     context['last'] = values[-1] if values else context['last']
                     final_output = context['last'] if isinstance(context['last'], dict) else {'result': context['last']}
                     if join is not None:
-                        self.log(logs, 'DEBUG', f'Parallel branches joined before {activity_by_id[join].name}', kind='parallel', runtimeActivityId=join)
+                        self.log(logs, 'DEBUG', f'Parallel branches joined before {activity_by_id[join].name}', kind='parallel', taskId=process.id, targetActivityId=join)
                         current = activity_by_id[join]
                         continue
                     task_state['output'] = final_output
@@ -788,11 +800,8 @@ class WorkflowRuntime(DataFormats):
     def eligible_success_transitions(self, outgoing, context: dict):
         """Return every success edge eligible after an activity completes.
 
-        The old implementation used ``next`` and therefore silently discarded
-        every second success edge. Conditional edges retain their precedence;
-        when one or more conditions match, all matching conditions are fanned
-        out. Otherwise all normal success edges (or all success_no_match edges)
-        are returned.
+        Conditional and Otherwise edges form one branch family. Plain Success
+        also runs whenever the activity succeeds.
         """
         def matches(edge):
             if edge.bw_xpath is not None:
@@ -801,7 +810,8 @@ class WorkflowRuntime(DataFormats):
                                                context.get('properties', {}))
             return self.condition(edge.condition, context)
 
-        conditional = [edge for edge in outgoing if edge.type == 'success_condition' and matches(edge)]
+        conditions = [edge for edge in outgoing if edge.type == 'success_condition']
+        conditional = [edge for edge in conditions if matches(edge)]
         # Older project files omitted the type on ordinary success edges;
         # preserve their historical behavior as executable success paths.
         success = [edge for edge in outgoing if edge.type in ('success', None)]
@@ -810,9 +820,8 @@ class WorkflowRuntime(DataFormats):
         # they coexist with matching conditional edges. This prevents a
         # conditional branch from silently suppressing a parallel publisher,
         # logger, or audit path.
-        if conditional or success:
-            return [*conditional, *success]
-        return [edge for edge in outgoing if edge.type == 'success_no_match']
+        otherwise = [edge for edge in outgoing if edge.type == 'success_no_match'] if not conditional and (conditions or not success) else []
+        return [*(conditional or otherwise), *success]
 
     @staticmethod
     def select_group_transitions(edges, context: dict, plans: dict[str, dict]):
@@ -913,16 +922,11 @@ class WorkflowRuntime(DataFormats):
     })
     async def execute_with_policy(self, activity: Activity, ctx: dict):
         policy = self.resolve(activity.config.get('errorPolicy', {}), ctx)
-        advanced = self.resolve({
-            **{key.removeprefix('advanced.'): value for key, value in ctx.get('properties', {}).items() if key.startswith('advanced.retry')},
-            'logPayload': '${properties.advanced.logPayload}',
-            'retryEnabled': '${properties.advanced.retryEnabled}',
-            'retryCount': '${properties.advanced.retryCount}',
-            'retryIntervalSeconds': '${properties.advanced.retryIntervalSeconds}',
-            **activity.config.get('advanced', {})
-        }, ctx)
+        outbound = self.is_outbound(activity)
+        advanced = resolve_advanced_settings({'logPayload': '${properties.advanced.logPayload}', **(activity.config.get('advanced') or {})},
+                                             ctx.get('properties', {}), outbound, policy, lambda value: self.resolve(value, ctx))
         log_payload = self.as_bool(advanced.get('logPayload', False))
-        retry = RetryPlan(self.is_outbound(activity), advanced, policy)
+        retry = RetryPlan(outbound, advanced, policy)
         operation = activity.config.get('operation', '')
         circuit = CircuitPlan(activity.type, operation, advanced)
         if circuit.enabled:
@@ -995,14 +999,21 @@ class WorkflowRuntime(DataFormats):
         # Resolve environment, input, variable, and previous-output expressions in every activity field.
         literal_keys = {'script', 'libraries', 'outputs', 'sourceSchema', 'mappings', 'inputMappings', 'targetSchema', 'targetSchemaText', 'sourceSchemaText', 'schemaText', 'interfaceSchemaText', 'lookupTables', 'testCases', 'templateHistory', 'customFunctions', 'contractBaseline', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'sourceCoercions'}
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
-        cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys}, ctx)
+        cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, ctx)
         cfg.update({key: value for key, value in activity.config.items() if key in literal_keys})
-        if activity.type in ('mapper', 'native_map', 'transform', 'ai_transform') and cfg.get('targetSchemaId'):
-            schema_id = cfg['targetSchemaId']
-            asset = next((item for item in getattr(ctx.get('project'), 'schemas', ()) if schema_id in (item.id, item.name)), None)
-            if not asset or not asset.content: raise MinaFault('Selected DataCompose target schema was not found', fault_type='ValidationException')
+        if activity.type in ('mapper', 'native_map', 'transform', 'ai_transform') and (cfg.get('targetSchemaId') or cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId')):
             from .xsd_catalog import inherit_schema_selection
-            cfg.update(targetSchema={}, targetSchemaText=inherit_schema_selection(asset.content,cfg.get("targetSchemaText")), xmlTargetSchemaPath=asset.source_path or asset.name)
+            schemas = getattr(ctx.get('project'), 'schemas', ())
+            if cfg.get('targetSchemaId'):
+                asset = next((item for item in schemas if cfg['targetSchemaId'] in (item.id, item.name)), None)
+                if not asset or not asset.content:
+                    raise MinaFault('Selected DataCompose target schema was not found', fault_type='ValidationException')
+                cfg.update(targetSchema={}, targetSchemaText=inherit_schema_selection(asset.content, cfg.get('targetSchemaText')),
+                           xmlTargetSchemaPath=asset.source_path or asset.name)
+            if cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId'):
+                source = next((item for item in schemas if cfg['sourceSchemaId'] in (item.id, item.name)), None)
+                if source and source.content:
+                    cfg['sourceSchemaText'] = inherit_schema_selection(source.content, cfg.get('sourceSchemaText'))
         mapped_input = {}
         execution_scope = str(ctx.get('context', {}).get('executionId') or ctx.get('context', {}).get('debugSessionId') or '')
         if execution_scope: cfg['_executionScope'] = execution_scope
@@ -1231,7 +1242,8 @@ class WorkflowRuntime(DataFormats):
             if self.as_bool(cfg.get('streamEnabled', False)):
                 plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()), kind='mapper', mapping_context={key: ctx.get(key, {}) for key in ('properties', 'activities', 'context', 'tasks', 'attributes')})
                 return plan['output']
-            if cfg.get('xmlStylesheet') or cfg.get('generatedXmlBinding') or cfg.get('sourceCoercions') or cfg.get('nativeXmlOutput'):
+            if (cfg.get('xmlStylesheet') or cfg.get('generatedXmlBinding') or cfg.get('sourceCoercions') or cfg.get('nativeXmlOutput')
+                    or has_linked_xsd(cfg.get('targetSchema') or cfg.get('targetSchemaText'))):
                 cfg['xmlSchemaDocuments'] = {**(activity.config.get('xmlSchemaDocuments') or {}),
                     **{asset.source_path or asset.name: asset.content for asset in getattr(ctx.get('project'), 'schemas', [])
                        if (asset.source_path or asset.name).lower().endswith('.xsd')}}
@@ -1398,7 +1410,7 @@ class WorkflowRuntime(DataFormats):
         if activity.type in ('ftp','sftp'):
             from .file_operations import run_io
             return await run_io(self.ftp if activity.type=='ftp' else self.sftp, cfg, ctx)
-        if activity.type in ('xml','json','flat'):
+        if activity.type in ('xml','json','flat','avro'):
             ctx.setdefault('formatCursors', {})
             from .data_formats import run_format_async
             return await run_format_async(activity.type,cfg.get('operation','parse'),cfg,ctx)
@@ -2128,62 +2140,8 @@ class WorkflowRuntime(DataFormats):
 
 
     async def java_worker(self, cfg, payload):
-        command = cfg.get('command') or os.getenv('JAVA_WORKER_COMMAND')
-        if command:
-            proc = await asyncio.create_subprocess_shell(command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            try:
-                out, err = await proc.communicate(json.dumps({'className': cfg.get('className'), 'method': cfg.get('method'), 'payload': payload}).encode())
-            except asyncio.CancelledError:
-                if proc.returncode is None:
-                    proc.terminate()
-                    try: await asyncio.wait_for(proc.wait(), timeout=1)
-                    except asyncio.TimeoutError:
-                        proc.kill(); await proc.wait()
-                raise
-            if proc.returncode: raise RuntimeError(err.decode() or 'Java worker failed')
-            return json.loads(out.decode())
-        class_name, method = str(cfg.get('className') or '').strip(), str(cfg.get('method') or '').strip()
-        if not class_name or not method: raise RuntimeError('Java Invoke requires a class name and method')
-        artifact = Path(str(cfg.get('artifactPath') or '')).expanduser()
-        source = str(cfg.get('sourceCode') or '')
-        parameters = cfg.get('parameters')
-        if not isinstance(parameters, list): parameters = [cfg.get('payload', payload)]
-        helper = '''import java.lang.reflect.*; public class MinaInvoker { public static void main(String[] a) throws Exception { Class<?> c=Class.forName(a[0]); Method found=null; for(Method m:c.getMethods()) if(m.getName().equals(a[1])&&m.getParameterCount()==a.length-2){found=m;break;} if(found==null) throw new NoSuchMethodException(a[0]+"."+a[1]); Object[] v=new Object[found.getParameterCount()]; Class<?>[] t=found.getParameterTypes(); for(int i=0;i<v.length;i++){String s=a[i+2]; v[i]=t[i]==String.class?s:t[i]==int.class||t[i]==Integer.class?Integer.valueOf(s):t[i]==long.class||t[i]==Long.class?Long.valueOf(s):t[i]==double.class||t[i]==Double.class?Double.valueOf(s):t[i]==boolean.class||t[i]==Boolean.class?Boolean.valueOf(s):s;} Object target=Modifier.isStatic(found.getModifiers())?null:c.getDeclaredConstructor().newInstance(); Object out=found.invoke(target,v); if(out!=null) System.out.print(out); }}'''
-        with tempfile.TemporaryDirectory(prefix='mina-java-') as folder:
-            root = Path(folder); (root / 'MinaInvoker.java').write_text(helper, encoding='utf-8')
-            classpath = str(root)
-            compile_inputs = [str(root / 'MinaInvoker.java')]
-            if source:
-                java_file = root / f'{class_name.rsplit(".", 1)[-1]}.java'; java_file.write_text(source, encoding='utf-8'); compile_inputs.append(str(java_file))
-            elif artifact.exists() and artifact.suffix.lower() == '.java': compile_inputs.append(str(artifact)); classpath += os.pathsep + str(artifact.parent)
-            elif artifact.exists() and artifact.suffix.lower() == '.jar': classpath += os.pathsep + str(artifact)
-            elif artifact.exists() and artifact.suffix.lower() == '.class': classpath += os.pathsep + str(artifact.parent)
-            elif not artifact.exists(): raise RuntimeError('Java Invoke requires an existing JAR/class/source artifact or inline source')
-            compiler = await asyncio.create_subprocess_exec('javac', '-cp', classpath, '-d', str(root), *compile_inputs, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            try: _, compile_error = await compiler.communicate()
-            except asyncio.CancelledError:
-                if compiler.returncode is None: compiler.kill(); await compiler.wait()
-                raise
-            if compiler.returncode: raise RuntimeError(f'Java compilation failed: {compile_error.decode().strip()}')
-            args = [json.dumps(value, separators=(',', ':')) if isinstance(value, (dict, list)) else str(value) for value in parameters]
-            process = await asyncio.create_subprocess_exec('java', '-cp', classpath, 'MinaInvoker', class_name, method, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            try: out, err = await asyncio.wait_for(process.communicate(), timeout=float(cfg.get('timeout') or 60))
-            except asyncio.CancelledError:
-                if process.returncode is None:
-                    process.terminate()
-                    try: await asyncio.wait_for(process.wait(), timeout=1)
-                    except asyncio.TimeoutError:
-                        process.kill(); await process.wait()
-                raise
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
-                raise RuntimeError('Java method invocation timed out')
-            if process.returncode: raise RuntimeError(err.decode().strip() or 'Java method invocation failed')
-            value = out.decode().strip()
-            try: value = json.loads(value)
-            except ValueError: pass
-            return {'methodReturnValue': value, 'className': class_name, 'method': method}
+        from .java_activity import java_invoke
+        return await java_invoke(cfg, payload)
 
     async def python_worker(self, cfg, payload):
         def invoke():

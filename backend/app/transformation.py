@@ -37,7 +37,7 @@ def test_mapping(config, value):
     if not xml_binding: options['validateOutput'] = False
     result = execute(document, normalize_rules(config.get('mappings', [])), options)
     schema = config.get('targetSchema') or config.get('targetSchemaText')
-    errors = validate_output(result, schema) if not xml_binding and config.get('validateOutput', True) else []
+    errors = validate_output(result, schema, xsd_options=config) if not xml_binding and config.get('validateOutput', True) else []
     return {'output': result, 'valid': not errors, 'validationErrors': errors}
 
 

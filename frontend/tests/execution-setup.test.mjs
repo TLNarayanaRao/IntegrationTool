@@ -7,11 +7,25 @@ const compile = source => ts.transpileModule(source, { compilerOptions: { module
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(compile(source)).toString("base64")}`;
 const entry = moduleUrl(await readFile(new URL("../src/taskEntry.ts", import.meta.url), "utf8"));
 const source = await readFile(new URL("../src/executionSetup.ts", import.meta.url), "utf8");
-const { executionReadiness, launchEntry, parseLaunchInput } = await import(moduleUrl(source.replace('"./taskEntry"', JSON.stringify(entry))));
+const { executionReadiness, launchEntry, launchTaskChoices, parseLaunchInput, selectedLaunchMode } = await import(moduleUrl(source.replace('"./taskEntry"', JSON.stringify(entry))));
 
 const activity = (id, type, config = {}) => ({ id, type, name: id, config });
 const task = (id, activities, kind = "starter") => ({
   id, name: id, kind, activities, transitions: activities.slice(1).map(item => ({ target: item.id })),
+});
+
+test("Run and Debug offer all launchable project tasks and Run validates subtasks", () => {
+  const starter = task("starter", []);
+  const subtask = task("subtask", [], "subtask");
+  const tasks = [starter, subtask, {...subtask, id: "library", library_origin: {id: "installed"}}];
+  assert.deepEqual(launchTaskChoices(tasks, "run"), [starter, subtask]);
+  assert.deepEqual(launchTaskChoices(tasks, "debug"), [starter, subtask]);
+  assert.deepEqual(launchTaskChoices(tasks, "debug-input"), [starter, subtask]);
+  assert.deepEqual(launchTaskChoices(tasks, "subtask"), [subtask]);
+  assert.equal(selectedLaunchMode("run", starter), "run");
+  assert.equal(selectedLaunchMode("run", subtask), "subtask");
+  assert.equal(selectedLaunchMode("debug", subtask), "debug");
+  assert.equal(selectedLaunchMode("debug-input", starter), "debug");
 });
 
 test("downstream receivers stay ordinary activities and live entries get appropriate launch modes", () => {

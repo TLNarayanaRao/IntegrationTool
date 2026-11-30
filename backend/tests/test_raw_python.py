@@ -2,6 +2,8 @@
 import asyncio
 import importlib.util
 import json
+import os
+import shlex
 import sqlite3
 import socket
 import subprocess
@@ -12,6 +14,7 @@ import unittest
 import urllib.request
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 MODULE = Path(__file__).resolve().parents[1] / 'app' / 'raw_python.py'
@@ -27,12 +30,16 @@ class RawPythonTests(unittest.TestCase):
         project['tasks'] = [{'id': 'main', 'name': 'Main', 'kind': 'starter', 'groups': [],
             'activities': [{'id': 'sap', 'type': 'sap', 'name': 'SAP', 'config': {'operation': 'idoc_listener', 'resourceId': 'sap'}}], 'transitions': []}]
         files = compiler.raw_python_files(project, {'qa': []})
-        # Test the generated helper, not just the source template. No provider calls.
+        # Load the generated helper in its package so relative imports resolve.
         import types
-        module = types.ModuleType('sap_export_regression')
-        sys.modules[module.__name__] = module
-        try:
-            exec(compile(files['application/core.py'], 'core.py', 'exec'), module.__dict__)
+        package = types.ModuleType('sap_export_regression')
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {package.__name__: package}):
+            package.__path__ = [str(Path(directory) / 'application')]
+            for name, contents in files.items():
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            module = importlib.import_module(f'{package.__name__}.core')
             ctx = module.Context({}, {'connections.sap.host': 'example.invalid', 'sap.type': 'dedicated'}, {})
             raw = {'connectionType': module.Reference('properties.sap.type'),
                    'applicationServerHost': module.Reference('properties.connections.sap.host'),
@@ -50,8 +57,6 @@ class RawPythonTests(unittest.TestCase):
             ctx.properties['sap.type'] = 'dedicated'
             del ctx.properties['connections.sap.host']
             with self.assertRaises(KeyError): module.resolve_sap_connection(raw, ctx)
-        finally:
-            sys.modules.pop(module.__name__, None)
 
     def project(self):
         return {
@@ -195,6 +200,19 @@ class RawPythonTests(unittest.TestCase):
         _, schemas = compiler._project_artifact_closure(project)
         self.assertEqual([item['id'] for item in schemas], ['one', 'two'])
 
+    def test_as2_keeps_property_selected_trading_partner_profiles(self):
+        project = self.project()
+        project['resources'] = [
+            {'id': 'partner-east', 'name': 'East', 'type': 'trading_partner', 'config': {}},
+            {'id': 'partner-west', 'name': 'West', 'type': 'trading_partner', 'config': {}},
+            {'id': 'unused-http', 'name': 'Unused HTTP', 'type': 'http', 'config': {}},
+        ]
+        project['tasks'][0]['activities'] = [{'id': 'lookup', 'name': 'Lookup', 'type': 'basic', 'config': {
+            'operation': 'as2_lookup', 'resourceId': '${properties.as2.partner}',
+        }}]
+        resources, _ = compiler._project_artifact_closure(project)
+        self.assertEqual([item['id'] for item in resources], ['partner-east', 'partner-west'])
+
     def test_linker_registry_covers_every_supported_studio_operation(self):
         compiler._validate_capability_registry()
         missing = [(kind, operation) for kind, operation in compiler.SUPPORTED
@@ -213,6 +231,94 @@ class RawPythonTests(unittest.TestCase):
                 compiler._validate_capability_registry()
         finally:
             compiler.SUPPORTED.remove(future)
+
+    def test_both_archives_invoke_the_configured_java_worker_from_python(self):
+        project = {'id': 'java-worker', 'name': 'Java Worker', 'resources': [], 'tasks': [{
+            'id': 'main', 'name': 'Main', 'kind': 'starter', 'transitions': [],
+            'activities': [{'id': 'invoke', 'name': 'Invoke', 'type': 'java', 'config': {
+                'operation': 'invoke', 'className': 'Example', 'method': 'run',
+                'artifactPath': 'not-needed-for-worker.jar',
+            }}],
+        }]}
+        for generate in (compiler.engine_python_files, compiler.raw_python_files):
+            with self.subTest(generate=generate.__name__), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                worker = root / 'external worker.py'
+                worker.write_text('import json, sys\nrequest = json.load(sys.stdin)\n'
+                                  'print(json.dumps({"methodReturnValue": request["payload"]["value"] + 1}))\n',
+                                  encoding='utf-8')
+                args = [sys.executable, str(worker)]
+                project['tasks'][0]['activities'][0]['config']['command'] = (
+                    subprocess.list2cmdline(args) if os.name == 'nt' else shlex.join(args))
+                files = generate(project, {'local': []})
+                self.assertTrue(any(name.endswith('/java_activity.py') for name in files))
+                self.assertTrue(all(name.endswith('.py') or name.startswith('legal/') for name in files))
+                archive = root / 'workflow.pympkg'
+                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
+                    for name, body in files.items():
+                        bundle.writestr(name, body)
+                env = {key: value for key, value in os.environ.items()
+                       if key not in {'JAVA_WORKER_COMMAND', 'PYTHONPATH'}}
+                for arguments in (['--check'], ['--task', 'main', '--input', '{"value": 41}']):
+                    result = subprocess.run([sys.executable, str(archive), *arguments], cwd=root,
+                                            env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    self.assertEqual(json.loads(result.stdout).get('ready' if arguments == ['--check']
+                                                                  else 'methodReturnValue'),
+                                     True if arguments == ['--check'] else 42)
+
+    def test_inline_code_checks_the_toolchain_without_requiring_an_unused_artifact(self):
+        project = {'tasks': [{'activities': [
+            {'type': 'java', 'config': {'operation': 'invoke', 'sourceCode': 'class Example {}',
+                                       'artifactPath': 'old.jar'}},
+            {'type': 'python', 'config': {'operation': 'invoke', 'sourceCode': 'def run(value): return value',
+                                         'artifactPath': 'old.py'}},
+        ]}]}
+        for mode in ('engine', 'direct'):
+            checks, external = compiler.raw_python_requirements(project, mode=mode)
+            self.assertEqual(external, [])
+            toolchain = next(check for check in checks if check['name'] == 'Java Invoke toolchain')
+            self.assertEqual(toolchain['executables'], ['java', 'javac'])
+
+    def test_preflight_resolves_artifacts_in_the_selected_profile(self):
+        activity = {'id': 'invoke', 'name': 'Invoke', 'type': 'python', 'config': {
+            'operation': 'invoke', 'function': 'run', 'artifactPath': '${properties.script.dir}/worker.py',
+        }}
+        profiles = {name: [{'key': 'script.dir', 'value': name, 'data_type': 'string'}]
+                    for name in ('local', 'qa')}
+        project = {'id': 'profile-check', 'name': 'Profile Check', 'resources': [], 'properties': profiles, 'tasks': [{
+            'id': 'main', 'name': 'Main', 'kind': 'starter', 'activities': [activity], 'transitions': [],
+        }]}
+        for generate in (compiler.engine_python_files, compiler.raw_python_files):
+            with self.subTest(generate=generate.__name__), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'qa').mkdir()
+                (root / 'qa/worker.py').write_text('def run(payload): return 42\n', encoding='utf-8')
+                archive = root / 'workflow.pympkg'
+                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
+                    for name, body in generate(project, profiles).items():
+                        bundle.writestr(name, body)
+                env = {key: value for key, value in os.environ.items()
+                       if key not in {'MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_SECRET_VALUES', 'script.dir', 'PYTHONPATH'}}
+
+                def launch(*args, overrides=None):
+                    return subprocess.run([sys.executable, str(archive), *args], cwd=root,
+                                          env={**env, **(overrides or {})}, capture_output=True, text=True, timeout=30)
+
+                for args, overrides, expected_status in (
+                    (['--check'], {}, 2),
+                    (['--check', '--environment', 'qa'], {}, 0),
+                    (['--environment', 'qa', '--check'], {}, 0),
+                    (['--check'], {'MINA_ENVIRONMENT': 'qa'}, 0),
+                    (['--check'], {'MINA_SECRET_VALUES': '{"script.dir":"qa"}'}, 0),
+                    (['--check', '--environment', 'missing'], {}, 2),
+                ):
+                    result = launch(*args, overrides=overrides)
+                    self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+                    self.assertEqual(json.loads(result.stdout)['ready'], expected_status == 0)
+                result = launch('--environment', 'qa', '--task', 'main')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['result'], 42)
 
     def test_capability_linking_does_not_depend_on_project_or_task_identity(self):
         first = self.project()
@@ -251,6 +357,38 @@ class RawPythonTests(unittest.TestCase):
             qualified = subprocess.run([sys.executable, str(root / 'unpacked' / 'run.py'), '--qualify-task', 'main', '--input', '{"value":42}', '--iterations', '5', '--concurrency', '2'], capture_output=True, text=True, timeout=20)
             self.assertEqual(qualified.returncode, 0, qualified.stderr)
             report = json.loads(qualified.stdout); self.assertTrue(report['passed']); self.assertEqual(report['iterations'], 5)
+
+    def test_direct_archive_stays_idle_when_control_plane_stops_all_starters(self):
+        files = compiler.raw_python_files(self.project(), {'dev': []})
+        with tempfile.TemporaryDirectory() as folder:
+            for name, contents in files.items():
+                target = Path(folder) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(contents)
+            code = '''
+import asyncio, os
+from application.main import run_application
+
+async def verify():
+    os.environ.pop('MINA_DEPLOYMENT_ID', None)
+    os.environ['MINA_ENABLED_STARTERS'] = '[]'
+    try:
+        await run_application()
+    except ValueError as error:
+        assert str(error) == 'No Starter Tasks are enabled'
+    else:
+        raise AssertionError('Standalone invocation should report the empty starter selection')
+    os.environ['MINA_DEPLOYMENT_ID'] = 'synthetic-deployment'
+    try:
+        await asyncio.wait_for(run_application(), timeout=.1)
+    except TimeoutError:
+        return
+    raise AssertionError('A managed deployment must stay idle')
+
+asyncio.run(verify())
+'''
+            result = subprocess.run([sys.executable, '-c', code], cwd=folder, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_direct_connector_adapters_execute_ems_and_sap_parser(self):
         project = self.project()
@@ -781,6 +919,13 @@ class RawPythonTests(unittest.TestCase):
         self.assertNotIn('aiokafka', requirements)  # in-memory connectors need no third-party client
         self.assertIn('python -m pip install', requirements)
 
+        project['resources'][0]['config']['mode'] = 'external'
+        for mode, module in (('engine', 'confluent_kafka'), ('direct', 'aiokafka')):
+            with self.subTest(mode=mode):
+                checks, _ = compiler.python_archive_requirements(project, mode)
+                kafka, = [check for check in checks if check['name'] == 'Kafka client']
+                self.assertEqual(kafka['modules'], [module])
+
     def test_inbound_rest_starter_hosts_generated_application(self):
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0)); port = probe.getsockname()[1]
@@ -843,11 +988,11 @@ class RawPythonTests(unittest.TestCase):
                                 {'id': 'kafka', 'type': 'kafka', 'name': 'Kafka', 'config': {'mode': 'memory'}}]
         project['tasks'] = [{'id': 'main', 'name': 'SAP Kafka', 'kind': 'starter', 'groups': [],
             'activities': [
-                {'id': 'listen', 'type': 'sap', 'name': 'IDoc Listener', 'config': {'operation': 'idoc_listener', 'resourceId': 'sap', 'messagingSource': 'Kafka', 'messagingResourceId': 'kafka', 'messagingDestination': 'sap.idoc'}},
-                {'id': 'seed', 'type': 'kafka', 'name': 'Test Publisher', 'config': {'operation': 'publish', 'resourceId': 'kafka', 'topic': 'sap.idoc'}},
+                {'id': 'listen', 'type': 'sap', 'name': 'IDoc Listener', 'config': {'operation': 'idoc_listener', 'resourceId': 'sap', 'messagingSource': '${properties.sap.source}', 'messagingResourceId': '${properties.sap.broker}', 'messagingDestination': 'sap.idoc'}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
-            'transitions': [{'source': 'listen', 'target': 'seed'}, {'source': 'seed', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+            'transitions': [{'source': 'listen', 'target': 'end'}]}]
+        profiles = {'dev': [{'key': 'sap.source', 'value': 'Kafka'}, {'key': 'sap.broker', 'value': 'kafka'}]}
+        files = compiler.raw_python_files(project, profiles)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -859,9 +1004,10 @@ class RawPythonTests(unittest.TestCase):
                 from application.core import Context, execute_with_policy
                 properties, resources = environment('dev'); context = Context({}, properties, resources, environment_name='dev')
                 async def exercise():
-                    await connectors.kafka('publish', {'mode': 'memory'}, {'topic': 'sap.idoc', 'message': 'IDOC-FLAT'}, None)
+                    queue = connectors._MEMORY_KAFKA.setdefault('sap.idoc', asyncio.Queue())
+                    queue.put_nowait('IDOC-FLAT')
                     return await execute_with_policy('sap', project['tasks'][0]['activities'][0]['config'], context, 'listen', 'IDoc Listener')
-                result = asyncio.run(exercise())
+                result = asyncio.run(asyncio.wait_for(exercise(), timeout=5))
                 self.assertEqual(result['payload'], 'IDOC-FLAT')
                 self.assertEqual(result['messagingSource'], 'KAFKA')
             finally:

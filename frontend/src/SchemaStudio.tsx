@@ -1,14 +1,15 @@
 import XsdStructurePicker from "./XsdStructurePicker";
 import {schemaObjectName} from "./studioObjectName";
 import ModalLayer from "./ModalLayer";
-import React,{useMemo,useRef,useState}from'react';
+import React,{useEffect,useMemo,useRef,useState}from'react';
 import EditorNavigation from "./EditorNavigation";
 import type { NavigationActions } from "./studioNavigation";
 import{CheckCircle2,CodeXml,FileJson,Plus,Sparkles,Trash2,X}from'lucide-react';
 import DataNodeIcon from './DataNodeIcon';
+import {isAvroSchemaAsset, isXsdSchema} from './schemaAssets';
 const Braces=DataNodeIcon;
 
-export type SchemaDoc={id:string;name:string;content:string;source_path?:string;package_path?:string;library_origin?:import("./IntegrationLibraries").LibraryOrigin|null};
+export type SchemaDoc={id:string;name:string;content:string;source_path?:string;sample?:boolean;package_path?:string;library_origin?:import("./IntegrationLibraries").LibraryOrigin|null};
 type Field={id:string;name:string;type:string;min:string;max:string};
 const header=`<?xml version="1.0" encoding="UTF-8"?>\n<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">`;
 const footer=`</xs:schema>`;
@@ -26,7 +27,52 @@ export function xmlToXsd(text:string){const doc=new DOMParser().parseFromString(
 export function validateXsd(content:string){const doc=new DOMParser().parseFromString(content,'application/xml');if(doc.querySelector('parsererror'))return'XSD is not well-formed XML.';const root=doc.documentElement;if(!/schema$/i.test(root.localName))return'Root element must be xs:schema.';if(root.namespaceURI!=='http://www.w3.org/2001/XMLSchema')return'XML Schema namespace is missing or incorrect.';if(!root.querySelector('element'))return'Add at least one xs:element declaration.';return''}
 
 const suggestions=['<xs:element name="" type="xs:string"/>','<xs:complexType>','<xs:sequence>','<xs:choice>','<xs:attribute name="" type="xs:string"/>','minOccurs="0"','maxOccurs="unbounded"','type="xs:boolean"','type="xs:dateTime"'];
-export default function SchemaStudio({schema,initialTab='design',onClose,onSave,validateName,navigation}:{schema?:SchemaDoc;initialTab?:'overview'|'design'|'source'|'xml'|'json';onClose:()=>void;onSave:(s:SchemaDoc)=>void;validateName?:(name:string)=>string;navigation?:NavigationActions}){const[tab,setTab]=useState(initialTab),[name,setName]=useState(schema?.name||'NewSchema.xsd'),[root,setRoot]=useState('root'),[fields,setFields]=useState<Field[]>([{id:'1',name:'id',type:'xs:string',min:'1',max:'1'}]),[source,setSource]=useState(schema?.content||fieldsToXsd('root',[{id:'1',name:'id',type:'xs:string',min:'1',max:'1'}])),[sample,setSample]=useState(''),[message,setMessage]=useState('');const filtered=useMemo(()=>suggestions.filter(x=>x.toLowerCase().includes((source.match(/[\w:"=-]+$/)?.[0]||'').toLowerCase())).slice(0,6),[source]);
+type SchemaStudioProps = {schema?:SchemaDoc;initialTab?:'overview'|'design'|'source'|'xml'|'json';onClose:()=>void;onSave:(s:SchemaDoc, signal?:AbortSignal)=>void|Promise<void>;validateName?:(name:string)=>string;navigation?:NavigationActions};
+
+export default function SchemaStudio(props: SchemaStudioProps) {
+  const schema = props.schema;
+  return schema && (schema.sample || !isXsdSchema(schema.content) && !/\.xsd$/i.test(schema.name))
+    ? <DocumentSchemaStudio {...props} schema={schema}/>
+    : <XsdSchemaStudio {...props}/>;
+}
+
+function DocumentSchemaStudio({schema, onClose, onSave, validateName, navigation}: SchemaStudioProps & {schema: SchemaDoc}) {
+  const [name, setName] = useState(schema.name), [source, setSource] = useState(schema.content), [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const close = () => { request.current?.abort(); onClose(); };
+  const xml = schema.content.trimStart().startsWith('<');
+  const format = isAvroSchemaAsset(schema) ? "Avro schema" : xml ? "XML document" : "JSON document or schema";
+  const save = async () => {
+    const candidate = schemaObjectName(name, schema.name);
+    const conflict = candidate && validateName?.(candidate);
+    if (!candidate || conflict) { setError(conflict || "Enter a schema name."); return; }
+    if (xml) {
+      if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(source) || new DOMParser().parseFromString(source, 'application/xml').querySelector('parsererror')) {
+        setError("Enter well-formed XML without DTDs or entities."); return;
+      }
+    } else {
+      try { JSON.parse(source); } catch { setError("Enter valid JSON before saving the schema."); return; }
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setSaving(true);
+    setError("");
+    try { await onSave({...schema, name: candidate, content: source}, controller.signal); }
+    catch (error) { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error)); }
+    finally { if (!controller.signal.aborted) setSaving(false); }
+  };
+  return <ModalLayer className="schema-backdrop"><div className="schema-studio" role="dialog" aria-modal="true" aria-label={format}>
+    <header><div><FileJson/><b>{format}</b></div><label>Schema file<input disabled={saving} value={name} onChange={event => setName(event.target.value)}/></label>
+      {navigation && !saving && <EditorNavigation actions={navigation} isDirty={() => name !== schema.name || source !== schema.content}/>}
+      <button type="button" aria-label="Close schema" onClick={close}><X/></button></header>
+    <main><section className="schema-source"><div className="code-shell"><textarea aria-label={xml ? "Schema XML" : "Schema JSON"} readOnly={saving} spellCheck={false} value={source} onChange={event => setSource(event.target.value)}/></div></section></main>
+    <footer><span role="status">{saving ? "Refreshing activity schemas…" : error}</span><button type="button" onClick={close}>Cancel</button><button type="button" className="primary" disabled={saving} onClick={save}>Save schema</button></footer>
+  </div></ModalLayer>;
+}
+
+function XsdSchemaStudio({schema,initialTab='design',onClose,onSave,validateName,navigation}: SchemaStudioProps){const[tab,setTab]=useState(initialTab),[name,setName]=useState(schema?.name||'NewSchema.xsd'),[root,setRoot]=useState('root'),[fields,setFields]=useState<Field[]>([{id:'1',name:'id',type:'xs:string',min:'1',max:'1'}]),[source,setSource]=useState(schema?.content||fieldsToXsd('root',[{id:'1',name:'id',type:'xs:string',min:'1',max:'1'}])),[sample,setSample]=useState(''),[message,setMessage]=useState('');const filtered=useMemo(()=>suggestions.filter(x=>x.toLowerCase().includes((source.match(/[\w:"=-]+$/)?.[0]||'').toLowerCase())).slice(0,6),[source]);
  const originalDraft=useRef({name,root,fields,source,sample});
  const activate=(next:typeof tab)=>{if(tab==='design')setSource(fieldsToXsd(root,fields));setTab(next);setMessage('')},generate=(kind:'xml'|'json')=>{try{const x=kind==='xml'?xmlToXsd(sample):jsonToXsd(sample);setSource(x);setTab('source');setMessage('Schema generated successfully. Review and save it.')}catch(e:any){setMessage(e.message)}},validate=()=>{const error=validateXsd(tab==='design'?fieldsToXsd(root,fields):source);setMessage(error||'Schema is well formed and contains an XSD element declaration.')},save=()=>{const content=tab==='design'?fieldsToXsd(root,fields):source,candidate=schemaObjectName(name,schema?.name),error=validateName?.(candidate)||validateXsd(content);if(!candidate||error){setMessage(error||'Enter a schema name.');return}onSave({id:schema?.id||`schema-${Date.now()}`,name:candidate,content})};
  return <ModalLayer className="schema-backdrop"><div className="schema-studio"><header><div><CodeXml/><b>XSD Schema Studio</b><small>{schema?'Edit existing schema':'Create a reusable XML schema'}</small></div><label>Schema file<input value={name} onChange={e=>setName(e.target.value)}/></label>{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify({name,root,fields,source,sample}) !== JSON.stringify(originalDraft.current)}/>}<button title="Close" onClick={onClose}><X/></button></header><nav>{([['overview','Schema Structure'],['design','Visual Designer'],['source','XSD Source'],['xml','From XML Sample'],['json','From JSON Sample']]as const).map(([id,label])=><button className={tab===id?'active':''} onClick={()=>activate(id)} key={id}>{id==='design'?<Braces/>:id==='source'?<CodeXml/>:id==='xml'?<Sparkles/>:<FileJson/>}{label}</button>)}</nav><main>

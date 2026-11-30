@@ -1,6 +1,7 @@
 import type { MappingTreeRow } from "./mappingTree";
 
-export type InputTarget = { path: string; occurrenceId?: string };
+export type InputTarget = { path: string; occurrenceId?: string; removed?: boolean };
+export const removedInputTargetKey = (target: InputTarget) => `removed:${target.occurrenceId || 'primary'}:${target.path}`;
 
 /** Keep matching rows in schema order and retain the ancestors that give them context. */
 export function filterInputTargets(rows: MappingTreeRow[], query: string) {

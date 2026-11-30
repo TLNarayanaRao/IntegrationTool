@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const desktopSource = fs.readFileSync(new URL('../electron/main.cjs', import.meta.url), 'utf8');
+const desktopAst = ts.createSourceFile('main.cjs', desktopSource, ts.ScriptTarget.Latest, true);
+const first = desktopAst.statements.findIndex(node => node.declarationList?.declarations[0]?.name.getText() === 'safeProjectPart');
+const last = desktopAst.statements.findIndex(node => node.expression?.arguments?.[0]?.text === 'mina:save-project-folder');
+const handlers = new Map();
+const desktop = vm.createContext({ fs, path, structuredClone, ipcMain: { handle: (name, handler) => handlers.set(name, handler) } });
+vm.runInContext(desktopAst.statements.slice(first, last + 1).map(node => node.getText()).join('\n'), desktop);
+const readProjectFolder = vm.runInContext('readProjectFolder', desktop);
+const saveDesktop = handlers.get('mina:save-project-folder');
+
+const browserSource = fs.readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
+const browserAst = ts.createSourceFile('main.tsx', browserSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function findSave(node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText() === 'saveProjectFolder') return node.initializer;
+  return ts.forEachChild(node, findSave);
+}
+const browserSave = ts.transpileModule(`const saveProjectFolder = ${findSave(browserAst).getText()};`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+async function saveBrowser(folder, project) {
+  const directory = base => ({
+    async getDirectoryHandle(name) {
+      const next = path.join(base, name);
+      await fs.promises.mkdir(next, { recursive: true });
+      return directory(next);
+    },
+    async getFileHandle(name) {
+      const next = path.join(base, name);
+      return { createWritable: async () => ({ write: value => fs.promises.writeFile(next, value), close: async () => {} }) };
+    },
+  });
+  const context = vm.createContext({ persistProject: async () => project, projectFilename: () => 'Browser',
+    setWorkStatus() {}, setLogs: logs => { assert.notEqual(logs[0].level, 'ERROR', logs[0].message); },
+    window: { showDirectoryPicker: async () => directory(folder) } });
+  await vm.runInContext(`${browserSave}\nsaveProjectFolder()`, context);
+  return path.join(folder, 'Browser');
+}
+
+test('desktop and browser project folders retain sample kind and stable mapping references', async t => {
+  const folder = await fs.promises.mkdtemp(path.join(tmpdir(), 'mina-schema-folder-'));
+  t.after(() => fs.promises.rm(folder, { recursive: true, force: true }));
+  const sample = { id: 'imported-order-asset', name: 'Order.json', content: '{"type":"string"}',
+    sample: true, package_path: 'Orders/Examples', source_path: 'contracts/data/Order.json' };
+  const authored = { id: 'authored-asset', name: 'Entry.xsd', content: '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>',
+    package_path: 'Orders/Models', source_path: 'contracts/Entry.xsd' };
+  const snapshot = '{"type":"object","properties":{"type":{"type":"string"}},"x-mina-document-contract":true}';
+  const task = { id: 'Task', package_path: 'Orders', activities: [
+    { id: 'Parse', type: 'json', config: { schemaId: sample.id, schemaText: snapshot, inputMappings: {jsonString:'${input.body}'} } },
+    { id: 'Compose', type: 'mapper', config: { sourceSchemaId: sample.id, sourceSchemaText: snapshot,
+      targetSchemaId: authored.id, mappings: [{source:'${last.type}', target:'Order.type'}] } },
+  ] };
+  const project = { id: 'project', tasks: [task], resources: [], schemas: [sample, authored], properties: { local: [] }, packaging: {} };
+  for (const saved of [await saveDesktop(null, { path: path.join(folder, 'Desktop'), project }), await saveBrowser(folder, project)]) {
+    const reopened = JSON.parse(JSON.stringify(readProjectFolder(saved).project));
+    assert.deepEqual(reopened.schemas, project.schemas);
+    assert.deepEqual(reopened.tasks, project.tasks);
+  }
+  const browser = path.join(folder, 'Browser');
+  await fs.promises.unlink(path.join(browser, 'schemas', 'contracts', 'Entry.xsd.meta.json'));
+  const legacy = readProjectFolder(browser).project.schemas.find(asset => asset.name === 'Entry.xsd');
+  assert.equal(legacy.source_path, 'contracts/Entry.xsd');
+
+  const sidecarCollision = { ...sample, id: 'actual-file', name: 'Order.json.meta.json', source_path: 'contracts/data/Order.json.meta.json' };
+  const bad = { ...project, schemas: [sample, sidecarCollision] };
+  await assert.rejects(saveDesktop(null, { path: path.join(folder, 'Collision'), project: bad }), /same folder file name/);
+  await assert.rejects(saveBrowser(folder, bad), /same folder file name/);
+});

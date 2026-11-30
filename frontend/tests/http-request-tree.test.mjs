@@ -6,7 +6,7 @@ import ts from 'typescript';
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const schemaDefinition=await readFile(new URL('../src/mapperSchemaSample.ts',import.meta.url),'utf8');
 const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['f','d','commonErrors','HTTP_METHODS','isMapperActivity','activityContract','httpRequestFields','httpRequestOccurrences','httpInputMappings','runtimeMappableInputs','resolvedActivityContract','schemaDataFields','transformSchemaFields','upstreamActivitySources'];
+const names=['f','d','commonErrors','HTTP_METHODS','isMapperActivity','activityContract','httpRequestFields','httpRequestOccurrences','httpInputMappings','runtimeMappableInputs','resolvedActivityContract','schemaDataFields','transformSchemaFields','upstreamActivityDistances','upstreamActivitySources'];
 const selected=ast.statements.filter(statement=>names.includes(statement.name?.text)||statement.declarationList?.declarations.some(item=>names.includes(item.name.text)));
 const context=vm.createContext({});
 const fixture=[schemaDefinition.replace(/^export /gm,''),...selected.map(statement=>statement.getText(ast).replace('export ',''))].join('\n');

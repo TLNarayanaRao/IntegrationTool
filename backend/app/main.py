@@ -2,20 +2,25 @@ import asyncio, io, json, os, socket, sys, tarfile, traceback, zipfile
 from pprint import pformat
 import re
 import platform
+import logging
+import sqlite3
 import threading
+from contextvars import ContextVar
+from typing import Annotated, Literal
 import httpx
 from .faults import MinaFault
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, Field, StrictInt, ValidationError
-from .models import AIBuildRequest, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask
+from .models import AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask
 from . import integration_libraries as libraries
-from .store import delete_project, get_project, list_projects, project_dir, save_project, safe_component
+from . import execution_history
+from .store import delete_project, get_project, list_projects, list_project_summaries, project_dir, save_project, safe_component
 from .project_import import MAX_IMPORT_BYTES, project_payload
 from .runtime import WorkflowRuntime
 from .file_operations import file_poll_events
@@ -48,11 +53,40 @@ debugger = DebugManager(runtime)
 runtime_states: dict[str, dict] = {}
 active_runs: dict[str, asyncio.Task] = {}
 debug_runs: dict[str, asyncio.Task] = {}
+execution_batches: dict[str, dict] = {}
+execution_owner: ContextVar[tuple[str, str] | None] = ContextVar('execution_owner', default=None)
+terminal_execution_states = frozenset({'completed', 'failed', 'stopped'})
+
+
+def _execution_key(project_id: str) -> str:
+    owner = execution_owner.get()
+    return owner[1] if owner and owner[0] == project_id else project_id
+
+
+def _batch_active(project_id: str) -> bool:
+    batch = execution_batches.get(project_id)
+    return bool(batch and (batch.get('stopping') or any(
+        _batch_task_status(row) not in terminal_execution_states for row in batch['tasks'].values()
+    )))
+
+
+def _single_debug_active(project_id: str) -> bool:
+    return any(state['project'].id == project_id and not state.get('_retainForBatch')
+               and state['status'] not in terminal_execution_states for state in tuple(debugger.sessions.values()))
 
 async def _write_runtime_logs(project, environment, entries):
     if entries:
         await asyncio.to_thread(append_project_logs, project.id, project.name, list(entries),
                                 _project_log_directory(project, environment))
+
+async def _record_execution(operation, *args):
+    try:
+        await asyncio.to_thread(operation, *args)
+        return True
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        logging.getLogger(__name__).exception('Unable to update Studio execution history')
+        return False
+
 
 async def _persist_debug_logs(state):
     lock = state.get('_logWriteLock')
@@ -72,6 +106,8 @@ async def _persist_debug_logs(state):
                 state['persistedLogCount'] = total
                 raise
         state['persistedLogCount'] = total
+        if state['status'] in ('completed', 'failed', 'stopped') and not state.get('historyRecorded'):
+            state['historyRecorded'] = await _record_execution(execution_history.save_debug, state)
 
 
 async def _cancel_and_wait(task: asyncio.Task | None, timeout: float = 3.0) -> None:
@@ -106,7 +142,7 @@ async def _stop_debug_session(session_id: str) -> dict:
         from .debug_http import finish_request
         finish_request(state,'HTTP debug session stopped')
         debug_task = debug_runs.pop(session_id, None)
-        listener_task = active_runs.pop(project.id, None)
+        listener_task = active_runs.pop(state.get('_executionKey', project.id), None)
         await asyncio.gather(
             _cancel_and_wait(debug_task),
             _cancel_and_wait(listener_task),
@@ -147,28 +183,20 @@ app.add_middleware(StudioEntryCache)
 @app.on_event('shutdown')
 async def shutdown_native_connectors():
     """Stop persistent JCo processes before the runtime exits/reloads."""
-    pending = [task for task in [*active_runs.values(), *debug_runs.values()] if task and not task.done()]
+    launches = (row['launch'] for batch in execution_batches.values() for row in batch['tasks'].values())
+    pending = list({task for task in [*active_runs.values(), *debug_runs.values(), *launches] if task and not task.done()})
     for task in pending: task.cancel()
     if pending: await asyncio.gather(*pending, return_exceptions=True)
     active_runs.clear()
     debug_runs.clear()
+    for project_id in list(execution_batches):
+        _discard_batch(project_id)
     sap_adapter.close_all()
     await asyncio.to_thread(runtime.close_publishers)
     from .http_transport import close_clients
     await asyncio.to_thread(close_clients)
 
 INBOUND_OPERATIONS = {None, 'listen', 'receiver', 'service'}
-CONTINUOUS_EVENT_OPERATIONS = {
-    'basic': {'sqs_receive', 's3_event', 'cdc_receive'},
-    'timer': {'schedule'},
-    'file': {'poll'},
-    'ems': {'queue_receiver', 'topic_subscriber'},
-    'jms': {'receive_message'},
-    'amqp': {'receive'},
-    'kafka': {'receive', 'get'},
-    'pubsub': {'subscribe'},
-    'sap': {'idoc_listener', 'rfc_bapi_listener'},
-}
 
 
 @app.post('/api/event-contracts/review')
@@ -196,7 +224,7 @@ def _resolved_resource_config(item: Project, activity, properties: dict) -> dict
 
 def _http_listener_members(item,task,event):
     blueprint=event.config.get('apiBlueprintId')
-    if not blueprint:return [(task,event)]
+    if not blueprint or _execution_key(item.id) != item.id:return [(task,event)]
     members=[]
     for candidate in item.tasks:
         events=effective_event_activities(candidate.activities,candidate.transitions)
@@ -213,24 +241,26 @@ async def _start_http_listener(item,task,event,environment,debug_handler=None):
     members=_http_listener_members(item,task,event)
     routes=[((selected.id,starter.id),{**_resolved_resource_config(item,starter,properties),'_httpScope':item.id},runtime.resolve(starter.config,context)) for selected,starter in members]
     by_task={selected.id:selected for selected,_ in members}
-    previous=active_runs.pop(item.id,None)
+    key = _execution_key(item.id)
+    previous=active_runs.pop(key,None)
     if previous:await _cancel_and_wait(previous)
     async def handle(metadata,payload):
         task_id,event_id=metadata
         result=await runtime.run(by_task[task_id],payload,resources,properties,event_id,item,environment=environment)
         await _write_runtime_logs(item, environment, result.logs)
-        _publish_runtime_state(item.id,status='listening',logs=(runtime_states.get(item.id,{}).get('logs',[])+result.logs)[-500:],result=result,environment=environment)
+        _publish_runtime_state(item.id,status='listening',logs=(runtime_states.get(key,{}).get('logs',[])+result.logs)[-500:],result=result,environment=environment)
+        await _record_execution(execution_history.save_run, item, by_task[task_id], environment, result)
         if result.status!='completed':raise RuntimeError('HTTP integration failed')
         return result.output
-    ready=asyncio.Event();job=asyncio.create_task(serve(routes,debug_handler or handle,ready));active_runs[item.id]=job
+    ready=asyncio.Event();job=asyncio.create_task(serve(routes,debug_handler or handle,ready));active_runs[key]=job
     waiter=asyncio.create_task(ready.wait())
     try:
         done,_=await asyncio.wait([job,waiter],timeout=15,return_when=asyncio.FIRST_COMPLETED)
         if job in done:await job
         if not ready.is_set():raise RuntimeError('HTTP listener did not start within 15 seconds')
     except BaseException:
-        if active_runs.get(item.id) is job:
-            active_runs.pop(item.id, None)
+        if active_runs.get(key) is job:
+            active_runs.pop(key, None)
         await _cancel_and_wait(job)
         raise
     finally:
@@ -329,7 +359,8 @@ def _connector_endpoint(connector_type: str, config: dict) -> dict:
 def _publish_runtime_state(project_id: str, *, status: str, logs: list[dict], endpoints=None, result=None,
                            environment: str | None = None, detached_task: str | None = None):
     from .execution_analytics import activity_timings
-    previous = runtime_states.get(project_id, {})
+    key = _execution_key(project_id)
+    previous = runtime_states.get(key, {})
     executions = list(previous.get('executions', []))
     last_execution = previous.get('lastExecution')
     if result is not None:
@@ -347,7 +378,7 @@ def _publish_runtime_state(project_id: str, *, status: str, logs: list[dict], en
             execution['detachedTask'] = detached_task
         else:
             last_execution = execution
-        executions = ([execution] + executions)[:100]
+        executions = ([execution] + executions)[:(100 if key == project_id else 10)]
     update_outputs = result is not None and detached_task is None
     state = {
         'status': status, 'updatedAt': log_timestamp(),
@@ -357,11 +388,11 @@ def _publish_runtime_state(project_id: str, *, status: str, logs: list[dict], en
         'taskOutputs': result.task_outputs if update_outputs else previous.get('taskOutputs', {}),
         'lastExecution': last_execution, 'executions': executions,
     }
-    runtime_states[project_id] = state
+    runtime_states[key] = state
     return state
 
 async def _record_detached_execution(project, task, environment, result):
-    previous = runtime_states.get(project.id)
+    previous = runtime_states.get(_execution_key(project.id))
     if previous is None:
         return
     logs = (previous.get('logs', []) + result.logs)[-500:]
@@ -428,6 +459,7 @@ def _listener_context(item: Project, task, resources: dict, properties: dict, en
 
 async def _continuous_event_loop(item: Project, task, activity, environment: str, debug_session_id: str | None = None):
     project_id = item.id
+    state_key = _execution_key(project_id)
     resources = {resource.id: resource for resource in item.resources}
     properties = _environment_values(item, environment)
     retry_delay = 1.0
@@ -460,7 +492,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         session = debugger.sessions.get(debug_session_id)
                         if session: session['logs'].extend(diagnostic_logs)
                     else:
-                        previous = runtime_states.get(project_id, {})
+                        previous = runtime_states.get(state_key, {})
                         logs = (list(previous.get('logs', [])) + diagnostic_logs)[-500:]
                         _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
                     append_project_logs(project_id, item.name, diagnostic_logs, _project_log_directory(item, environment))
@@ -526,10 +558,11 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         try: sap_adapter.acknowledge_idoc(sap_listener_key, sap_delivery_id, False)
                         except Exception: pass
                     raise
-                previous = runtime_states.get(project_id, {})
+                previous = runtime_states.get(state_key, {})
                 combined_logs = list(previous.get('logs', [])) + result.logs
                 append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
                 _publish_runtime_state(project_id, status='listening', logs=combined_logs[-500:], result=result, environment=environment)
+                await _record_execution(execution_history.save_run, item, task, environment, result)
                 if activity.type == 'timer':
                     repeat = runtime.as_bool(resolved_config.get('repeatEnabled', False))
                     cron = str(resolved_config.get('scheduleMode') or '').lower() == 'cron'
@@ -544,7 +577,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
             except Exception as exc:
                 now = log_timestamp()
                 entry = {'time': now, 'level': 'ERROR', 'kind': 'listener', 'message': f'{activity.name} listener error; reconnecting in {retry_delay:g} seconds: {exc}', 'activityId': activity.id, 'taskId': task.id}
-                previous = runtime_states.get(project_id, {})
+                previous = runtime_states.get(state_key, {})
                 logs = (list(previous.get('logs', [])) + [entry])[-500:]
                 append_project_logs(project_id, item.name, [entry], _project_log_directory(item, environment))
                 _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
@@ -562,7 +595,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 sap_adapter.stop_listener(cfg)
             except Exception:
                 pass
-        if active_runs.get(project_id) is current: active_runs.pop(project_id, None)
+        if active_runs.get(state_key) is current: active_runs.pop(state_key, None)
 
 async def _continuous_sap_event_loop(item: Project, task, activity, environment: str):
     """Process SAP IDocs concurrently while keeping one TID per workflow.
@@ -575,6 +608,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
     dropping IDocs.
     """
     project_id = item.id
+    state_key = _execution_key(project_id)
     resources = {resource.id: resource for resource in item.resources}
     properties = _environment_values(item, environment)
     sap_config = {}
@@ -612,7 +646,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                     sap_intake_ms = output.pop('_sapIntakeMs', 0.0)
                 if diagnostics:
                     entries = [{'time': log_timestamp(), 'level': 'INFO', 'kind': 'connector', 'connector': 'SAP JCo', **detail, 'activityId': activity.id, 'taskId': task.id} for detail in diagnostics]
-                    previous = runtime_states.get(project_id, {})
+                    previous = runtime_states.get(state_key, {})
                     combined = (list(previous.get('logs', [])) + entries)[-500:]
                     _publish_runtime_state(project_id, status='listening', logs=combined, environment=environment)
                     await _write_runtime_logs(item, environment, entries)
@@ -651,9 +685,10 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                         'level': 'INFO' if result.status == 'completed' else 'ERROR',
                         'message': f"SAP IDoc {details['documentNumber'] or '(document number unavailable)'}: workflow {result.status}",
                         'activityId': activity.id, 'taskId': task.id, 'sapIDoc': details})
-                previous = runtime_states.get(project_id, {})
+                previous = runtime_states.get(state_key, {})
                 combined_logs = (list(previous.get('logs', [])) + result.logs)[-500:]
                 _publish_runtime_state(project_id, status='listening', logs=combined_logs, result=result, environment=environment)
+                await _record_execution(execution_history.save_run, item, task, environment, result)
                 await _write_runtime_logs(item, environment, result.logs)
                 if ack_error is not None:
                     raise ack_error
@@ -668,7 +703,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
                     except Exception: pass
                 entry = {'time': log_timestamp(), 'level': 'ERROR', 'kind': 'listener', 'message': f'{activity.name} worker {index} failed; retrying in {retry_delay:g} seconds: {exc}', 'activityId': activity.id, 'taskId': task.id, 'worker': index, 'deliveryId': delivery_id}
-                previous = runtime_states.get(project_id, {})
+                previous = runtime_states.get(state_key, {})
                 logs = (list(previous.get('logs', [])) + [entry])[-500:]
                 _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
                 await _write_runtime_logs(item, environment, [entry])
@@ -691,7 +726,8 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                 pass
 
 def _start_continuous_listener(item: Project, task, activity, environment: str, debug_session_id: str | None = None):
-    previous = active_runs.get(item.id)
+    key = _execution_key(item.id)
+    previous = active_runs.get(key)
     if previous and not previous.done(): previous.cancel()
     if activity.type == 'sap':
         # Close an existing JCo server before starting the replacement. This
@@ -709,7 +745,7 @@ def _start_continuous_listener(item: Project, task, activity, environment: str, 
         else _continuous_sap_event_loop(item, task, activity, environment),
         name=f'{item.id}-{task.id}-{activity.id}-listener',
     )
-    active_runs[item.id] = listener
+    active_runs[key] = listener
     return listener
 
 @app.get('/api/health')
@@ -765,6 +801,10 @@ async def ai_generate(request: AIBuildRequest):
 @app.get('/api/projects')
 def projects(): return [libraries.studio_project(item) for item in list_projects()]
 
+@app.get('/api/workspace/projects')
+def workspace_projects():
+    return list_project_summaries()
+
 @app.get('/api/projects/{project_id}')
 def project(project_id: str):
     item = get_project(project_id)
@@ -779,6 +819,13 @@ async def runtime_state(project_id: str):
     if not exists and not await asyncio.to_thread(get_project, project_id):
         raise HTTPException(404, 'Project not found')
     state = runtime_states.get(project_id, {'status': 'stopped', 'logs': [], 'endpoints': [], 'activityOutputs': {}, 'taskOutputs': {}, 'lastExecution': None, 'executions': []})
+    batch = execution_batches.get(project_id)
+    if batch:
+        executions = state.get('executions', []) + [
+            execution for row in batch['tasks'].values()
+            for execution in runtime_states.get(row['key'], {}).get('executions', [])
+        ]
+        state = {**state, 'executions': sorted(executions, key=lambda execution: execution['startedAt'] or '', reverse=True)[:100]}
     snapshot = runtime.execution_snapshot(project_id)
     return {**state, **snapshot} if snapshot else state
 
@@ -971,8 +1018,7 @@ def preview_api_blueprint_update(project_id: str, request: APIBlueprintUpdateReq
 def apply_api_blueprint_update(project_id: str, request: APIBlueprintUpdateRequest):
     from .blueprint_update import apply_update, UpdateConflict
     running=active_runs.get(project_id)
-    if (running is not None and not running.done()) or any(
-        state['project'].id==project_id and state.get('status') not in ('completed','failed','stopped') for state in list(debugger.sessions.values())):
+    if _batch_active(project_id) or (running is not None and not running.done()) or _single_debug_active(project_id):
         raise HTTPException(409,'Stop Run and Debug before updating this API contract.')
     if not get_project(project_id):raise HTTPException(404,'Project not found')
     try:
@@ -990,8 +1036,12 @@ def update_project(project_id: str, item: dict):
     except ValueError as error: raise HTTPException(400, str(error)) from error
 
 @app.delete('/api/projects/{project_id}')
-def remove_project(project_id: str):
-    if not delete_project(project_id): raise HTTPException(404, 'Project not found')
+async def remove_project(project_id: str):
+    if _batch_active(project_id):
+        raise HTTPException(409, 'Stop the current execution batch before deleting the project.')
+    if not await asyncio.to_thread(delete_project, project_id): raise HTTPException(404, 'Project not found')
+    _discard_batch(project_id)
+    await _record_execution(execution_history.delete_project_history, project_id)
     return {'deleted': True, 'projectId': project_id}
 
 @app.get('/api/projects/{project_id}/json')
@@ -1018,8 +1068,25 @@ def validate_subtask_test_input(project_id: str, task_id: str, request: SubtaskI
         raise HTTPException(422, str(error)) from None
 
 
+@app.get('/api/projects/{project_id}/execution-history')
+def execution_history_list(project_id: str):
+    if not get_project(project_id): raise HTTPException(404, 'Project not found')
+    return JSONResponse({'executions': execution_history.list_executions(project_id)}, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/projects/{project_id}/execution-history/{execution_id}')
+def execution_history_detail(project_id: str, execution_id: str):
+    if not get_project(project_id): raise HTTPException(404, 'Project not found')
+    entry = execution_history.get_execution(project_id, execution_id)
+    if not entry: raise HTTPException(404, 'Execution is no longer in history')
+    return JSONResponse(entry, headers={'Cache-Control': 'no-store'})
+
+
 @app.post('/api/projects/{project_id}/run')
 async def run(project_id: str, http_request: Request, request: SubtaskRunRequest | RunRequest):
+    key = _execution_key(project_id)
+    if key == project_id and _batch_active(project_id):
+        raise HTTPException(409, 'Stop the current execution batch before starting another task.')
     item = await asyncio.to_thread(get_project, project_id)
     if not item: raise HTTPException(404, 'Project not found')
     require_library_bindings(item, request.environment, request.task_id or item.active_task_id)
@@ -1042,10 +1109,7 @@ async def run(project_id: str, http_request: Request, request: SubtaskRunRequest
         except (ValueError, XmlError, MinaFault) as error:
             raise HTTPException(422, str(error)) from None
         running = active_runs.get(project_id)
-        if (running and not running.done()) or any(
-            state['project'].id == project_id and state.get('status') not in ('completed', 'failed', 'stopped')
-            for state in debugger.sessions.values()
-        ):
+        if key == project_id and ((running and not running.done()) or _single_debug_active(project_id)):
             raise HTTPException(409, 'Stop the current project execution before testing a Subtask.')
     else:
         if task.kind != 'starter': raise HTTPException(400, 'Sub Tasks are invoked by a Call Sub Task activity; run a Starter Task')
@@ -1071,38 +1135,52 @@ async def run(project_id: str, http_request: Request, request: SubtaskRunRequest
         return {'status': 'listening', 'output': {}, 'logs': lifecycle,
                 'activity_outputs': {}, 'task_outputs': {}, 'endpoints': subscriptions, 'executions': []}
     current_run = asyncio.current_task()
-    if current_run: active_runs[project_id] = current_run
-    runtime_states.setdefault(project_id, {})['environment'] = request.environment
+    if current_run: active_runs[key] = current_run
+    runtime_states.setdefault(key, {})['environment'] = request.environment
+    replay = execution_history.replay_input(request.input, enabled=request.retain_history_input,
+                                            testSubtask=request.test_subtask, inputFormat=getattr(request, 'input_format', 'json'))
+    execution_capture = {}
     try:
         result = await runtime.run(task, initial_input, resources, properties,
                                    entry_activity_id=event.id if request.test_subtask else None,
-                                   project=item, environment=request.environment)
+                                   project=item, environment=request.environment, execution_capture=execution_capture)
     except asyncio.CancelledError:
         now = log_timestamp()
-        logs = list(runtime_states.get(project_id, {}).get('logs', [])) + [{'time': now, 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Application {item.name} stopped by user', 'endedAt': now}]
+        logs = list(runtime_states.get(key, {}).get('logs', [])) + [{'time': now, 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Application {item.name} stopped by user', 'endedAt': now}]
         state = _publish_runtime_state(project_id, status='stopped', logs=logs[-500:], endpoints=[])
+        await _record_execution(execution_history.save_stopped_run, item, task, request.environment, execution_capture, replay)
         return {'status': 'stopped', 'output': {}, 'logs': state['logs'], 'activity_outputs': state['activityOutputs'], 'task_outputs': state['taskOutputs'], 'endpoints': []}
     finally:
-        if active_runs.get(project_id) is current_run: active_runs.pop(project_id, None)
+        if active_runs.get(key) is current_run: active_runs.pop(key, None)
     payload = result.model_dump()
     payload['logs'] = _lifecycle_logs(item, []) + payload.get('logs', [])
     payload['endpoints'] = []
     await _write_runtime_logs(item, request.environment, payload['logs'])
     _publish_runtime_state(project_id, status=result.status, logs=payload['logs'], endpoints=[], result=result, environment=request.environment)
+    await _record_execution(execution_history.save_run, item, task, request.environment, result, replay)
     return payload
 
 @app.post('/api/projects/{project_id}/stop')
 async def stop_project(project_id: str):
     item = get_project(project_id)
     if not item: raise HTTPException(404, 'Project not found')
+    batch = execution_batches.get(project_id)
+    if batch and _batch_active(project_id):
+        batch['stopping'] = True
+        await asyncio.gather(*(_cancel_and_wait(row['launch']) for row in batch['tasks'].values()))
     # A project may own both a debugger driver task and a continuous listener.
     # Stop all matching sessions first; the operation is deliberately
     # idempotent because Studio also sends the project-level stop request.
     sessions = [session_id for session_id, state in debugger.sessions.items() if getattr(state.get('project'), 'id', None) == project_id and state.get('status') not in ('stopping', 'stopped', 'completed', 'failed')]
-    for session_id in sessions:
-        await _stop_debug_session(session_id)
+    await asyncio.gather(*(_stop_debug_session(session_id) for session_id in sessions))
     active = active_runs.pop(project_id, None)
     if active and not active.done(): active.cancel()
+    if batch and batch.get('stopping'):
+        listeners = [active_runs.pop(row['key'], None) for row in batch['tasks'].values()]
+        await asyncio.gather(*(_cancel_and_wait(listener) for listener in listeners))
+        for row in batch['tasks'].values():
+            if row['status'] not in terminal_execution_states:
+                row['status'] = 'stopped'
     # Release application-scoped persistent EMS/JMS senders, including a send
     # blocked in its Java worker. Debug session scopes are closed separately.
     await asyncio.to_thread(runtime.close_application_senders, project_id)
@@ -1116,6 +1194,8 @@ async def stop_project(project_id: str):
         logs.append(stopped_entry)
         append_project_logs(project_id, item.name, [stopped_entry], _project_log_directory(item, environment))
     state = _publish_runtime_state(project_id, status='stopped', logs=logs[-500:], endpoints=[], environment=environment)
+    if batch:
+        batch['stopping'] = False
     return state
 
 @app.get('/api/projects/{project_id}/export')
@@ -1274,9 +1354,8 @@ readable source into the MINA runtime model at startup.
         '        resources=build_resources(),\n        schemas=build_schemas(),\n        tasks=[\n' + '\n'.join(task_builders) + '\n        ],\n        profiles=[\n' + profiles + '        ],\n        custom_functions=[\n' + functions + '        ],\n    )\n').encode('utf-8')
     return files
 
-def packaging_task_closure(item: Project, starter_ids: list[str] | None = None,
-                           environments: list[str] | None = None) -> tuple[Project, list[str], list[str]]:
-    """Select package roots and preserve fixed and profile-bound subtask dependencies."""
+def packaging_task_ids(item: Project, starter_ids: list[str] | None,
+                       environments: list[str] | None) -> tuple[list[str], list[str]]:
     tasks = {task.id: task for task in item.tasks}
     profiles = [{entry.key: entry.value for entry in item.properties.get(name, [])}
                 for name in (environments or [item.active_environment])]
@@ -1309,6 +1388,13 @@ def packaging_task_closure(item: Project, starter_ids: list[str] | None = None,
                     raise HTTPException(400, f'{tasks[task_id].name} / {activity.name} references missing or private Sub Task {reference!r}.')
                 visit(target.id)
     for root in roots: visit(root)
+    return roots, included
+
+
+def packaging_task_closure(item: Project, starter_ids: list[str] | None = None,
+                           environments: list[str] | None = None) -> tuple[Project, list[str], list[str]]:
+    """Select package roots and preserve fixed and profile-bound subtask dependencies."""
+    roots, included = packaging_task_ids(item, starter_ids, environments)
     selected = item.model_copy(deep=True)
     selected_by_id = {task.id: task for task in selected.tasks}
     selected.tasks = [selected_by_id[task_id] for task_id in included]
@@ -1713,7 +1799,7 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     manifest = json.loads(files['manifest.json'])
     manifest['starterTaskIds'], manifest['includedTaskIds'] = root_tasks, included_tasks
     if archive in ('python', 'python-engine', 'python-direct'):
-        from .raw_python import engine_python_files, raw_python_files, raw_python_requirements
+        from .raw_python import engine_python_files, raw_python_files, python_archive_requirements, python_archive_resource_ids
         # The standard package builder provides exactly the same secret
         # sanitization and selected profile closure.  Its JSON descriptors
         # are input to the compiler only; none enter the raw archive.
@@ -1724,17 +1810,19 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         manifest['runtime'] = 'python-async-standalone'
-        manifest['pythonSource'] = {'entrypoint': 'application/main.py', 'formatVersion': 2, 'mode': 'direct' if archive == 'python-direct' else 'engine'}
+        mode = 'direct' if archive == 'python-direct' else 'engine'
+        dependency_checks, external_files = python_archive_requirements(project_payload, mode)
+        manifest['pythonSource'] = {'entrypoint': 'application/main.py', 'formatVersion': 2, 'mode': mode,
+                                    'defaultEnvironment': next(iter(profile_values)), 'dependencies': dependency_checks,
+                                    'externalFiles': external_files, 'preflightCommand': 'python run.py --check',
+                                    'scriptEntrypoint': 'run.py', 'zipEntrypoint': '__main__.py'}
         if archive == 'python-direct':
-            manifest['pythonSource']['scriptEntrypoint'] = 'run.py'
-            manifest['pythonSource']['zipEntrypoint'] = '__main__.py'
-            dependency_checks, external_files = raw_python_requirements(project_payload)
-            manifest['pythonSource']['preflightCommand'] = 'python run.py --check'
             manifest['pythonSource']['qualificationCommand'] = 'python run.py --qualify-task <task-id> --iterations 1000 --concurrency 10'
-            manifest['pythonSource']['dependencies'] = dependency_checks
-            manifest['pythonSource']['externalFiles'] = external_files
         manifest.pop('profileLayout', None)
         manifest['selectedArtifacts'] = []
+        linked_resource_ids = python_archive_resource_ids(project_payload)
+        resource_prefixes = sorted(((f'resources.{resource.id}.config.', resource.id) for resource in selected.resources),
+                                   key=lambda item: len(item[0]), reverse=True)
         def raw_secret_keys(keys: list[str]) -> list[str]:
             normalized = []
             for key in keys:
@@ -1745,6 +1833,9 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
                         key = f'resources.{selected.resources[index].id}{match.group(2)}'
                 if key.startswith('tasks['):
                     raise HTTPException(400, 'Raw Python cannot inject task-level inline secrets; map them to typed environment properties')
+                resource_id = next((resource_id for prefix, resource_id in resource_prefixes if key.startswith(prefix)), None)
+                if resource_id is not None and resource_id not in linked_resource_ids:
+                    continue
                 normalized.append(key)
             return sorted(set(normalized))
         manifest['secretKeys'] = raw_secret_keys(manifest.get('secretKeys') or [])
@@ -1775,7 +1866,8 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
         media = 'application/java-archive' if archive == 'ear' else 'application/zip'
     else:
         raise HTTPException(400, 'Archive must be mpkg, zip, ear, tar.gz, python-engine, or python-direct (legacy ifpkg is also accepted)')
-    return stream.getvalue(), f'{artifact}-{version}-{target}.{extension}', media, manifest
+    variant = '-direct' if archive == 'python-direct' else ''
+    return stream.getvalue(), f'{artifact}-{version}-{target}{variant}.{extension}', media, manifest
 
 def _package_failure(item: Project, environments: list[str], error: Exception) -> HTTPException:
     """Persist useful build diagnostics while keeping configured secrets out of logs/UI."""
@@ -1916,6 +2008,78 @@ async def control_plane_deployment_targets(payload: ControlPlaneConnectionReques
     except httpx.RequestError as exc:
         raise HTTPException(502, f'Unable to reach Control Plane at {base_url}: {exc}') from exc
 
+
+@app.post('/api/control-plane/deployment-inventory')
+async def control_plane_deployment_inventory(payload: ControlPlaneConnectionRequest):
+    base_url, headers, verify = _control_plane_client_options(payload)
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL:
+        raise HTTPException(400, 'Enter a valid Control Plane URL.') from None
+    if not (url.host and not url.userinfo and not url.query and not url.fragment):
+        raise HTTPException(400, 'Enter a Control Plane base URL without credentials, query, or fragment.')
+    if not headers:
+        raise HTTPException(400, 'A Control Plane access key is required.')
+    if verify is False:
+        raise HTTPException(400, 'TLS verification is required for deployment inventory.')
+    if url.scheme == 'http' and url.host not in {'localhost', '127.0.0.1', '::1'}:
+        raise HTTPException(400, 'Use the Control Plane HTTPS URL for a remote connection.')
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=8.0), verify=verify, follow_redirects=False) as client:
+            response = await client.get(f'{base_url}/api/deployments', headers=headers)
+            response.raise_for_status()
+            deployments = response.json()
+        if not isinstance(deployments, list):
+            raise ValueError('Expected a deployment list')
+        fields = ('id', 'application', 'packageId', 'environment', 'state', 'namespace', 'dataPlaneId',
+                  'desiredInstances', 'createdAt', 'updatedAt')
+        rows = []
+        for deployment in deployments:
+            if not isinstance(deployment, dict) or not isinstance(deployment.get('id'), str):
+                continue
+            row = {field: deployment.get(field) for field in fields
+                   if isinstance(deployment.get(field), (str, int))}
+            health = deployment.get('health')
+            if isinstance(health, dict) and isinstance(health.get('status'), str):
+                row['health'] = health['status']
+            if not row.get('dataPlaneId') and isinstance(deployment.get('machine'), str):
+                row['dataPlaneId'] = deployment['machine']
+            rows.append(row)
+        return {'deployments': rows}
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise HTTPException(exc.response.status_code, 'The Control Plane denied access to deployment inventory.') from None
+        raise HTTPException(502, f'Control Plane inventory returned HTTP {exc.response.status_code}.') from None
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(502, 'Unable to load the Control Plane deployment inventory.') from None
+
+class PackageScopeRequest(BaseModel):
+    project: dict
+    starterTaskIds: list[str] = Field(default_factory=list)
+    environments: list[str] = Field(default_factory=list)
+
+
+@app.post('/api/projects/{project_id}/package/scope')
+def package_scope(project_id: str, payload: PackageScopeRequest):
+    if project_id != payload.project.get('id'):
+        raise HTTPException(400, 'Project id mismatch')
+    try:
+        item = libraries.studio_project_input(payload.project)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    environments = list(dict.fromkeys(payload.environments or [item.active_environment]))
+    missing = [name for name in environments if name not in item.properties]
+    if missing:
+        raise HTTPException(400, f'Unknown environments: {", ".join(missing)}')
+    starters, tasks = packaging_task_ids(item, payload.starterTaskIds, environments)
+    tasks_by_environment = {
+        name: packaging_task_ids(item, starters, [name])[1] if len(environments) > 1 else tasks
+        for name in environments
+    }
+    return {'starterTaskIds': starters, 'includedTaskIds': tasks, 'environments': environments,
+            'taskIdsByEnvironment': tasks_by_environment}
+
+
 @app.get('/api/projects/{project_id}/package')
 def package_project(project_id: str, target: str = 'on-prem', environment: str = 'local', environments: str = '', starters: str = '', archive: str = 'mpkg', artifacts: str = ''):
     item = get_project(project_id)
@@ -1994,23 +2158,36 @@ async def package_and_deploy_project(project_id: str, payload: ControlPlaneDeplo
         raise HTTPException(502, f'Unable to reach Control Plane at {base_url}: {exc}') from exc
 
 @app.post('/api/projects/import')
-async def import_project(file: UploadFile = File(...)):
+async def import_project(file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[])):
     raw = await file.read(MAX_IMPORT_BYTES + 1)
     try:
         payload = await asyncio.to_thread(project_payload, raw, file.filename or '')
         def import_workspace():
             item = libraries.studio_project_input(json.loads(payload))
+            opened = next((project_id for project_id in open_project_ids if project_id.casefold() == item.id.casefold()), None)
+            if opened is not None:
+                raise HTTPException(409, {'code': 'project_open', 'projectId': opened})
             return libraries.studio_project(save_project(item))
         return await asyncio.to_thread(import_workspace)
+    except HTTPException:
+        raise
     except Exception as exc: raise HTTPException(400, f'Invalid MINA project: {exc}')
 
 @app.post('/api/schemas/import-format-assets')
-async def import_format_assets(file: UploadFile = File(...)):
+async def import_format_assets(file: UploadFile = File(...), mode: str = 'auto', retain_document: bool = False):
     from .project_import import BW_DATA_FORMAT_SUFFIXES
     from .bw_data_format import PROPERTY_PREFIX
     name = file.filename or ''
+    if name.lower().endswith(('.xml', '.json', '.schema', '.avsc')):
+        from .schema_import import MAX_SAMPLE_BYTES, import_schema_document
+        raw = await file.read(MAX_SAMPLE_BYTES + 1)
+        try:
+            asset = await asyncio.to_thread(import_schema_document, raw, name, mode, retain_document=retain_document)
+        except Exception as error:
+            raise HTTPException(400, f'Cannot import schema: {error}') from error
+        return {'schemas': [asset], 'formatCount': 0, 'properties': {}, 'description': f'Imported {asset["name"]}.'}
     if not name.lower().endswith(('.zip', '.xsd', *BW_DATA_FORMAT_SUFFIXES)):
-        raise HTTPException(400, 'Choose an XSD, a Data Format resource, or a ZIP containing these assets')
+        raise HTTPException(400, 'Choose an XSD, JSON, XML, Avro schema, Data Format, or ZIP of XSD and Data Format assets')
     raw = await file.read(MAX_IMPORT_BYTES + 1)
     try:
         converted = json.loads(await asyncio.to_thread(project_payload, raw, name))
@@ -2023,6 +2200,23 @@ async def import_format_assets(file: UploadFile = File(...)):
                 'description': converted.get('description', '')}
     except (ValueError, KeyError, TypeError, SyntaxError, OSError, zipfile.BadZipFile) as error:
         raise HTTPException(400, f'Cannot import format assets: {error}') from error
+
+class DocumentContractRequest(BaseModel):
+    name: str
+    content: str = Field(max_length=8 * 1024 * 1024)
+    xml: bool = False
+    sample: bool = False
+
+
+@app.post('/api/schemas/document-contract')
+async def resolve_document_contract(data: DocumentContractRequest):
+    from .schema_import import activity_schema_document
+    try:
+        text = await asyncio.to_thread(activity_schema_document, data.content, data.name, 'xml' if data.xml else 'native', sample=data.sample)
+    except Exception as error:
+        raise HTTPException(400, f'Cannot use this file as a schema: {error}') from error
+    return {'content': text}
+
 
 @app.post('/api/connections/test')
 async def test_connection(resource: SharedResource):
@@ -2299,15 +2493,21 @@ def mapper_test(payload: dict):
         # sample document directly, so ``last`` was missing and render-xml
         # received None, resulting in ``<root />`` even though the function
         # was otherwise working correctly.
-        test_input = payload.get('input', {})
+        if 'inputJson' in payload:
+            sample_json = payload['inputJson']
+            if not isinstance(sample_json, str):
+                raise ValueError('JSON sample input must be text.')
+            test_input = json.loads(sample_json)
+        else:
+            test_input = payload.get('input', {})
         test_document = {
             **(test_input if isinstance(test_input, dict) else {}),
             'last': test_input,
             'input': test_input,
         }
         output = execute_mapping(test_document, mappings if options.get('generatedXmlBinding') else normalized, options)
-        schema = payload.get('targetSchema') or payload.get('targetSchemaText')
-        errors = validate_output(output, schema) if not xml_binding and schema and (payload.get('options') or {}).get('validateOutput', True) else []
+        schema = options.get('targetSchema') or options.get('targetSchemaText')
+        errors = validate_output(output, schema, xsd_options=options) if not xml_binding and schema and (payload.get('options') or {}).get('validateOutput', True) else []
         active = [rule for rule in normalized if rule.get('enabled', True)]
         mapped_targets = sorted({str(rule.get('target')) for rule in active if rule.get('target')})
         # Preserve the runtime value and return a separate readable preview.
@@ -2318,9 +2518,13 @@ def mapper_test(payload: dict):
         elif isinstance(output, str):
             output_text = output
             output_format = 'xml' if output.lstrip().startswith('<') else 'text'
-        elif isinstance(schema, str) and '<' in schema and 'schema' in schema:
-            from .data_formats import render_xsd_value, xsd_shape
-            shape = xsd_shape(schema)
+        elif isinstance(schema, str) and schema.lstrip().startswith('<'):
+            from .data_formats import DataFormats, render_xsd_value, xsd_shape
+            bundle = DataFormats.schema_bundle({
+                '_formatSchemaPath': options.get('xmlTargetSchemaPath', ''),
+                '_formatSchemaAssets': (options.get('xmlSchemaDocuments') or {}).items(),
+            }, {}, schema)
+            shape = xsd_shape(schema, bundle=bundle)
             root_name = shape['xml']['name']
             value = output.get(root_name, output) if isinstance(output, dict) else output
             output_text = render_xsd_value(shape, value, pretty=True, default_namespace=True)
@@ -2466,15 +2670,21 @@ def download_http_collection(project_id: str, environment: str='local', task_id:
 
 @app.post('/api/projects/{project_id}/debug')
 async def start_debug(project_id: str, http_request: Request, request: DebugRequest):
+    key = _execution_key(project_id)
+    if key == project_id and _batch_active(project_id):
+        raise HTTPException(409, 'Stop the current execution batch before starting another task.')
     item = await asyncio.to_thread(get_project, project_id)
     if not item: raise HTTPException(404, 'Project not found')
     require_library_bindings(item, request.environment, request.task_id or item.active_task_id)
     for session_id,state in list(debugger.sessions.items()):
-        if state['project'].id==project_id and state.get('httpHandler') and not state.get('stopRequested'):await _stop_debug_session(session_id)
+        if state['project'].id == project_id and state.get('_executionKey', project_id) == key and state.get('httpHandler') and not state.get('stopRequested'):
+            await _stop_debug_session(session_id)
     task_id = request.task_id or item.active_task_id
     properties = {prop.key: prop.value for prop in item.properties.get(request.environment, [])}
     try:
-        view = debugger.start(item, task_id, request.input, {resource.id:resource for resource in item.resources}, properties, request.breakpoints, request.environment, request.breakpoint_conditions, request.watches, request.pause_on_error, request.capture_trace)
+        view = debugger.start(item, task_id, request.input, {resource.id:resource for resource in item.resources}, properties, request.breakpoints, request.environment, request.breakpoint_conditions, request.watches, request.pause_on_error, request.capture_trace,
+                              breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules])
+        debugger.sessions[view['sessionId']].update(_executionKey=key, _retainForBatch=key != project_id)
         if request.test_mode:
             test_state = debugger.sessions[view['sessionId']]
             test_state.update(listenerMode=False, status='paused', pauseReason='activity-testing')
@@ -2490,7 +2700,9 @@ async def start_debug(project_id: str, http_request: Request, request: DebugRequ
         if event and _is_continuous_event(event) and not request.test_mode:
             endpoints = [_event_subscription(item, task, event, request.environment)]
         state = debugger.sessions[view['sessionId']]
-        runtime_states.setdefault(project_id, {})['environment'] = request.environment
+        state['historyReplay'] = execution_history.replay_input(request.input, enabled=request.retain_history_input,
+                                                               capture=request.capture_trace, debugTestMode=request.test_mode)
+        runtime_states.setdefault(key, {})['environment'] = request.environment
         state['endpoints'] = endpoints
         state['logs'][:] = diagnostics + _lifecycle_logs(item, endpoints) + state['logs']
         await _persist_debug_logs(state)
@@ -2505,7 +2717,7 @@ async def start_debug(project_id: str, http_request: Request, request: DebugRequ
                 raise
         elif event and _is_continuous_event(event) and not request.test_mode:
             _start_continuous_listener(item, task, event, request.environment, view['sessionId'])
-        elif not request.breakpoints and not request.test_mode and not request.pause_at_entry:
+        elif not request.breakpoints and not any(rule.mode == 'pause' for rule in request.breakpoint_rules) and not request.test_mode and not request.pause_at_entry:
             # Run without breakpoints in the background. This lets the Studio
             # poll the debug session and paint each activity/parallel branch
             # while it executes instead of receiving only the final snapshot.
@@ -2524,6 +2736,150 @@ async def start_debug(project_id: str, http_request: Request, request: DebugRequ
             debug_runs[session_id] = asyncio.create_task(finish_debug_session())
         return debugger.view(state)
     except (ValueError,RuntimeError,OSError) as exc: raise HTTPException(400, str(exc))
+
+class RunBatchRequest(BaseModel):
+    mode: Literal['run']
+    tasks: list[SubtaskRunRequest | RunRequest] = Field(min_length=2, max_length=50)
+
+
+class DebugBatchRequest(BaseModel):
+    mode: Literal['debug']
+    tasks: list[DebugRequest] = Field(min_length=2, max_length=50)
+
+
+def _batch_task_status(row: dict) -> str:
+    if row['status'] in terminal_execution_states:
+        return row['status']
+    session = debugger.sessions.get(row.get('sessionId'))
+    status = session['status'] if session else row['status']
+    if status == 'listening':
+        listener = active_runs.get(row['key'])
+        if not listener:
+            return 'completed'
+        if listener.done():
+            return 'stopped' if listener.cancelled() else 'failed' if listener.exception() else 'completed'
+    return status
+
+
+def _discard_batch(project_id: str) -> None:
+    batch = execution_batches.pop(project_id, None)
+    if not batch:
+        return
+    for row in batch['tasks'].values():
+        runtime_states.pop(row['key'], None)
+        active_runs.pop(row['key'], None)
+        session_id = row.get('sessionId')
+        if session_id:
+            debugger.sessions.pop(session_id, None)
+
+
+async def _execute_batch_task(project_id: str, http_request: Request, request, row: dict, mode: str):
+    token = execution_owner.set((project_id, row['key']))
+    row['status'] = 'starting' if mode == 'debug' else 'running'
+    try:
+        if mode == 'debug':
+            view = await start_debug(project_id, http_request, request)
+            row['sessionId'] = view['sessionId']
+        else:
+            view = await run(project_id, http_request, request)
+            if request.test_subtask:
+                row['output'] = view.get('output')
+        row['status'] = view['status']
+    except asyncio.CancelledError:
+        row['status'] = 'stopped'
+        raise
+    except Exception as error:
+        row['error'] = str(error.detail if isinstance(error, HTTPException) else error)
+        try:
+            for session_id, state in list(debugger.sessions.items()):
+                if state.get('_executionKey') == row['key']:
+                    await _stop_debug_session(session_id)
+                    row['sessionId'] = session_id
+        finally:
+            row['status'] = 'failed'
+    finally:
+        execution_owner.reset(token)
+
+
+def _batch_view(project_id: str, batch: dict, selected: str | None = None) -> dict:
+    rows = []
+    view = None
+    for task_id, row in batch['tasks'].items():
+        status = _batch_task_status(row)
+        rows.append({'taskId': task_id, 'name': row['name'], 'status': status, 'error': row.get('error')})
+        if task_id == selected:
+            session = debugger.sessions.get(row.get('sessionId'))
+            view = debugger.view(session) if session else dict(runtime_states.get(row['key'], {}))
+            if batch['mode'] == 'run' and status not in terminal_execution_states:
+                snapshot = runtime.execution_snapshot(project_id, task_id)
+                if snapshot:
+                    view.update(snapshot)
+            view['status'] = status
+            if row.get('error'):
+                view['logs'] = [*view.get('logs', []), {'level': 'ERROR', 'kind': 'runtime', 'message': row['error']}]
+            if row['subtask']:
+                view.update(subtaskTest=True, output=row.get('output'))
+    return {'id': batch['id'], 'mode': batch['mode'], 'active': _batch_active(project_id), 'tasks': rows, 'view': view}
+
+
+@app.post('/api/projects/{project_id}/execution-batch', status_code=202)
+async def launch_execution_batch(project_id: str, http_request: Request,
+                                 request: Annotated[RunBatchRequest | DebugBatchRequest, Field(discriminator='mode')]):
+    item = await asyncio.to_thread(get_project, project_id)
+    if not item:
+        raise HTTPException(404, 'Project not found')
+    tasks = {task.id: task for task in item.tasks if not task.library_origin}
+    task_ids = [launch.task_id for launch in request.tasks]
+    if len(set(task_ids)) != len(task_ids) or any(task_id not in tasks for task_id in task_ids):
+        raise HTTPException(400, 'Select different runnable tasks from this project.')
+    environment = request.tasks[0].environment
+    if any(launch.environment != environment for launch in request.tasks) or environment not in item.properties:
+        raise HTTPException(400, 'Select one available environment for the execution batch.')
+    properties = _environment_values(item, environment)
+    context = {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}}
+    http_binds = {}
+    sap_binds = {}
+    for launch in request.tasks:
+        task = tasks[launch.task_id]
+        if request.mode == 'run' and launch.test_subtask != (task.kind == 'subtask'):
+            raise HTTPException(400, f'{task.name}: launch mode does not match the task type.')
+        if launch.test_subtask or isinstance(launch, DebugRequest) and launch.test_mode:
+            continue
+        for event in effective_event_activities(task.activities, task.transitions):
+            if event.type in ('http_listener', 'rest', 'soap') and event.config.get('operation') in INBOUND_OPERATIONS:
+                from .http_server import listener_config
+                config = listener_config(_resolved_resource_config(item, event, properties), runtime.resolve(event.config, context))
+                bind = int(config.get('port') or 8080)
+                if bind in http_binds:
+                    raise HTTPException(409, f'{task.name} and {http_binds[bind]} use HTTP port {bind}. Select separate ports or launch the shared API as one task.')
+                http_binds[bind] = task.name
+            elif event.type == 'sap' and _is_continuous_event(event):
+                config = {**_resolved_resource_config(item, event, properties), **runtime.resolve(event.config, context)}
+                bind = tuple(str(config.get(field) or '').strip().lower() for field in ('gatewayHost', 'gatewayService', 'programId'))
+                if bind in sap_binds:
+                    raise HTTPException(409, f'{task.name} and {sap_binds[bind]} use the same SAP listener registration.')
+                sap_binds[bind] = task.name
+    active = active_runs.get(project_id)
+    if _batch_active(project_id) or (active and not active.done()) or _single_debug_active(project_id):
+        raise HTTPException(409, 'Stop the current project execution before launching another batch.')
+    _discard_batch(project_id)
+    batch = {'id': str(uuid4()), 'mode': request.mode, 'tasks': {}}
+    execution_batches[project_id] = batch
+    for index, launch in enumerate(request.tasks):
+        row = {'key': f"batch:{batch['id']}:{index}", 'name': tasks[launch.task_id].name,
+               'status': 'starting', 'subtask': launch.test_subtask}
+        batch['tasks'][launch.task_id] = row
+        row['launch'] = asyncio.create_task(_execute_batch_task(project_id, http_request, launch, row, request.mode))
+    return _batch_view(project_id, batch)
+
+
+@app.get('/api/projects/{project_id}/execution-batch/{batch_id}')
+async def execution_batch_state(project_id: str, batch_id: str, task_id: str | None = None):
+    batch = execution_batches.get(project_id)
+    if not batch or batch['id'] != batch_id:
+        raise HTTPException(404, 'Execution batch is no longer available.')
+    return _batch_view(project_id, batch, task_id)
+
 
 @app.post('/api/debug/{session_id}/input-cases')
 async def debug_input_cases(session_id: str, request: DebugInputCasesRequest):
@@ -2563,10 +2919,10 @@ async def debug_action(session_id: str, request: DebugAction):
 @app.get('/api/debug/{session_id}/trace')
 async def debug_trace(session_id: str, before: int | None = Query(None, gt=0),
                       thread: int | None = Query(None, gt=0), limit: int = Query(150, ge=1, le=500),
-                      download: bool = False):
+                      download: bool = False, job: int | None = Query(None, gt=0), faults_only: bool = False):
     state = debugger.sessions.get(session_id)
     if not state: raise HTTPException(404, 'Debug session not found')
-    report = state['trace'].report(before, thread, limit, export=download)
+    report = state['trace'].report(before, thread, limit, export=download, job=job, faults_only=faults_only)
     headers = {'Cache-Control': 'no-store'}
     if download:
         headers['Content-Disposition'] = 'attachment; filename="MINA-debug-trace.json"'
@@ -2649,6 +3005,7 @@ async def invoke_listener(project_id: str, listener_path: str, request: Request,
             await _write_runtime_logs(item, environment, result.logs)
             combined_logs=list(runtime_states.get(project_id,{}).get('logs',[]))+result.logs
             _publish_runtime_state(project_id,status='listening' if result.status=='completed' else 'failed',logs=combined_logs[-500:],result=result,environment=environment)
+            await _record_execution(execution_history.save_run, item, selected_task, environment, result)
             if result.status!='completed':raise RuntimeError('Integration execution failed')
             return result.output
         preview_routes=[((selected.id,activity.id),resolved_cfg) for selected,activity,resolved_cfg in resolved if activity.type!='soap' and (resolved_cfg.get('host'),resolved_cfg.get('port'))==(effective.get('host'),effective.get('port'))]
@@ -2683,6 +3040,7 @@ async def invoke_listener(project_id: str, listener_path: str, request: Request,
     combined_logs = list(deployment.get('logs', [])) + result.logs
     append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
     _publish_runtime_state(project_id, status='listening' if result.status == 'completed' else 'failed', logs=combined_logs[-500:], result=result, environment=environment)
+    await _record_execution(execution_history.save_run, item, task, environment, result)
     if result.status == 'failed': return JSONResponse({'status': result.status, 'logs': result.logs}, status_code=500)
     output = result.output
     if output.get('__httpResponse'):

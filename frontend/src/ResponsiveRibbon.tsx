@@ -110,15 +110,18 @@ export default function ResponsiveRibbon({ label, sections, status }: {
           <Icon/><span>{label}</span><ChevronDown className="ribbon-chevron"/>
         </button>
         <div className="ribbon-expanded">
-          <div className="ribbon-commands">{commands}</div>
+          <div className="ribbon-commands" onClick={event => event.stopPropagation()}>{commands}</div>
           <b>{caption ?? label}</b>
         </div>
       </div>)}
     {active && createPortal(<div ref={menu} id={menuId} className="ribbon-dropdown" role="group" aria-label={active.label} tabIndex={-1}
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(true); } }}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== anchor.current) close(); }}
-      onClickCapture={event => { if ((event.target as Element).closest("button:enabled")) close(true); }}
-      onChangeCapture={event => { if (event.target instanceof HTMLSelectElement) close(true); }}>
+      onClick={event => {
+        event.stopPropagation();
+        if ((event.target as Element).closest("button:enabled")) close();
+      }}
+      onChange={event => { if (event.target instanceof HTMLSelectElement) close(); }}>
       {active.commands}
     </div>, document.body)}
   </section>;

@@ -24,6 +24,9 @@ with Input, or Execution Analytics. Use the arrow keys to select an action,
 **Enter** to run it, and **Esc** to close the palette. Use the menu-bar button
 if your browser reserves the shortcut. **F5** runs the open Starter Task and
 **F6** starts debugging when the task editor is open and execution is idle.
+While paused, use **F8** to continue, **F7** to step in, **Shift+F8** to
+step over, or **Shift+F7** to step out of a nested call. Use the ribbon
+when a browser reserves a shortcut.
 
 Use **Window → Reopen Closed Task Tab** or run the same command from the
 palette to bring back a task tab. With all tabs closed, the designer offers
@@ -74,7 +77,7 @@ outside this group model.
 
 ## Review validation findings
 
-Choose **Validate Task** or **Validate Project** on the ribbon to check the
+Choose **Validate Task** or **Validate Project** on the ribbon under **Design** to check the
 design. Filter findings by severity or search by location, message, or
 suggested fix. **Open** takes you to the affected activity, transition,
 connection, schema, or project setting. Mapping findings can open the activity's
@@ -111,23 +114,34 @@ When running Studio in a browser from a source checkout, the runtime serves `fro
 ## Execution controls
 
 - **Continue** runs until completion, an enabled breakpoint, a handled exception when pause-on-error is enabled, or a manual pause.
-- **Ignore Breakpoints** continues for this command with breakpoints suppressed. Pause-on-error still applies and saved breakpoints remain enabled.
+- **Ignore Breakpoints** continues for this command without checking breakpoints or logpoints. Pause-on-error still applies, and the command does not advance match counters.
 - **Pause** waits for the in-flight activity to finish and stops at the next activity boundary. **Pausing…** shows that the request is pending.
 - **Step In** opens a Call Sub Task frame. **Step Over** executes through the call until the caller is ready to continue. **Step Out** resumes until the caller is reached. Breakpoints and pause-on-error can interrupt a call.
 - **Run to Selected** targets the selected activity in its task. **Go to Current Activity** opens the activity the debugger is about to execute or is executing.
 - **Break on Next Event** pauses after a live starter receives one event and before the downstream path executes. Continue to finish processing the delivery and re-arm the listener. For HTTP, a caller may time out while the debug session is paused.
 - **Stop** cancels the debug driver and listener, rolls back open transaction groups, and releases owned native processes.
 
-Open **Execution Setup** from the ribbon or **Run** menu to choose a task and
-environment for one execution. The workspace environment stays selected for
+Click **Run** or **Debug** on the ribbon, or press **F5** or **F6**, to open
+**Execution Setup**. Select one or more Starter Tasks or Subtasks and choose an
+environment. You can choose up to 50 eligible tasks in the current project,
+including when all task tabs are closed. Use **Configure task** to set each
+selected task's input before confirming the launch. All tasks in a batch use
+the same launch environment. The workspace environment stays selected for
 editing. The execution panel and saved-log controls use the launch
 environment. **Readiness** reviews the selected task and its statically
 referenced subtasks, shared connections, missing or empty environment
 properties, and flow and mapping findings. Open a finding to edit it or open
 a connection to run its connection test using the selected profile.
 
-To test a Subtask by itself, open it and click **Run**, or choose **Run →
-Test Subtask**. The setup shows the Start activity's selected input structure
+Studio starts selected tasks concurrently. Use **Execution task** near the
+ribbon to see each task's status, logs, output, and Debug controls. Debug
+commands apply to the displayed session. **Stop** ends the entire batch.
+Use separate HTTP ports and SAP program registrations for tasks with live
+listeners in a batch. For an API Blueprint whose routes share a port, launch
+one Starter Task to host the Blueprint together.
+
+To test a Subtask by itself, select it in **Run**, or choose **Run → Test
+Subtask**. The setup shows the Start activity's selected input structure
 and offers four input sources. **Start fields** shows editable controls based on
 the input structure, including booleans and JSON editors for repeated values.
 **Paste or edit JSON** accepts a complete payload. **Load JSON file** previews
@@ -146,7 +160,8 @@ environment and its activities run with their configured connections.
 
 In **Run** mode, live receivers take input from their senders and schedules
 take input from the timer. For a one-shot entry, paste or load a JSON object.
-Quick Run starts with an empty input object. Choose **Run → Debug with Input**
+**Debug** uses configured breakpoints and starts live receivers and schedules.
+Choose **Debug with Input** in Execution Setup or the Run menu
 to start a Starter Task or Subtask paused with a sample JSON object. The
 paused launch leaves listeners unopened. Use the Activity Test Bench to
 preview the starter, supply mock output, or explicitly test the real activity.
@@ -169,7 +184,8 @@ Trace data is kept in the runtime session. `MINA_DEBUG_TRACE_LIMIT` controls rec
 
 Open **Debug Tools** from the debug bar to use the following features:
 
-- Add an optional condition to any canvas breakpoint. Conditions use the same expression syntax as transitions, for example `${last.amount} > 100` or `contains(${last.status}, "FAIL")`.
+- Right-click a canvas activity and choose **Before**, **After**, or **Both**. Rules belong to the activity in its task, including when two tasks share an activity name. **After** pauses on successful completion before the next transition. Continuing from that pause advances the flow without executing the activity again. For listeners, use **After** to inspect accepted data or **Break on Next Event** to pause before downstream processing.
+- Open **Debug Breakpoints** before starting a session or **Breakpoints** in the Debug ribbon to configure the rules. Conditions use transition expressions such as `${last.amount} > 100`. **Every N matches** acts on each Nth condition match and shows the running count for the session. Changing a rule resets its count. **Log only** records a brief value from the optional log expression in the execution log while the flow continues. An After logpoint can read the activity output through `${last}`.
 - Enable or disable pause-on-error for handled error and retry paths.
 - Add watch expressions such as `${input.orderId}`, `${last.customer.id}`, or `${vars.retryCount}`.
 - Inspect the current input, previous output, process variables, process context, call stack, group iterations, and last exception.
@@ -207,9 +223,17 @@ An EMS/JMS, Kafka, Pub/Sub, SAP, timer, or file listener displays **ready · wai
 
 Select **Execution Monitor** in the Studio ribbon to reopen the monitor during or after a run. Turn on **Keep open after execution** to inspect logs after a Run or Debug session completes, fails, or stops. During Debug, use the current activity button in the monitor to open its configuration.
 
+Open **Runtime → Execution History** or use the history button in the Execution Monitor to reopen a past Run or Debug execution. History survives a runtime restart and is scoped to the project. It retains the latest 50 entries, each with up to 1,500 path events. A Debug session can contain several listener jobs. Select a job to see its path and thread IDs, or use **Open failed activity** to jump to the failure. Run paths show selected edges, group redirects, and branch joins. Enable Debug trace capture to retain its transitions and thread paths.
+
+Turn on **Save input in execution history** in **Execution Setup** to retain the submission for a later rerun. Inputs up to 256 KiB are kept in the local runtime data directory. Empty input is eligible automatically. Live listener payloads and runtime variable edits are excluded from replay. Choose **Review saved input** and confirm the rerun to use the same submission with the current task and original environment. A rerun can repeat external writes and sends.
+
 When the Studio or Debug ribbon runs out of space, sections collapse into dropdowns. Select a section to see its commands, or widen the window to expand the sections that fit.
 
 Open the execution panel to filter logs by severity or search messages and identifiers. Click a correlation ID to isolate that execution while a listener continues to receive events. Use **Open activity** on an entry with a matching task and activity to jump to its configuration.
+
+Use **Run or Debug job** to isolate one execution in Logs, Problems, or Activity timings. The selector lists up to 100 recent executions represented in the available logs. Debug jobs include individual listener deliveries. Debug activity logs show their workflow thread when tracing is enabled, and the panel reports when older Debug log entries have rolled out of memory.
+
+Switch **Execution view** to **Problems** to group errors and warnings by task, activity, and severity. Each group shows its entry count and latest message. Select **Show logs** to review all matching entries for that group or **Open activity** to inspect the configuration. The counts represent log entries, so messages written by a Log activity at Warning or Error level are included.
 
 The panel initially shows the latest 200 matching entries. **Show older matches** reveals more entries from the available log buffer. Scroll back or turn off **Following latest** to inspect earlier entries. Open **Payload** on a row to view captured data. **Export metadata** downloads timing and identifiers for all matches as NDJSON, omitting log messages and payloads.
 
@@ -218,3 +242,11 @@ Switch **Execution view** to **Activity timings** to compare invocation and fail
 For a hosted HTTP or REST endpoint, **Download HTTP requests** creates a `.http` file with a request for each advertised method. Fill in path variables and any required query parameters, headers, authentication, and body in your HTTP client before sending.
 
 Select **Load saved project logs** to inspect saved logs for the current execution environment. Use **Return to execution logs** to switch back to the latest Run or Debug output.
+
+## Studio trace filters
+
+In **Debug Trace & Metrics**, select a job or a workflow thread, then turn on
+**Faults only** to find failed activity visits and error transitions. Older and
+newer pages stay within this view. Download a filtered JSON report to save the
+matching retained events. The metrics tab and report metrics summarize the
+whole debug session.

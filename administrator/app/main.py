@@ -32,7 +32,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .time_utils import log_timestamp
-from .compat import env_value, application_environment
+from .compat import env_value, application_environment, worker_environment
 from . import library_catalog
 
 def administrator_version() -> str:
@@ -1345,7 +1345,7 @@ def start_instances(item: dict) -> None:
     for ordinal in range(int(item["desiredInstances"])):
         instance_id = f"{item['id'][:8]}-{ordinal + 1}"
         log_path = LOGS_DIR / f"{instance_id}.log"
-        environment = os.environ.copy()
+        environment = worker_environment()
         enabled_starters = [task_id for task_id, state in (item.get("starterStates") or {}).items() if state != "STOPPED"]
         environment.update({"MINA_DEPLOYMENT_ID": item["id"], "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": item["environment"], "MINA_APPLICATION_DIR": str(deployment_package_path(item) / "application"), "MINA_ENABLED_STARTERS": json.dumps(enabled_starters), **deployment_secret_values(item["id"])})
         environment.update(application_environment({key: environment[key] for key in

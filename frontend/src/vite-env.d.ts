@@ -7,7 +7,7 @@ interface Window {
     getStartupStatus?(): Promise<import("./RuntimeStatus").StartupStatus>;
     onStartupStatus?(listener: (status:import("./RuntimeStatus").StartupStatus) => void): () => void;
     platform: string;
-    saveFile(options: { path?: string; filename: string; bytes: number[]; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;
+    saveFile(options: { path?: string; filename: string; bytes: Uint8Array; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;
     selectArchiveOutput(options: { title?: string; filename: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string | null>;
     saveProjectFolder(options: { path?: string; folderName: string; project: unknown }): Promise<string | null>;
     openProject(fileType?: "mpackage" | "mpkg" | "legacy" | "ifproject" | "ifpackage" | "ifpkg" | "zip" | "json" | "bwp"): Promise<{ path: string; name: string; bytes?: number[]; project?: unknown; kind?: "file" | "folder" } | null>;

@@ -4,6 +4,7 @@ MINA names take precedence when nonempty. Legacy names remain wire/configuration
 contracts, not product branding. Never log the values (they may be credentials).
 """
 import os
+import sys
 
 
 def env_value(name, default=None):
@@ -27,4 +28,16 @@ def application_environment(values):
     for name, value in values.items():
         if name.startswith('MINA_'):
             result['FABRIC_' + name.removeprefix('MINA_')] = value
+    return result
+
+
+def worker_environment():
+    """Keep the frozen Linux Control Plane's private libraries out of external workers."""
+    result = os.environ.copy()
+    if sys.platform.startswith('linux') and getattr(sys, 'frozen', False):
+        original = result.pop('LD_LIBRARY_PATH_ORIG', None)
+        if original is None:
+            result.pop('LD_LIBRARY_PATH', None)
+        else:
+            result['LD_LIBRARY_PATH'] = original
     return result

@@ -11,6 +11,14 @@ class MapperPreviewTests(unittest.TestCase):
         self.assertEqual(json.loads(result['outputText']), result['output'])
         self.assertEqual(result['outputFormat'], 'json')
 
+    def test_json_input_text_preserves_large_integer_ids(self):
+        result = mapper_test({
+            'inputJson': '{"id":9007199254740993}',
+            'mappings': [{'source': '${input.id}', 'target': 'id'}],
+        })
+        self.assertEqual(result['output'], {'id': 9007199254740993})
+        self.assertEqual(json.loads(result['outputText']), result['output'])
+
     def test_named_xsd_target_has_xml_preview_and_repeated_elements(self):
         schema = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:orders" elementFormDefault="qualified"><xs:complexType name="OrderType"><xs:sequence><xs:element name="name" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType><xs:element name="Order" type="OrderType"/></xs:schema>'
         result = mapper_test({'input':{},'mappings':[{'target':'Order.name','constant':['Ada','Grace']}], 'targetSchema':schema,'options':{'validateOutput':False}})
@@ -25,3 +33,26 @@ class MapperPreviewTests(unittest.TestCase):
             result = mapper_test({'input':{'name':'Ada'},'mappings':[]})
         self.assertEqual(result['outputText'], result['output'])
         self.assertEqual(result['outputFormat'], 'xml')
+
+    def test_visual_mapping_xml_preview_resolves_project_includes(self):
+        schema = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:include schemaLocation="types/detail.xsd"/>
+          <xs:element name="Order" type="Detail"/>
+        </xs:schema>'''
+        included = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:complexType name="Detail"><xs:sequence>
+            <xs:element name="line" type="xs:string" maxOccurs="unbounded"/>
+          </xs:sequence></xs:complexType>
+        </xs:schema>'''
+        result = mapper_test({
+            'input': {'lines': ['first', 'second']},
+            'mappings': [{'source': '${input.lines}', 'target': 'Order.line'}],
+            'targetSchema': schema,
+            'options': {
+                'xmlTargetSchemaPath': 'orders/order.xsd',
+                'xmlSchemaDocuments': {'orders/types/detail.xsd': included},
+            },
+        })
+        self.assertTrue(result['valid'])
+        self.assertEqual(result['output'], {'Order': {'line': ['first', 'second']}})
+        self.assertEqual([line.text for line in ET.fromstring(result['outputText'])], ['first', 'second'])

@@ -10,7 +10,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const moduleScope = { exports: {}, require: () => ({}) };
 vm.runInNewContext(compiled, moduleScope);
-const { filterExecutionLogs, executionLogReport, summarizeActivityTimings } = moduleScope.exports;
+const { filterExecutionLogs, executionLogReport, summarizeActivityTimings, recentExecutionScopes, summarizeExecutionProblems } = moduleScope.exports;
 
 const entries = [
   { level: "WARNING", message: "Slow publish", correlationId: "id-1", taskId: "Outbound", durationMs: 50,
@@ -30,6 +30,29 @@ test("metadata export captures timing and identifiers without payloads or messag
   const report = executionLogReport(filterExecutionLogs(entries, "WARN", "Outbound", ""));
   assert.deepEqual(JSON.parse(report.trim()), { level: "WARNING", taskId: "Outbound", correlationId: "id-1", durationMs: 50 });
   assert.doesNotMatch(report, /fixture|password|publish/);
+});
+
+test("execution scopes match exact run IDs and distinguish identical job numbers across sessions", () => {
+  const run = { runId: "run-1", correlationId: "same" };
+  const job = { sessionId: "session-A", debugJob: 1, threadId: 2 };
+  const rows = [run, { ...run, runId: "run-10" }, job, { ...job, sessionId: "session-B" }, { ...job, debugJob: 2 }];
+  const scopes = [...recentExecutionScopes(rows).keys()];
+  assert.equal(scopes.length, 5);
+  assert.deepEqual(Array.from(filterExecutionLogs(rows, "", "", "", undefined, scopes[4])), [run]);
+  assert.deepEqual(Array.from(filterExecutionLogs(rows, "", "", "", undefined, scopes[2])), [job]);
+  assert.deepEqual(JSON.parse(executionLogReport([job])), job);
+  assert.equal(recentExecutionScopes(Array.from({ length: 130 }, (_, index) => ({ runId: `run-${index}` }))).size, 100);
+});
+
+test("problem groups retain the latest message and drill down without mixing tasks or warnings", () => {
+  const first = { level: "ERROR", taskId: "main", activityId: "Publish", message: "Timed out" };
+  const latest = { ...first, level: "FATAL", message: "Connection reset" };
+  const rows = [first, { ...first, level: "WARN" }, { ...first, taskId: "other" }, { ...first, level: "INFO" }, latest];
+  const groups = summarizeExecutionProblems(rows);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].count, 2);
+  assert.equal(groups[0].latest, latest);
+  assert.deepEqual(Array.from(filterExecutionLogs(rows, "", "", "", undefined, "", groups[0].key)), [first, latest]);
 });
 
 test("activity timings count finished invocations by task, activity and measurement scope", () => {

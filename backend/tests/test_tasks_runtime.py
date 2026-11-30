@@ -9,6 +9,48 @@ from unittest.mock import patch
 class TaskRuntimeTests(unittest.TestCase):
     def setUp(self): self.client = TestClient(app)
 
+    def test_duplicate_import_leaves_open_workspace_project_intact(self):
+        project = self.project()
+        self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
+        try:
+            duplicate = {**project, 'name': 'Should not overwrite'}
+            response = self.client.post('/api/projects/import', data={'open_project_ids': [project['id']]},
+                files={'file': ('duplicate.json', json.dumps(duplicate), 'application/json')})
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()['detail'], {'code': 'project_open', 'projectId': project['id']})
+            item = self.client.get(f"/api/projects/{project['id']}").json()
+            self.assertEqual(item['name'], project['name'])
+            summaries = self.client.get('/api/workspace/projects').json()
+            self.assertIn({'id': project['id'], 'name': project['name'], 'environment': 'local'}, summaries)
+        finally:
+            self.client.delete(f"/api/projects/{project['id']}")
+
+    def test_deployment_explorer_uses_read_only_projection(self):
+        calls = []
+        class ControlPlaneClient:
+            def __init__(self, **options): calls.append(options)
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def get(self, url, headers):
+                calls.append((url, headers))
+                return httpx.Response(200, request=httpx.Request('GET', url), json=[
+                    {'id': 'orders', 'application': 'Orders', 'environment': 'qa', 'state': 'RUNNING',
+                     'machine': 'linux-qa', 'health': {'status': 'HEALTHY'}, 'privateMetadata': 'keep-on-control-plane'}
+                ])
+
+        url = '/api/control-plane/deployment-inventory'
+        with patch('app.main.httpx.AsyncClient', ControlPlaneClient):
+            response = self.client.post(url, json={'controlPlaneUrl': 'https://control.example/qa', 'credential': 'test-key'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {'deployments': [
+                {'id': 'orders', 'application': 'Orders', 'environment': 'qa', 'state': 'RUNNING',
+                 'dataPlaneId': 'linux-qa', 'health': 'HEALTHY'}
+            ]})
+            self.assertEqual(self.client.post(url, json={'controlPlaneUrl': 'https://control.example'}).status_code, 400)
+            self.assertEqual(self.client.post(url, json={'controlPlaneUrl': 'http://control.example', 'credential': 'test-key'}).status_code, 400)
+        self.assertFalse(calls[0]['follow_redirects'])
+        self.assertEqual(calls[1], ('https://control.example/qa/api/deployments', {'x-control-plane-key': 'test-key'}))
+
     def test_activity_testing_starts_paused_and_accepts_whole_payload(self):
         self.assertEqual(self.client.post('/api/projects', json=self.project()).status_code, 200)
         session = None
@@ -249,6 +291,31 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertEqual(manifest['includedTaskIds'], ['main', 'child'])
         self.client.delete('/api/projects/task-runtime-test')
 
+    def test_package_scope_previews_selected_profiles_without_saving_the_draft(self):
+        payload = self.project()
+        try:
+            self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
+            alternative = {'id': 'alternate', 'name': 'Alternate', 'kind': 'subtask', 'activities': [
+                {'id': 'start', 'type': 'start', 'name': 'Start'}, {'id': 'end', 'type': 'end', 'name': 'End'}],
+                'transitions': [{'id': 'next', 'source': 'start', 'target': 'end'}]}
+            payload['tasks'].append(alternative)
+            payload['tasks'][0]['activities'][1]['config']['dynamicTaskId'] = '${properties.selected.task}'
+            payload['properties']['qa'] = [{'key': 'selected.task', 'value': 'alternate'}]
+            url = '/api/projects/task-runtime-test/package/scope'
+            local_tasks, qa_tasks = ['main', 'child'], ['main', 'child', 'alternate']
+            for tasks_by_environment in ({'local': local_tasks}, {'qa': qa_tasks}, {'local': local_tasks, 'qa': qa_tasks}):
+                environments = list(tasks_by_environment)
+                response = self.client.post(url, json={'project': payload, 'starterTaskIds': ['main'], 'environments': environments})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json(), {'starterTaskIds': ['main'], 'includedTaskIds': max(tasks_by_environment.values(), key=len),
+                                                   'environments': environments, 'taskIdsByEnvironment': tasks_by_environment})
+            self.assertEqual(self.client.post(url, json={'project': payload, 'environments': ['no-such-profile']}).status_code, 400)
+            persisted = self.client.get('/api/projects/task-runtime-test').json()['tasks']
+            self.assertEqual({task['id'] for task in persisted}, {'main', 'child'})
+            self.assertNotIn('dynamicTaskId', next(task for task in persisted if task['id'] == 'main')['activities'][1]['config'])
+        finally:
+            self.client.delete('/api/projects/task-runtime-test')
+
     def test_python_archive_contains_direct_async_source_without_mina_descriptors(self):
         self.assertEqual(self.client.post('/api/projects', json=self.project()).status_code, 200)
         response = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=python')
@@ -362,6 +429,100 @@ class TaskRuntimeTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, str(direct_path), '--task', 'main', '--input', '{"value":42}'], capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['count'], 1)
+        finally:
+            self.client.delete('/api/projects/task-runtime-test')
+
+    def test_python_archives_use_first_packaged_profile_and_supply_preflight(self):
+        import os
+        import subprocess
+        import sys
+
+        payload = self.project()
+        for profile, value in (('qa', 41), ('dev', 22)):
+            payload['properties'][profile] = [{'key': 'export.value', 'value': value, 'data_type': 'integer'}]
+        payload['tasks'][1]['activities'][1]['config']['inputMappings'] = {'answer.value': '${properties.export.value}'}
+        self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
+        env = {key: value for key, value in os.environ.items() if key not in ('MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_SECRET_VALUES')}
+        try:
+            for mode in ('engine', 'direct'):
+                with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                    url = f'/api/projects/task-runtime-test/package?environments=qa,dev&starters=main&archive=python-{mode}'
+                    response = self.client.get(url)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                        self.assertIsNone(archive.testzip())
+                        manifest = json.loads(archive.read('manifest.json'))
+                        source = manifest['pythonSource']
+                        self.assertEqual(source['defaultEnvironment'], 'qa')
+                        self.assertEqual(manifest['environments'], ['qa', 'dev'])
+                        self.assertEqual(source['scriptEntrypoint'], 'run.py')
+                        self.assertEqual(source['zipEntrypoint'], '__main__.py')
+                        records = {'manifest.json', 'legal/README.txt', 'legal/DEPENDENCIES.json',
+                                   'legal/SBOM.cdx.json', 'legal/THIRD_PARTY_NOTICES.txt'}
+                        self.assertEqual({name for name in archive.namelist() if not name.endswith('.py')}, records)
+                        archive.extractall(folder)
+                    cli = [sys.executable, 'run.py', '--task', 'child']
+                    for options, value in (([], 41), (['--environment', 'dev'], 22)):
+                        run = subprocess.run([*cli, *options], cwd=folder, env=env, capture_output=True, text=True, timeout=20)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertEqual(json.loads(run.stdout), {'answer': {'value': value}})
+                    diagnostic = [sys.executable, '-m', 'application.diagnostics']
+                    ready = subprocess.run(diagnostic, cwd=folder, env=env, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(ready.returncode, 0, ready.stderr + ready.stdout)
+                    self.assertTrue(json.loads(ready.stdout)['ready'])
+                    archive_path = Path(folder) / f'{mode}.pympkg'
+                    archive_path.write_bytes(response.content)
+                    # Run outside the extraction directory so Python can load only the ZIP archive.
+                    with tempfile.TemporaryDirectory() as working_directory:
+                        run = subprocess.run([sys.executable, str(archive_path), '--task', 'child'], cwd=working_directory,
+                                             env=env, capture_output=True, text=True, timeout=20)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertEqual(json.loads(run.stdout), {'answer': {'value': 41}})
+                    if mode == 'engine':
+                        empty = subprocess.run([sys.executable, '-E', '-S', str(archive_path), '--check'], cwd=folder,
+                                               env=env, capture_output=True, text=True, timeout=20)
+                        self.assertEqual(empty.returncode, 2, empty.stderr)
+                        self.assertIn('pydantic', json.loads(empty.stdout)['failures'][0]['required'])
+        finally:
+            self.client.delete('/api/projects/task-runtime-test')
+
+    def test_python_archive_preflight_checks_only_reachable_connections(self):
+        import subprocess
+        import sys
+
+        payload = self.project()
+        missing_certificate = 'missing-inbound-certificate.pem'
+        payload['resources'].append({'id': 'http-qa', 'name': 'QA HTTP', 'type': 'http',
+                                     'config': {'certificateFile': missing_certificate, 'password': 'qa-inline-secret'}})
+        payload['tasks'].append({'id': 'hosted', 'name': 'Hosted', 'kind': 'starter', 'activities': [
+            {'id': 'listener', 'name': 'Listener', 'type': 'http_listener',
+             'config': {'operation': 'listen', 'resourceId': '${properties.listener.connection}'}},
+        ], 'transitions': []})
+        payload['properties']['dev'].append({'key': 'listener.connection', 'value': 'http-qa'})
+        self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
+        try:
+            for mode in ('engine', 'direct'):
+                for starter, expected_status in (('main', 0), ('hosted', 2)):
+                    with self.subTest(mode=mode, starter=starter), tempfile.TemporaryDirectory() as folder:
+                        response = self.client.get('/api/projects/task-runtime-test/package',
+                                                   params={'environment': 'dev', 'starters': starter,
+                                                           'archive': f'python-{mode}'})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                            manifest = json.loads(archive.read('manifest.json'))
+                            self.assertTrue(all(b'qa-inline-secret' not in archive.read(name) for name in archive.namelist()))
+                        expected_paths = [missing_certificate] if expected_status else []
+                        self.assertEqual(manifest['pythonSource']['externalFiles'], expected_paths)
+                        expected_secrets = ['resources.http-qa.config.password'] if expected_status else []
+                        self.assertEqual(manifest['secretKeys'], expected_secrets)
+                        archive_path = Path(folder) / 'workflow.pympkg'
+                        archive_path.write_bytes(response.content)
+                        run = subprocess.run([sys.executable, str(archive_path), '--check', '--environment', 'dev'],
+                                             cwd=folder, capture_output=True, text=True, timeout=20)
+                        self.assertEqual(run.returncode, expected_status, run.stdout + run.stderr)
+                        report = json.loads(run.stdout)
+                        self.assertEqual(report['ready'], expected_status == 0)
+                        self.assertEqual([item['name'] for item in report['failures']], expected_paths)
         finally:
             self.client.delete('/api/projects/task-runtime-test')
 

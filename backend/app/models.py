@@ -6,7 +6,7 @@ from .transform_compat import normalize_transform_activity
 
 ActivityKind = Literal[
     'start', 'http', 'http_listener', 'http_response', 'rest', 'soap',
-    'file', 'ftp', 'sftp', 'jdbc', 'snowflake', 'amqp', 'excel', 'xml', 'json', 'flat',
+    'file', 'ftp', 'sftp', 'jdbc', 'snowflake', 'amqp', 'excel', 'xml', 'json', 'avro', 'flat',
     'mapper', 'native_map', 'script_transform', 'transform', 'ai_transform', 'log', 'confirm', 'catch', 'throw', 'rethrow', 'timer', 'call_task', 'ems', 'jms', 'kafka', 'pubsub', 'sap', 'java', 'python', 'basic', 'end'
 ]
 PackagePath = Annotated[str, Field(max_length=1024, pattern=r'^[\p{L}\p{N}_-]+(?:/[\p{L}\p{N}_-]+){0,15}$')]
@@ -86,22 +86,29 @@ class SchemaAsset(BaseModel):
     name: str
     content: str
     source_path: str = ''
+    sample: bool = False
     package_path: PackagePath = 'Default'
     library_origin: dict[str, Any] | None = None
+
+CONTINUOUS_EVENT_OPERATIONS = {
+    'basic': {'sqs_receive', 's3_event', 'cdc_receive'},
+    'timer': {'schedule'},
+    'file': {'poll'},
+    'ems': {'queue_receiver', 'topic_subscriber'},
+    'jms': {'receive_message'},
+    'amqp': {'receive'},
+    'kafka': {'receive', 'get'},
+    'pubsub': {'subscribe'},
+    'sap': {'idoc_listener', 'rfc_bapi_listener'},
+}
+
 
 def is_event_activity(activity: Activity) -> bool:
     operation = activity.config.get('operation', '')
     return activity.type in ('start', 'timer', 'http_listener') or \
         (activity.type == 'rest' and operation == 'receiver') or \
         (activity.type == 'soap' and operation == 'service') or \
-        (activity.type == 'file' and operation == 'poll') or \
-        (activity.type == 'basic' and operation in ('sqs_receive', 's3_event', 'cdc_receive')) or \
-        (activity.type == 'amqp' and operation == 'receive') or \
-        (activity.type == 'ems' and operation in ('queue_receiver', 'topic_subscriber')) or \
-        (activity.type == 'jms' and operation == 'receive_message') or \
-        (activity.type == 'kafka' and operation in ('receive', 'get')) or \
-        (activity.type == 'pubsub' and operation == 'subscribe') or \
-        (activity.type == 'sap' and operation in ('idoc_listener', 'rfc_bapi_listener'))
+        operation in CONTINUOUS_EVENT_OPERATIONS.get(activity.type, ())
 
 def effective_event_activities(activities: list[Activity], transitions: list[Transition] | None = None) -> list[Activity]:
     """Return event activities that are actual task entry points.
@@ -256,6 +263,7 @@ class RunRequest(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     environment: str = 'local'
     task_id: str | None = None
+    retain_history_input: bool = False
     test_subtask: Literal[False] = False
 
 class SubtaskRunRequest(RunRequest):
@@ -278,12 +286,23 @@ class AIBuildRequest(BaseModel):
     project_id: str | None = Field(default=None, max_length=128)
     design_assets: list[AIBuildAsset] = Field(default_factory=list, max_length=12)
 
+class DebugBreakpointRule(BaseModel):
+    task_id: str = Field(min_length=1, max_length=256)
+    activity_id: str = Field(min_length=1, max_length=256)
+    phase: Literal['before', 'after'] = 'before'
+    mode: Literal['pause', 'log'] = 'pause'
+    condition: str = Field(default='', max_length=4096)
+    every: int = Field(default=1, ge=1, le=1000000)
+    log_expression: str = Field(default='', max_length=4096)
+
+
 class DebugRequest(RunRequest):
     test_mode: bool = False
     pause_at_entry: bool = False
     capture_trace: bool = True
     breakpoints: list[str] = Field(default_factory=list)
     breakpoint_conditions: dict[str, str] = Field(default_factory=dict)
+    breakpoint_rules: list[DebugBreakpointRule] = Field(default_factory=list, max_length=500)
     watches: list[str] = Field(default_factory=list)
     pause_on_error: bool = True
 
@@ -299,6 +318,7 @@ class DebugAction(BaseModel):
     timeout_seconds: float = Field(default=10, ge=0.1, le=60)
     breakpoints: list[str] | None = None
     breakpoint_conditions: dict[str, str] | None = None
+    breakpoint_rules: list[DebugBreakpointRule] | None = Field(default=None, max_length=500)
     watches: list[str] | None = None
     pause_on_error: bool | None = None
 

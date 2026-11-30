@@ -4,20 +4,55 @@ Raw Python (`.pympkg`) is a separate deployment type. Existing JSON-based
 `.mpkg`, `.ear`, ZIP, and TAR packages remain available. Legacy `.pyifpkg` and
 `.ifpkg` files continue to be accepted for import and deployment.
 
-The archive contains `manifest.json` as Control Plane metadata and Python-only
-source under `application/`. `main.py` is the entry point; `project.py` and
-`tasks/` assemble typed Python task, group, resource, schema, and environment
-models. No project, task, resource, or environment JSON and no Mina DSL is
-packaged. The Python engine modules bundled into the archive are the same
-implementation used by Studio, preserving group scheduling, transaction
-boundaries, exception handling, mapping, and connector behavior. This is not
-a transpilation of every activity into an independent vendor-client function.
+In Studio, select **Python compatibility archive (.pympkg)** and choose
+**Export archive** for the engine-backed build. Choose **Export direct Python**
+for the generated build. Direct exports use `-direct.pympkg` at the end of the
+default filename so both formats can be kept together. Studio execution history
+and its retained inputs are runtime data outside the export.
 
-Run a task after extracting an archive into a Python environment with the
-backend runtime dependencies installed:
+Studio validates the selected Starter Tasks and the Subtasks reachable in each
+selected profile. A property-driven call can use different Subtasks and shared
+connections in different profiles. An unfinished task outside the package can
+stay in the project while you export or deploy a different flow. A Python
+export or deployment keeps your saved standard archive format for future builds.
+
+Both formats default to the first environment in the exported profile list.
+Use `--environment` or `MINA_ENVIRONMENT` to choose another packaged profile.
+Run `python path/to/application.pympkg --check` or, after extraction,
+`python run.py --check` to check that required Python modules and external
+files are available. The check reports
+missing items before the workflow runs and exits with code `2` when the check
+fails. `application/requirements.py` and the archive manifest list the checks
+and target installation commands.
+
+Use `python application.pympkg --check --environment qa` to check a specific
+packaged profile. Preflight uses the profile and deployment overrides to resolve
+property-bound file paths, such as a Python Invoke module or a certificate.
+Both formats list dependencies, files, and connection secret requirements for
+the selected tasks and the shared connections they can use. A certificate or
+inline connection secret on an unrelated workspace connection does not block
+preflight or deployment.
+Direct Python also retains the shared broker connections and receive code for
+property-driven SAP IDoc listeners, and the trading-partner profiles that an
+AS2 activity can select through a property.
+
+Every Studio activity is represented by Python source in both archive formats.
+The compatibility format assembles typed
+tasks, groups, connections, schemas, and profiles through `application/project.py`
+and reuses the Python engine Studio runs. The direct format generates async task
+functions and stores configuration in `application/config.py`. Schema content
+and expressions are Python values. The only non-Python members are the Control
+Plane `manifest.json` and compliance records and notices under `legal/`.
+Activity configuration can still contain SQL, XPath, schemas, or inline
+scripts as Python values. Export preserves those values for their original
+interpreters.
+
+With the target dependencies installed, run a task directly from the archive
+or use `run.py` after extraction:
 
 ```sh
-python -m application.main --environment dev --task my-task --input '{"value":42}'
+python application.pympkg --environment dev --task my-task --input '{"value":42}'
+python run.py --environment dev --task my-task --input '{"value":42}'
 ```
 
 Notebook use:
@@ -37,6 +72,12 @@ classes, and licensed vendor JARs; SAP also needs its matching native library.
 Set `MINA_DRIVER_HOME` or mount driver files under the default agent driver
 directory. The Python agent image builds the Java bridge but does not
 redistribute licensed vendor binaries.
+
+Java Invoke uses the same Python adapter in Studio and in both archive formats.
+With a configured worker command, that worker must be available on the target.
+When the activity invokes Java directly, preflight checks for both `java` and
+`javac`. Python Invoke and Java Invoke use inline source when supplied, so a
+previously selected artifact path is only required when the activity loads it.
 
 ## Agent deployment
 

@@ -91,6 +91,13 @@ class AdministratorTests(unittest.TestCase):
             self.assertEqual(main.runtime_arguments(item, 'instance-1'),
                              ['/opt/mina runtime/bin/python', '-m', 'application.main', '--environment', 'dev'])
 
+    def test_frozen_linux_workers_use_original_library_search_path(self):
+        with patch.object(sys, 'platform', 'linux'), patch.object(sys, 'frozen', True, create=True):
+            with patch.dict('os.environ', {'LD_LIBRARY_PATH': '/bundle/_internal', 'LD_LIBRARY_PATH_ORIG': '/approved/lib'}, clear=True):
+                self.assertEqual(main.worker_environment(), {'LD_LIBRARY_PATH': '/approved/lib'})
+            with patch.dict('os.environ', {'LD_LIBRARY_PATH': '/bundle/_internal'}, clear=True):
+                self.assertNotIn('LD_LIBRARY_PATH', main.worker_environment())
+
     def test_administrator_version_accepts_build_or_runtime_override(self):
         with patch.dict("os.environ", {"MINA_ADMIN_VERSION": "3.4.5"}):
             self.assertEqual(main.administrator_version(), "3.4.5")

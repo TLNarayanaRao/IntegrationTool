@@ -26,12 +26,41 @@ def _normalize_transform_project(project):
     return normalize_transform_project(project)
 
 
+def _runtime_activity_config(activity):
+    return {key: value for key, value in (activity.get('config') or {}).items() if key != 'sampleInputText'}
+
+
 def _archive_legal_files(files,project,kind,checks,external_files):
     # Preserve this compiler's supported standalone/importlib use.
     import importlib.util
     spec=importlib.util.spec_from_file_location('_mina_export_compliance',Path(__file__).with_name('distribution_compliance.py'))
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module.archive_legal_files(files,project,kind,checks,external_files)
+
+
+_PYTHON_LAUNCHER = b'''"""Run or check this exported Python application."""
+import sys
+
+if __name__ == '__main__':
+    if '--check' in sys.argv[1:]:
+        from application.diagnostics import main
+    else:
+        from application.main import main
+    raise SystemExit(main())
+'''
+
+
+def _finish_python_archive(files, project, kind, checks, external_files):
+    files.update({'run.py': _PYTHON_LAUNCHER, '__main__.py': _PYTHON_LAUNCHER})
+    for name, body in files.items():
+        if not name.endswith('.py'):
+            raise ValueError(f'Python archive contains a non-Python application file: {name}')
+        try:
+            compile(body, name, 'exec')
+        except SyntaxError as error:
+            raise ValueError(f'Generated Python is invalid in {name}: {error}') from error
+    files.update(_archive_legal_files(files, project, kind, checks, external_files))
+    return files
 
 
 SUPPORTED = {
@@ -50,7 +79,7 @@ SUPPORTED = {
     ('http', 'sse_read'), ('http', 'websocket_exchange'), ('http', 'write_precondition'),
     ('soap', 'service'), ('soap', 'request_reply'), ('http_response', 'response'), ('http_response', ''),
     ('xml', 'parse'), ('xml', 'render'), ('json', 'parse'), ('json', 'render'),
-    ('flat', 'parse'), ('flat', 'render'), ('excel', 'read'), ('script_transform', 'transform'), ('script_transform', ''),
+    ('flat', 'parse'), ('flat', 'render'), ('avro', 'parse'), ('avro', 'render'), ('excel', 'read'), ('script_transform', 'transform'), ('script_transform', ''),
     ('python', 'invoke'), ('java', 'invoke'),
     *((('snowflake', operation) for operation in ('insert', 'query', 'update', 'delete', 'bulk_load'))),
     *((('amqp', operation) for operation in ('send', 'get', 'receive', 'dead_letter'))),
@@ -97,6 +126,8 @@ def _activity_capabilities(kind: str, operation: str) -> set[str] | None:
         return set()
     if kind in {'xml', 'json', 'flat'}:
         return {'data_formats'}
+    if kind == 'avro':
+        return {'data_formats', 'avro'}
     if kind == 'http_listener' or kind == 'rest' and operation == 'receiver' or kind == 'soap' and operation == 'service':
         return {'inbound_http'}
     if kind in {'http', 'rest', 'soap'}:
@@ -122,6 +153,14 @@ def _edge_type(edge: dict) -> str:
     return str(edge.get('type') or 'success')
 
 
+def _sap_messaging_sources(config: dict) -> set[str]:
+    source = str(config.get('messagingSource') or '').strip().lower().replace(' ', '')
+    if source in {'', 'nomessaging', 'direct', 'sapjcorfc/idoc_inbound_asynchronous'}:
+        return set()
+    supported = {'kafka', 'ems', 'jms'}
+    return {source} if source in supported else supported
+
+
 def _project_capabilities(project: dict) -> set[str]:
     """Compute the executable capability closure for the selected task graph."""
     capabilities = {'structural'}
@@ -136,15 +175,9 @@ def _project_capabilities(project: dict) -> set[str]:
                 raise RuntimeError(f'Raw Python capability registry has no rule for {kind}/{operation or "default"}')
             capabilities.update(linked)
             if kind == 'sap' and operation == 'idoc_listener':
-                source = str(activity.get('config', {}).get('messagingSource') or '').strip().lower().replace(' ', '')
-                if source == 'kafka': capabilities.add('kafka')
-                elif source in {'ems', 'jms'}: capabilities.add('jms')
-                elif source not in {'', 'nomessaging', 'direct', 'sapjcorfc/idoc_inbound_asynchronous'}:
-                    # A property/template-driven messaging source can select a
-                    # different provider per environment, so retain both legal
-                    # provider implementations rather than producing a package
-                    # that fails when its profile changes.
-                    capabilities.update({'kafka', 'jms'})
+                sources = _sap_messaging_sources(activity.get('config') or {})
+                if 'kafka' in sources: capabilities.add('kafka')
+                if sources & {'ems', 'jms'}: capabilities.add('jms')
         for group in task.get('groups') or []:
             capabilities.add(f"group:{group.get('type') or 'unknown'}")
             if group.get('type') == 'transaction_jdbc': capabilities.add('jdbc')
@@ -166,17 +199,30 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
     expected_type = {'ems': 'ems', 'jms': 'jms', 'kafka': 'kafka', 'pubsub': 'pubsub', 'sap': 'sap',
                      'jdbc': 'jdbc', 'snowflake': 'snowflake', 'amqp': 'amqp', 'ftp': 'ftp', 'sftp': 'sftp',
                      'http': 'http', 'http_listener': 'http', 'rest': 'http', 'soap': 'http'}
-    def collect(value, activity_type=''):
+    def collect(value, activity_type='', resource_types=None):
+        resource_types = resource_types or {}
         if isinstance(value, dict):
             for key, child in value.items():
                 if isinstance(child, str) and ('resourceid' in key.lower() or key.lower().endswith('connectionid')):
                     if child in resource_by_id: referenced_ids.add(child)
-                    elif '${' in child and activity_type in expected_type: dynamic_resource_types.add(expected_type[activity_type])
-                collect(child, activity_type)
+                    elif '${' in child:
+                        types = resource_types.get(key.lower())
+                        if types is not None: dynamic_resource_types.update(types)
+                        elif activity_type in expected_type: dynamic_resource_types.add(expected_type[activity_type])
+                collect(child, activity_type, resource_types)
         elif isinstance(value, list):
-            for child in value: collect(child, activity_type)
+            for child in value: collect(child, activity_type, resource_types)
     for task in project.get('tasks', []):
-        for activity in task.get('activities', []): collect(activity.get('config') or {}, str(activity.get('type') or ''))
+        for activity in task.get('activities', []):
+            config = activity.get('config') or {}
+            kind = activity.get('type')
+            operation = str(config.get('operation') or '')
+            resource_types = {}
+            if kind == 'sap' and operation == 'idoc_listener':
+                resource_types['messagingresourceid'] = _sap_messaging_sources(config)
+            if kind == 'basic' and operation.startswith('as2_'):
+                resource_types['resourceid'] = {'trading_partner'}
+            collect(config, kind, resource_types)
         for group in task.get('groups') or []: collect(group.get('config') or {}, 'jdbc' if group.get('type') == 'transaction_jdbc' else '')
     # Shared resources may be layered. Retain dependencies of selected
     # resources recursively instead of retaining every project connection.
@@ -249,6 +295,14 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    if __package__:
+        from .retry_policy import outbound_activity
+    else:
+        from runpy import run_path
+        outbound_activity = run_path(str(Path(__file__).with_name('retry_policy.py')))['outbound_activity']
+
+    includes_outbound = any(outbound_activity(activity['type'], (activity.get('config') or {}).get('operation', ''))
+                            for task in project.get('tasks') or [] for activity in task.get('activities') or [])
     searchable = repr({'tasks': project.get('tasks') or [], 'resources': project.get('resources') or [], 'schemas': project.get('schemas') or []})
     expressions = set(re.findall(r'\$\{([^}]+)\}', searchable))
     explicit_properties = {value.removeprefix('properties.') for value in expressions if value.startswith('properties.')}
@@ -261,6 +315,8 @@ def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         # expressions such as `${input.id}` remain runtime expressions.
         required = set(explicit_properties)
         required.update(value for value in expressions if value in by_key)
+        if includes_outbound:
+            required.update(key for key in by_key if key.startswith('advanced.retry'))
         pending = list(required)
         while pending:
             item = by_key.get(pending.pop())
@@ -547,9 +603,12 @@ def validate_raw_python(project: dict) -> None:
         for edge in task.get('transitions', []):
             if _edge_type(edge) in {'success', 'success_condition', 'success_no_match'}:
                 outbound.setdefault(edge['source'], []).append(_edge_type(edge))
-        outgoing = {source: max(kinds.count('success') + kinds.count('success_condition'),
-                                0 if 'success' in kinds else kinds.count('success_no_match'))
-                    for source, kinds in outbound.items()}
+        outgoing = {}
+        for source, kinds in outbound.items():
+            success = kinds.count('success')
+            conditional = kinds.count('success_condition')
+            otherwise = kinds.count('success_no_match')
+            outgoing[source] = success + max(conditional, otherwise) if conditional else success or otherwise
 
         if task.get('groups') and any(count > 1 for count in outgoing.values()):
             failures.append(f"{task['name']}: parallel branches inside groups are not yet supported by direct code")
@@ -575,7 +634,9 @@ def mapper_xml_dependencies(project: dict) -> list[str]:
     guards = [edge['bw_xpath'] for task in project.get('tasks', []) for edge in task.get('transitions', []) if edge.get('bw_xpath')]
     def xpath_call(config, version='[12]?'):
         return re.search(r'\bxpath' + version + r'\s*\(', repr(config))
-    if not guards and not any(c.get('generatedXmlBinding') or c.get('xmlStylesheet') or c.get('nativeXmlOutput') or c.get('sourceCoercions') or xpath_call(c) for c in configs):
+    uses_xml = any(c.get('generatedXmlBinding') or c.get('xmlStylesheet') or c.get('nativeXmlOutput')
+                   or c.get('sourceCoercions') or xpath_call(c) for c in configs)
+    if not guards and not uses_xml and not _has_linked_mapper_xsd(project):
         return []
     requirements = ['lxml>=6,<7']
     if any(str(c.get('xpathVersion')) == '2.0' or xpath_call(c, '2') for c in configs):
@@ -585,7 +646,7 @@ def mapper_xml_dependencies(project: dict) -> list[str]:
     return requirements
 
 
-def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
+def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[list[dict], list[str]]:
     """Return optional runtime requirements actually used by the task closure."""
     activity_pairs = {(str(activity.get('type') or ''), str(activity.get('config', {}).get('operation') or ''))
                       for task in project.get('tasks', []) for activity in task.get('activities', [])}
@@ -595,9 +656,22 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
         configured = resources.get(kind) or []
         return not configured or any(str(item.get('mode') or '').lower() not in {'memory', 'mock'} for item in configured)
     checks: list[dict] = []
-    def add(name: str, modules: list[str], install: str, *, any_module: bool = False, java: bool = False):
+    def add(name: str, modules: list[str], install: str, *, any_module: bool = False, java: bool = False,
+            executables: tuple[str, ...] = ()):
         if not any(item['name'] == name for item in checks):
-            checks.append({'name': name, 'modules': modules, 'install': install, 'any': any_module, 'java': java})
+            entry = {'name': name, 'modules': modules, 'install': install, 'any': any_module, 'java': java}
+            if executables:
+                entry['executables'] = list(executables)
+            checks.append(entry)
+    if mode == 'engine':
+        add('Compatibility engine', ['pydantic', 'httpx', 'lxml.etree'],
+            'python -m pip install "pydantic>=2.12,<3" "httpx==0.28.1" "lxml>=6,<7"')
+
+    def add_kafka():
+        if mode == 'engine':
+            add('Kafka client', ['confluent_kafka'], 'python -m pip install "confluent-kafka>=2.6,<3"')
+        else:
+            add('Kafka client', ['aiokafka'], 'python -m pip install aiokafka')
     http_configs = [*(resources.get('http') or []), *(a.get('config') or {} for t in project.get('tasks',[]) for a in t.get('activities',[]) if a.get('type') in {'http','http_listener','rest','soap'})]
     def setting_values(value):
         binding = re.fullmatch(r'\$\{properties\.([^}]+)\}', str(value))
@@ -620,6 +694,8 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
         add('PostgreSQL state and change capture', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
     if any(kind in {'xml','json'} for kind,_ in activity_pairs):add('Data schema validation',['jsonschema','regex'],'python -m pip install jsonschema regex')
     if any(kind=='xml' for kind,_ in activity_pairs):add('XML schema validation',['lxml.etree'],'python -m pip install lxml')
+    if any(kind == 'avro' for kind, _ in activity_pairs):
+        add('Apache Avro', ['fastavro'], 'python -m pip install "fastavro>=1.9,<2"')
     if any(kind=='script_transform' for kind,_ in activity_pairs) or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[])):
         add('Transformation contracts',['lxml.etree','jsonschema','regex'],'python -m pip install lxml jsonschema regex')
     xml_dependencies = mapper_xml_dependencies(project)
@@ -648,7 +724,7 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
     if any(str(c.get(key,'' )).upper() in {'PKCS12','P12','PFX'} for c in http_configs for key in ('trustStoreType','identityStoreType')):add('PKCS12 stores',['cryptography'],'python -m pip install cryptography')
     if any(token in repr(project.get('schemas', [])) + repr([a.get('config', {}) for t in project.get('tasks', []) for a in t.get('activities', [])]) for token in ('pattern', 'patternProperties')):
         add('Schema patterns', ['regex'], 'python -m pip install regex')
-    if any(kind == 'kafka' for kind, _ in activity_pairs) and needs_external('kafka'): add('Kafka client', ['aiokafka'], 'python -m pip install aiokafka')
+    if any(kind == 'kafka' for kind, _ in activity_pairs) and needs_external('kafka'): add_kafka()
     if any(kind == 'pubsub' for kind, _ in activity_pairs): add('Google Pub/Sub client', ['google.cloud.pubsub_v1', 'google.oauth2'], 'python -m pip install google-cloud-pubsub google-auth')
     if any(kind == 'sftp' for kind, _ in activity_pairs): add('SFTP client', ['paramiko'], 'python -m pip install paramiko')
     if any(kind == 'excel' for kind, _ in activity_pairs): add('Excel reader', ['openpyxl'], 'python -m pip install openpyxl')
@@ -658,10 +734,10 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
         mode = str(amqp_config.get('brokerType') or amqp_config.get('provider') or '').lower()
         if 'azure' in mode: add('Azure Service Bus AMQP client', ['azure.servicebus'], 'python -m pip install azure-servicebus')
         elif needs_external('amqp'): add('AMQP client', ['pika', 'azure.servicebus'], 'python -m pip install pika  # or azure-servicebus', any_module=True)
-    sap_sources = {str(activity.get('config', {}).get('messagingSource') or '').strip().lower().replace(' ', '')
-                   for task in project.get('tasks', []) for activity in task.get('activities', [])
-                   if activity.get('type') == 'sap' and activity.get('config', {}).get('operation') == 'idoc_listener'}
-    if 'kafka' in sap_sources and needs_external('kafka'): add('Kafka client', ['aiokafka'], 'python -m pip install aiokafka')
+    sap_sources = {value.strip().replace(' ', '') for task in project.get('tasks', []) for activity in task.get('activities', [])
+                   if activity.get('type') == 'sap' and activity.get('config', {}).get('operation') == 'idoc_listener'
+                   for value in setting_values(activity.get('config', {}).get('messagingSource'))}
+    if 'kafka' in sap_sources and needs_external('kafka'): add_kafka()
     jdbc_configs = [*(resources.get('jdbc') or []), *(a.get('config') or {} for t in project.get('tasks',[]) for a in t.get('activities',[]) if a.get('type')=='jdbc')]
     uses_jdbc=any(kind=='jdbc' for kind,_ in activity_pairs) or any(group.get('type')=='transaction_jdbc' for task in project.get('tasks',[]) for group in task.get('groups') or [])
     native_drivers=set();java_jdbc=False
@@ -684,7 +760,7 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
     if uses_jdbc and java_jdbc:bridge_kinds.add('jdbc')
     if any(source in sap_sources and needs_external(source) for source in ('ems', 'jms')):
         bridge_kinds.add('sap-messaging-bridge')
-    if bridge_kinds or any(kind == 'java' for kind, _ in activity_pairs):
+    if bridge_kinds:
         add('Java vendor bridge', [], 'Provision Java plus the licensed vendor JARs in the configured driver directory.', java=True)
     external: list[str] = []
     if uses_jdbc:
@@ -700,7 +776,12 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
             cfg = activity.get('config') or {}
-            if activity.get('type') in {'java', 'python'} and cfg.get('artifactPath'):
+            kind = activity.get('type')
+            if kind == 'java' and cfg.get('command'):
+                continue
+            if kind == 'java':
+                add('Java Invoke toolchain', [], 'Install a JDK and put java and javac on PATH.', executables=('java', 'javac'))
+            if kind in {'java', 'python'} and cfg.get('artifactPath') and not cfg.get('sourceCode'):
                 external.append(str(cfg['artifactPath']))
     certificate_keys = ('trustedCertificateFolder','trustStoreFile','certificateAuthorityFile','identityStoreFile','certificateFile','privateKeyFile','clientCertificateFile','clientKeyFile','crlFile','jwtPrivateKeyFile','jwtPublicKeyFile','ldapCaFile','oauthClientPrivateKeyFile','postgresSslRootCert',
                         'localCertificateFile','localPrivateKeyFile','partnerCertificateFile','tlsCaFile')
@@ -711,13 +792,47 @@ def raw_python_requirements(project: dict) -> tuple[list[dict], list[str]]:
     return checks, sorted(set(external))
 
 
+def python_archive_requirements(project: dict, mode: str) -> tuple[list[dict], list[str]]:
+    project = _normalize_transform_project(project)
+    resources, schemas = _project_artifact_closure(project)
+    return raw_python_requirements({**project, 'resources': resources, 'schemas': schemas}, mode=mode)
+
+
+def python_archive_resource_ids(project: dict) -> set[str]:
+    resources, _ = _project_artifact_closure(_normalize_transform_project(project))
+    return {resource['id'] for resource in resources}
+
+
+def _requirements_module(checks, external_files, profiles):
+    # Preflight must run before optional libraries are installed. Store only
+    # the profile values needed to check paths, rather than importing the app.
+    references = {name for path in external_files for name in re.findall(r'\$\{([^}]+)\}', path)}
+    path_keys = references | {name.removeprefix('properties.') for name in references}
+    path_properties = {
+        name: {item['key']: item.get('value') for item in values
+               if item.get('key') in path_keys and item.get('data_type') != 'password'}
+        for name, values in profiles.items()
+    }
+    declared_keys = {name: tuple(sorted({item['key'] for item in values if item.get('key') in path_keys}))
+                     for name, values in profiles.items()}
+    return ('"""Generated deployment requirements for this application."""\n'
+            f'CHECKS = {pformat(checks, width=100, sort_dicts=False)}\n'
+            f'EXTERNAL_FILES = {pformat(external_files, width=100, sort_dicts=False)}\n'
+            f'PATH_PROPERTIES = {pformat(path_properties, width=100, sort_dicts=False)}\n'
+            f'PATH_PROPERTY_KEYS = {pformat(declared_keys, width=100, sort_dicts=False)}\n').encode('utf-8')
+
+
 def validate_export_mappings(project: dict) -> None:
     """Apply the same literal/type rules to both Python archive builders."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('_export_mapper_validation', Path(__file__).with_name('mapper.py'))
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
-    schemas = {schema.get('id'): schema.get('content') for schema in project.get('schemas', [])}
+    schemas = {}
+    for schema in project.get('schemas', []):
+        for reference in (schema.get('id'), schema.get('name')):
+            if reference:
+                schemas.setdefault(reference, schema.get('content'))
     failures = []
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
@@ -755,7 +870,10 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         files['application/group_execution.py'] = Path(__file__).with_name('group_execution.py').read_bytes()
     core_source = _filter_capability_blocks((root / 'core.py').read_text(encoding='utf-8'), capabilities)
     core_source = core_source.replace('from .native.mapping_literals import parse_literal', Path(__file__).with_name('mapping_literals.py').read_text(encoding='utf-8'))
-    core_source = core_source.replace('from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, retry_boolean', Path(__file__).with_name('retry_policy.py').read_text(encoding='utf-8'))
+    retry_source = Path(__file__).with_name('retry_policy.py').read_text(encoding='utf-8')
+    core_source, linked_retry_policy = re.subn(r'^from \.retry_policy import [^\n]+$', lambda _: retry_source, core_source, flags=re.MULTILINE)
+    if linked_retry_policy != 1:
+        raise ValueError('Direct Python export could not link the shared retry policy')
     core_roots = {'Context', 'Reference', 'Template', 'resolve', 'execute_with_policy'}
     if any(task.get('groups') or any(edge.get('type') == 'success_condition' for edge in task.get('transitions', [])) for task in project.get('tasks', [])):
         core_roots.add('condition')
@@ -769,15 +887,14 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
     if 'transfer' in capabilities: activity_roots.add('transfer')
     if 'http_client' in capabilities: activity_roots.add('http_request')
     if 'python' in capabilities: activity_roots.add('python_invoke')
-    if 'java' in capabilities: activity_roots.add('java_invoke')
     basic_operations = {str(activity.get('config', {}).get('operation') or '') for task in project['tasks'] for activity in task['activities'] if activity['type'] == 'basic'}
     if 'external_command' in basic_operations: activity_roots.add('external_command')
     if basic_operations & {'get_shared_variable', 'set_shared_variable'}: activity_roots.add('shared_variable')
     if activity_roots:
         activity_source = _specialize_module((root / 'activities.py').read_text(encoding='utf-8'), {
             'file_activity': {'operation': operations_by_kind.get('file', set())},
-            'data_activity': {'operation': set().union(*(operations_by_kind.get(kind, set()) for kind in ('xml', 'json', 'flat'))),
-                              'kind': {kind for kind in ('xml', 'json', 'flat') if kind in operations_by_kind}},
+            'data_activity': {'operation': set().union(*(operations_by_kind.get(kind, set()) for kind in ('xml', 'json', 'flat', 'avro'))),
+                              'kind': {kind for kind in ('xml', 'json', 'flat', 'avro') if kind in operations_by_kind}},
             'transfer': {'operation': set().union(*(operations_by_kind.get(kind, set()) for kind in ('ftp', 'sftp'))),
                          'kind': {kind for kind in ('ftp', 'sftp') if kind in operations_by_kind}},
         })
@@ -797,15 +914,17 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
             for op in operations_by_kind.get('kafka', set())}
         pubsub_operations = {{'subscribe': 'pull'}.get(op, op)
             for op in operations_by_kind.get('pubsub', set())}
+        sap_sources: set[str] = set()
         for task in project['tasks']:
             for activity in task['activities']:
                 if activity.get('type') != 'sap' or activity.get('config', {}).get('operation') != 'idoc_listener': continue
-                source = str(activity.get('config', {}).get('messagingSource') or '').strip().lower().replace(' ', '')
-                if source == 'kafka': kafka_operations.add('receive')
-                elif source == 'ems': jms_operations.add('queue_receiver')
-                elif source == 'jms': jms_operations.add('receive_message')
+                sap_sources.update(_sap_messaging_sources(activity.get('config') or {}))
+        if 'kafka' in sap_sources: kafka_operations.add('receive')
+        if 'ems' in sap_sources: jms_operations.add('queue_receiver')
+        if 'jms' in sap_sources: jms_operations.add('receive_message')
+        jms_kinds = ({kind for kind in ('ems', 'jms') if kind in operations_by_kind} | (sap_sources & {'ems', 'jms'}))
         connector_source = _specialize_module((root / 'connectors.py').read_text(encoding='utf-8'), {
-            'jms': {'operation': jms_operations, 'kind': {kind for kind in ('ems', 'jms') if kind in operations_by_kind} or {'ems', 'jms'}},
+            'jms': {'operation': jms_operations, 'kind': jms_kinds or {'ems', 'jms'}},
             'sap': {'operation': operations_by_kind.get('sap', set())},
             'kafka': {'operation': kafka_operations},
             'pubsub': {'operation': pubsub_operations},
@@ -849,12 +968,6 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         files['application/main.py'] = (main_source[:start]
             + "    jobs = [run_starter(task_id) for task_id in ids]\n"
             + main_source[end:]).encode('utf-8')
-    # A Python script task can run run.py from an extracted archive.  The
-    # __main__ module also makes the .pympkg (and legacy .pyifpkg) directly executable by CPython
-    # as a zip application, without generating or editing a launcher.
-    launcher = b'"""Run this exported application with any standard Python interpreter."""\nfrom application.main import main\n\nif __name__ == "__main__":\n    raise SystemExit(main())\n'
-    files['run.py'] = launcher
-    files['__main__.py'] = launcher
     native_modules = set()
     if 'file' in capabilities: native_modules.add('file_operations.py')
     if 'transfer' in capabilities: native_modules.update({'transfer.py','sftp.py','file_operations.py'})
@@ -862,6 +975,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
     if capabilities & {'http_client','inbound_http'}: native_modules.update({'http_transport.py','http3_client.py','http_messages.py','rest_contract.py','mapper.py','http_contracts.py','schema_validation.py','data_formats.py','faults.py','http_policy.py','http_listener.py','openapi_xml.py','http_streams.py','xsd_catalog.py'})
     if 'inbound_http' in capabilities: native_modules.update({'http_server.py','http1_protocol.py','http2_server.py','mapper.py','api_docs.py','api_docs_ui.py','swagger_assets.py','xsd_openapi.py'})
     if 'data_formats' in capabilities:native_modules.update({'data_formats.py','faults.py','mapper.py','schema_validation.py','xsd_openapi.py','xsd_catalog.py'})
+    if 'avro' in capabilities: native_modules.add('avro_activity.py')
     if any(activity.get('config', {}).get('operation') in {'deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'} for task in project.get('tasks', []) for activity in task.get('activities', [])):
         native_modules.add('message_state.py')
     if any(operation.startswith(('s3_', 'sqs_', 'cdc_')) for operation in basic_operations):
@@ -873,7 +987,8 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
     if any(activity.get('type') == 'sftp' for task in project.get('tasks', []) for activity in task.get('activities', [])):
         native_modules.add('sftp.py')
     if 'sap' in capabilities: native_modules.update({'sap.py', 'java_bridge.py'})
-    if 'jms' in capabilities or 'java' in capabilities: native_modules.add('java_bridge.py')
+    if 'jms' in capabilities: native_modules.add('java_bridge.py')
+    if 'java' in capabilities: native_modules.add('java_activity.py')
     if 'jdbc' in capabilities: native_modules.update({'jdbc.py', 'java_bridge.py','snowflake.py'})
     if 'snowflake' in capabilities: native_modules.add('snowflake.py')
     if 'snowflake.py' in native_modules or 'jdbc.py' in native_modules: native_modules.add('sql_bindings.py')
@@ -889,7 +1004,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         native_modules.add('mapper.py')
     if 'mapper.py' in native_modules:
         native_modules.update({'mapper_xml.py', 'mapper_binding.py', 'mapper_document_xslt.py', 'mapper_coercions.py', 'mapping_documents.py'})
-    if _has_mapper_binding(project) or _has_selected_source_schema(project) or _has_native_xml_output(project):
+    if _has_mapper_binding(project) or _has_selected_source_schema(project) or _has_native_xml_output(project) or _has_linked_mapper_xsd(project):
         native_modules.update({'data_formats.py', 'faults.py', 'xsd_openapi.py', 'xsd_catalog.py', 'schema_validation.py'})
     if any(activity.get('type')=='flat' for task in project.get('tasks',[]) for activity in task.get('activities',[])):
         native_modules.update({'data_stream.py','data_groups.py'})
@@ -904,14 +1019,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
             b'from .observability import inject_messaging', b'from ..observability import inject_messaging')
     files['application/tasks/__init__.py'] = b'"""Generated async tasks."""\n'
     checks, external_files = raw_python_requirements(linked_project)
-    xml_dependencies = mapper_xml_dependencies(linked_project)
-    if xml_dependencies:
-        files['requirements-mapper.txt'] = ('\n'.join(xml_dependencies) + '\n').encode('utf-8')
-    files['application/requirements.py'] = (
-        '"""Generated deployment requirements for this application."""\n'
-        f'CHECKS = {pformat(checks, width=100, sort_dicts=False)}\n'
-        f'EXTERNAL_FILES = {pformat(external_files, width=100, sort_dicts=False)}\n'
-    ).encode('utf-8')
+    files['application/requirements.py'] = _requirements_module(checks, external_files, profiles)
     task_modules: dict[str, str] = {}
     for index, task in enumerate(project['tasks']):
         module = f'task_{index}_{_identifier(str(task["id"]))}'
@@ -1140,7 +1248,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 ])
         for index, activity in enumerate(task['activities']):
             prefix = 'if' if index == 0 else 'elif'
-            config = {**(activity.get('config') or {})}
+            config = _runtime_activity_config(activity)
             if activity.get('type') == 'flat' and config.get('dataFormatId'):
                 selected = next((schema for schema in project.get('schemas', []) if config['dataFormatId'] in (schema.get('id'), schema.get('name'))), None)
                 if selected:
@@ -1174,7 +1282,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 '                else:',
                 f'                    result = await execute_with_policy({activity["type"]!r}, {_direct_literal(config, 20)}, ctx, {activity["id"]!r}, {activity["name"]!r})',
                 '            except Exception as error:',
-                '                ctx.error = error',
+                '                ctx.record_fault(current, error)',
             ])
             for plan in sorted(group_plans, key=lambda item: item.get('depth', 0), reverse=True):
                 if activity['id'] not in set(plan.get('members') or []): continue
@@ -1244,14 +1352,15 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     f'                        current = {catch["id"]!r}',
                 ])
             lines.extend(['                if current is None: raise', '            else:', f'                ctx.record({activity["id"]!r}, result)'])
-            if activity['type'] == 'end':
+            if activity['type'] in ('end', 'http_response'):
                 lines.append('                return result')
             elif conditional or no_match or len(ordinary_targets) > 1:
                 lines.append('                targets = []')
                 for edge in conditional:
                     lines.append(f'                if condition({edge.get("condition", "")!r}, ctx, {edge.get("bw_xpath")!r}): targets.append({edge["target"]!r})')
+                if no_match and (conditional or not ordinary_targets):
+                    lines.append(f'                if not targets: targets.extend({no_match!r})')
                 lines.extend([f'                targets.extend({ordinary_targets!r})',
-                              f'                targets = targets or {no_match!r}',
                               '                if len(targets) < 2:',
                               '                    current = targets[0] if targets else None',
                               '                    continue'])
@@ -1327,14 +1436,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
             ])
         files[f'application/tasks/{task_modules[task["id"]]}.py'] = ('\n'.join(lines)).encode('utf-8')
     files.update(_transformation_tools(project, 'application.native'))
-    for name, body in files.items():
-        if name.endswith('.py'):
-            try:
-                compile(body, name, 'exec')
-            except SyntaxError as error:
-                raise ValueError(f'Generated Python is invalid in {name}: {error}') from error
-    files.update(_archive_legal_files(files,project,'Direct',checks,external_files))
-    return files
+    return _finish_python_archive(files, project, 'Direct', checks, external_files)
 
 
 ENGINE_CAPABILITY_MODULES = {
@@ -1343,7 +1445,7 @@ ENGINE_CAPABILITY_MODULES = {
     'jdbc': 'jdbc', 'amqp': 'amqp', 'ems': 'java_bridge',
     'http': 'http_transport', 'rest': 'http_transport', 'soap': 'http_transport', 'http_listener': 'http_server',
     'http_response': 'http_messages',
-    'jms': 'java_bridge', 'pubsub': 'google_pubsub', 'basic': 'message_state',
+    'jms': 'java_bridge', 'java': 'java_activity', 'pubsub': 'google_pubsub', 'basic': 'message_state',
 }
 
 
@@ -1400,6 +1502,26 @@ def _has_native_xml_output(project):
                for task in project.get('tasks', []) for activity in task.get('activities', []))
 
 
+def _linked_xsd(schema):
+    return isinstance(schema, str) and schema.lstrip().startswith('<') and bool(
+        re.search(r'<(?:[\w.-]+:)?(?:import|include|redefine|override)\b', schema))
+
+
+def _has_linked_mapper_xsd(project):
+    schemas = project.get('schemas', [])
+    for task in project.get('tasks', []):
+        for activity in task.get('activities', []):
+            if activity.get('type') not in ('mapper', 'native_map', 'transform', 'ai_transform'):
+                continue
+            config = activity.get('config') or {}
+            reference = config.get('targetSchemaId')
+            selected = next((asset for asset in schemas if reference and reference in (asset.get('id'), asset.get('name'))), None)
+            schema = selected.get('content') if selected else config.get('targetSchema') or config.get('targetSchemaText')
+            if _linked_xsd(schema):
+                return True
+    return False
+
+
 def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
     """Link the connector and transitive module closure for packaged tasks."""
     kinds = {activity['type'] for task in project.get('tasks', []) for activity in task.get('activities', [])}
@@ -1419,7 +1541,8 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
         pending.add('trading_partner')
     transform_pipeline = 'script_transform' in kinds or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[]))
     if transform_pipeline: pending.add('transform_engine')
-    xsd_projection = transform_pipeline or bool(kinds & {'xml', 'json', 'flat'}) or _has_mapper_binding(project) or _has_selected_source_schema(project) or _has_native_xml_output(project)
+    xsd_projection = (transform_pipeline or bool(kinds & {'xml', 'json', 'flat'}) or _has_mapper_binding(project)
+                      or _has_selected_source_schema(project) or _has_native_xml_output(project) or _has_linked_mapper_xsd(project))
     if any(a['type']=='http_listener' or a['type']=='rest' and a.get('config',{}).get('operation')=='receiver' or a['type']=='soap' and a.get('config',{}).get('operation')=='service' for t in project.get('tasks',[]) for a in t.get('activities',[])):pending.add('http_server')
     files = {}
     while pending:
@@ -1439,6 +1562,8 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
                     continue  # API docs link the projection independently.
                 if module == 'data_formats' and node.module == 'data_stream' and 'flat' not in kinds:
                     continue  # Nested/streaming Data helpers are only used by Data activities.
+                if module == 'data_formats' and node.module == 'avro_activity' and 'avro' not in kinds:
+                    continue
                 # Only runtime dispatch imports are capability-dependent.
                 # Adapter dependencies (e.g. SAP/JDBC -> Java bridge) are mandatory.
                 if module != 'runtime' or node.module not in optional:
@@ -1474,7 +1599,7 @@ def _python_call(name: str, values: dict, fields: tuple[str, ...], indent: int =
 
 
 def _selected_asset_schema(source, snapshot):
-    if not isinstance(snapshot,str) or 'urn:mina:schema-selection' not in snapshot:return source
+    if not isinstance(snapshot,str) or not ('urn:mina:schema-selection' in snapshot or '"x-mina-document-contract"' in snapshot):return source
     import importlib.util
     spec=importlib.util.spec_from_file_location('_export_xsd_selection',Path(__file__).with_name('xsd_catalog.py'))
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -1488,7 +1613,12 @@ def _mapper_schema_config(config, schemas, activity_name):
         if not selected: raise ValueError(f'{activity_name}: selected DataCompose target schema was not found')
         config.update(targetSchema={}, targetSchemaText=_selected_asset_schema(selected['content'],config.get('targetSchemaText')),
                       xmlTargetSchemaPath=selected.get('source_path') or selected['name'])
-    if config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('sourceCoercions') or config.get('nativeXmlOutput'):
+    if config.get('generatedXmlBinding') and config.get('sourceSchemaId'):
+        source = next((asset for asset in schemas if config['sourceSchemaId'] in (asset.get('id'), asset.get('name'))), None)
+        if source and source.get('content'):
+            config['sourceSchemaText'] = _selected_asset_schema(source['content'], config.get('sourceSchemaText'))
+    if (config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('sourceCoercions') or config.get('nativeXmlOutput')
+            or _linked_xsd(config.get('targetSchema') or config.get('targetSchemaText'))):
         config['xmlSchemaDocuments'] = {**(config.get('xmlSchemaDocuments') or {}),
             **{asset.get('source_path') or asset['name']: asset['content'] for asset in schemas
                if (asset.get('source_path') or asset['name']).lower().endswith('.xsd')}}
@@ -1501,7 +1631,7 @@ def _transformation_tools(project, package):
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
             if activity.get('type') not in ('mapper', 'native_map'): continue
-            config = {key:value for key,value in (activity.get('config') or {}).items() if key not in {'templateHistory','contractBaseline','lastTestOutput','sampleInput'}}
+            config = {key:value for key,value in _runtime_activity_config(activity).items() if key not in {'templateHistory','contractBaseline','lastTestOutput','sampleInput'}}
             if activity['type'] == 'native_map': config['nativeOnly'] = True
             config['customFunctions'] = list({item['name']: item for item in [*config.get('customFunctions', []), *project.get('custom_functions', [])]}.values())
             _mapper_schema_config(config, schemas, activity.get('name'))
@@ -1550,6 +1680,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     support = source_root / 'raw_python_support'
     files: dict[str, bytes] = {
         'application/__init__.py': (support / '__init__.py').read_bytes(),
+        'application/diagnostics.py': (support / 'diagnostics.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(
             (support / 'engine_main.py').read_text(encoding='utf-8'),
             {'engine.sap'}, 'application').encode('utf-8'),
@@ -1565,7 +1696,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
         task_calls.append(f'build_task_{index}()')
         attributes = {key: value for key, value in task.items() if key not in {'activities', 'transitions', 'groups'}}
         activities = ',\n        '.join(
-            _python_call('Activity', activity, ('id', 'type', 'name', 'config'))
+            _python_call('Activity', {**activity, 'config': _runtime_activity_config(activity)}, ('id', 'type', 'name', 'config'))
             for activity in task['activities'])
         transitions = ',\n        '.join(
             _python_call('Transition', edge, ('id', 'source', 'target', 'label', 'type', 'condition', 'color', 'bw_xpath'))
@@ -1591,8 +1722,11 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
         ).encode('utf-8')
     project_fields = {key: value for key, value in project.items()
                       if key not in {'tasks', 'resources', 'schemas', 'properties', 'custom_functions', 'process'}}
+    default_environment = next(iter(profiles), 'local')
+    project_fields['active_environment'] = default_environment
     resources = ',\n        '.join(_python_call('SharedResource', value, ('id', 'type', 'name', 'config')) for value in project['resources'])
-    schemas = ',\n        '.join(_python_call('SchemaAsset', value, ('id', 'name', 'content', 'source_path')) for value in project.get('schemas', []))
+    schemas = ',\n        '.join(_python_call('SchemaAsset', value, ('id', 'name', 'content', 'source_path', 'sample') if value.get('sample') else
+                                         ('id', 'name', 'content', 'source_path')) for value in project.get('schemas', []))
     functions = ',\n        '.join(_python_call('CustomFunction', value, ('id', 'name', 'parameters', 'expression', 'description')) for value in project.get('custom_functions', []))
     profile_lines = ',\n        '.join(
         f'{name!r}: [{", ".join(_python_call("EnvironmentProperty", value, ("key", "value", "data_type")) for value in values)}]'
@@ -1602,6 +1736,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
         '"""Typed Python application assembly; no Mina descriptor is loaded."""\n'
         'from .engine.models import CustomFunction, EnvironmentProperty, Project, SchemaAsset, SharedResource\n'
         + '\n'.join(task_imports) + '\n\n'
+        f'DEFAULT_ENVIRONMENT = {default_environment!r}\n\n'
         'def build_project() -> Project:\n'
         f'    return {project_header}'
         f'        resources=[{resources}],\n'
@@ -1611,14 +1746,6 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
         f'        tasks=[{", ".join(task_calls)}])\n'
     ).encode('utf-8')
     files.update(_transformation_tools(project, 'application.engine'))
-    xml_dependencies = mapper_xml_dependencies(project)
-    if xml_dependencies:
-        files['requirements-mapper.txt'] = ('\n'.join(xml_dependencies) + '\n').encode('utf-8')
-    checks,external_files=raw_python_requirements(project)
-    files.update(_archive_legal_files(files,project,'Engine',checks,external_files))
-    for name, body in files.items():
-        if name.endswith('.py'):
-            try: compile(body, name, 'exec')
-            except SyntaxError as error:
-                raise ValueError(f'Generated Python is invalid in {name}: {error}') from error
-    return files
+    checks, external_files = python_archive_requirements(project, 'engine')
+    files['application/requirements.py'] = _requirements_module(checks, external_files, profiles)
+    return _finish_python_archive(files, project, 'Engine', checks, external_files)

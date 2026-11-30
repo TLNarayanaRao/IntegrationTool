@@ -17,7 +17,7 @@ from typing import Any
 from .engine.models import effective_event_activities
 from .engine.runtime import WorkflowRuntime
 from .engine.sap import sap_adapter
-from .project import build_project
+from .project import DEFAULT_ENVIRONMENT, build_project
 
 
 LOG = logging.getLogger('mina.python')
@@ -62,7 +62,7 @@ def _record(result) -> None:
                 json.dumps(entry, ensure_ascii=False, default=str))
 
 
-async def run_task(task_id: str, payload: Any = None, environment_name: str = 'local') -> Any:
+async def run_task(task_id: str, payload: Any = None, environment_name: str = DEFAULT_ENVIRONMENT) -> Any:
     """Callable directly from a notebook or other Python host."""
     project = prepare(environment_name)
     task = next((item for item in project.tasks if item.id == task_id), None)
@@ -203,7 +203,7 @@ async def _serve_http(project, listeners, environment: str) -> None:
     await serve(routes,handle)
 
 
-async def run_application(environment_name: str = 'local') -> None:
+async def run_application(environment_name: str = DEFAULT_ENVIRONMENT) -> None:
     project = prepare(environment_name)
     enabled = os.environ.get('MINA_ENABLED_STARTERS')
     enabled_ids = set(json.loads(enabled)) if enabled else None
@@ -233,12 +233,18 @@ async def run_application(environment_name: str = 'local') -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Run an exported Python integration application')
-    parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', 'local'))
+    parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT))
     parser.add_argument('--task', help='Run an individual task')
     parser.add_argument('--input', default='{}')
+    parser.add_argument('--check', action='store_true', help='Validate target runtime dependencies without starting the application')
     args = parser.parse_args()
     logging.basicConfig(level=os.environ.get('MINA_LOG_LEVEL', 'INFO'), format='%(asctime)s %(levelname)s %(message)s')
     try:
+        if args.check:
+            from .diagnostics import check_runtime
+            report = check_runtime(args.environment)
+            print(json.dumps(report, indent=2))
+            return 0 if report['ready'] else 2
         if args.task:
             print(json.dumps(asyncio.run(_run_cli_task(args.task, json.loads(args.input), args.environment)), default=str))
         else:

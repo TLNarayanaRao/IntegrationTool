@@ -7,7 +7,77 @@ import ts from 'typescript';
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const compile=text=>ts.transpileModule(text,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText;
+const schemaAssetSource = await readFile(new URL('../src/schemaAssets.ts', import.meta.url), 'utf8');
+const schemaAssetJs = ts.transpileModule(schemaAssetSource, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const moduleUrl = script => `data:text/javascript;base64,${Buffer.from(script).toString('base64')}`;
+const schemaAssetsUrl = moduleUrl(schemaAssetJs);
+const schemaAssets = await import(schemaAssetsUrl);
 function all(node) {return node && typeof node==='object' ? [node,...(node.children||[]).flatMap(all)] : [];}
+
+test('sample save stages one contract per mode and changes only linked snapshots', async t => {
+  const compileModule = async name => ts.transpileModule(await readFile(new URL(`../src/${name}.ts`, import.meta.url), 'utf8'),
+    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const {prepareSampleContractRefresh} = await import(moduleUrl((await compileModule('sampleContractRefresh'))
+    .replace("'./schemaAssets'", JSON.stringify(schemaAssetsUrl))
+    .replace("'./xsdSelection'", JSON.stringify(moduleUrl(await compileModule('xsdSelection'))))));
+  const snapshot = '{"x-mina-document-contract":true,"properties":{"id":{"type":"integer"}}}';
+  const updated = '{"x-mina-document-contract":true,"properties":{"code":{"type":"string"}}}';
+  const sample = {id:'sample', name:'Order.json', content:'{"id":1}'};
+  const edited = {...sample, content:'{"code":"new"}'};
+  const mappings = [{target:'id', source:'${last.id}'}];
+  const parse = {type:'json', config:{schemaId:'sample', schemaText:snapshot, inputMappings:{jsonString:'${input.body}'}}};
+  const mapper = {type:'mapper', config:{sourceSchemaId:'sample', targetSchemaId:'sample', sourceSchemaText:snapshot, targetSchemaText:snapshot, mappings}};
+  const inline = {type:'json', config:{schemaText:snapshot}};
+  const tasks = [{id:'one', activities:[parse, mapper, inline]}, {id:'other', activities:[]}];
+  const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/schemas/document-contract');
+    assert.deepEqual(JSON.parse(options.body), {name:sample.name, content:edited.content, xml:false, sample:true});
+    return {ok:true, json:async () => ({content:updated})};
+  });
+  const {asset, apply} = await prepareSampleContractRefresh(tasks, sample, edited);
+  assert.equal(asset.sample, true);
+  assert.equal(request.mock.callCount(), 1);
+  const recentMappings = [...mappings, {target:'x', constant:'edited while preparing'}];
+  const current = [{...tasks[0], activities:[parse, {...mapper, config:{...mapper.config, mappings:recentMappings}}, inline]}, tasks[1]];
+  const result = apply(current);
+  assert.equal(result[0].activities[0].config.schemaText, updated);
+  assert.equal(result[0].activities[0].config.inputMappings, parse.config.inputMappings);
+  assert.equal(result[0].activities[1].config.sourceSchemaText, updated);
+  assert.equal(result[0].activities[1].config.targetSchemaText, updated);
+  assert.equal(result[0].activities[1].config.mappings, recentMappings);
+  assert.equal(result[0].activities[2], inline);
+  assert.equal(result[1], tasks[1]);
+  assert.equal(parse.config.schemaText, snapshot);
+  request.mock.mockImplementation(async () => ({ok:false, json:async () => ({detail:'Invalid sample'})}));
+  await assert.rejects(prepareSampleContractRefresh(tasks, sample, edited), /Invalid sample/);
+  assert.equal(mapper.config.targetSchemaText, snapshot);
+
+  const byName = [{...tasks[0], activities:[{...parse, config:{...parse.config, schemaId:sample.name}},
+    {...mapper, config:{...mapper.config, sourceSchemaId:sample.name, targetSchemaId:sample.name}}]}];
+  const renamed = {...sample, name:'Renamed.json'};
+  const priorCalls = request.mock.callCount();
+  const rename = await prepareSampleContractRefresh(byName, sample, renamed);
+  assert.equal(request.mock.callCount(), priorCalls);
+  const [parseConfig, mapperConfig] = rename.apply(byName)[0].activities.map(activity => activity.config);
+  assert.equal(parseConfig.schemaId, sample.id);
+  assert.equal(mapperConfig.sourceSchemaId, sample.id);
+  assert.equal(mapperConfig.targetSchemaId, sample.id);
+  assert.equal(parseConfig.schemaText, snapshot);
+  assert.equal(mapperConfig.mappings, mappings);
+  assert.equal(prepareSampleContractRefresh(byName, sample, renamed, undefined, [{...sample,id:'other'}, sample]), undefined);
+});
+
+test('a JSON sample containing XSD text still uses document inference', async t => {
+  const text = JSON.stringify({snippet:'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>'});
+  assert.equal(schemaAssets.isXsdSchema(text), false);
+  const request = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(JSON.parse(options.body).content, text);
+    assert.equal(JSON.parse(options.body).sample, true);
+    return {ok:true, json:async () => ({content:'inferred contract'})};
+  });
+  assert.equal(await schemaAssets.projectSchemaContract({name:'Payload.json', content:text, sample:true}), 'inferred contract');
+  assert.equal(request.mock.callCount(), 1);
+});
 
 test('Mapper schema tree follows encoded local references and rejects negative indices', () => {
   const fn = ast.statements.find(statement => statement.name?.text === 'transformSchemaFields');
@@ -70,7 +140,7 @@ test('Mapper schema tree exposes choice alternatives as optional and repeating w
 
 test('selected project schema renders only its selector; inline schema remains editable',()=>{
   const fn=ast.statements.find(s=>s.name?.text==='TransformSchemaEditor');
-  const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},Braces:'icon',SchemaHierarchyPreview:'preview',InlineMapperFields:'fields',XsdStructurePicker:'structure-picker',selectedSchemaText:(value,snapshot)=>snapshot||value,selectXsdStructure:value=>value});
+  const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},Braces:'icon',SchemaHierarchyPreview:'preview',InlineMapperFields:'fields',XsdStructurePicker:'structure-picker',selectedSchemaText:(value,snapshot)=>snapshot||value,selectXsdStructure:value=>value, useState:value=>[value,()=>{}], ...schemaAssets});
   vm.runInContext(compile(fn.getText(ast)),context);
   const render=config=>context.TransformSchemaEditor({config,schemas:[{id:'schema',name:'Order.xsd',content:'<schema/>'}],setConfig() {}});
   const selected=all(render({targetSchemaId:'schema',targetSchemaText:'<schema/>'}));
@@ -83,7 +153,7 @@ test('Start, End and Parse/Render imported schema cards hide the raw schema and 
   const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
     Braces:'icon',XsdStructurePicker:'structure-picker',SchemaHierarchyPreview:'preview',
     selectedSchemaText:(value,snapshot)=>snapshot||value,selectXsdStructure:value=>value,sharedDataFormat:()=>undefined,
-    activitySchemaAsset:(node,schemas)=>schemas.find(schema=>schema.id===node.config.schemaId),activitySchemaText:node=>node.config.schemaText});
+    activitySchemaAsset:(node,schemas)=>schemas.find(schema=>schema.id===node.config.schemaId),activitySchemaText:node=>node.config.schemaText, useState:value=>[value,()=>{}], ...schemaAssets});
   for(const name of ['TaskBoundarySchemaEditor','DataContractSchemaEditor']){
     vm.runInContext(compile(ast.statements.find(s=>s.name?.text===name).getText(ast)),context);
   }
@@ -98,6 +168,54 @@ test('Start, End and Parse/Render imported schema cards hide the raw schema and 
     picker.props.onChange('<another-structure/>');
     assert.equal(patch[boundary?'interfaceSchemaText':'schemaText'],'<another-structure/>');
     assert.equal(Object.keys(patch).length,1,'Changing structure retains the selected schema ID');
+  }
+  const json = {id:'json', name:'Order.schema.json', content:'{"type":"object"}'};
+  const avro = {id:'avro', name:'Order.avsc', content:'"long"'};
+  const config = {schemaType:'XSD', operation:'render'};
+  let patch;
+  const props = { node:{type:'json',config}, config, direction:'input', schemas:[json,avro], setConfig:value=>patch=value };
+  const editor = all(context.DataContractSchemaEditor(props));
+  assert.equal(editor.some(node=>node.type==='option'&&node.props.value==='avro'), false);
+  editor.find(node=>node.type==='select').props.onChange({target:{value:'json'}});
+  assert.equal(patch.schemaType,'Native JSON');
+  assert.equal(patch.validateInput,true);
+  assert.equal(patch.schemaId,'json');
+});
+
+test('Avro mapping projection preserves array fields and stops recursive named records', () => {
+  const tree = schemaAssets.avroMappingSchema(JSON.stringify({type:'record',name:'Item',namespace:'org.demo',fields:[
+    {name:'itemId',type:'long'}, {name:'children',type:{type:'array',items:'Item'},default:[]},
+    {name:'optionalValue',type:['null','bytes'],default:null},
+  ]}));
+  assert.deepEqual(tree.properties.itemId,{type:'integer'});
+  assert.deepEqual(tree.properties.children,{type:'array',items:{type:'object'}});
+  assert.deepEqual(tree.required,['itemId']);
+});
+
+test('Parse XML and Parse JSON select project documents by their original names', async () => {
+  const xsd = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="root" type="xs:string"/></xs:schema>';
+  const json = '{"type":"object","x-mina-document-contract":true}';
+  const schemas = [{id:'sample-json', name:'Order.json', content:'{"id":1}'},
+    {id:'sample-xml', name:'Order.xml', content:'<order><id>1</id></order>'}];
+  const context = vm.createContext({
+    React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
+    Braces:'icon', XsdStructurePicker:'structure-picker', SchemaHierarchyPreview:'preview',
+    selectXsdStructure:value=>value, sharedDataFormat:()=>undefined, activitySchemaAsset:()=>undefined,
+    activitySchemaText:()=>'', useState:value=>[value,()=>{}], ...schemaAssets,
+    projectSchemaContract:async (asset, xml) => xml || asset.id==='sample-xml' ? xsd : json,
+  });
+  vm.runInContext(compile(ast.statements.find(s=>s.name?.text==='DataContractSchemaEditor').getText(ast)),context);
+  for (const type of ['xml','json']) {
+    const config = {operation:'parse'};
+    let patch;
+    const tree = all(context.DataContractSchemaEditor({node:{type,config}, config, schemas, direction:'output', setConfig:value=>patch=value}));
+    assert.deepEqual(tree.filter(node=>node.type==='option').slice(-2).map(node=>node.children[0]), ['Order.json','Order.xml']);
+    for (const asset of schemas) {
+      tree.find(node=>node.type==='select').props.onChange({target:{value:asset.id}});
+      await Promise.resolve();
+      assert.equal(patch.schemaId,asset.id);
+      assert.equal(patch.schemaText,type==='xml'||asset.id==='sample-xml' ? xsd : json);
+    }
   }
 });
 

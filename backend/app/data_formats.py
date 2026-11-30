@@ -16,6 +16,16 @@ def compiled_xsd(schema, bundle=()):
     return SchemaGraph(schema, path, assets, DataFormats.safe_xml).compile(), threading.Lock()
 
 
+@lru_cache(maxsize=8)
+def mapping_xsd_catalog(schema, bundle):
+    from .xsd_catalog import SchemaGraph
+    from .xsd_openapi import XsdProjection
+
+    path, assets = bundle
+    graph = SchemaGraph(schema, path, assets, DataFormats.safe_xml)
+    return XsdProjection(graph.root, graph)
+
+
 @lru_cache(maxsize=16)
 def xsd_shape(schema, name='', bundle=()):
     from .xsd_catalog import SchemaGraph
@@ -268,6 +278,9 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
 
 class DataFormats:
     def run_format(self,kind,operation,cfg,ctx):
+        if kind == 'avro':
+            from .avro_activity import run_avro
+            return run_avro(operation, cfg, ctx)
         try:
             options = cfg.get('formatOptions')
             if options is not None:

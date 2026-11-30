@@ -32,7 +32,7 @@ class PythonMapperParityTests(unittest.TestCase):
             transitions=[dict(id=f't{i}', source=a['id'], target=b['id'])
                          for i, (a, b) in enumerate(zip(activities, activities[1:]))])])
 
-    def exported_result(self, compiler, project, payload):
+    def exported_result(self, compiler, project, payload, *, error=None, test_zip=False):
         files = compiler(project, {'local': []})
         with tempfile.TemporaryDirectory() as directory:
             for name, body in files.items():
@@ -42,22 +42,28 @@ class PythonMapperParityTests(unittest.TestCase):
             command = [sys.executable, 'run.py'] if compiler is raw_python_files else [sys.executable, '-m', 'application.main']
             run = subprocess.run([*command, '--task', 'main', '--input', json.dumps(payload)],
                                  cwd=directory, capture_output=True, text=True, timeout=30)
+            if error:
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(error, run.stderr + run.stdout)
+                return
             self.assertEqual(run.returncode, 0, run.stderr)
             result = json.loads(run.stdout)
-            if compiler is raw_python_files:
+            if compiler is raw_python_files or test_zip:
                 archive = Path(directory) / 'application.pympkg'
                 with zipfile.ZipFile(archive, 'w') as output:
                     for name, body in files.items(): output.writestr(name, body)
+                isolated = Path(directory) / 'zip-run'
+                isolated.mkdir()
                 zipped = subprocess.run([sys.executable, str(archive), '--task', 'main', '--input', json.dumps(payload)],
-                                        cwd=directory, capture_output=True, text=True, timeout=30)
+                                        cwd=isolated, capture_output=True, text=True, timeout=30)
                 self.assertEqual(zipped.returncode, 0, zipped.stderr)
                 self.assertEqual(json.loads(zipped.stdout), result)
             return result
 
-    def assert_exports(self, project, payload, expected):
+    def assert_exports(self, project, payload, expected, *, test_zip=False):
         for compiler in (raw_python_files, engine_python_files):
             with self.subTest(archive=compiler.__name__):
-                self.assertEqual(self.exported_result(compiler, project, payload), expected)
+                self.assertEqual(self.exported_result(compiler, project, payload, test_zip=test_zip), expected)
 
     def assert_studio(self, project, payload, expected, starter_event=False):
         from app.debugger import DebugManager
@@ -117,7 +123,7 @@ class PythonMapperParityTests(unittest.TestCase):
         self.assert_exports(project, payload, preview['output'])
         for compiler in (raw_python_files, engine_python_files):
             files = compiler(project, {'local': []})
-            self.assertNotIn(b'saxonche', files.get('requirements-mapper.txt', b''))
+            self.assertNotIn(b'saxonche', files['application/requirements.py'])
             activity['config']['generatedXmlBinding'] = True
             try:
                 with self.assertRaisesRegex(ValueError, 'remove the stylesheet binding'):
@@ -209,7 +215,7 @@ class PythonMapperParityTests(unittest.TestCase):
             self.assert_studio(project, payload, {'region': expected})
             self.assert_exports(project, payload, {'region': expected})
             for compiler in (raw_python_files, engine_python_files):
-                manifest = compiler(project, {'local': []})['requirements-mapper.txt'].decode()
+                manifest = compiler(project, {'local': []})['application/requirements.py'].decode()
                 self.assertIn('lxml', manifest)
                 self.assertEqual('elementpath' in manifest, version == '2.0')
 
@@ -268,6 +274,95 @@ class PythonMapperParityTests(unittest.TestCase):
         from fastapi import HTTPException
         with self.assertRaisesRegex(HTTPException, 'Target schema validation failed'):
             mapper_test({**request, 'options': {**options, 'xmlStylesheet': config['xmlStylesheet'].replace('note', 'unexpected')}})
+
+    def test_generated_binding_reloads_the_project_source_xsd(self):
+        from app.main import mapper_test
+        from app.xsd_catalog import SELECTION, inherit_schema_selection
+        from lxml import etree
+
+        original = ('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:orders">'
+                    '<xs:element name="order"><xs:complexType><xs:sequence><xs:element name="label" type="xs:string"/>'
+                    '</xs:sequence></xs:complexType></xs:element></xs:schema>')
+        updated = original.replace('targetNamespace="urn:orders"', 'targetNamespace="urn:orders" elementFormDefault="qualified"')
+        target = ('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
+                  '<xs:element name="report"><xs:complexType><xs:sequence><xs:element name="label" type="xs:string"/>'
+                  '</xs:sequence></xs:complexType></xs:element></xs:schema>')
+        choice = etree.fromstring(original.encode())
+        choice.set(SELECTION + 'structure', 'element|{urn:orders}order')
+        snapshot = etree.tostring(choice, encoding='unicode')
+        rules = [{'source': '${last.order.label}', 'target': 'report.label'}]
+        project = self.project(rules)
+        project['schemas'] = [{'id': 'loaded-source', 'name': 'Order.xsd', 'content': updated}]
+        config = project['tasks'][0]['activities'][1]['config']
+        config.update(sourceSchemaId='Order.xsd', sourceSchemaText=snapshot, targetSchemaText=target, generatedXmlBinding=True)
+        xml = '<order xmlns="urn:orders"><label>Updated</label></order>'
+        preview = mapper_test({'input': xml, 'mappings': rules, 'targetSchemaText': target,
+                               'options': {**config, 'sourceSchemaText': inherit_schema_selection(updated, snapshot)}})
+        self.assertEqual(preview['output']['report'], {'label': 'Updated'})
+        self.assert_studio(project, {'xmlString': xml}, preview['output'])
+        self.assert_exports(project, {'xmlString': xml}, preview['output'])
+
+    def test_archive_validates_legacy_schema_name_against_current_target(self):
+        project = self.project([{'constant': 'old', 'target': 'amount'}])
+        project['schemas'] = [{'id': 'loaded-target', 'name': 'Amount.schema.json',
+                               'content': '{"type":"object","properties":{"amount":{"type":"integer"}}}'}]
+        project['tasks'][0]['activities'][1]['config'].update(targetSchemaId='Amount.schema.json',
+            targetSchemaText='{"type":"object","properties":{"amount":{"type":"string"}}}')
+        for compiler in (raw_python_files, engine_python_files):
+            with self.subTest(archive=compiler.__name__), self.assertRaisesRegex(ValueError, 'Invalid input mappings.*\n.*amount'):
+                compiler(project, {'local': []})
+
+    def test_visual_mapping_validates_required_fields_from_linked_target_xsd(self):
+        from app.debugger import DebugManager
+        from app.main import mapper_test
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        xs = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"'
+        entry = (xs + ' xmlns:t="urn:types"><xs:import namespace="urn:types" schemaLocation="../types/order.xsd"/>'
+                 '<xs:element name="order" type="t:Order"/></xs:schema>')
+        types = (xs + ' targetNamespace="urn:types"><xs:complexType name="Order"><xs:sequence>'
+                 '<xs:element name="qty" type="xs:int"/><xs:element name="label" type="xs:string"/>'
+                 '</xs:sequence></xs:complexType></xs:schema>')
+        rules = [{'source': '${input.qty}', 'target': 'order.qty'}, {'source': '${input.label}', 'target': 'order.label'}]
+        project = self.project(rules)
+        project['schemas'] = [
+            {'id': 'entry', 'name': 'entry.xsd', 'source_path': 'orders/entry.xsd', 'content': entry},
+            {'id': 'types', 'name': 'order.xsd', 'source_path': 'types/order.xsd', 'content': types},
+        ]
+        project['tasks'][0]['activities'][1]['config']['targetSchemaId'] = 'entry'
+        options = {'targetSchemaText': entry, 'xmlTargetSchemaPath': 'orders/entry.xsd',
+                   'xmlSchemaDocuments': {'types/order.xsd': types}}
+        valid = {'qty': 12, 'label': 'new'}
+        expected = {'order': valid}
+        self.assertEqual(mapper_test({'input': valid, 'mappings': rules, 'options': options})['output'], expected)
+        for value, problem in [({'label': 'new'}, 'required field is not mapped'), ({**valid, 'qty': '12'}, 'expected int')]:
+            preview = mapper_test({'input': value, 'mappings': rules, 'options': options})
+            self.assertFalse(preview['valid'])
+            self.assertIn(f'order.qty: {problem}', preview['validationErrors'])
+
+        self.assert_studio(project, valid, expected)
+        self.assert_exports(project, valid, expected)
+        invalid = {**valid, 'qty': '12'}
+
+        async def verify_invalid():
+            model = Project.model_validate(project)
+            runtime = WorkflowRuntime()
+            run = await runtime.run(model.tasks[0], invalid, project=model)
+            self.assertEqual(run.status, 'failed')
+            self.assertIn('order.qty: expected int', str(run.logs))
+            debugger = DebugManager(runtime)
+            session = debugger.start(model, 'main', invalid, {}, {}, [], pause_on_error=False)['sessionId']
+            debug = await debugger.action(session, 'continue')
+            self.assertEqual(debug['status'], 'failed')
+            self.assertIn('order.qty: expected int', str(debug['logs']))
+
+        asyncio.run(verify_invalid())
+        for compiler in (raw_python_files, engine_python_files):
+            with self.subTest(archive=compiler.__name__):
+                files = compiler(project, {'local': []})
+                self.assertIn(b'lxml', files['application/requirements.py'])
+                self.exported_result(compiler, project, invalid, error='order.qty: expected int')
 
     def test_smart_mapper_branch_levels_and_exact_names(self):
         from app.main import mapper_suggest
@@ -328,9 +423,9 @@ class PythonMapperParityTests(unittest.TestCase):
         expected = {'xml': xml, 'xmlString': xml, 'root': 'result', 'value': 'CAFÉ', 'result': 'CAFÉ'}
         with patch.dict('os.environ', {'MINA_XSLT_TEST_SECRET': 'must-not-leak'}):
             self.assert_studio(project, payload, expected)
-            self.assert_exports(project, payload, expected)
+            self.assert_exports(project, payload, expected, test_zip=True)
         for compiler in (raw_python_files, engine_python_files):
-            self.assertIn(b'saxonche', compiler(project, {'local': []})['requirements-mapper.txt'])
+            self.assertIn(b'saxonche', compiler(project, {'local': []})['application/requirements.py'])
 
     def test_legacy_process_graph_preserves_links_and_static_call(self):
         from app.bw_process import BPEL

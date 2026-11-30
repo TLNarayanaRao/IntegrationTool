@@ -14,7 +14,7 @@ SPEC.loader.exec_module(compiler)
 
 class EngineExportTests(unittest.TestCase):
     BASE = {'runtime', 'models', 'transform_compat', 'mapper', 'mapping_literals', 'time_utils', 'flow_graph', 'group_execution', 'data_formats',
-            'faults', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapper_document_xslt'}
+            'faults', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapper_document_xslt', 'observability'}
 
     def project(self, kind='log'):
         return dict(id='sample', name='Sample', resources=[], tasks=[dict(
@@ -30,13 +30,22 @@ class EngineExportTests(unittest.TestCase):
         project['resources'] = [dict(id='sap', type='sap', name='Unused SAP', config={})]
         self.assertEqual(self.modules(project), self.BASE)
 
+    def test_mapping_sample_text_is_excluded_from_both_python_exports(self):
+        project = self.project('mapper')
+        marker = 'designer-only-map-sample'
+        project['tasks'][0]['activities'][0]['config'] = {'sampleInputText': f'{{"id":"{marker}"}}'}
+        for build in (compiler.engine_python_files, compiler.raw_python_files):
+            with self.subTest(build=build.__name__):
+                files = build(project, {'local': []})
+                self.assertFalse(any(marker.encode() in content for content in files.values()))
+
     def test_connector_dependency_closure(self):
         base = self.BASE
         for kind, extra in [
-            ('sap', {'sap', 'java_bridge'}), ('jdbc', {'jdbc', 'java_bridge', 'snowflake'}),
+            ('sap', {'sap', 'java_bridge'}), ('jdbc', {'jdbc', 'java_bridge', 'snowflake', 'sql_bindings'}),
             ('ems', {'java_bridge'}), ('jms', {'java_bridge'}),
             ('pubsub', {'google_pubsub'}), ('amqp', {'amqp'}),
-            ('snowflake', {'snowflake'}), ('script_transform', {'script_transform','transform_libraries','transform_engine','transform_stream','xsd_openapi'}), ('kafka', set()),
+            ('snowflake', {'snowflake', 'sql_bindings'}), ('script_transform', {'script_transform','transform_libraries','transform_engine','transform_stream','xsd_openapi'}), ('kafka', set()),
             ('file', {'file_operations'}), ('ftp', {'transfer','sftp','file_operations'}), ('sftp', {'transfer','sftp','file_operations'}),
         ]:
             with self.subTest(kind=kind):

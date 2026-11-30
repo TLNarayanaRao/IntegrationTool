@@ -32,3 +32,27 @@ test('all-activity Input mappings use current schema types, not stale stored met
   node.config.inputMappings={'result.name':"'correct'",'result.count':123};
   assert.equal(context.activityMappingIssues(node,{},[],[],[]).length,0);
 });
+
+test('Python package validation checks a subtask only in profiles that can call it',async()=>{
+  const source=await readFile(new URL('../src/main.tsx',import.meta.url),'utf8');
+  const ast=ts.createSourceFile('studio.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  const declaration=ast.statements.find(statement=>statement.declarationList?.declarations.some(
+    item=>item.name.getText(ast)==='validateProjectDefinition'));
+  const validate=ts.transpileModule(declaration.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const definition=vm.runInNewContext(validate+'\nvalidateProjectDefinition',{
+    validateTaskDefinition:(_project,task,environment)=>task.id==='database-task'&&!['qa',undefined].includes(environment)
+      ? [{id:'missing-connection',severity:'error',message:'Database connection is missing'}] : [],
+    propertyReferences:config=>config?.keys || [],
+    workspaceNameConflict:()=>undefined,
+    packagePath:()=> 'Default',
+  });
+  const project={
+    name:'Orders',packaging:{artifact_name:'orders',version:'1.0.0'},resources:[],schemas:[],
+    tasks:[{id:'starter',activities:[]},{id:'database-task',activities:[{type:'jdbc',config:{keys:['database']}}]}],
+    properties:{local:[],qa:[{key:'database'}],broken:[]},
+  };
+  const scope={includedTaskIds:['starter','database-task'],environments:['local','qa','broken'],
+    taskIdsByEnvironment:{local:['starter'],qa:['starter','database-task'],broken:['starter','database-task']}};
+  const issues=definition(project,scope);
+  assert.deepEqual(Array.from(issues,item=>item.id),['broken:missing-connection','mapping-broken-database']);
+});

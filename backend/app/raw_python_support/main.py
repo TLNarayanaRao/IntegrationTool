@@ -38,7 +38,12 @@ async def _run_starter_jobs(jobs):
 async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
     enabled = os.environ.get('MINA_ENABLED_STARTERS')
     ids = [task_id for task_id in STARTERS if not enabled or task_id in json.loads(enabled)]
-    if not ids: raise ValueError('No Starter Tasks are enabled')
+    if not ids:
+        if not os.environ.get('MINA_DEPLOYMENT_ID'):
+            raise ValueError('No Starter Tasks are enabled')
+        logging.info('All Starter Tasks are stopped; Python application remains idle')
+        await asyncio.Event().wait()
+        return
     # ACKNOWLEDGEMENT_CAPABILITY_START
     async def acknowledge_delivery(technology: str, transport: dict, success: bool):
         if technology == 'sap':
@@ -176,7 +181,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     try:
         if args.check:
-            report = check_runtime()
+            report = check_runtime(args.environment)
             print(json.dumps(report, indent=2, default=str))
             return 0 if report['ready'] else 2
         if args.qualify_task:

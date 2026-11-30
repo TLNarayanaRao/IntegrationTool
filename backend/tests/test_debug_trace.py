@@ -38,6 +38,27 @@ class DebugTraceTests(unittest.IsolatedAsyncioTestCase):
     def report(self, session, **options):
         return self.manager.sessions[session]['trace'].report(**options)
 
+    async def test_job_and_fault_filters_apply_before_pagination_and_download(self):
+        trace = DebugTrace(30, True)
+        project = Project(id='scope-test', name='Scope test', tasks=[
+            task('main', [activity('start', 'start'), activity('end', 'end')], [link('start', 'end')])])
+        current = project.tasks[0]
+        frame = {'taskId': current.id, 'activityId': 'start'}
+        for job in range(1, 3):
+            trace.open_job(frame, current)
+            trace.event(frame, 'activity', outcome='failed')
+            trace.event(frame, 'transition', transitionType='error')
+            trace.event(frame, 'activity', outcome='completed')
+            trace.finish_job('completed')
+        newest = trace.report(job=1, faults_only=True, limit=1)
+        self.assertEqual(newest['jobs'], [2, 1])
+        self.assertEqual(newest['events'][0]['transitionType'], 'error')
+        older = trace.report(job=1, faults_only=True, before=newest['olderBefore'])
+        self.assertEqual(older['events'][0]['outcome'], 'failed')
+        export = trace.report(job=1, faults_only=True, export=True)
+        self.assertEqual([event['job'] for event in export['events']], [1, 1])
+        self.assertEqual(export['metrics']['jobs']['started'], 2)
+
     async def test_branch_paths_keep_actual_edge_ids_and_join_after_both_branches(self):
         session = self.start(task('main', [
             activity('start', 'start'), activity('left'), activity('right'), activity('unused'), activity('join'), activity('end', 'end'),

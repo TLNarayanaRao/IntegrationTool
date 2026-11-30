@@ -1,7 +1,7 @@
 export const supportsOutboundRetry = (type = "", operation = "") =>
   ["http", "jdbc", "snowflake", "ftp", "sftp"].includes(type) ||
   (type === "amqp" && ["send", "get", "dead_letter"].includes(operation)) ||
-  (type === "ems" && ["send", "publish", "request_reply", "reply"].includes(operation)) ||
+  (type === "ems" && ["send", "publish", "queue_sender", "topic_publisher", "request_reply", "reply"].includes(operation)) ||
   (type === "jms" && ["send_message", "get_queue_message", "request_reply", "reply_message"].includes(operation)) ||
   (type === "kafka" && ["send", "publish", "get"].includes(operation)) ||
   (type === "pubsub" && operation === "publish") ||

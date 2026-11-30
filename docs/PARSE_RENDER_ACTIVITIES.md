@@ -1,6 +1,21 @@
-# XML JSON and Data parse and render activities
+# XML, JSON, Data and Avro Parse and Render activities
 
 All six Parse/Render XML, JSON and Data activities use one implementation in Studio, Direct Python archives and Engine Python archives. **Configuration** contains design selectors and checkboxes. Map documents, paths, encodings, delimiters, fixed offsets, root names, JSON formatting and other runtime values in **Input → formatOptions**. A mapped option takes precedence over the checkbox, activity default or shared Data Format value. Existing text settings appear as editable Input mappings; Studio migrates them when you edit the mappings. Attach project or inline schemas in the Input/Output Editor.
+
+## Import project schemas and samples
+
+In Project Explorer, right-click **Schemas** and choose **Import Schema or Data Format**. JSON and XML sample files stay under their own file names. You can select them directly in the **Output** tab of Parse XML or Parse JSON, in the **Input** tab of Render XML or Render JSON, and as DataCompose source or target schemas. XSD and JSON Schema files are listed alongside the samples.
+
+MINA derives an activity contract when you choose a sample. A retained sample remains sample data when edited, including JSON with properties named `type` or `properties`. XML samples use XSD structure, including their single namespace, attributes, and repeats. JSON samples use JSON Schema in Native JSON and DataCompose. For XML activities, MINA projects a JSON file's supported structure to XSD under a `root` element, with `item` elements inside arrays. This projection describes XML structure. Use an authored XSD for exact XML validation rules, multiple namespaces, qualified attributes, or JSON Schema structures the XML projection cannot represent. Parse JSON uses its XSD mode when you choose an XML sample or an XSD.
+
+Saving an edited sample in **Schemas** refreshes its derived contracts in Parse XML, Parse JSON, Render XML, Render JSON, and DataCompose. Existing mappings stay in place. If a field was removed, renamed or changed type, review its mapping against the refreshed structure. If a linked contract cannot be inferred from the edit, Studio reports the error and keeps the previously saved sample and contracts. Choose **Infer Schema from Sample** to save a separate inferred schema to edit and reuse.
+
+When moving a structured project folder, keep each schema's adjacent `.meta.json` file. It stores the schema identity, relative source path, and whether Studio imported the file as sample data. Renaming a sample in **Schemas** retains its activity links and mappings.
+
+When a sample save removes a mapped field, changes its type or repeating structure, or leaves a new required input unmapped, Studio lists the affected activity and field. Select **Open mapping** to jump to its Input tab and focus the field. For a deleted target, **Mappings to removed fields** exposes the saved expression so you can remap it and remove the obsolete rule. Use **Sample mapping warnings** in the status bar to reopen the latest report during the Studio session. The report checks schema paths and direct references. Expressions that compute paths at runtime still need a test run.
+
+DataCompose uses relative project XSD imports and includes for **Map & Test** and mapped-output validation in Run, Debug, and Python exports. Validation checks fields declared in included and imported types while retaining the mapped object. Keep the entry XSD and its dependencies in **Schemas** with their relative paths intact.
+Generated DataCompose XML bindings use the current selected source XSD in Map & Test, Run, Debug, and Python exports. A generated binding uses the selected root and the source XSD's namespace and element qualification rules.
 
 ## XML
 
@@ -154,3 +169,16 @@ validation. Other declarations stay available as dependencies and as choices;
 they are not shown as additional mapping roots. The selected entry is retained
 in Run, Debug and both Python export formats. Imported schema text is hidden;
 inline source editing is available explicitly through **Edit inline schema**.
+## Apache Avro
+
+Add **Render Avro** or **Parse Avro** from **Data** in the activity picker. In **Input**, select a project `.avsc` writer schema or map an Avro schema object or JSON text dynamically. A mapped schema overrides the project selection. Parse Avro also accepts a project reader schema. Studio uses the selected contract to show the record fields in the mapping tree.
+
+| Mode | Render Avro | Parse Avro |
+| --- | --- | --- |
+| `container` (default) | Writes one record or an array of records as an Avro Object Container File. Map `avroCodec` to `deflate` for compression. | Reads the writer schema from the container and returns an array under `value`. |
+| `datum` | Writes a single uncompressed binary value with the mapped schema. | Requires the writer schema in `avroSchema` and reads one value. Bytes after the datum raise a fault. |
+| `single-object` | Writes one binary value with an Avro single-object header and schema fingerprint. | Requires the writer schema and rejects a marker or fingerprint mismatch before decoding. |
+
+Map `avroBytes` from Render Avro to Parse Avro, or map base64 file or message content. Render Avro also returns `byteCount` and `recordCount`. Parse Avro returns `recordCount` with the decoded value. An optional `avroReaderSchema` resolves compatible schema changes and reader defaults. Avro byte fields appear as base64 in parsed output, and Avro date and timestamp values appear as ISO strings. Render input values must match the Avro writer schema.
+
+Each activity processes up to 64 MiB of encoded Avro and 100,000 container records. Run and Debug use the same codec as both Python archive formats. Archive qualification reports the existing `fastavro` dependency for flows that use these activities.

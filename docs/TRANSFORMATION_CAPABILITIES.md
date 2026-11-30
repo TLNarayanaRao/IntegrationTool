@@ -5,6 +5,18 @@ durable message composition and recovery without reintroducing Mediation.
 
 ## DataCompose schemas and suggestions
 
+Choose **Test cases** inside AI-assisted DataCompose to save named sample input
+and expected output pairs for the current activity, then run one case or all
+saved cases against the current mapping. Use synthetic data. Cases are saved
+in local Studio browser storage and are scoped to the project, task, and activity.
+Studio preserves the sample text when you save and reopen DataCompose. It sends
+JSON samples as entered so large integer IDs reach the test runtime exactly.
+JSON comparisons ignore object key order, preserve array
+order, and compare numbers without rounding. XML and text comparisons ignore
+only outer whitespace.
+The test uses the mapping's output format. Leave the expected output blank to
+test an empty text result. Enter `null` to expect a JSON null result.
+
 ### Select one XSD structure
 
 After choosing a project XSD, use **Target structure** to select one global
@@ -189,9 +201,9 @@ first. Disabled rules, pending suggestions, formulas, and literal values
 are excluded from learning. The catalog is stored in the Studio server's
 data directory and is available to Studio users connected to that server.
 
-Both Python archive formats include `requirements-mapper.txt` when they use
-XML bindings. Install those dependencies in the target runtime before running
-the archive.
+Both Python archive formats list XML binding dependencies in
+`application/requirements.py`. Run `python run.py --check` after extraction
+or `python path/to/application.pympkg --check` before running the workflow.
 
 ## DataCompose tests, templates and contracts
 

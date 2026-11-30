@@ -59,6 +59,17 @@
 .validation-review > footer { border-top: 1px solid var(--line); justify-content: flex-end; }
 .validation-review-pages { display: flex; align-items: center; gap: .5rem; margin-inline-end: auto; }
 
+.sample-mapping-warning-button {
+  display: inline-flex; align-items: center; gap: .35rem; flex: none;
+  padding: 1px .4rem; color: inherit; background: transparent;
+  border: 1px solid currentColor; border-radius: 4px; font: inherit; cursor: pointer;
+}
+.sample-removed-mappings { margin: .45rem .7rem; padding: .45rem; border: 1px solid var(--line); }
+.sample-removed-mappings > div { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; padding: .35rem; }
+.sample-removed-mappings label { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.sample-removed-mappings textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; }
+.sample-removed-mappings [data-input-jump] { outline: 2px solid var(--accent); }
+
 @media (min-height: 241px) and (min-width: 331px), (min-height: 321px) {
   .viewport-modal-layer > .validation-review { overflow-y: hidden !important; }
 }

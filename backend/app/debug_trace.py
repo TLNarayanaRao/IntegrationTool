@@ -151,11 +151,13 @@ class DebugTrace:
                 for stats in sorted(self.stats.values(), key=lambda item: item['totalMs'], reverse=True)]
         return summary
 
-    def report(self, before=None, thread=None, limit=150, export=False):
+    def report(self, before=None, thread=None, limit=150, export=False, *, job=None, faults_only=False):
         candidates = (event for event in reversed(self.events)
                       if (before is None or event['sequence'] < before)
-                      and (thread is None or event['threadId'] == thread))
-        events = list(self.events) if export else []
+                      and (thread is None or event['threadId'] == thread)
+                      and (job is None or event['job'] == job)
+                      and (not faults_only or event.get('outcome') == 'failed' or event.get('transitionType') == 'error'))
+        events = list(reversed(list(candidates))) if export else []
         older = None
         if not export:
             for event in candidates:
@@ -164,5 +166,6 @@ class DebugTrace:
                     break
                 events.append(event)
             events.reverse()
-        return {'metrics': self.summary(detail=True), 'threads': list(reversed(self.threads.values())),
+        jobs = sorted({event['job'] for event in self.events if event['job'] > 0}, reverse=True)
+        return {'metrics': self.summary(detail=True), 'threads': list(reversed(self.threads.values())), 'jobs': jobs,
                 'events': events, 'olderBefore': older}

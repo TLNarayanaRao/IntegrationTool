@@ -520,24 +520,35 @@ def _clean_empty(value: Any):
     return value
 
 
-def validate_xsd_output(document: Any, schema: str, _budget=None) -> list[str]:
+def has_linked_xsd(schema):
+    return isinstance(schema, str) and schema.lstrip().startswith('<') and bool(
+        re.search(r'<(?:[\w.-]+:)?(?:import|include|redefine|override)\b', schema))
+
+
+def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) -> list[str]:
     """Validate named/inline XSD structures without requiring optional parents."""
     errors = []
     try: root = ElementTree.fromstring(schema)
     except ElementTree.ParseError: return ['Invalid target XSD']
-    local = lambda node: node.tag.rsplit('}', 1)[-1]
+    local = lambda node: node.tag.rsplit('}', 1)[-1] if isinstance(node.tag, str) else ''
     types = {node.attrib.get('name'): node for node in root if local(node) in ('complexType', 'simpleType')}
     elements = {node.attrib.get('name'): node for node in root if local(node) == 'element'}
     groups = {node.get('name'): node for node in root if local(node) == 'group'}
     particles = ('element', 'choice', 'sequence', 'all', 'group')
 
+    def resolve(node, reference, declarations, *kinds):
+        if catalog is not None:
+            return catalog.lookup(node, reference, *kinds)
+        return declarations.get(reference.split(':')[-1])
+
     def children(node, seen=()):
-        ref = node.get('ref', '').split(':')[-1] if local(node) == 'group' else ''
+        ref = node.get('ref', '') if local(node) == 'group' else ''
         if not ref:
             return [child for child in node if local(child) in particles]
-        if ref in seen or ref not in groups:
+        group = resolve(node, ref, groups, 'group')
+        if group is None or group in seen:
             return []
-        return children(groups[ref], (*seen, ref))
+        return children(group, (*seen, group))
 
     def populated(value, name):
         return value.get(name) is not None and value[name] != []
@@ -582,8 +593,8 @@ def validate_xsd_output(document: Any, schema: str, _budget=None) -> list[str]:
             if tag in ('element', 'attribute'): field(child, value, path, active)
             elif tag in particles: particle(child, value, path, active)
             elif tag == 'extension':
-                base = child.attrib.get('base', '').split(':')[-1]
-                if base in types and base not in active: contents(types[base], value, path, (*active, base))
+                base = resolve(child, child.get('base', ''), types, 'complexType', 'simpleType')
+                if base is not None and base not in active: contents(base, value, path, (*active, base))
                 contents(child, value, path, active)
             elif tag in ('complexContent', 'simpleContent'): contents(child, value, path, active)
 
@@ -658,15 +669,17 @@ def validate_xsd_output(document: Any, schema: str, _budget=None) -> list[str]:
         # A scalar or object represents one XSD occurrence, even when more are allowed.
         values = value if isinstance(value, list) else [value]
         if len(values) < minimum or maximum != 'unbounded' and len(values) > int(maximum): errors.append(f'{path}: occurrence count is outside {minimum}..{maximum}')
-        declaration = elements.get(node.attrib.get('ref', '').split(':')[-1], node)
-        type_name = declaration.attrib.get('type', 'string').split(':')[-1]
+        declaration = resolve(node, node.get('ref', ''), elements, local(node))
+        if declaration is None: declaration = node
+        type_ref = declaration.get('type', 'string')
+        type_name = type_ref.split(':')[-1]
         definition = next((child for child in declaration if local(child) in ('complexType', 'simpleType')), None)
-        if definition is None: definition = types.get(type_name)
+        if definition is None: definition = resolve(declaration, type_ref, types, 'complexType', 'simpleType')
         for index, item in enumerate(values):
             item_path = f'{path}[{index + 1}]' if isinstance(value, list) else path
             if definition is not None and local(definition) == 'complexType':
                 if not isinstance(item, dict): errors.append(f'{item_path}: expected object'); continue
-                contents(definition, item, item_path, (*active, type_name))
+                contents(definition, item, item_path, (*active, definition))
             else:
                 restriction = next((child for child in definition.iter() if local(child) == 'restriction'), None) if definition is not None else None
                 expected = restriction.attrib.get('base', type_name) if restriction is not None else type_name
@@ -699,12 +712,17 @@ def validate_xsd_output(document: Any, schema: str, _budget=None) -> list[str]:
                             if 'totalDigits' in facets and len(digits.digits) + max(0, digits.exponent) > int(facets['totalDigits'][0]): errors.append(f'{item_path}: violates totalDigits')
 
     selected=root.get('{urn:mina:schema-selection}element')
-    top = next((node for node in root if local(node) == 'element' and (not selected or node.get('name')==selected.rsplit('}',1)[-1])), None)
+    if catalog is not None:
+        top = next(iter(catalog.roots), None)
+        if top is None:
+            return ['The target XSD has no available root element']
+    else:
+        top = next((node for node in root if local(node) == 'element' and (not selected or node.get('name')==selected.rsplit('}',1)[-1])), None)
     if top is not None: field(top, document, '')
     return errors
 
 
-def validate_output(document: Any, schema: Any, _budget=None) -> list[str]:
+def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=None) -> list[str]:
     """Validate project JSON contracts, including local refs and value constraints.
 
     This dependency-free subset does not fetch remote references or infer formats.
@@ -715,7 +733,15 @@ def validate_output(document: Any, schema: Any, _budget=None) -> list[str]:
         if clock.monotonic() - started > 30: raise ValueError('Contract validation deadline exceeded')
     if isinstance(schema, str) and schema.strip():
         try: schema = json.loads(schema)
-        except (ValueError, TypeError): return validate_xsd_output(document, schema, budget)
+        except (ValueError, TypeError):
+            catalog = None
+            if xsd_options is not None and has_linked_xsd(schema):
+                from .data_formats import mapping_xsd_catalog
+
+                options = xsd_options or {}
+                bundle = (options.get('xmlTargetSchemaPath', ''), tuple((options.get('xmlSchemaDocuments') or {}).items()))
+                catalog = mapping_xsd_catalog(schema, bundle)
+            return validate_xsd_output(document, schema, budget, catalog)
     if schema is None or schema == '': return []
     if isinstance(schema, dict) and schema and not any(key in schema for key in
             ('type', 'properties', '$ref', '$defs', 'definitions', 'enum', 'const', 'allOf', 'anyOf', 'oneOf', 'not',
@@ -1454,7 +1480,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             raise ValueError(f'Mapped output exceeds {maximum_kb} KB limit')
         return {name: element_value(root, local_names=True, shape=shape),
                 'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': element_value(root, shape=shape)}
-    validation_errors = validate_output(result, schema, tick) if options.get('validateOutput', True) else []
+    validation_errors = validate_output(result, schema, tick, xsd_options=options) if options.get('validateOutput', True) else []
     if validation_errors: raise ValueError('Target schema validation failed: ' + '; '.join(validation_errors))
     maximum_kb = int(options.get('maxOutputSizeKb') or 0)
     if maximum_kb and len(str(result).encode('utf-8')) > maximum_kb * 1024: raise ValueError(f'Mapped output exceeds {maximum_kb} KB limit')
