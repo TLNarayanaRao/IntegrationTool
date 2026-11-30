@@ -139,6 +139,9 @@ commands apply to the displayed session. **Stop** ends the entire batch.
 Use separate HTTP ports and SAP program registrations for tasks with live
 listeners in a batch. For an API Blueprint whose routes share a port, launch
 one Starter Task to host the Blueprint together.
+Use each task's preview URL from the execution panel when several HTTP
+listeners are active. The URL selects the task even when listeners on
+different ports have the same route path.
 
 To test a Subtask by itself, select it in **Run**, or choose **Run → Test
 Subtask**. The setup shows the Start activity's selected input structure

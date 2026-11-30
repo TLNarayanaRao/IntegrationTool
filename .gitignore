@@ -32,6 +32,12 @@ backend/build/
 backend/dist/
 backend/*.spec
 
+# Default local SQLite activity database and its sidecars.
+/integration.db
+/integration.db-journal
+/integration.db-shm
+/integration.db-wal
+
 tmp/
 /backend/dev_jco_rfc.log
 /backend/sap-tids-*.properties*

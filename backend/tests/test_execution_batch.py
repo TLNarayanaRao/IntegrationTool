@@ -58,6 +58,8 @@ class ExecutionBatchTests(unittest.IsolatedAsyncioTestCase):
         second = await self.until(url, lambda batch: not batch['active'], 'second')
         self.assertEqual(first['view']['output'], {'marker': 'A'})
         self.assertEqual(second['view']['output'], {'marker': 'B'})
+        self.assertNotIn('executions', first['view'])
+        self.assertNotIn('activityOutputs', first['view']['lastExecution'])
         history = await self.client.get(f'{self.url}/runtime-state')
         self.assertEqual(len(history.json()['executions']), 2)
 
@@ -95,8 +97,21 @@ class ExecutionBatchTests(unittest.IsolatedAsyncioTestCase):
                     response = await client.get(target)
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertIn(f'listener-{index}', response.text)
+                    selected = await self.until(url, lambda batch: batch['view'].get('endpoints'), f'http-{index}')
+                    preview, = selected['view']['endpoints']
+                    result = await self.client.get(preview['previewUrl'])
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertIn(f'listener-{index}', result.text)
             self.assertEqual((await self.client.post(f'{self.url}/stop')).status_code, 200)
+            self.assertEqual((await self.client.get(preview['previewUrl'])).status_code, 404)
             async with httpx.AsyncClient() as client:
                 for target in targets:
                     with self.assertRaises(httpx.ConnectError):
                         await client.get(target)
+
+    async def test_studio_openapi_operation_ids_are_unique(self):
+        response = await self.client.get('/openapi.json')
+        self.assertEqual(response.status_code, 200, response.text)
+        paths = response.json()['paths']
+        ids = [operation['operationId'] for operations in paths.values() for operation in operations.values() if 'operationId' in operation]
+        self.assertEqual(len(ids), len(set(ids)))

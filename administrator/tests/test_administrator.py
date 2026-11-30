@@ -188,6 +188,39 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(undeployed.json()["state"], "UNDEPLOYED")
         self.assertGreaterEqual(len(self.client.get("/api/audit").json()), 5)
 
+    def test_health_reads_and_instance_lifecycle_keep_the_other_worker_running(self):
+        package = self.upload().json()
+        created = self.client.post("/api/deployments", json={
+            "packageId": package["packageId"], "environment": "dev", "machine": "localhost",
+            "instances": 2, "secrets": {"DB_PASSWORD": "fixture"},
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        path = f"/api/deployments/{created.json()['id']}"
+        started = self.client.post(f"{path}/start")
+        self.assertEqual(started.status_code, 200, started.text)
+        first, second = started.json()["instances"]
+        first_worker = main.PROCESS_HANDLES[first["id"]]
+        second_worker = main.PROCESS_HANDLES[second["id"]]
+        self.assertEqual(self.client.get(f"{path}/health").json()["status"], "HEALTHY")
+        self.assertEqual(self.client.get(f"{path}/health").json()["status"], "HEALTHY")
+        self.assertIsNone(first_worker.poll())
+        self.assertIsNone(second_worker.poll())
+        instance_path = f"{path}/instances/{first['id']}"
+        restarted = self.client.post(f"{instance_path}/restart")
+        self.assertEqual(restarted.status_code, 200, restarted.text)
+        self.assertIsNotNone(first_worker.poll())
+        self.assertIsNot(main.PROCESS_HANDLES[first["id"]], first_worker)
+        self.assertIs(main.PROCESS_HANDLES[second["id"]], second_worker)
+        self.assertEqual(self.client.post(f"{instance_path}/stop").json()["state"], "STOPPED")
+        self.assertIsNone(second_worker.poll())
+        self.assertEqual(self.client.post(f"{instance_path}/start").json()["state"], "RUNNING")
+        self.assertIs(main.PROCESS_HANDLES[second["id"]], second_worker)
+        self.assertEqual(self.client.post(f"{path}/stop").json()["state"], "STOPPED")
+        self.assertIsNotNone(second_worker.poll())
+        if sys.platform == "win32":
+            for instance in (first, second):
+                Path(instance["log"]).unlink()
+
     def test_rejects_unsafe_and_incomplete_packages(self):
         unsafe = self.upload(package_bytes(unsafe=True))
         self.assertEqual(unsafe.status_code, 400)

@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,22 @@ class JdkBuildComplianceTests(unittest.TestCase):
                     patch.object(artifact.metadata,'distributions',return_value=[]):
                 components=artifact.bundled_components(Path(folder)/'payload')
             self.assertEqual(components[0]['name'],'Microsoft OpenJDK')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows extended-length paths')
+    def test_artifact_inventory_includes_files_beyond_legacy_windows_path_limit(self):
+        artifact = script('artifact-sbom')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            relative = Path('deep') / ('a' * 95) / ('b' * 95) / ('c' * 95) / 'asset.xsl'
+            target = artifact.filesystem_path(root) / relative
+            self.assertGreater(len(str(root / relative)), 260)
+            try:
+                target.parent.mkdir(parents=True)
+                target.write_text('fixture', encoding='utf-8')
+                files = artifact.inventory(root, root/'manifest.json')
+                self.assertEqual([item['name'] for item in files], [relative.as_posix()])
+            finally:
+                shutil.rmtree(artifact.filesystem_path(root/'deep'), ignore_errors=True)
 
     @unittest.skipUnless(sys.platform=='win32','Windows packaging toolchain selection')
     def test_powershell_51_passes_quoted_and_trailing_slash_jdk_paths_to_python(self):

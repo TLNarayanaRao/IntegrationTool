@@ -1,5 +1,5 @@
 """Record and verify the files actually present in a staged MINA artifact."""
-import argparse,hashlib,importlib.metadata as metadata,json,platform,re,sys
+import argparse,hashlib,importlib.metadata as metadata,json,os,platform,re,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'backend'))
 from app.distribution_compliance import sbom
@@ -7,10 +7,20 @@ from app.distribution_compliance import sbom
 DENIED=re.compile(r'^(?:lib)?(?:tibems|tibjms|sapjco|sapidoc)',re.I)
 BINARY=re.compile(r'\.(?:lib|a|dll|jar|dylib|lic|so(?:\.[0-9]+)*)$',re.I)
 
+def filesystem_path(path):
+    absolute = Path(path).resolve()
+    text = str(absolute)
+    if os.name != 'nt' or text.startswith('\\\\?\\'):
+        return absolute
+    if text.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + text[2:])
+    return Path('\\\\?\\' + text)
+
 
 def bundled_components(root):
     """Identify actual frozen imports/native extensions, not every build tool."""
     from PyInstaller.archive.readers import CArchiveReader
+    root = filesystem_path(root)
     modules=set();native_names={path.name.lower() for path in root.rglob('*.pyd')}
     for executable in root.rglob('*.exe'):
         if executable.name not in {'MINARuntime.exe','MINAWorker.exe'}:continue
@@ -54,9 +64,9 @@ def bundled_components(root):
 
 
 def inventory(root,output):
-    root=root.resolve();output=output.resolve();components=[]
+    root=filesystem_path(root);output=filesystem_path(output);components=[]
     for path in sorted(root.rglob('*')):
-        if not path.is_file() or path.resolve()==output:continue
+        if not path.is_file() or path==output:continue
         relative=path.relative_to(root).as_posix()
         if DENIED.match(path.name) and BINARY.search(path.name):
             raise ValueError('Unverified vendor binary in release: '+relative)
@@ -73,16 +83,21 @@ if __name__=='__main__':
     parser.add_argument('--verify',action='store_true');parser.add_argument('--version',default='1.0.3')
     parser.add_argument('--software-only',action='store_true')
     parser.add_argument('--installer')
-    args=parser.parse_args();root=Path(args.root);output=Path(args.output)
+    args=parser.parse_args();root=Path(args.root);output=filesystem_path(args.output)
     components=inventory(root,output)
     if args.installer:
-        installer=Path(args.installer)
+        installer=filesystem_path(args.installer)
         with installer.open('rb') as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
         components.append({'type':'file','name':installer.name,'bom-ref':'installer:'+installer.name,
                            'hashes':[{'alg':'SHA-256','content':digest}]})
     if args.verify:
         recorded=[item for item in json.loads(output.read_text(encoding='utf-8'))['components'] if item['type']=='file']
-        if recorded!=components:raise ValueError('Artifact files changed after SBOM generation')
+        if recorded!=components:
+            before={item['bom-ref']:item for item in recorded}
+            after={item['bom-ref']:item for item in components}
+            changed=sorted(key for key in before.keys() | after.keys() if before.get(key)!=after.get(key))
+            detail=', '.join(changed[:8]) or 'component order'
+            raise ValueError(f'Artifact files changed after SBOM generation ({len(changed)} differences): {detail}')
         print('Artifact SBOM hashes verified:',len(components))
     else:
         output.parent.mkdir(parents=True,exist_ok=True)

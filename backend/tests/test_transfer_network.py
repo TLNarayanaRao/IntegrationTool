@@ -81,14 +81,16 @@ def sftp_server(root, public_key=None):
             connections[:]=[item for item in connections if item.is_active()]
             transport=paramiko.Transport(channel);connections.append(transport);transport.add_server_key(key)
             transport.set_subsystem_handler('sftp',paramiko.SFTPServer,Files)
-            try:transport.start_server(server=Auth())
+            # The accept loop must keep servicing other clients while one
+            # performs key exchange or rejects the server's host key.
+            try:transport.start_server(event=threading.Event(),server=Auth())
             except (EOFError,paramiko.SSHException):transport.close()
     thread=threading.Thread(target=serve,daemon=True);thread.start()
     try:yield {'host':'127.0.0.1','port':port,'username':'tester','password':'test-only','knownHostsFile':str(known),'timeout':3}
     finally:
         stop.set();listener.close()
-        for transport in connections:transport.close()
         thread.join(3)
+        for transport in connections:transport.close()
 
 
 class TransferNetworkTests(unittest.TestCase):

@@ -8,16 +8,14 @@ from unittest.mock import MagicMock, patch
 
 from app import amqp, google_pubsub, java_bridge
 from app.raw_python import raw_python_files
+from backend.tests.connector_fixtures import generated_connectors
 
 
 def exported_adapter(kind, operation):
     project={'id':'alias-regression','name':'Alias-regression','resources':[], 'tasks': [{
         'id':'main','name':'Main','kind':'subtask','groups':[],'transitions':[],
         'activities':[{'id':'test','name':'Test','type':kind,'config':{'operation':operation}}]}]}
-    files=raw_python_files(project,{'local':[]})
-    module=types.ModuleType('generated_live_adapter')
-    exec(compile(files['application/connectors.py'],'generated-connectors.py','exec'),module.__dict__)
-    return module
+    return generated_connectors(raw_python_files(project,{'local':[]}))
 
 
 class MessagingExportRegressions(unittest.TestCase):
@@ -70,7 +68,6 @@ class MessagingExportRegressions(unittest.TestCase):
         self.assertLessEqual(google_pubsub._ca_credentials_type.cache_info().currsize,32)
 
     def test_get_alias_retains_consumer_and_applies_partition_offset(self):
-        module=exported_adapter('kafka','get')
         class Consumer:
             instance=None
             def __init__(self,*topics,**options):
@@ -83,7 +80,7 @@ class MessagingExportRegressions(unittest.TestCase):
         sdk=types.ModuleType('aiokafka')
         sdk.AIOKafkaProducer=object;sdk.AIOKafkaConsumer=Consumer;sdk.TopicPartition=lambda topic,index:(topic,index)
         import sys
-        with patch.dict(sys.modules,{'aiokafka':sdk}):
+        with exported_adapter('kafka','get') as module, patch.dict(sys.modules,{'aiokafka':sdk}):
             result=asyncio.run(module.kafka('get',{}, {'topic':'events','assignCustomPartition':True,
                 'partitionIds':'0','seekPosition':'custom','customOffset':7},None))
         self.assertEqual(result['messages'],['token'])
@@ -92,9 +89,8 @@ class MessagingExportRegressions(unittest.TestCase):
         self.assertTrue(Consumer.instance.stopped)
 
     def test_subscribe_alias_retains_pull_and_releases_transport(self):
-        module=exported_adapter('pubsub','subscribe')
         client=MagicMock();client.pull.return_value=types.SimpleNamespace(received_messages=[])
-        with patch('google.cloud.pubsub_v1.SubscriberClient',return_value=client):
+        with exported_adapter('pubsub','subscribe') as module, patch('google.cloud.pubsub_v1.SubscriberClient',return_value=client):
             result=asyncio.run(module.pubsub('subscribe',{'projectId':'demo'},{'subscription':'test'},None))
         self.assertEqual(result['count'],0)
         client.pull.assert_called_once();client.transport.close.assert_called_once()

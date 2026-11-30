@@ -1211,7 +1211,7 @@ def deployment_health(item: dict) -> dict:
     if item.get("state") != "RUNNING": return {"status":"PENDING", "checkedAt":now(), "message":f"Deployment is {item.get('state', 'UNKNOWN')}"}
     if (item.get("dataPlaneId") or item.get("machine")) == "localhost":
         instances = item.get("instances") or []
-        healthy = bool(instances) and all(process_alive(int(instance.get("pid") or 0)) for instance in instances)
+        healthy = bool(instances) and all(instance_running(instance) for instance in instances)
         return {"status":"HEALTHY" if healthy else "UNHEALTHY", "checkedAt":now(), "message":f"{len(instances)} local runtime instance(s) checked"}
     report = item.get("healthReport")
     if isinstance(report, dict): return report
@@ -1335,61 +1335,81 @@ def runtime_arguments(item: dict, instance_id: str) -> list[str] | str:
     return shlex.split(command)
 
 
-def start_instances(item: dict) -> None:
+def require_local_runtime(item: dict) -> None:
     if not RUNTIME_COMMAND and (item.get("pythonSource") or {}).get("entrypoint") != "application/main.py":
         raise HTTPException(409, "No runtime adapter is configured. Set MINA_ADMIN_RUNTIME_COMMAND; see the Administrator Guide.")
     machine = next((value for value in machine_inventory() if value.get("id") == item.get("machine")), None)
     if not machine or machine.get("driver") != "command" or item.get("machine") != "localhost":
         raise HTTPException(409, "This build can execute only the localhost command adapter")
+
+
+def start_instance(item: dict, ordinal: int) -> dict:
+    instance_id = f"{item['id'][:8]}-{ordinal}"
+    log_path = LOGS_DIR / f"{instance_id}.log"
+    environment = worker_environment()
+    enabled_starters = [task_id for task_id, state in (item.get("starterStates") or {}).items() if state != "STOPPED"]
+    environment.update({"MINA_DEPLOYMENT_ID": item["id"], "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": item["environment"], "MINA_APPLICATION_DIR": str(deployment_package_path(item) / "application"), "MINA_ENABLED_STARTERS": json.dumps(enabled_starters), **deployment_secret_values(item["id"])})
+    environment.update(application_environment({key: environment[key] for key in
+        ('MINA_DEPLOYMENT_ID', 'MINA_INSTANCE_ID', 'MINA_ENVIRONMENT', 'MINA_APPLICATION_DIR', 'MINA_ENABLED_STARTERS')}))
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    with log_path.open("ab") as log_handle:
+        process = subprocess.Popen(runtime_arguments(item, instance_id), cwd=deployment_package_path(item), env=environment, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, start_new_session=os.name == 'posix')
+    PROCESS_HANDLES[instance_id] = process
+    return {"id": instance_id, "ordinal": ordinal, "pid": process.pid, "ownerRunId": RUN_ID, "state": "RUNNING", "startedAt": now(), "stoppedAt": None, "log": str(log_path)}
+
+
+def start_instances(item: dict) -> None:
+    require_local_runtime(item)
     item["instances"] = []
-    for ordinal in range(int(item["desiredInstances"])):
-        instance_id = f"{item['id'][:8]}-{ordinal + 1}"
-        log_path = LOGS_DIR / f"{instance_id}.log"
-        environment = worker_environment()
-        enabled_starters = [task_id for task_id, state in (item.get("starterStates") or {}).items() if state != "STOPPED"]
-        environment.update({"MINA_DEPLOYMENT_ID": item["id"], "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": item["environment"], "MINA_APPLICATION_DIR": str(deployment_package_path(item) / "application"), "MINA_ENABLED_STARTERS": json.dumps(enabled_starters), **deployment_secret_values(item["id"])})
-        environment.update(application_environment({key: environment[key] for key in
-            ('MINA_DEPLOYMENT_ID', 'MINA_INSTANCE_ID', 'MINA_ENVIRONMENT', 'MINA_APPLICATION_DIR', 'MINA_ENABLED_STARTERS')}))
-        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-        with log_path.open("ab") as log_handle:
-            process = subprocess.Popen(runtime_arguments(item, instance_id), cwd=deployment_package_path(item), env=environment, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, start_new_session=os.name == 'posix')
-        PROCESS_HANDLES[instance_id] = process
-        item["instances"].append({"id": instance_id, "ordinal": ordinal + 1, "pid": process.pid, "ownerRunId": RUN_ID, "state": "RUNNING", "startedAt": now(), "stoppedAt": None, "log": str(log_path)})
-
-
-def process_alive(pid: int) -> bool:
     try:
-        if pid <= 0:
-            return False
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+        for ordinal in range(1, int(item["desiredInstances"]) + 1):
+            item["instances"].append(start_instance(item, ordinal))
+    except BaseException:
+        terminate_instances(item, force=True)
+        raise
+
+
+def terminate_instance(instance: dict, force: bool = False) -> None:
+    instance_id = instance.get("id", "")
+    if instance.get('ownerRunId') != RUN_ID:
+        instance.update(state="STOPPED", stoppedAt=now())
+        return
+    process = PROCESS_HANDLES.get(instance_id)
+    if process is not None and process.poll() is None:
+        if os.name == 'nt':
+            # Python launchers and connector workers can keep the log and port
+            # open after only the immediate subprocess is terminated.
+            taskkill = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'taskkill.exe'
+            subprocess.run([str(taskkill), '/PID', str(process.pid), '/T', '/F'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=5, check=False)
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+            except ProcessLookupError:
+                process.wait(timeout=5)
+    if PROCESS_HANDLES.get(instance_id) is process:
+        PROCESS_HANDLES.pop(instance_id, None)
+    instance.update(state="STOPPED", stoppedAt=now())
 
 
 def terminate_instances(item: dict, force: bool = False) -> None:
     for instance in item.get("instances", []):
-        pid = int(instance.get("pid") or 0)
-        process = PROCESS_HANDLES.pop(instance.get("id", ""), None)
-        if process and process.poll() is None:
-            def send_signal(kill):
-                if os.name == 'posix':
-                    try: os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
-                    except ProcessLookupError: pass
-                else:
-                    process.kill() if kill else process.terminate()
-            send_signal(force)
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                send_signal(True)
-                process.wait(timeout=5)
-        elif instance.get("ownerRunId") == RUN_ID and process_alive(pid):
-            try:
-                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM) if force else signal.SIGTERM)
-            except OSError:
-                pass
-        instance.update(state="STOPPED", stoppedAt=now())
+        terminate_instance(instance, force)
+
+
+def instance_running(instance: dict) -> bool:
+    # Popen.poll checks the owned process handle on both platforms.
+    process = PROCESS_HANDLES.get(instance.get("id", ""))
+    return instance.get("ownerRunId") == RUN_ID and process is not None and process.poll() is None
 
 
 def reconcile_instances() -> None:
@@ -1402,11 +1422,9 @@ def reconcile_instances() -> None:
             continue
         dead = []
         for instance in item.get("instances", []):
-            if instance.get("state") == "RUNNING" and instance.get("ownerRunId") != RUN_ID:
-                instance.update(state="FAILED", stoppedAt=now())
-                dead.append(instance["id"])
-                changed = True
-            elif instance.get("state") == "RUNNING" and not process_alive(int(instance.get("pid") or 0)):
+            if instance.get("state") != "RUNNING":
+                continue
+            if not instance_running(instance):
                 instance.update(state="FAILED", stoppedAt=now())
                 dead.append(instance["id"])
                 changed = True
@@ -1803,10 +1821,17 @@ def instance_action(deployment_id: str, instance_id: str, action: str, request: 
         current["status"] = "SUSPENDED" if action == "suspend" else "RUNNING"; states[instance_id] = current; write_json(PROCESS_STATES_FILE, states)
     elif (item.get("dataPlaneId") or item.get("machine")) != "localhost": raise HTTPException(409, "Instance-level control requires a connected remote agent implementation")
     else:
-        process = PROCESS_HANDLES.get(instance_id)
-        if action == "stop" and process and process.poll() is None: process.terminate(); instance["state"] = "STOPPED"
-        elif action == "start": item["state"] = "RUNNING"; start_instances(item)
-        elif action == "restart": terminate_instances(item); start_instances(item); item["state"] = "RUNNING"
+        if action == "stop":
+            terminate_instance(instance)
+        else:
+            require_local_runtime(item)
+            process = PROCESS_HANDLES.get(instance_id)
+            if action == "start" and process is not None and process.poll() is None:
+                raise HTTPException(409, "This runtime instance is already running.")
+            if action == "restart":
+                terminate_instance(instance)
+            instance.update(start_instance(item, int(instance["ordinal"])))
+            item["state"] = "RUNNING"
         write_json(DEPLOYMENTS_FILE, deployments)
     audit(f"instance.{action}", instance_id); return {"deploymentId":deployment_id, "instanceId":instance_id, "action":action, "state":instance.get("state", current.get("status"))}
 

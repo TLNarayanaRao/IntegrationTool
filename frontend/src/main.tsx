@@ -1597,7 +1597,7 @@ type WorkspaceActions = {
   update: (id: string, value: WorkspaceStatus) => void;
 };
 
-type ExecutionBatch = { id: string; mode: "run" | "debug"; active: boolean; tasks: {taskId: string; name: string; status: string}[]; view?: any };
+type ExecutionBatch = { id: string; mode: "run" | "debug"; active: boolean; tasks: {taskId: string; name: string; packagePath?: string; status: string}[]; view?: any };
 
 function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; entry?: WorkspaceEntry; appearance: WorkspaceAppearance }) {
   const initialProject = entry?.project || initial;
@@ -4051,7 +4051,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {debugState && debugCommandError && <div className="debug-command-error" role="alert">{debugCommandError}<button type="button" onClick={() => setDebugCommandError("")} aria-label="Dismiss debugger message">×</button></div>}
       {executionBatch && <label className="execution-batch-select">Execution task
         <select value={batchTaskId} onChange={event => focusBatchTask(event.target.value)}>
-          {executionBatch.tasks.map(item => <option key={item.taskId} value={item.taskId}>{item.name} · {item.status}</option>)}
+          {executionBatch.tasks.map(item => <option key={item.taskId} value={item.taskId}>{item.packagePath ? `${item.packagePath} / ` : ""}{item.name} · {item.status}</option>)}
         </select>
       </label>}
       </div>

@@ -486,15 +486,27 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any) -> d
         try:
             path = subscription if subscription.startswith('projects/') else client.subscription_path(project_id, subscription)
             response = await asyncio.to_thread(client.pull, request={'subscription': path, 'max_messages': max(1, min(1000,int(cfg.get('maxMessages') or 1)))}, timeout=float(cfg.get('receiveTimeout') or cfg.get('timeoutSeconds') or cfg.get('timeout') or 30))
-            values = [{'data': item.message.data.decode(errors='replace'), 'ackId': item.ack_id} for item in response.received_messages]
+            values = []
+            for item in response.received_messages:
+                message = item.message
+                message_id = getattr(message, 'message_id', None)
+                published = getattr(message, 'publish_time', None)
+                values.append({'id': message_id, 'messageId': message_id,
+                               'data': message.data.decode(errors='replace'), 'ackId': item.ack_id,
+                               'attributes': dict(getattr(message, 'attributes', None) or {}),
+                               'publishTime': published.isoformat() if published else None})
             mode = str(cfg.get('acknowledgeMode') or 'Auto').lower()
             if mode not in ('client','manual','explicit client','explicit client dups ok') and cfg.get('acknowledge') is not False and response.received_messages:
                 await asyncio.to_thread(client.acknowledge, request={'subscription':path,
                     'ack_ids':[item.ack_id for item in response.received_messages]})
-            result = {'subscription': path, 'count': len(values), 'messages': values}
+            first = values[0] if values else {}
+            result = {'subscription': path, 'count': len(values), 'messages': values,
+                      'MessageID': first.get('messageId'), 'PublishTime': first.get('publishTime'),
+                      'Data': first.get('data'), 'Attributes': first.get('attributes', {}),
+                      'AckID': first.get('ackId'), 'ackId': first.get('ackId')}
             if len(values) == 1:
                 from .observability import messaging_carrier
-                carrier = messaging_carrier({'attributes': dict(response.received_messages[0].message.attributes)})
+                carrier = messaging_carrier({'attributes': first['attributes']})
                 if carrier:
                     result['attributes'] = carrier
             return result

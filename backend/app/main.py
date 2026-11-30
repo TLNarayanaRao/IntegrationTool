@@ -11,6 +11,7 @@ import httpx
 from .faults import MinaFault
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -283,7 +284,8 @@ def _listener_endpoints(item: Project, task, environment: str, base_url: str = '
         live = {**effective, 'apiPublicBaseUrl': ''}
         configured_url = public_base(effective) + path
         live_url = public_base(live) + path
-        relative_url = f'/api/listeners/{item.id}{path}'
+        relative_url = (f'/api/listener-tasks/{quote(item.id, safe="")}/{quote(task.id, safe="")}{path}' if _execution_key(item.id) != item.id
+                        else f'/api/listeners/{item.id}{path}')
         methods = methods_for(effective)
         endpoints.append({'taskId': task.id, 'activityId': activity.id, 'name': activity.name, 'type': activity.type,
                           'methods': methods, 'path': path, 'url': live_url, 'previewUrl': base_url.rstrip('/') + relative_url if base_url else relative_url,
@@ -2806,10 +2808,17 @@ def _batch_view(project_id: str, batch: dict, selected: str | None = None) -> di
     view = None
     for task_id, row in batch['tasks'].items():
         status = _batch_task_status(row)
-        rows.append({'taskId': task_id, 'name': row['name'], 'status': status, 'error': row.get('error')})
+        rows.append({'taskId': task_id, 'name': row['name'], 'packagePath': row['packagePath'],
+                     'status': status, 'error': row.get('error')})
         if task_id == selected:
             session = debugger.sessions.get(row.get('sessionId'))
-            view = debugger.view(session) if session else dict(runtime_states.get(row['key'], {}))
+            state = runtime_states.get(row['key'], {})
+            view = debugger.view(session) if session else {
+                field: state[field] for field in ('logs', 'endpoints', 'activityOutputs', 'taskOutputs') if field in state
+            }
+            if state.get('lastExecution') and not session:
+                latest = state['lastExecution']
+                view['lastExecution'] = {field: latest[field] for field in ('correlationId', 'startedAt', 'endedAt', 'durationMs')}
             if batch['mode'] == 'run' and status not in terminal_execution_states:
                 snapshot = runtime.execution_snapshot(project_id, task_id)
                 if snapshot:
@@ -2866,7 +2875,8 @@ async def launch_execution_batch(project_id: str, http_request: Request,
     batch = {'id': str(uuid4()), 'mode': request.mode, 'tasks': {}}
     execution_batches[project_id] = batch
     for index, launch in enumerate(request.tasks):
-        row = {'key': f"batch:{batch['id']}:{index}", 'name': tasks[launch.task_id].name,
+        task = tasks[launch.task_id]
+        row = {'key': f"batch:{batch['id']}:{index}", 'name': task.name, 'packagePath': task.package_path,
                'status': 'starting', 'subtask': launch.test_subtask}
         batch['tasks'][launch.task_id] = row
         row['launch'] = asyncio.create_task(_execute_batch_task(project_id, http_request, launch, row, request.mode))
@@ -2944,19 +2954,49 @@ def _configured_http_methods(activity) -> set[str]:
         values = str(configured).split(',')
     return {str(value).strip().upper() for value in values if str(value).strip()}
 
-@app.api_route('/api/listeners/{project_id}/{listener_path:path}', methods=HTTP_LISTENER_METHODS)
 async def invoke_listener(project_id: str, listener_path: str, request: Request, environment: str = 'local'):
+    if _batch_active(project_id):
+        raise HTTPException(409, 'Open the active task’s preview URL from Execution task.')
+    return await _invoke_listener(project_id, listener_path, request, environment)
+
+
+async def invoke_batch_listener(project_id: str, task_id: str, listener_path: str, request: Request):
+    batch = execution_batches.get(project_id)
+    row = batch['tasks'].get(task_id) if batch else None
+    if not row or batch.get('stopping') or _batch_task_status(row) not in ('listening', 'paused', 'running'):
+        raise HTTPException(404, 'The selected task has no active batch listener.')
+    session = debugger.sessions.get(row.get('sessionId'))
+    state = session or runtime_states.get(row['key'], {})
+    if not any(endpoint.get('type') in ('http_listener', 'rest', 'soap') for endpoint in state.get('endpoints', [])):
+        raise HTTPException(404, 'The selected task has no active batch listener.')
+    token = execution_owner.set((project_id, row['key']))
+    try:
+        return await _invoke_listener(project_id, listener_path, request, state.get('environment', 'local'), task_id=task_id)
+    finally:
+        execution_owner.reset(token)
+
+
+for method in HTTP_LISTENER_METHODS:
+    app.add_api_route('/api/listeners/{project_id}/{listener_path:path}', invoke_listener,
+                      methods=[method], operation_id=f'preview_listener_{method.lower()}')
+    app.add_api_route('/api/listener-tasks/{project_id}/{task_id}/{listener_path:path}', invoke_batch_listener,
+                      methods=[method], operation_id=f'preview_batch_listener_{method.lower()}')
+
+
+async def _invoke_listener(project_id: str, listener_path: str, request: Request, environment: str, *, task_id: str | None = None):
     item = await asyncio.to_thread(get_project, project_id)
     if not item: raise HTTPException(404, 'Project not found')
+    key = _execution_key(project_id)
     debug_state = next((state for state in debugger.sessions.values()
-                        if state['project'].id == project_id and state.get('httpHandler') and not state.get('stopRequested')), None)
+                        if state['project'].id == project_id and state.get('_executionKey', project_id) == key
+                        and state.get('httpHandler') and not state.get('stopRequested')), None)
     debug_routes = None
     if debug_state:
         item = debug_state['project']
         environment = debug_state.get('environment', environment)
         debug_routes = {(endpoint['taskId'], endpoint['activityId']) for endpoint in debug_state.get('endpoints', [])}
     request_path = '/' + listener_path
-    starter_tasks = [task for task in item.tasks if task.kind == 'starter']
+    starter_tasks = [task for task in item.tasks if task.kind == 'starter' and (task_id is None or task.id == task_id)]
     candidates = [(task, activity) for task in starter_tasks
                   for activity in effective_event_activities(task.activities, task.transitions)
                   if activity.type in ('http_listener', 'rest', 'soap')
@@ -3000,14 +3040,19 @@ async def invoke_listener(project_id: str, listener_path: str, request: Request,
             task_id,listener_id=metadata
             selected_task=next(value for value in item.tasks if value.id==task_id)
             if debug_state:return await debug_state['httpHandler'](metadata,payload)
-            resources={resource.id:resource for resource in item.resources}
-            result=await runtime.run(selected_task,payload,resources,properties,listener_id,item,environment=environment)
-            await _write_runtime_logs(item, environment, result.logs)
-            combined_logs=list(runtime_states.get(project_id,{}).get('logs',[]))+result.logs
-            _publish_runtime_state(project_id,status='listening' if result.status=='completed' else 'failed',logs=combined_logs[-500:],result=result,environment=environment)
-            await _record_execution(execution_history.save_run, item, selected_task, environment, result)
-            if result.status!='completed':raise RuntimeError('Integration execution failed')
-            return result.output
+            token = execution_owner.set((project_id, key)) if key != project_id else None
+            try:
+                resources={resource.id:resource for resource in item.resources}
+                result=await runtime.run(selected_task,payload,resources,properties,listener_id,item,environment=environment)
+                await _write_runtime_logs(item, environment, result.logs)
+                combined_logs=list(runtime_states.get(key,{}).get('logs',[]))+result.logs
+                _publish_runtime_state(project_id,status='listening' if result.status=='completed' else 'failed',logs=combined_logs[-500:],result=result,environment=environment)
+                await _record_execution(execution_history.save_run, item, selected_task, environment, result)
+                if result.status!='completed':raise RuntimeError('Integration execution failed')
+                return result.output
+            finally:
+                if token is not None:
+                    execution_owner.reset(token)
         preview_routes=[((selected.id,activity.id),resolved_cfg) for selected,activity,resolved_cfg in resolved if activity.type!='soap' and (resolved_cfg.get('host'),resolved_cfg.get('port'))==(effective.get('host'),effective.get('port'))]
         preview=ListenerApp(preview_routes,handle_preview,cfg,warm_workers=False)
         class ListenerResponse(Response):
@@ -3036,7 +3081,7 @@ async def invoke_listener(project_id: str, listener_path: str, request: Request,
     payload = {'body': body, 'method': request.method, 'path': request_path, 'query': dict(request.query_params), 'headers': dict(request.headers), 'pathParameters': path_parameters, 'auth': claims}
     resources = {resource.id: resource for resource in item.resources}
     result = await runtime.run(task, payload, resources, properties, listener.id, item, environment=environment)
-    deployment = runtime_states.get(project_id, {})
+    deployment = runtime_states.get(key, {})
     combined_logs = list(deployment.get('logs', [])) + result.logs
     append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
     _publish_runtime_state(project_id, status='listening' if result.status == 'completed' else 'failed', logs=combined_logs[-500:], result=result, environment=environment)

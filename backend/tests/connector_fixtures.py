@@ -1,6 +1,34 @@
 """Ephemeral loopback connector fixtures. No existing server data is used."""
 import ipaddress
+import importlib
+import sys
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime,timedelta,timezone
+from pathlib import Path
+from uuid import uuid4
+
+
+@contextmanager
+def generated_connectors(files):
+    """Import the generated adapter with the relative imports of an actual archive."""
+    package = f'_mina_generated_{uuid4().hex}'
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / package
+        for name, content in files.items():
+            if not name.startswith('application/'):
+                continue
+            path = target / name.removeprefix('application/')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        sys.path.insert(0, directory)
+        try:
+            yield importlib.import_module(f'{package}.connectors')
+        finally:
+            sys.path.remove(directory)
+            for name in tuple(sys.modules):
+                if name == package or name.startswith(f'{package}.'):
+                    sys.modules.pop(name, None)
 
 
 def certificates(root):

@@ -1,12 +1,12 @@
 """Sender configuration regressions; no live-cloud throughput claims."""
 import asyncio
 import unittest
-import types
 from unittest.mock import MagicMock, patch
 from app import google_pubsub
 from app.models import SharedResource
 from app.runtime import WorkflowRuntime
 from app.raw_python import raw_python_files
+from backend.tests.connector_fixtures import generated_connectors
 
 
 class FakePublisher:
@@ -44,19 +44,18 @@ class SenderSettingsTests(unittest.TestCase):
         files=raw_python_files({'id':'qa','name':'QA','resources':[], 'tasks':[{'id':'main','name':'Main',
             'kind':'subtask','activities':[{'id':'p','name':'Publish','type':'pubsub','config':{'operation':'publish'}}],
             'transitions':[],'groups':[]}]},{'local':[]})
-        generated=types.ModuleType('generated_sender')
-        exec(compile(files['application/connectors.py'],'generated-connectors.py','exec'),generated.__dict__)
         clients=[]
         def factory(**kwargs):
             client=FakePublisher(**kwargs);clients.append(client);return client
-        async def exercise():
+        async def exercise(generated):
             await generated.close_pubsub()
             try:
                 await generated.pubsub('publish', {'projectId':'qa','batchDelayThresholdMilliseconds':30},
                     {'topic':'qa','batchDelayThresholdMilliseconds':0,'waitForDelivery':True},{})
                 self.assertEqual(clients[0].kwargs['batch_settings'].max_latency,.001)
             finally: await generated.close_pubsub()
-        with patch('google.cloud.pubsub_v1.PublisherClient', side_effect=factory): asyncio.run(exercise())
+        with generated_connectors(files) as generated, patch('google.cloud.pubsub_v1.PublisherClient', side_effect=factory):
+            asyncio.run(exercise(generated))
 
 
 if __name__=='__main__':unittest.main()

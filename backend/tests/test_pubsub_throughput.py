@@ -1,6 +1,7 @@
 """Pub/Sub correctness/concurrency guards; no hosted-cloud rate claims."""
 import asyncio
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timezone
 from threading import Event
 from unittest.mock import MagicMock, patch
 import types
@@ -105,6 +106,8 @@ class PubsubThroughputTests(unittest.TestCase):
         async def exercise():
             result=await connectors.pubsub('pull',{'projectId':'qa','endpoint':'regional.example.invalid'},{'subscription':'test'},None)
             self.assertEqual(result['messages'][0]['data'],'body')
+            self.assertEqual(result['Attributes'], {})
+            self.assertIsNone(result['PublishTime'])
             client.acknowledge.assert_called_once_with(request={'subscription':'projects/qa/subscriptions/test','ack_ids':['ack']})
             client.acknowledge.reset_mock()
             await connectors.pubsub('pull',{'projectId':'qa'},{'subscription':'test','acknowledgeMode':'Client'},None)
@@ -112,5 +115,22 @@ class PubsubThroughputTests(unittest.TestCase):
         with patch('google.cloud.pubsub_v1.SubscriberClient',return_value=client) as create:
             asyncio.run(exercise())
             self.assertEqual(create.call_args_list[0].kwargs['client_options']['api_endpoint'],'regional.example.invalid')
+
+    def test_direct_pull_exposes_message_metadata_for_existing_workflow_mappings(self):
+        from google.cloud import pubsub_v1
+        published = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        client = MagicMock()
+        client.pull.return_value = pubsub_v1.types.PullResponse(received_messages=[
+            {'ack_id': 'ack', 'message': {'message_id': 'id-1', 'data': b'body',
+             'attributes': {'category': 'orders'}, 'publish_time': published}},
+        ])
+        with patch('google.cloud.pubsub_v1.SubscriberClient', return_value=client):
+            result = asyncio.run(connectors.pubsub('pull', {'projectId': 'qa'},
+                                                   {'subscription': 'projects/qa/subscriptions/test'}, None))
+        self.assertEqual(result['messages'][0], {'id': 'id-1', 'messageId': 'id-1', 'data': 'body',
+                         'attributes': {'category': 'orders'}, 'publishTime': published.isoformat(), 'ackId': 'ack'})
+        self.assertEqual(result['MessageID'], 'id-1')
+        self.assertEqual(result['Attributes'], {'category': 'orders'})
+        self.assertEqual(result['Data'], 'body')
 
 if __name__=='__main__':unittest.main()
