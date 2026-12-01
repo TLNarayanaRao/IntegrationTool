@@ -771,17 +771,21 @@ async def ai_generate(request: AIBuildRequest):
     try:
         from .ai_build_assets import attach_mapping, prepare_assets, references, test_mapping_samples
         from .ai_builder import _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested
+        from .models import AIBuildSample
+
         confirmed = confirmed_delivery_requested(request.requirement)
-        samples = [(sample.name, sample.content) for sample in request.samples]
+        samples = request.samples
         if request.sample_input is not None:
             if samples:
                 raise ValueError('Submit sample_input or a list of named samples.')
-            samples = [('Sample input', request.sample_input)]
-        if len({name.casefold() for name, _ in samples}) != len(samples):
+            samples = [AIBuildSample(name='Sample input', content=request.sample_input)]
+        if len({sample.name.casefold() for sample in samples}) != len(samples):
             raise ValueError('Use distinct filenames for the mapping samples.')
-        for name, sample in samples:
-            if len(sample.encode('utf-8')) > 262144:
-                raise ValueError(f'{name} exceeds the 256 KiB sample input limit.')
+        for sample in samples:
+            if len(sample.content.encode('utf-8')) > 262144:
+                raise ValueError(f'{sample.name} exceeds the 256 KiB sample input limit.')
+            if sample.expected and len(sample.expected.content.encode('utf-8')) > 262144:
+                raise ValueError(f'The expected output for {sample.name} exceeds 256 KiB.')
         graph_check = 'Verified that generated flows reach a terminal and have no cyclic transitions.'
         if not request.design_assets and not references(request.requirement):
             if samples:
@@ -814,7 +818,7 @@ async def ai_generate(request: AIBuildRequest):
         checked = _review_proposal(attach_mapping(proposal, assets))
         checked['planningDecisions'].append(graph_check)
         if samples:
-            results = await test_mapping_samples(checked, samples)
+            results = await test_mapping_samples(checked, samples, assets['target'][0])
             if request.sample_input is not None:
                 checked['sampleVerification'] = {key: value for key, value in results[0].items() if key != 'name'}
             else:

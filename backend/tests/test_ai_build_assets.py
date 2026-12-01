@@ -46,6 +46,24 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_expected_output_comparison_is_structural_and_strict(self):
+        from app.ai_output_check import first_output_difference
+
+        compare = first_output_difference
+        self.assertIsNone(compare('{"n":1.0,"flag":true}', '{"flag":true,"n":1}', 'json', {}))
+        self.assertIn('/items/0', compare('{"items":[true]}', '{"items":[1]}', 'json', {}))
+        self.assertIn('/missing~1key', compare('{"missing/key":1}', '{}', 'json', {}))
+        with self.assertRaisesRegex(ValueError, 'Duplicate JSON key'):
+            compare('{"x":1,"x":2}', '{"x":2}', 'json', {})
+        self.assertIsNone(compare('<p:root xmlns:p="urn:order" a="1" b="2">\n  <p:item>ok</p:item>\n</p:root>',
+                                  '<root xmlns="urn:order" b="2" a="1"><item>ok</item></root>', 'xml', {}))
+        self.assertIn('/root/item[1]', compare('<root><item>a</item></root>', '<root><item>b</item></root>', 'xml', {}))
+        self.assertIn('Element name', compare('<root><a/><b/></root>', '<root><b/><a/></root>', 'xml', {}))
+        self.assertIn('Text differs', compare('<root xml:space="preserve"> <item/></root>',
+                                              '<root xml:space="preserve"><item/></root>', 'xml', {}))
+        with self.assertRaisesRegex(ValueError, 'DTDs are disabled'):
+            compare('<!DOCTYPE root><root/>', '<root/>', 'xml', {})
+
     def test_merges_workbooks_eliminates_duplicate_parser_and_checks_each_sample(self):
         from app.debugger import DebugManager
         from app.models import Project
@@ -65,8 +83,11 @@ class AIBuildAssetsTests(unittest.TestCase):
         request = {'scope': 'project', 'requirement': requirement,
                    'design_assets': [item.model_dump() for item in designs],
                    'samples': [
-                       {'name': 'valid.json', 'content': '{"id":"abc","total":42}'},
+                       {'name': 'valid.json', 'content': '{"id":"abc","total":42}',
+                        'expected': {'format': 'json', 'content': '{"total":42.0,"id":"ABC"}'}},
                        {'name': 'invalid.json', 'content': '{"id":"abc"}'},
+                       {'name': 'wrong-total.json', 'content': '{"id":"abc","total":42}',
+                        'expected': {'format': 'json', 'content': '{"id":"ABC","total":43}'}},
                    ]}
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
             client = TestClient(app)
@@ -81,8 +102,11 @@ class AIBuildAssetsTests(unittest.TestCase):
             self.assertIn('identifiers.xlsx, totals.xlsx', decisions)
             self.assertIn('input is parsed once', decisions)
             self.assertEqual([(case['name'], case['status']) for case in draft['sampleResults']],
-                             [('valid.json', 'passed'), ('invalid.json', 'failed')])
+                             [('valid.json', 'passed'), ('invalid.json', 'failed'), ('wrong-total.json', 'failed')])
             self.assertEqual(json.loads(draft['sampleResults'][0]['output']), {'id': 'ABC', 'total': 42})
+            self.assertTrue(draft['sampleResults'][0]['expectedMatched'])
+            self.assertIn('/total', draft['sampleResults'][2]['message'])
+            self.assertEqual(json.loads(draft['sampleResults'][2]['actual']['output']), {'id': 'ABC', 'total': 42})
             request['design_assets'][-1] = asset('totals.xlsx', workbook('id', 'id')).model_dump()
             duplicate = client.post('/api/ai/generate', json=request)
             self.assertEqual(duplicate.status_code, 422)
@@ -181,12 +205,28 @@ class AIBuildAssetsTests(unittest.TestCase):
                 WorkflowRuntime, 'messaging', side_effect=AssertionError('Sample preview must not call a broker')):
             result = client.post('/api/ai/generate', json=request)
             rejected_input = client.post('/api/ai/generate', json={**request, 'sample_input': '{}'})
+            expected = (folder / 'expected-order.xml').read_text(encoding='utf-8')
+            assertions = client.post('/api/ai/generate', json={
+                'scope': 'project', 'design_assets': design, 'requirement': request['requirement'],
+                'samples': [
+                    {'name': 'order.json', 'content': payload, 'expected': {'format': 'xml', 'content': expected}},
+                    {'name': 'wrong-invoice.json', 'content': payload,
+                     'expected': {'format': 'xml', 'content': expected.replace('30857', '30858')}},
+                ],
+            })
         self.assertEqual(result.status_code, 200, result.text)
         draft = result.json()
         self.assertIn('30 workbook rows', draft['summary'])
         self.assertEqual(draft['assetFindings'], [])
         self.assertEqual(draft['sampleVerification']['status'], 'passed')
         self.assertEqual(draft['sampleVerification']['format'], 'XML')
+        self.assertEqual(assertions.status_code, 200, assertions.text)
+        matched, mismatch = assertions.json()['sampleResults']
+        self.assertEqual(matched['status'], 'passed', matched)
+        self.assertTrue(matched['expectedMatched'])
+        self.assertEqual(mismatch['status'], 'failed')
+        self.assertIn('/OrderSettlement/InvoiceTotalCents[1]', mismatch['message'])
+        self.assertIn('<InvoiceTotalCents>30857</InvoiceTotalCents>', mismatch['actual']['output'])
         self.assertEqual(rejected_input.status_code, 200, rejected_input.text)
         self.assertEqual(rejected_input.json()['sampleVerification']['status'], 'failed')
         self.assertTrue(draft['deliveryChecks'])
@@ -317,14 +357,19 @@ class AIBuildAssetsTests(unittest.TestCase):
                 'app.ai_builder.httpx.AsyncClient', side_effect=lambda **kwargs: base_client(
                     transport=httpx.MockTransport(mock_provider), **kwargs)):
             result = TestClient(app).post('/api/ai/generate', json={
-                'scope': 'project', 'requirement': spec, 'sample_input': (folder / 'source-order.json').read_text(),
+                'scope': 'project', 'requirement': spec,
+                'samples': [{'name': 'order.json', 'content': (folder / 'source-order.json').read_text(),
+                             'expected': {'format': 'xml', 'content': (folder / 'expected-order.xml').read_text()
+                                 .replace('<OrderSettlement>', '<OrderSettlement><!--local-expected-output-marker-->')}}],
                 'design_assets': [asset(name, (folder / name).read_bytes()).model_dump()
                                   for name in ('source-order.schema.json', 'order-settlement.xsd', 'order-mapping.xlsx')],
             })
         self.assertEqual(result.status_code, 200, result.text)
         proposal = result.json()
-        self.assertEqual(proposal['sampleVerification']['status'], 'passed')
+        self.assertEqual(proposal['sampleResults'][0]['status'], 'passed', proposal['sampleResults'][0])
+        self.assertTrue(proposal['sampleResults'][0]['expectedMatched'])
         self.assertNotIn('ORD-10482', json.dumps(requests))
+        self.assertNotIn('local-expected-output-marker', json.dumps(requests))
         self.assertNotIn('DiscountTotalCents', json.dumps(requests))
         starter = proposal['project']['tasks'][0]
         kafka, pubsub = (item for item in starter['activities'] if item['type'] in ('kafka', 'pubsub'))

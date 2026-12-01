@@ -561,7 +561,8 @@ def attach_mapping(proposal, assets):
     return proposal
 
 
-async def test_mapping_samples(proposal, samples):
+async def test_mapping_samples(proposal, samples, target_shape):
+    from .ai_output_check import first_output_difference
     from .models import Project
     from .runtime import WorkflowRuntime
 
@@ -569,15 +570,31 @@ async def test_mapping_samples(proposal, samples):
     task = next(item for item in data['tasks'] if item['id'] == MAPPING_TASK_ID)
     preview = Project(id='ai-mapping-preview', name='AI Mapping Preview', tasks=[task], schemas=data['schemas'])
     xml = task['activities'][2]['config'].get('nativeXmlOutput')
+    if xml:
+        # AI Build mapping paths wrap the selected XSD element in an object.
+        # The XML comparator starts at the element itself.
+        target_shape = next(iter(target_shape['properties'].values()))
     results = []
-    for name, sample in samples:
-        result = await WorkflowRuntime().run(preview.tasks[0], sample, project=preview)
+    for sample in samples:
+        result = await WorkflowRuntime().run(preview.tasks[0], sample.content, project=preview)
         if result.status != 'completed':
             message = result.logs[-1]['message'] if result.logs else 'The sample did not pass the generated mapping.'
-            results.append({'name': name, 'status': 'failed', 'message': str(message)[:1000]})
+            results.append({'name': sample.name, 'status': 'failed', 'message': str(message)[:1000]})
             continue
         document = result.output.get('document')
         body = document if xml else json.dumps(document, indent=2, ensure_ascii=False)
-        results.append({'name': name, 'status': 'passed', 'format': 'XML' if xml else 'JSON',
-                        'output': body[:65536], 'truncated': len(body) > 65536})
+        format_name = 'xml' if xml else 'json'
+        output = {'format': format_name.upper(), 'output': body[:65536], 'truncated': len(body) > 65536}
+        if sample.expected:
+            difference = 'Expected output format must match the generated output format.'
+            if sample.expected.format == format_name:
+                try:
+                    difference = first_output_difference(sample.expected.content, body, format_name, target_shape)
+                except (ValueError, etree.Error, RecursionError, ArithmeticError) as error:
+                    difference = f'Invalid comparison document: {error}'
+            if difference:
+                results.append({'name': sample.name, 'status': 'failed', 'message': difference[:1000], 'actual': output})
+                continue
+            output['expectedMatched'] = True
+        results.append({'name': sample.name, 'status': 'passed', **output})
     return results

@@ -160,6 +160,14 @@ the generated parsing and mapping subtask in the local runtime. The preview
 shows output or a validation failure for each file. Sample data stays local
 and is discarded when the preview closes.
 
+To check the result against a known answer, attach an **Expected output** file
+under the corresponding sample. JSON comparisons ignore property order and
+preserve array order and value types. XML comparisons ignore namespace prefix
+spelling and indentation between elements. They preserve child order and
+significant text and recognize equivalent numeric values for typed XSD
+elements. A mismatch shows its location and the actual output. Resolve failed
+tests before applying the draft. Expected files stay in the local preview.
+
 **Planning decisions** shows the chosen contracts, workbook inputs, and
 structural checks. When a default parser feeds only the generated mapping,
 AI Build combines it with schema validation so the input is parsed once.

@@ -52,8 +52,10 @@ key by the consumer when each order has a single settlement.
 2. Paste the text from `requirement.txt`. Attach `source-order.schema.json`,
    `order-mapping.xlsx`, and `order-settlement.xsd` as design files. Load
    `source-order.json` under **Add sample payloads for local mapping tests**.
+   Attach `expected-order.xml` as the expected output for that sample.
 3. Generate the preview. Check for 30 workbook rows, **Confirmed delivery**,
-   and **1 of 1 passed** under **Local mapping tests**. Compare the XML to `expected-order.xml`.
+   and **1 of 1 passed** under **Local mapping tests**. The result should show
+   **Expected output matched**.
    The sample runs the mapping subtask in isolation, without connecting to a broker.
    Apply the draft. The policy in the prompt generates client acknowledgement
    on the receiver, waits for Google’s publication confirmation and adds

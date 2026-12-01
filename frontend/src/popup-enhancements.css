@@ -233,6 +233,9 @@
 .ai-file-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .ai-file-list li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ai-file-list li button { flex: 0 0 auto; }
+.ai-sample-cases li { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid var(--line); }
+.ai-sample-case-heading { display: flex; align-items: center; gap: 8px; }
+.ai-sample-case-heading span { overflow-wrap: anywhere; }
 .sample-kit-download {
   align-self: center;
   margin-top: 9px;

@@ -5481,8 +5481,9 @@ function CatchAIDialog({ options, onClose, onApply }: any) {
   const toggle = (value: string) => setSelected((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title"><header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header><main><p>Select exceptions from the current process and its called tasks. The Studio will create Catch → Throw mappings automatically.</p><div className="catch-ai-modal-list">{options.map((value: string) => <label key={value} className={selected.includes(value) ? "selected" : ""}><input type="checkbox" checked={selected.includes(value)} onChange={() => toggle(value)}/><ShieldAlert/><span><b>{value}</b><small>Map type, code, message, details, and stack trace</small></span></label>)}</div></main><footer><button onClick={() => setSelected(options)}>Select all</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><ShieldAlert/> Handle selected</button></footer></div></ModalLayer>;
 }
-type AISampleResult = { status: "passed"; format: string; output: string; truncated: boolean } |
-  { status: "failed"; message: string };
+type AISampleOutput = { format: string; output: string; truncated: boolean };
+type AISampleResult = ({ status: "passed"; expectedMatched?: boolean } & AISampleOutput) |
+  { status: "failed"; message: string; actual?: AISampleOutput };
 
 type AIProposal = {
   scope: "task" | "project";
@@ -5613,6 +5614,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const [error, setError] = useState("");
   const [designFiles, setDesignFiles] = useState<File[]>([]);
   const [sampleFiles, setSampleFiles] = useState<File[]>([]);
+  const [expectedFiles, setExpectedFiles] = useState(() => new Map<string, File>());
   useEffect(() => {
     const request = new AbortController();
     fetch("/api/ai/status", { signal: request.signal }).then(response => {
@@ -5638,7 +5640,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
         reader.readAsDataURL(file);
       })));
-      const samples = await Promise.all(sampleFiles.map(async file => ({ name: file.name, content: await file.text() })));
+      const samples = await Promise.all(sampleFiles.map(async file => {
+        const expected = expectedFiles.get(file.name);
+        return { name: file.name, content: await file.text(),
+          expected: expected && { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } };
+      }));
       const response = await fetch("/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ requirement: requirement.trim(), scope: scope === "task" ? "task" : "project", project_id: project.id, design_assets: designAssets,
@@ -5677,6 +5683,20 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   };
   const removeFile = (files: File[], set: (value: File[]) => void, file: File) => {
     set(files.filter(item => item !== file));
+    setPreview(null);
+    setError("");
+  };
+  const setExpectedFile = (name: string, file?: File) => {
+    if (file && (!/\.(json|xml)$/i.test(file.name) || !file.size || file.size > 256 * 1024)) {
+      setError("Choose a nonempty expected JSON or XML file of at most 256 KiB.");
+      return;
+    }
+    setExpectedFiles(previous => {
+      const next = new Map(previous);
+      if (file) next.set(name, file);
+      else next.delete(name);
+      return next;
+    });
     setPreview(null);
     setError("");
   };
@@ -5730,7 +5750,28 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                 addFiles(event.currentTarget, sampleFiles, setSampleFiles, 5, 256 * 1024,
                   "Select up to five nonempty sample payloads, each at most 256 KiB.")}/>
             </label>
-            {fileList(sampleFiles, setSampleFiles)}
+            {!!sampleFiles.length && <ul className="ai-file-list ai-sample-cases">
+              {sampleFiles.map(file => <li key={file.name}>
+                <div className="ai-sample-case-heading"><span>{file.name}</span>
+                  <button type="button" disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => {
+                    setExpectedFile(file.name);
+                    removeFile(sampleFiles, setSampleFiles, file);
+                  }}>Remove</button>
+                </div>
+                <label>{`Expected output for ${file.name} (optional)`}
+                  <input type="file" accept=".json,.xml" disabled={busy} onChange={event => {
+                    const expected = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (expected) setExpectedFile(file.name, expected);
+                  }}/>
+                </label>
+                {expectedFiles.has(file.name) && <div className="ai-sample-case-heading">
+                  <span>{expectedFiles.get(file.name)?.name}</span>
+                  <button type="button" disabled={busy} aria-label={`Clear expected output for ${file.name}`}
+                    onClick={() => setExpectedFile(file.name)}>Clear expected output</button>
+                </div>}
+              </li>)}
+            </ul>}
           </div>}
           <button className="generate-ai-design" disabled={busy || requirement.trim().length < 10} onClick={generate}>
             <WandSparkles/> {busy ? "Generating…" : "Generate design preview"}
@@ -5755,11 +5796,18 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               {sampleResults.map(test => <details key={test.name} open={test.status === "failed" || sampleResults.length === 1}>
                 <summary>{test.name} · {test.status === "passed" ? "Passed" : "Failed"}</summary>
                 {test.status === "passed" ? <>
+                  {test.expectedMatched && <p>Expected output matched.</p>}
                   <small>{test.format} output{test.truncated ? " · preview truncated" : ""}</small>
                   <pre>{test.output}</pre>
-                </> : <p role="alert">{test.message}</p>}
+                </> : <>
+                  <p role="alert">{test.message}</p>
+                  {test.actual && <>
+                    <small>Actual {test.actual.format} output{test.actual.truncated ? " · preview truncated" : ""}</small>
+                    <pre>{test.actual.output}</pre>
+                  </>}
+                </>}
               </details>)}
-              {sampleFailures > 0 && <p>Update or remove failed samples and generate the preview again before applying.</p>}
+              {sampleFailures > 0 && <p>Review the failing tests and generate the preview again before applying.</p>}
             </details>}
             {Boolean(preview.proposal.assetFindings?.length) && <details open>
               <summary>Schema mapping findings</summary>

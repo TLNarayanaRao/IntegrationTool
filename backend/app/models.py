@@ -279,9 +279,14 @@ class AIBuildAsset(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     content: str = Field(max_length=2_796_204)
 
+class AIBuildExpectedOutput(BaseModel):
+    format: Literal['json', 'xml']
+    content: str = Field(min_length=1, max_length=262144)
+
 class AIBuildSample(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     content: str = Field(min_length=1, max_length=262144)
+    expected: AIBuildExpectedOutput | None = None
 
 class AIBuildRequest(BaseModel):
     requirement: str = Field(min_length=10, max_length=20000)
