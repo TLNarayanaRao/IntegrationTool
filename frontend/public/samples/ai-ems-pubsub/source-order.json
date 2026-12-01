@@ -1,0 +1,22 @@
+{
+  "orderId": "ORD-10482",
+  "orderDate": "2026-11-30",
+  "customerId": "C-1741",
+  "salesChannel": "ONLINE",
+  "sku": "HD-012",
+  "productName": "Desk Organizer",
+  "currency": "USD",
+  "quantity": 12,
+  "unitPriceCents": 2499,
+  "unitCostCents": 1250,
+  "discountCentsPerUnit": 199,
+  "taxCentsPerUnit": 184,
+  "shippingCents": 799,
+  "shippingCostCents": 550,
+  "handlingFeeCents": 250,
+  "warehouseId": "PHX-01",
+  "postalCode": "08540-3210",
+  "countryCode": "US",
+  "promotionCode": "NOV-199",
+  "unitsPerCase": 6
+}

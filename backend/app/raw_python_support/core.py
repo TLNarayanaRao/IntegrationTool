@@ -51,15 +51,18 @@ class Context:
     error: Exception | None = None
     format_cursors: dict[str, Any] = field(default_factory=dict)
     task_id: str = ''
+    activity_id: str = ''
 
     def __post_init__(self) -> None:
         self.last = self.input
 
     def record(self, activity_id: str, result: Any) -> None:
+        self.activity_id = activity_id
         self.last = result
         self.outputs[activity_id] = {'output': result}
 
     def record_fault(self, activity_id: str, error: Exception) -> None:
+        self.activity_id = activity_id
         self.error = error
         fault = {'type': getattr(error, 'fault_type', type(error).__name__),
                  'code': str(getattr(error, 'code', '') or ''), 'message': str(error),
@@ -79,6 +82,7 @@ class Context:
         child.attributes = dict(self.attributes)
         child.environment_name = self.environment_name
         child.task_id = self.task_id
+        child.activity_id = self.activity_id
         child.error = self.error
         return child
 
@@ -139,7 +143,8 @@ def mapping_expression(value: Any) -> Any:
 def mapping_document(ctx: Context) -> dict:
     return {**(ctx.last if isinstance(ctx.last, dict) else {}), 'input': ctx.input,
             'last': ctx.last, 'properties': ctx.properties, 'vars': ctx.variables, 'activities': ctx.outputs,
-            'attributes': ctx.attributes, 'context': {'error': ctx.variables.get('error')}}
+            'attributes': ctx.attributes, 'context': {'error': ctx.variables.get('error'),
+                'taskId': ctx.task_id, 'activityId': ctx.activity_id, 'environment': ctx.environment_name}}
 
 
 def boundary_value(values, wrapper, fallback):

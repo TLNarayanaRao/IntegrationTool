@@ -1,16 +1,19 @@
 """Resolve explicitly supplied design assets and compile reviewed mapping rules."""
 from __future__ import annotations
 
+import ast
 import base64
 from hashlib import sha256
 from io import BytesIO
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
 
+from .ai_builder import QUEUE_RECEIVERS
 from .data_formats import DataFormats, xsd_shape
 from .faults import MinaFault
 from .mapper import validate_mapping_rules
@@ -20,6 +23,7 @@ from .xsd_openapi import XsdProjection
 
 
 MAX_ASSET = 2 * 1024 * 1024
+MAPPING_TASK_ID = 'ai-contract-mapping'
 EXTENSIONS = {'.xsd', '.json', '.schema', '.xlsx'}
 REFERENCE = re.compile(r'''["'`]([^"'`\r\n]+?\.(?:xsd|json|schema|xlsx))["'`]|(?<![\w./\\:-])([^\s"'`(),;]+?\.(?:xsd|json|schema|xlsx))(?=$|[\s),;.])''', re.IGNORECASE)
 
@@ -154,12 +158,60 @@ def _workbook(content, sheet_name):
             if transform and (transform.data_type == 'f' or transform.value is not None and not isinstance(transform.value, str)):
                 raise ValueError(f'Workbook row {index} needs a literal transformation name.')
             names = {'trim': 'trim', 'uppercase': 'upperCase', 'lowercase': 'lowerCase'}
-            operation = re.sub(r'[^a-z]', '', str(transform.value or '').lower()) if transform else ''
-            if operation and operation not in names:
-                raise ValueError(f'Workbook row {index} uses an unsupported transformation. Supported names are Trim, Uppercase and Lowercase.')
-            yield index, *(cell.value.strip() for cell in cells), names.get(operation)
+            operation = str(transform.value or '').strip() if transform else ''
+            normalized = re.sub(r'[\s_-]', '', operation.lower())
+            yield index, *(cell.value.strip() for cell in cells), names.get(normalized, operation)
     finally:
         book.close()
+
+
+def _calculation(text, known_source, target, row, primary):
+    numeric = ('integer', 'number')
+    if target['type'] not in numeric or target['repeats']:
+        raise ValueError(f'Workbook row {row} calculations require a non-repeating numeric target.')
+    if len(text) > 512:
+        raise ValueError(f'Workbook row {row} calculation exceeds 512 characters.')
+    references = {}
+
+    def bind(match):
+        path = _field(match[1], known_source, row, 'source')
+        field = known_source[path]
+        if field['type'] not in numeric or field['repeats']:
+            raise ValueError(f'Workbook row {row} calculation input {path} must be a non-repeating numeric field.')
+        identifier = f'_field{len(references)}'
+        references[identifier] = path
+        return identifier
+
+    invalid = (f'Workbook row {row} uses an unsupported transformation. Use Trim, Uppercase, Lowercase '
+               'or arithmetic with ${sourceField}, numeric literals, +, -, *, / and parentheses.')
+    # Validate all characters before replacing references so bare identifiers
+    # cannot masquerade as the temporary names used in the parsed tree.
+    if re.search(r'[^0-9.()+*/\s-]', re.sub(r'\$\{[^{}]+\}', '', text)):
+        raise ValueError(invalid)
+    try:
+        tree = ast.parse(re.sub(r'\$\{([^{}]+)\}', bind, text), mode='eval')
+    except SyntaxError:
+        raise ValueError(invalid) from None
+    if primary not in references.values():
+        raise ValueError(f'Workbook row {row} must reference its Source Field {primary} in the calculation.')
+    operators = {ast.Add: 'add', ast.Sub: 'subtract', ast.Mult: 'multiply', ast.Div: 'divide'}
+
+    def compile_node(node, depth=0):
+        if depth > 16:
+            raise ValueError(f'Workbook row {row} calculation is nested too deeply.')
+        if isinstance(node, ast.Name) and node.id in references:
+            return '${last.' + references[node.id] + '}'
+        if isinstance(node, ast.Constant) and (type(node.value) is int and node.value.bit_length() <= 128 or
+                                              type(node.value) is float and math.isfinite(node.value)):
+            return repr(node.value)
+        if isinstance(node, ast.BinOp) and type(node.op) in operators:
+            return f'{operators[type(node.op)]}({compile_node(node.left, depth + 1)}, {compile_node(node.right, depth + 1)})'
+        if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
+            operand = compile_node(node.operand, depth + 1)
+            return f'subtract(0, {operand})' if isinstance(node.op, ast.USub) else operand
+        raise ValueError(invalid)
+
+    return compile_node(tree.body)
 
 
 def _field(path, known, row, role):
@@ -203,9 +255,9 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     names = list(dict.fromkeys(_key(name) for name, _ in mentioned)) or selected
     paths = {_key(name): name for name, _ in mentioned}
     schema_names = [name for name in names if Path(name).suffix != '.xlsx']
-    books = [name for name in names if name.endswith('.xlsx')]
-    if not books:
-        books = [name for name in selected if name.endswith('.xlsx')]
+    if len(schema_names) < 2:
+        schema_names = list(dict.fromkeys([*schema_names, *(name for name in selected if not name.endswith('.xlsx'))]))
+    books = [name for name in dict.fromkeys([*names, *selected]) if name.endswith('.xlsx')]
     roles = {}
     for name, position in mentioned:
         prefix = requirement[max(0, position-65):position]
@@ -223,8 +275,6 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             primary.reverse()
     else:
         raise ValueError('Identify one source schema and one target schema in the requirement.')
-    if len(books) > 1:
-        raise ValueError('Select one XLSX mapping workbook per mapping stage.')
     def load(name):
         if name in files and files[name] is None:
             raise ValueError(f'{name} matches more than one workspace schema. Attach the intended file.')
@@ -251,28 +301,41 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     source, target = [_contract(asset, root[1] if root else '', list(catalog.values())) for asset, root in zip(contracts, roots)]
     existing_ids = {item['id'] for item in schemas}
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
-    choices, transforms = {}, {}
+    choices, transforms, calculations, origins = {}, {}, {}, {}
     if books:
         sheet = re.search(r'\b(?:mapping\s+)?sheet\s*[:=]\s*["`\']([^"`\']+)["`\']', requirement, re.I)
-        known_source, known_target = ({item['path'] for item in fields(contract[0])} for contract in (source, target))
-        for row, raw_source, raw_target, transform in _workbook(load(books[0]), sheet[1] if sheet else ''):
-            src, dst = _field(raw_source, known_source, row, 'source'), _field(raw_target, known_target, row, 'target')
-            if dst in choices:
-                raise ValueError(f'Workbook row {row} maps target {dst} more than once.')
-            choices[dst] = src
-            if transform:
-                transforms[dst] = transform
-        if not choices:
+        known_source, known_target = ({item['path']: item for item in fields(contract[0])} for contract in (source, target))
+        for book in books:
+            try:
+                for row, raw_source, raw_target, transform in _workbook(load(book), sheet[1] if sheet else ''):
+                    src, dst = _field(raw_source, known_source, row, 'source'), _field(raw_target, known_target, row, 'target')
+                    if dst in origins:
+                        raise ValueError(f'Workbook row {row} maps target {dst} more than once. First mapped in {origins[dst]}.')
+                    origins[dst] = f'{book}, row {row}'
+                    if len(origins) > 5000:
+                        raise ValueError('Use at most 5,000 target mappings across the attached workbooks.')
+                    if transform and transform not in ('trim', 'upperCase', 'lowerCase'):
+                        calculations[dst] = {'target': dst, 'targetType': known_target[dst]['type'], 'enabled': True,
+                                             'source': _calculation(transform, known_source, known_target[dst], row, src)}
+                    else:
+                        choices[dst] = src
+                        if transform:
+                            transforms[dst] = transform
+            except ValueError as exc:
+                raise ValueError(f'{book}: {exc}') from exc
+        if not choices and not calculations:
             raise ValueError('The mapping workbook has no field mappings.')
-    result = plan(source[0], target[0], choices=choices, threshold=85 if not choices else 100, exact_names=not choices)
+    reviewed = choices.keys() | calculations.keys()
+    result = plan(source[0], target[0], list(calculations.values()), choices=choices,
+                  threshold=100 if books else 85, exact_names=not books)
     rules = result['rules']
-    if choices:
-        rules = [rule for rule in rules if rule['target'] in choices or
+    if books:
+        rules = [rule for rule in rules if rule['target'] in reviewed or
                  rule.get('operator') == 'for-each' and any(path.startswith(rule['target']+'.') for path in choices)]
         for rule in rules:
             if rule['target'] in transforms:
                 if rule.get('targetType') != 'string':
-                    raise ValueError(f'Transformation for {rule["target"]} requires a scalar string field.')
+                    raise ValueError(f'{origins[rule["target"]]}: Transformation for {rule["target"]} requires a scalar string field.')
                 rule['functions'] = [transforms[rule['target']]]
     if not rules:
         raise ValueError('No unambiguous field mappings were found. Supply a mapping workbook with explicit paths.')
@@ -280,9 +343,15 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     if errors:
         raise ValueError('Generated mapping is invalid: ' + errors[0])
     findings = [f"Review target field {item['target']} ({item['status']})." for item in result['recommendations']
-                if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or choices and item['target'] not in choices)]
-    return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target, 'rules': rules,
-            'workbookRows': len(choices), 'findings': findings}
+                if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or books and item['target'] not in reviewed)]
+    decisions = [f'Use {contracts[0]["name"]} as the source contract and {contracts[1]["name"]} as the target contract.']
+    if books:
+        decisions.append(f'Compile {len(reviewed)} target mappings from {", ".join(books)}.')
+    linked = sorted(source[-1] | target[-1])
+    if linked:
+        decisions.append(f'Include the XSD dependencies required by the selected roots ({len(linked)}).')
+    return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target, 'rules': rules, 'decisions': decisions,
+            'workbookRows': len(reviewed), 'findings': findings}
 
 
 def _step(identifier, kind, config, position):
@@ -292,7 +361,8 @@ def _step(identifier, kind, config, position):
 
 SOURCES = {('file', 'read'): 'content', ('ftp', 'get'): 'content', ('sftp', 'get'): 'content',
            ('rest', 'receiver'): 'body', ('http_listener', 'listen'): 'body',
-           ('kafka', 'receive'): 'data', ('pubsub', 'subscribe'): 'data', ('ems', 'queue_receiver'): 'data'}
+           ('kafka', 'receive'): 'data', ('pubsub', 'subscribe'): 'data', ('ems', 'queue_receiver'): 'body',
+           ('jms', 'receive_message'): 'body'}
 DESTINATIONS = {('file', 'write'), ('ftp', 'put'), ('sftp', 'put'), ('rest', 'invoke'), ('http', 'request'),
                 ('kafka', 'publish'), ('pubsub', 'publish'), ('ems', 'queue_sender'), ('http_response', 'response')}
 
@@ -303,8 +373,49 @@ def _wire_document(activity, expression, media):
         field = 'body'
         config['contentType'] = media
     else:
-        field = 'content' if kind in ('file', 'ftp', 'sftp') else 'payload'
+        field = {'file': 'textContent', 'ftp': 'content', 'sftp': 'content',
+                 'kafka': 'message', 'pubsub': 'data', 'ems': 'message'}[kind]
     config['inputMappings'] = {**config.get('inputMappings', {}), field: expression}
+
+
+def _collapse_schema_parser(task, marker, source_kind):
+    """Move an unconfigured, single-use parser into the schema mapping task."""
+    edges, nodes = task['transitions'], task['activities']
+    entrance = [edge for edge in edges if edge['target'] == marker['id']]
+    if len(entrance) != 1 or task.get('groups'):
+        return None
+    tail = entrance[0]
+    parser = next(node for node in nodes if node['id'] == tail['source'])
+    config = parser['config']
+    if parser['type'] != source_kind or config.get('operation') != 'parse' or config.keys() - {'operation', 'inputMappings'}:
+        return None
+    before = [edge for edge in edges if edge['target'] == parser['id']]
+    if len(before) != 1 or sum(edge['source'] == parser['id'] for edge in edges) != 1:
+        return None
+    head = before[0]
+    if any(edge.get('type', 'success') != 'success' or edge.get('label', '').casefold() not in ('', 'success')
+           or edge.get('condition') or edge.get('bw_xpath') or edge.get('color') for edge in (head, tail)):
+        return None
+    bindings = config.get('inputMappings') or {}
+    field_name = 'xmlString' if source_kind == 'xml' else 'jsonString'
+    if not isinstance(bindings, dict) or bindings.keys() - {field_name}:
+        return None
+    binding = bindings.get(field_name)
+    if binding is not None and (not isinstance(binding, str) or not re.fullmatch(r'\$\{[^{}]+\}', binding)):
+        return None
+    # Preserve any parsing result used outside the generated mapper, including
+    # references in conditions and metadata from an imported expression.
+    references = json.dumps([
+        [node['config'] for node in nodes if node is not parser],
+        [edge for edge in edges if edge is not head and edge is not tail],
+    ])
+    names = {parser['id'], parser['name']}
+    if any(re.search(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', references) for name in names if name):
+        return None
+    head['target'] = marker['id']
+    edges.remove(tail)
+    nodes.remove(parser)
+    return parser['name'], binding
 
 
 def _isolate_delivery(tasks, main, operation, first_ids, media):
@@ -341,6 +452,7 @@ def _isolate_delivery(tasks, main, operation, first_ids, media):
                   'activities': child_steps,
                   'transitions': [{'id': f'deliver-{index}', 'source': a['id'], 'target': b['id'], 'type': 'success'}
                                   for index, (a, b) in enumerate(zip(child_steps, child_steps[1:]))]})
+    return len(chain)
 
 
 def attach_mapping(proposal, assets):
@@ -361,7 +473,10 @@ def attach_mapping(proposal, assets):
         return node['type'], node['config'].get('operation', '')
 
     activities, edges = main['activities'], main['transitions']
-    child_id = 'ai-contract-mapping'
+    source_shape, source_xsd, source_root, source_kind, _ = assets['source']
+    target_shape, target_xsd, _, target_kind, _ = assets['target']
+    decisions = [*assets['decisions']]
+    child_id = MAPPING_TASK_ID
     if any(task['id'] == child_id for task in tasks):
         raise ValueError('The generated design uses a reserved mapping task identifier.')
     if marker is None:
@@ -378,6 +493,9 @@ def attach_mapping(proposal, assets):
             if node['position']['y'] < 200:
                 node['position']['x'] = 80 + 200 * index
         edges.append({'id': 'ai-mapping-output', 'source': marker['id'], 'target': target_node['id'], 'type': 'success'})
+    collapsed = _collapse_schema_parser(main, marker, source_kind)
+    if collapsed:
+        decisions.append(f'Combine {collapsed[0]} with schema validation in the mapping task so the input is parsed once.')
     predecessors = {edge['source'] for edge in edges if edge['target'] == marker['id']}
     if len(predecessors) != 1:
         raise ValueError('The mapping step needs one upstream document.')
@@ -387,11 +505,11 @@ def attach_mapping(proposal, assets):
         prior = roots[-1] if roots else prior
     source_field = SOURCES.get(operation(prior))
     source_expression = '${last.' + source_field + '}' if source_field else '${last}'
-    source_shape, source_xsd, source_root, source_kind, _ = assets['source']
-    target_shape, target_xsd, _, target_kind, _ = assets['target']
     source_schema, target_schema = assets['contracts']
     if operation(prior) == ('xml', 'parse'):
         source_expression = '${last.xmlString}'
+    if collapsed and collapsed[1]:
+        source_expression = collapsed[1]
     marker.update(type='call_task', config={'taskId': child_id, 'inputMappings': {'payload': source_expression}})
 
     parse_config = {'operation': 'parse', 'schemaId': source_schema['id'], 'validateOutput': True}
@@ -421,9 +539,45 @@ def attach_mapping(proposal, assets):
             _wire_document(item, '${last.document}', media)
         elif item['type'] == 'end':
             item['config']['inputMappings'] = {'result': '${last.document}'}
+    if proposal.get('deliveryChecks'):
+        if not any(operation(item) in QUEUE_RECEIVERS for item in activities):
+            raise ValueError('Place the schema transformation in the confirmed-delivery receiver task.')
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', marker['id']):
+            raise ValueError('Use a transformation identifier with letters, numbers, hyphens or underscores.')
+        # A delivery emits its own receipt. Later publishers on the validated
+        # linear path still need the same document even with intervening logs.
+        document = '${activities.' + marker['id'] + '.output.document}'
+        for item in activities:
+            if item['id'] not in successors and operation(item) in (('kafka', 'publish'), ('pubsub', 'publish')):
+                _wire_document(item, document, media)
     if proposal.get('provider') == 'local-blueprint':
-        _isolate_delivery(tasks, main, operation, successors, media)
+        deliveries = _isolate_delivery(tasks, main, operation, successors, media)
+        if deliveries:
+            decisions.append(f'Group {deliveries} consecutive delivery steps so each receives the same mapped document.')
     project['schemas'] = [*project.get('schemas', []), *assets['schemas']]
     proposal['summary'] += f' Added one schema mapping subtask using {assets["workbookRows"]} workbook rows.' if assets['workbookRows'] else ' Added one schema mapping subtask using high-confidence field matches.'
     proposal['assetFindings'] = assets['findings']
+    proposal['planningDecisions'] = decisions
     return proposal
+
+
+async def test_mapping_samples(proposal, samples):
+    from .models import Project
+    from .runtime import WorkflowRuntime
+
+    data = proposal['project']
+    task = next(item for item in data['tasks'] if item['id'] == MAPPING_TASK_ID)
+    preview = Project(id='ai-mapping-preview', name='AI Mapping Preview', tasks=[task], schemas=data['schemas'])
+    xml = task['activities'][2]['config'].get('nativeXmlOutput')
+    results = []
+    for name, sample in samples:
+        result = await WorkflowRuntime().run(preview.tasks[0], sample, project=preview)
+        if result.status != 'completed':
+            message = result.logs[-1]['message'] if result.logs else 'The sample did not pass the generated mapping.'
+            results.append({'name': name, 'status': 'failed', 'message': str(message)[:1000]})
+            continue
+        document = result.output.get('document')
+        body = document if xml else json.dumps(document, indent=2, ensure_ascii=False)
+        results.append({'name': name, 'status': 'passed', 'format': 'XML' if xml else 'JSON',
+                        'output': body[:65536], 'truncated': len(body) > 65536})
+    return results

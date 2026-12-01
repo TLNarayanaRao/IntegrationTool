@@ -1,4 +1,6 @@
 import base64
+import asyncio
+from decimal import Decimal
 from io import BytesIO
 import json
 import os
@@ -8,10 +10,11 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import httpx
 from lxml import etree
 from openpyxl import Workbook
 
-from app.ai_build_assets import prepare_assets, references
+from app.ai_build_assets import _calculation, prepare_assets, references
 from app.main import app
 from app.models import AIBuildAsset, SchemaAsset
 
@@ -43,6 +46,292 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_merges_workbooks_eliminates_duplicate_parser_and_checks_each_sample(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.raw_python import engine_python_files, raw_python_files
+        from app.runtime import WorkflowRuntime
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        document = {'type': 'object', 'properties': {'id': {'type': 'string'}, 'total': {'type': 'integer'}},
+                    'required': ['id', 'total']}
+        requirement = ('Use an EMS receiver, parse JSON, transform, then publish to Pub/Sub. '
+                       'Source schema "source.schema.json"; target schema "target.schema.json". '
+                       'Use workbook "identifiers.xlsx".')
+        designs = [asset('source.schema.json', json.dumps(document).encode()),
+                   asset('target.schema.json', json.dumps(document).encode()),
+                   asset('identifiers.xlsx', workbook('id', 'id', 'Uppercase')),
+                   asset('totals.xlsx', workbook('total', 'total'))]
+        request = {'scope': 'project', 'requirement': requirement,
+                   'design_assets': [item.model_dump() for item in designs],
+                   'samples': [
+                       {'name': 'valid.json', 'content': '{"id":"abc","total":42}'},
+                       {'name': 'invalid.json', 'content': '{"id":"abc"}'},
+                   ]}
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+            client = TestClient(app)
+            result = client.post('/api/ai/generate', json=request)
+            self.assertEqual(result.status_code, 200, result.text)
+            draft = result.json()
+            main, child = draft['project']['tasks']
+            self.assertEqual([item['type'] for item in main['activities']], ['ems', 'call_task', 'pubsub', 'end'])
+            self.assertEqual(main['activities'][1]['config']['inputMappings'], {'payload': '${EMS-Queue-Receiver.body}'})
+            self.assertEqual([item['type'] for item in child['activities']], ['start', 'json', 'native_map', 'end'])
+            decisions = ' '.join(draft['planningDecisions'])
+            self.assertIn('identifiers.xlsx, totals.xlsx', decisions)
+            self.assertIn('input is parsed once', decisions)
+            self.assertEqual([(case['name'], case['status']) for case in draft['sampleResults']],
+                             [('valid.json', 'passed'), ('invalid.json', 'failed')])
+            self.assertEqual(json.loads(draft['sampleResults'][0]['output']), {'id': 'ABC', 'total': 42})
+            request['design_assets'][-1] = asset('totals.xlsx', workbook('id', 'id')).model_dump()
+            duplicate = client.post('/api/ai/generate', json=request)
+            self.assertEqual(duplicate.status_code, 422)
+            self.assertIn('totals.xlsx: Workbook row 2 maps target id more than once', duplicate.json()['detail'])
+            self.assertIn('identifiers.xlsx, row 2', duplicate.json()['detail'])
+
+        project = Project.model_validate({'id': 'optimized-mapping', **draft['project']})
+        for resource in project.resources:
+            resource.config['mode'] = 'memory'
+        resources = {resource.id: resource for resource in project.resources}
+        event = {'body': request['samples'][0]['content']}
+        expected = {'id': 'ABC', 'total': 42}
+
+        async def run(debugging):
+            runtime = WorkflowRuntime()
+            starter = project.tasks[0]
+            receiver = starter.activities[0]
+            context = {'resources': resources, 'properties': {}, 'context': {}, 'last': {}}
+            await runtime.messaging('ems', {
+                'operation': 'queue_sender', 'resourceId': receiver.config['resourceId'], 'message': event['body'],
+            }, context)
+            if debugging:
+                debugger = DebugManager(runtime)
+                session = debugger.start(project, starter.id, {}, resources, {}, [])['sessionId']
+                received = await runtime.messaging('ems', receiver.config, context)
+                view = await debugger.trigger_event(session, received)
+                self.assertEqual(view['status'], 'listening', view.get('logs'))
+            else:
+                result = await runtime.run(starter, {}, resources=resources, project=project)
+                self.assertEqual(result.status, 'completed', result.logs)
+            self.assertEqual([message['data'] for queue in runtime.messages.values() for message in queue], [expected])
+
+        for debugging in (False, True):
+            asyncio.run(run(debugging))
+        exported = project.model_dump()
+        exported['tasks'] = [{**child, 'id': 'main'}]
+        exported['active_task_id'] = 'main'
+        for compiler in (engine_python_files, raw_python_files):
+            with self.subTest(archive=compiler.__name__):
+                result = PythonMapperParityTests().exported_result(compiler, exported, json.loads(event['body']))
+                self.assertEqual(result['document'], expected)
+
+    def test_optimizer_preserves_parsers_with_explicit_settings_and_rejects_generated_cycles(self):
+        from app.ai_build_assets import attach_mapping
+        from app.ai_builder import _review_proposal, local_proposal
+
+        source = b'{"type":"object","properties":{"id":{"type":"string"}}}'
+        requirement = ('Use an EMS receiver, parse JSON, transform, then publish to Pub/Sub. '
+                       'Source schema "source.schema.json"; target schema "target.schema.json".')
+        bundle = prepare_assets(requirement, [asset('source.schema.json', source), asset('target.schema.json', source)])
+        proposal = local_proposal(requirement, 'project')
+        main = proposal['project']['tasks'][0]
+        parser = next(item for item in main['activities'] if item['type'] == 'json')
+        parser['config']['duplicateKeyPolicy'] = 'Error'
+        result = _review_proposal(attach_mapping(proposal, bundle))
+        self.assertTrue(any(item['config'].get('duplicateKeyPolicy') == 'Error' for item in result['project']['tasks'][0]['activities']))
+
+        cyclic = local_proposal('Parse JSON and log the parsed document.', 'project')
+        task = cyclic['project']['tasks'][0]
+        _, parser, log, _ = task['activities']
+        task['transitions'].append({'id': 'back', 'source': log['id'], 'target': parser['id']})
+        with self.assertRaisesRegex(ValueError, 'cyclic transitions'):
+            _review_proposal(cyclic)
+
+    def test_calculations_are_numeric_and_resolve_only_known_scalar_fields(self):
+        fields = {'qty': {'type': 'integer', 'repeats': ()},
+                  'rate': {'type': 'number', 'repeats': ()},
+                  'code': {'type': 'string', 'repeats': ()},
+                  'rows': {'type': 'integer', 'repeats': ('rows',)}}
+        target = fields['rate']
+        self.assertEqual(_calculation('${qty} * (${rate} - .5)', fields, target, 2, 'qty'),
+                         'multiply(${last.qty}, subtract(${last.rate}, 0.5))')
+        for value in ('${qty} * ${missing}', '${qty} + ${code}', '${qty} + ${rows}',
+                      '${qty} ** 2', '${qty} + max(1, 2)', '_field0 + ${qty}', '${rate} / 2'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Workbook row 2'):
+                _calculation(value, fields, target, 2, 'qty')
+
+    def test_order_sample_generates_and_publishes_30_verified_fields(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.raw_python import engine_python_files, raw_python_files
+        from app.runtime import WorkflowRuntime
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        folder = Path(__file__).resolve().parents[2] / 'frontend/public/samples/ai-ems-pubsub'
+        design = [asset(name, (folder / name).read_bytes()).model_dump()
+                  for name in ('source-order.schema.json', 'order-settlement.xsd', 'order-mapping.xlsx')]
+        payload = (folder / 'source-order.json').read_text(encoding='utf-8')
+        self.assertEqual(len(json.loads(payload)), 20)
+        request = {
+            'scope': 'project', 'design_assets': design, 'sample_input': payload,
+            'requirement': (folder / 'requirement.txt').read_text(encoding='utf-8'),
+        }
+        client = TestClient(app)
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), patch.object(
+                WorkflowRuntime, 'messaging', side_effect=AssertionError('Sample preview must not call a broker')):
+            result = client.post('/api/ai/generate', json=request)
+            rejected_input = client.post('/api/ai/generate', json={**request, 'sample_input': '{}'})
+        self.assertEqual(result.status_code, 200, result.text)
+        draft = result.json()
+        self.assertIn('30 workbook rows', draft['summary'])
+        self.assertEqual(draft['assetFindings'], [])
+        self.assertEqual(draft['sampleVerification']['status'], 'passed')
+        self.assertEqual(draft['sampleVerification']['format'], 'XML')
+        self.assertEqual(rejected_input.status_code, 200, rejected_input.text)
+        self.assertEqual(rejected_input.json()['sampleVerification']['status'], 'failed')
+        self.assertTrue(draft['deliveryChecks'])
+        generated_starter = draft['project']['tasks'][0]
+        receiver, mapping, publisher, confirm, end = generated_starter['activities']
+        self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
+        self.assertEqual(mapping['config']['inputMappings'], {'payload': '${last.body}'})
+        self.assertTrue(publisher['config']['waitForDelivery'])
+        self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
+        self.assertIn((publisher['id'], confirm['id']), [(edge['source'], edge['target']) for edge in generated_starter['transitions']])
+        self.assertEqual(end['type'], 'end')
+        project = Project.model_validate_json((folder / 'project.json').read_text(encoding='utf-8'))
+        starter, mapper_task = project.tasks
+        generated_rules = draft['project']['tasks'][1]['activities'][2]['config']['mappings']
+        self.assertEqual(mapper_task.activities[2].config['mappings'], generated_rules)
+        self.assertEqual(len(generated_rules), 30)
+        self.assertEqual(starter.activities[1].config['inputMappings'], {'payload': '${last.body}'})
+        schema_validator = etree.XMLSchema(etree.parse(str(folder / 'order-settlement.xsd')))
+        expected = etree.parse(str(folder / 'expected-order.xml')).getroot()
+
+        def check_document(document):
+            xml = etree.fromstring(document.encode())
+            schema_validator.assertValid(xml)
+            self.assertEqual(len(xml), 30)
+            for actual, expected_field in zip(xml, expected):
+                self.assertEqual(actual.tag, expected_field.tag)
+                self.assertEqual(Decimal(actual.text) if actual.tag == 'CasesEquivalent' else actual.text,
+                                 Decimal(expected_field.text) if actual.tag == 'CasesEquivalent' else expected_field.text)
+
+        check_document(draft['sampleVerification']['output'])
+        properties = {item.key: item.value for item in project.properties['local']}
+        resources = {item.id: item for item in project.resources}
+        for item in resources.values():
+            item.config['mode'] = 'memory'
+
+        async def run(debug, publish_fails=False):
+            runtime = WorkflowRuntime()
+            receiver = starter.activities[0]
+            await runtime.messaging('ems', {
+                'operation': 'queue_sender', 'resourceId': receiver.config['resourceId'],
+                'queue': properties['orders.ems.queue'], 'message': payload,
+            }, {'resources': resources, 'properties': properties, 'context': {}, 'last': {}})
+            if debug:
+                debugger = DebugManager(runtime)
+                session = debugger.start(project, starter.id, {}, resources, properties, [])['sessionId']
+                config = runtime.resolve(receiver.config, {'properties': properties})
+                outbound = await runtime.messaging('ems', config, {
+                    'resources': resources, 'properties': properties, 'context': {}, 'last': {},
+                })
+                view = await debugger.trigger_event(session, outbound)
+                self.assertEqual(view['status'], 'listening', view.get('logs'))
+                self.assertTrue(view['output']['confirmed'])
+            else:
+                if publish_fails:
+                    original = runtime.messaging
+
+                    async def fail_publish(technology, config, context):
+                        if technology == 'pubsub':
+                            self.assertTrue(config['waitForDelivery'])
+                            raise RuntimeError('Synthetic broker rejection')
+                        return await original(technology, config, context)
+
+                    with patch.object(runtime, 'messaging', side_effect=fail_publish):
+                        executed = await runtime.run(starter, {}, resources, properties, project=project)
+                    self.assertEqual(executed.status, 'failed')
+                    self.assertEqual(len(runtime.acknowledgements), 1)
+                    self.assertNotIn('Confirm-EMS-Message', executed.activity_outputs)
+                    return
+                executed = await runtime.run(starter, {}, resources, properties, project=project)
+                self.assertEqual(executed.status, 'completed', executed.logs)
+                self.assertTrue(executed.output['confirmed'])
+            self.assertFalse(runtime.acknowledgements)
+            messages = [message for key, queue in runtime.messages.items() if key.startswith('pubsub:') for message in queue]
+            self.assertEqual(len(messages), 1)
+            check_document(messages[0]['data'])
+
+        for debugging in (False, True):
+            with self.subTest(debugging=debugging):
+                asyncio.run(run(debugging))
+        asyncio.run(run(False, publish_fails=True))
+        # Provider-free tests of the exact generated transformation in both archives.
+        exported = project.model_dump()
+        exported['tasks'] = [{**mapper_task.model_dump(), 'id': 'main'}]
+        exported['active_task_id'] = 'main'
+        for compiler in (engine_python_files, raw_python_files):
+            with self.subTest(archive=compiler.__name__):
+                check_document(PythonMapperParityTests().exported_result(compiler, exported, json.loads(payload))['document'])
+
+    def test_confirmed_delivery_handles_multiple_publishers_and_rejects_unsafe_paths(self):
+        from app.ai_builder import apply_confirmed_delivery, confirmed_delivery_requested, local_proposal
+
+        self.assertTrue(confirmed_delivery_requested('Publish to Pub/Sub.\r\nDelivery policy: confirmed\r\n'))
+        self.assertFalse(confirmed_delivery_requested('Delivery policy: unconfirmed'))
+        proposal = local_proposal('Use an EMS queue to receive orders, publish to Kafka, and send message to PubSub.', 'project')
+        apply_confirmed_delivery(proposal)
+        starter = proposal['project']['tasks'][0]
+        receiver, kafka, pubsub, confirm, end = starter['activities']
+        self.assertEqual((receiver['type'], confirm['type'], end['type']), ('ems', 'confirm', 'end'))
+        self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
+        self.assertEqual([(edge['source'], edge['target']) for edge in starter['transitions']],
+                         [(left['id'], right['id']) for left, right in zip(starter['activities'], starter['activities'][1:])])
+        candidate = local_proposal('Create an EMS receiver, publish to Kafka, then publish to Pub/Sub.', 'project')
+        task = candidate['project']['tasks'][0]
+        task['transitions'].append({'id': 'alternate', 'source': task['activities'][0]['id'],
+                                    'target': task['activities'][-1]['id'], 'type': 'success_condition', 'condition': 'true'})
+        with self.assertRaisesRegex(ValueError, 'linear success path'):
+            apply_confirmed_delivery(candidate)
+
+        jms = apply_confirmed_delivery(local_proposal('Create a JMS receiver and publish to Kafka.', 'project'))
+        self.assertEqual(jms['project']['resources'][0]['type'], 'jms')
+        self.assertEqual(jms['project']['tasks'][0]['activities'][-2]['id'], 'Confirm-JMS-Message')
+
+    def test_model_assisted_build_compiles_delivery_locally_and_keeps_sample_out_of_provider_request(self):
+        from app.ai_builder import local_proposal
+
+        folder = Path(__file__).resolve().parents[2] / 'frontend/public/samples/ai-ems-pubsub'
+        spec = (folder / 'requirement.txt').read_text(encoding='utf-8').replace(
+            'Publish to Pub/Sub.', 'Publish to Kafka, log, then publish to Pub/Sub.')
+        raw_design = local_proposal(spec, 'project')
+        requests = []
+        base_client = httpx.AsyncClient
+
+        def mock_provider(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={'output': [{'content': [{'type': 'output_text', 'text': json.dumps(raw_design)}]}]})
+
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'mock-provider-key'}), patch(
+                'app.ai_builder.httpx.AsyncClient', side_effect=lambda **kwargs: base_client(
+                    transport=httpx.MockTransport(mock_provider), **kwargs)):
+            result = TestClient(app).post('/api/ai/generate', json={
+                'scope': 'project', 'requirement': spec, 'sample_input': (folder / 'source-order.json').read_text(),
+                'design_assets': [asset(name, (folder / name).read_bytes()).model_dump()
+                                  for name in ('source-order.schema.json', 'order-settlement.xsd', 'order-mapping.xlsx')],
+            })
+        self.assertEqual(result.status_code, 200, result.text)
+        proposal = result.json()
+        self.assertEqual(proposal['sampleVerification']['status'], 'passed')
+        self.assertNotIn('ORD-10482', json.dumps(requests))
+        self.assertNotIn('DiscountTotalCents', json.dumps(requests))
+        starter = proposal['project']['tasks'][0]
+        kafka, pubsub = (item for item in starter['activities'] if item['type'] in ('kafka', 'pubsub'))
+        self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
+        self.assertEqual(kafka['config']['inputMappings']['message'], '${last.document}')
+        self.assertEqual(pubsub['config']['inputMappings']['data'], '${activities.Transform.output.document}')
+
     def test_schema_paths_and_workbook_are_validated(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -76,6 +365,8 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual([node['type'] for node in delivery['activities']], ['start', 'file', 'kafka', 'end'])
         self.assertEqual(delivery['activities'][1]['config']['path'], 'out/orders.json')
         self.assertEqual(delivery['activities'][2]['config']['topic'], 'orders')
+        self.assertEqual(delivery['activities'][1]['config']['inputMappings']['textContent'], '${input.document}')
+        self.assertEqual(delivery['activities'][2]['config']['inputMappings']['message'], '${input.document}')
 
     def test_includes_bundled_project_schema_dependencies(self):
         primary = b'''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">

@@ -769,12 +769,32 @@ app.include_router(jira_story_router)
 @app.post('/api/ai/generate')
 async def ai_generate(request: AIBuildRequest):
     try:
-        from .ai_build_assets import attach_mapping, prepare_assets, references
-        from .ai_builder import _review_proposal
+        from .ai_build_assets import attach_mapping, prepare_assets, references, test_mapping_samples
+        from .ai_builder import _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested
+        confirmed = confirmed_delivery_requested(request.requirement)
+        samples = [(sample.name, sample.content) for sample in request.samples]
+        if request.sample_input is not None:
+            if samples:
+                raise ValueError('Submit sample_input or a list of named samples.')
+            samples = [('Sample input', request.sample_input)]
+        if len({name.casefold() for name, _ in samples}) != len(samples):
+            raise ValueError('Use distinct filenames for the mapping samples.')
+        for name, sample in samples:
+            if len(sample.encode('utf-8')) > 262144:
+                raise ValueError(f'{name} exceeds the 256 KiB sample input limit.')
+        graph_check = 'Verified that generated flows reach a terminal and have no cyclic transitions.'
         if not request.design_assets and not references(request.requirement):
-            return await generate_ai_design(request.requirement, request.scope, request.current_task)
+            if samples:
+                raise ValueError('Add source and target design contracts to test a generated mapping.')
+            design_context = ('Studio adds confirmation locally. Generate a single linear queue receiver and '
+                              'publisher path to End without acknowledgement activities.') if confirmed else ''
+            proposal = await generate_ai_design(request.requirement, request.scope, request.current_task,
+                                                design_context=design_context)
+            checked = _review_proposal(apply_confirmed_delivery(proposal)) if confirmed else proposal
+            checked['planningDecisions'] = [graph_check]
+            return checked
         if request.scope != 'project':
-            raise ValueError('Select Complete Project for a schema-driven flow with generated subtasks.')
+            raise ValueError('Select Add Tasks or Replace Project for a schema-driven flow with generated subtasks.')
         saved = get_project(request.project_id) if request.project_id else None
         assets = await asyncio.to_thread(prepare_assets, request.requirement, request.design_assets,
                                          saved.schemas if saved else (), project_dir(saved.id) if saved else None)
@@ -785,8 +805,21 @@ async def ai_generate(request: AIBuildRequest):
                    'Place exactly one mapper activity at the business-document transformation point. '
                    'Do not generate replacement schemas or field mappings. Use the required source and target protocols. '
                    'Use call_task with config.taskId to separate reusable or complex stages into subtasks. Avoid unnecessary subtasks for simple steps.')
+        if confirmed:
+            context += (' Studio adds confirmation locally. Keep the queue receiver, mapper and publishers on one linear '
+                        'success path to End. Omit separate acknowledgement and delivery subtasks.')
         proposal = await generate_ai_design(prompt, 'project', design_context=context)
-        return _review_proposal(attach_mapping(proposal, assets))
+        if confirmed:
+            apply_confirmed_delivery(proposal, schema_mapping=True)
+        checked = _review_proposal(attach_mapping(proposal, assets))
+        checked['planningDecisions'].append(graph_check)
+        if samples:
+            results = await test_mapping_samples(checked, samples)
+            if request.sample_input is not None:
+                checked['sampleVerification'] = {key: value for key, value in results[0].items() if key != 'name'}
+            else:
+                checked['sampleResults'] = results
+        return checked
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f'AI provider rejected the design request (HTTP {exc.response.status_code}). Check the runtime AI configuration.') from None
     except httpx.RequestError:
@@ -2651,12 +2684,18 @@ def script_transform_generate(payload: dict):
 @app.post('/api/conditions/evaluate')
 def evaluate_condition(payload: dict):
     expression, supplied = str(payload.get('expression','')), payload.get('context') or {}
-    context = {
-        'last': supplied.get('last', {}), 'input': supplied.get('input', {}),
-        'properties': supplied.get('properties', {}), 'vars': supplied.get('vars', {}),
-        'activities': supplied.get('activities', {}),
-    }
     try:
+        from types import SimpleNamespace
+        from .models import CustomFunction
+
+        if not isinstance(supplied, dict):
+            raise ValueError('Sample context must be a JSON object')
+        functions = payload.get('custom_functions') or []
+        if not isinstance(functions, list):
+            raise ValueError('Project functions must be a list')
+        context = {key: supplied.get(key, {}) for key in
+                   ('last', 'input', 'properties', 'vars', 'activities', 'tasks', 'context', 'attributes')}
+        context['project'] = SimpleNamespace(custom_functions=[CustomFunction.model_validate(item) for item in functions])
         if payload.get('bw_xpath'):
             from .models import Transition
             edge = Transition(id='preview', source='preview', target='output', type='success_condition',

@@ -279,12 +279,18 @@ class AIBuildAsset(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     content: str = Field(max_length=2_796_204)
 
+class AIBuildSample(BaseModel):
+    name: str = Field(min_length=1, max_length=512)
+    content: str = Field(min_length=1, max_length=262144)
+
 class AIBuildRequest(BaseModel):
     requirement: str = Field(min_length=10, max_length=20000)
     scope: Literal['task', 'project'] = 'task'
     current_task: dict[str, Any] | None = None
     project_id: str | None = Field(default=None, max_length=128)
     design_assets: list[AIBuildAsset] = Field(default_factory=list, max_length=12)
+    sample_input: str | None = Field(default=None, min_length=1, max_length=262144)
+    samples: list[AIBuildSample] = Field(default_factory=list, max_length=5)
 
 class DebugBreakpointRule(BaseModel):
     task_id: str = Field(min_length=1, max_length=256)

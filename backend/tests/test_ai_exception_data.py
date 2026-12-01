@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -110,6 +112,87 @@ class AIExceptionDataTests(unittest.TestCase):
         updated['tasks'][0]['transitions'].pop()
         with self.assertRaisesRegex(ValueError, 'disconnected activities'):
             _review_proposal({'scope': 'task', 'project': updated}, model_generated=True)
+
+    def test_local_builder_preserves_file_payload_through_studio_and_archives(self):
+        from app.raw_python import engine_python_files, raw_python_files
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+            source, target = Path(directory, 'orders.json'), Path(directory, 'result.json')
+            source.write_text('{"order": 42}', encoding='utf-8')
+            spec = (f'Read a file. Source path: "{source.as_posix()}"\n'
+                    f'Parse JSON, log, render JSON, and write to a file. Target path: "{target.as_posix()}"')
+            response = TestClient(app).post('/api/ai/generate', json={'scope': 'project', 'requirement': spec})
+            self.assertEqual(response.status_code, 200, response.text)
+            project = {'id': 'ai-file-regression', **response.json()['project']}
+            task = project['tasks'][0]
+            task['id'] = 'main'
+            _, read, parse, _, render, write, end = task['activities']
+            self.assertEqual(parse['config']['inputMappings'], {'jsonString': '${' + read['id'] + '.textContent}'})
+            self.assertEqual(render['config']['inputMappings'], {'value': '${' + parse['id'] + '}'})
+            self.assertEqual(write['config']['inputMappings'], {'textContent': '${' + render['id'] + '.content}'})
+            # Allow repeated runs against the same test file, then compare its actual content.
+            write['config']['overwrite'] = True
+            end['config']['inputMappings'] = {'rendered': '${' + render['id'] + '.content}'}
+            expected = {'rendered': json.dumps({'order': 42}, indent=2)}
+            parity = PythonMapperParityTests()
+            parity.assert_studio(project, {}, expected)
+            self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'order': 42})
+            for compiler in (engine_python_files, raw_python_files):
+                target.unlink()
+                self.assertEqual(parity.exported_result(compiler, project, {}), expected)
+                self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'order': 42})
+
+    def test_model_builder_retries_an_invalid_design_at_most_once(self):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+            good = asyncio.run(generate('Log the generated message', 'project'))
+        broken = {**good, 'project': {**good['project'], 'tasks': []}}
+        responses = [broken, good]
+        requests = []
+        client = httpx.AsyncClient
+
+        def provider(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={
+                'output': [{'content': [{'type': 'output_text', 'text': json.dumps(responses.pop(0))}]}],
+            })
+
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture-key'}), patch(
+                'app.ai_builder.httpx.AsyncClient',
+                side_effect=lambda **kwargs: client(transport=httpx.MockTransport(provider), **kwargs)):
+            design = asyncio.run(generate('Log the generated message', 'project'))
+            self.assertEqual(design['project'], good['project'])
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0]['input'], requests[1]['input'])
+            self.assertIn('failed MINA validation', requests[1]['instructions'])
+            responses.extend([broken, broken])
+            with self.assertRaisesRegex(ValueError, 'must contain a task'):
+                asyncio.run(generate('Log the generated message', 'project'))
+            self.assertEqual(len(requests), 4)
+
+    def test_local_builder_sends_the_same_document_to_each_delivery(self):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+            proposal = asyncio.run(generate(
+                'Host POST /orders with a REST receiver. Parse JSON, publish to Kafka, publish to Pub/Sub, '
+                'send to EMS and send response.', 'project'))
+        project = Project.model_validate({'id': 'ai-multi-delivery', **proposal['project']})
+        for connection in project.resources:
+            connection.config['mode'] = 'memory'
+        resources = {item.id: item for item in project.resources}
+        runtime = WorkflowRuntime()
+        payload = {'order': 42}
+        result = asyncio.run(runtime.run(project.tasks[0], {'body': json.dumps(payload)}, resources, project=project))
+        self.assertEqual(result.status, 'completed', result.logs)
+        self.assertEqual(result.output['body'], payload)
+        self.assertEqual(len(runtime.messages), 3)
+        for messages in runtime.messages.values():
+            self.assertEqual([message['data'] for message in messages], [payload])
+
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+            xml = asyncio.run(generate('Host POST /orders with a REST receiver, render XML, publish to Kafka and send response.', 'project'))
+        responder = xml['project']['tasks'][0]['activities'][-1]
+        self.assertEqual(responder['config']['contentType'], 'application/xml')
+        self.assertEqual(responder['config']['inputMappings']['body'], '${Render-XML.content}')
 
     def test_ai_builder_checks_model_output_and_keeps_task_credentials_local(self):
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):

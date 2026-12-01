@@ -18,6 +18,7 @@ import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import ApiBlueprint from "./ApiBlueprint";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraStoryChange } from "./JiraStoryDialog";
+import { appendAiDraftTasks, reuseAiDraftSchemas } from "./aiDraftTasks";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
@@ -96,6 +97,7 @@ import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
 import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContractRefresh";
 import { sampleMappingImpact } from "./sampleMappingImpact";
 import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
+import TransitionConditionEditor, { renameTransitionReference } from "./TransitionConditionEditor";
 import { activityCircuitDefaults, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, newEndpointDraft, type EndpointConfig } from "./HttpEndpointSetup";
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
@@ -198,7 +200,7 @@ type Node = {
   position: { x: number; y: number };
   config: Record<string, any>;
 };
-type Edge = {
+export type Edge = {
   id: string;
   source: string;
   target: string;
@@ -4772,7 +4774,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     activities: t.activities.map((n) => n.id === selected
                       ? { ...n, ...c, id: to, name: to }
                       : { ...n, config: rewriteActivityReference(n.config, from, to) }),
-                    transitions: t.transitions.map((edge) => ({ ...edge, bw_xpath: rewriteBwEdgeVariables(edge, { [selected]: to }), source: edge.source === selected ? to : edge.source, target: edge.target === selected ? to : edge.target })),
+                    transitions: t.transitions.map((edge) => ({
+                      ...edge,
+                      condition: renameTransitionReference(edge.condition, selected, from, to),
+                      bw_xpath: rewriteBwEdgeVariables(edge, { [selected]: to }),
+                      source: edge.source === selected ? to : edge.source, target: edge.target === selected ? to : edge.target,
+                    })),
                     groups: (t.groups || []).map((group) => ({ ...group, member_activity_ids: group.member_activity_ids.map((id) => id === selected ? to : id) })),
                   };
                 });
@@ -4783,8 +4790,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             />
           ) : edge ? (
             <EdgeConfig
+              key={JSON.stringify([project.id, task.id, edge.id])}
               edge={edge}
-              properties={project.properties[project.active_environment] || []}
+              project={project}
+              task={task}
               update={(c: any) =>
                 mutateTask((t) => ({
                   ...t,
@@ -5131,17 +5140,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       />}
       {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={updated=>{const saved=normalizeProject(updated);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
       {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}/>}
-      {aiBuilderOpen && <AIBuilderDialog currentTask={task} projectId={project.id} onClose={() => setAiBuilderOpen(false)}
-        prepare={(proposal: AIProposal) => {
+      {aiBuilderOpen && <AIBuilderDialog currentTask={task} project={project} packages={explorerPackagePaths("tasks")} onClose={() => setAiBuilderOpen(false)}
+        prepare={(proposal: AIProposal, mode, destination) => {
           if (proposal.scope === "task" && task.kind === "subtask" && proposal.project.tasks[0]?.kind === "starter" &&
               project.tasks.some(item => item.activities.some(activity => calledTask(activity)?.id === task.id))) {
             throw new Error("This subtask is called by another task. Generate a separate starter task to keep those calls valid.");
           }
-          return prepareAiDraft(project, task, proposal);
+          return prepareAiDraft(project, task, proposal, mode, destination);
         }}
         onApply={(draft: AIProjectDraft) => {
           const id = draft.project.active_task_id;
-          setOpenTaskIds(draft.scope === "task" ? [...new Set([...openTaskIds, id])] : [id]);
+          setOpenTaskIds(draft.scope === "project" ? [id] : [...new Set([...openTaskIds, id])]);
           setProject(draft.project);
           setSelected(""); setSelectedIds([]); setSelectedEdge(null); setAiBuilderOpen(false);
           setLogs([{ level: "INFO", message: `Applied AI Build design. ${draft.issues.length} validation findings remain in the draft.` }]);
@@ -5472,49 +5481,71 @@ function CatchAIDialog({ options, onClose, onApply }: any) {
   const toggle = (value: string) => setSelected((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title"><header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header><main><p>Select exceptions from the current process and its called tasks. The Studio will create Catch → Throw mappings automatically.</p><div className="catch-ai-modal-list">{options.map((value: string) => <label key={value} className={selected.includes(value) ? "selected" : ""}><input type="checkbox" checked={selected.includes(value)} onChange={() => toggle(value)}/><ShieldAlert/><span><b>{value}</b><small>Map type, code, message, details, and stack trace</small></span></label>)}</div></main><footer><button onClick={() => setSelected(options)}>Select all</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><ShieldAlert/> Handle selected</button></footer></div></ModalLayer>;
 }
+type AISampleResult = { status: "passed"; format: string; output: string; truncated: boolean } |
+  { status: "failed"; message: string };
+
 type AIProposal = {
   scope: "task" | "project";
   provider: string;
   summary: string;
   assetFindings?: string[];
+  deliveryChecks?: string[];
+  planningDecisions?: string[];
+  sampleVerification?: AISampleResult;
+  sampleResults?: (AISampleResult & { name: string })[];
   project: Partial<Project> & { tasks: Task[] };
 };
 
 type AIProjectDraft = {
-  scope: AIProposal["scope"];
+  scope: "task" | "append" | "project";
   project: Project;
+  tasks: Task[];
   issues: ValidationIssue[];
 };
 
-function prepareAiDraft(current: Project, task: Task, proposal: AIProposal): AIProjectDraft {
+function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode: AIProjectDraft["scope"], destination: string): AIProjectDraft {
   const generated = proposal.project;
-  const scoped = proposal.scope === "task";
-  if (!generated.tasks.length || (scoped && generated.tasks.length !== 1)) {
+  const scoped = mode === "task", replacingProject = mode === "project";
+  if (proposal.scope !== (scoped ? "task" : "project") || !generated.tasks.length || (scoped && generated.tasks.length !== 1)) {
     throw new Error("AI Build returned an invalid number of tasks for this scope.");
   }
   const resourceIds = new Map<string, string>();
   const schemaIds = new Map<string, string>();
-  const mergeAssets = <T extends Resource | SchemaDoc>(saved: T[], added: T[], aliases: Map<string, string>): T[] => {
+  const workspaceNames = new Map<string, Set<string>>();
+  if (mode === "append") for (const item of [...current.tasks, ...current.resources, ...current.schemas]) {
+    const key = studioNameKey(packagePath(item.package_path));
+    if (!workspaceNames.has(key)) workspaceNames.set(key, new Set());
+    workspaceNames.get(key)!.add(studioNameKey(item.name));
+  }
+  const mergeAssets = <T extends Resource | SchemaDoc>(saved: T[], added: T[], aliases: Map<string, string>, schemaNames = false): T[] => {
     const ids = new Set(saved.map(item => item.id.toLowerCase()));
-    const namesByPackage = new Map<string, Set<string>>();
+    const namesByPackage = mode === "append" ? workspaceNames : new Map<string, Set<string>>();
+    const packageKey = (item: T) => mode === "append" ? studioNameKey(packagePath(item.package_path)) : packagePath(item.package_path);
     for (const item of [...saved, ...added]) {
-      const key = packagePath(item.package_path);
+      const key = packageKey(item);
       if (!namesByPackage.has(key)) namesByPackage.set(key, new Set());
     }
-    for (const item of saved) namesByPackage.get(packagePath(item.package_path))?.add(activityReferenceName(item.name).toLowerCase());
+    for (const item of saved) namesByPackage.get(packageKey(item))?.add(studioNameKey(item.name));
     return added.map(item => {
       const id = ids.has(item.id.toLowerCase()) ? uniqueActivityName(`ai-${item.id}`, ids) : item.id;
       aliases.set(item.id, id);
       ids.add(id.toLowerCase());
-      const names = namesByPackage.get(packagePath(item.package_path))!;
-      return { ...item, id, name: uniqueActivityName(activityReferenceName(item.name), names) };
+      const names = namesByPackage.get(packageKey(item))!;
+      const base = studioObjectName(item.name) || (schemaNames ? "Generated-Schema" : "Generated-Connection");
+      const extension = schemaNames ? base.match(/\.[^./]+$/)?.[0] || "" : "";
+      const stem = extension ? base.slice(0, -extension.length) : base;
+      let name = base;
+      for (let suffix = 2; names.has(studioNameKey(name)); suffix++) name = `${stem}-${suffix}${extension}`;
+      names.add(studioNameKey(name));
+      return { ...item, id, name };
     });
   };
-  const savedResources = scoped ? current.resources : current.resources.filter(item => item.library_origin);
-  const savedSchemas = scoped ? current.schemas : current.schemas.filter(item => item.library_origin);
-  const savedTasks = scoped ? current.tasks : current.tasks.filter(item => item.library_origin);
+  const savedResources = replacingProject ? current.resources.filter(item => item.library_origin) : current.resources;
+  const savedSchemas = replacingProject ? current.schemas.filter(item => item.library_origin) : current.schemas;
+  const savedTasks = replacingProject ? current.tasks.filter(item => item.library_origin) : current.tasks;
   const resources = mergeAssets(savedResources, generated.resources || [], resourceIds);
-  const schemas = mergeAssets(savedSchemas, generated.schemas || [], schemaIds);
+  const schemaCandidates = reuseAiDraftSchemas(savedSchemas, generated.schemas || [], schemaIds);
+  const schemas = mergeAssets(savedSchemas, schemaCandidates, schemaIds, true);
   const rebind = (value: any, field = ""): any => {
     if (typeof value === "string") {
       if (/(?:resource|connection)id$/i.test(field)) return resourceIds.get(value) ?? value;
@@ -5533,41 +5564,55 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal): AIP
     activities: item.activities.map(activity => ({ ...activity, config: rebind(activity.config) })),
     groups: item.groups?.map(group => ({ ...group, config: rebind(group.config) })),
   }));
-  if (!scoped && generatedTasks.some(item => savedTasks.some(saved => saved.id === item.id))) {
+  if (replacingProject && generatedTasks.some(item => savedTasks.some(saved => saved.id === item.id))) {
     throw new Error("A generated task identifier conflicts with an installed integration library.");
   }
-  const nextTasks = normalizeProject({ ...current, tasks: generatedTasks, active_task_id: generatedTasks[0].id }).tasks;
+  const added = mode === "append" ? appendAiDraftTasks({
+    tasks: savedTasks, resources: [...savedResources, ...resources], schemas: [...savedSchemas, ...schemas],
+  }, generatedTasks, destination) : generatedTasks;
+  const nextTasks = normalizeProject({ ...current, tasks: added, active_task_id: added[0].id }).tasks;
   const candidate: Project = {
     ...current,
-    ...(!scoped ? {
+    ...(replacingProject ? {
       name: activityReferenceName(generated.name || current.name),
       description: generated.description ?? current.description,
       packaging: { ...current.packaging, ...generated.packaging },
     } : {}),
     process: undefined,
     active_task_id: nextTasks[0].id,
-    tasks: scoped ? savedTasks.map(item => item.id === task.id ? nextTasks[0] : item) : [...nextTasks, ...savedTasks],
+    tasks: scoped ? savedTasks.map(item => item.id === task.id ? nextTasks[0] : item) :
+      mode === "append" ? [...savedTasks, ...nextTasks] : [...nextTasks, ...savedTasks],
     resources: [...savedResources, ...resources],
     schemas: [...savedSchemas, ...schemas],
   };
-  const issues = scoped ? validateTaskDefinition(candidate, nextTasks[0]) : validateProjectDefinition(candidate);
-  return { scope: proposal.scope, project: candidate, issues };
+  const taskIds = new Set(nextTasks.map(item => item.id));
+  const resourceTargets = new Set(resources.map(item => item.id));
+  const schemaTargets = new Set(schemas.map(item => item.id));
+  const issues = scoped ? validateTaskDefinition(candidate, nextTasks[0]) : validateProjectDefinition(candidate).filter(issue =>
+    replacingProject || (issue.taskId && taskIds.has(issue.taskId)) ||
+    (issue.target?.kind === "resource" && resourceTargets.has(issue.target.id)) ||
+    (issue.target?.kind === "schema" && schemaTargets.has(issue.target.id)));
+  return { scope: mode, project: candidate, tasks: nextTasks, issues };
 }
 
-function AIBuilderDialog({ currentTask, projectId, onClose, prepare, onApply }: {
+function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply }: {
   currentTask: Task;
-  projectId: string;
+  project: Project;
+  packages: string[];
   onClose: () => void;
-  prepare: (proposal: AIProposal) => AIProjectDraft;
+  prepare: (proposal: AIProposal, mode: AIProjectDraft["scope"], destination: string) => AIProjectDraft;
   onApply: (draft: AIProjectDraft) => void;
 }) {
   const [requirement, setRequirement] = useState("");
-  const [scope, setScope] = useState<AIProposal["scope"]>("task");
-  const [preview, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft } | null>(null);
+  const [scope, setScope] = useState<AIProjectDraft["scope"]>("append");
+  const [destination, setDestination] = useState(packagePath(currentTask.package_path));
+  const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
+  const preview = generated?.base === project ? generated : null;
   const [status, setStatus] = useState<{ provider: string; model?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [designFiles, setDesignFiles] = useState<File[]>([]);
+  const [sampleFiles, setSampleFiles] = useState<File[]>([]);
   useEffect(() => {
     const request = new AbortController();
     fetch("/api/ai/status", { signal: request.signal }).then(response => {
@@ -5593,26 +5638,56 @@ function AIBuilderDialog({ currentTask, projectId, onClose, prepare, onApply }: 
         reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
         reader.readAsDataURL(file);
       })));
+      const samples = await Promise.all(sampleFiles.map(async file => ({ name: file.name, content: await file.text() })));
       const response = await fetch("/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ requirement: requirement.trim(), scope, project_id: projectId, design_assets: designAssets,
-          current_task: scope === "task" ? currentTask : undefined }),
+        body: JSON.stringify({ requirement: requirement.trim(), scope: scope === "task" ? "task" : "project", project_id: project.id, design_assets: designAssets,
+          current_task: scope === "task" ? currentTask : undefined, samples }),
       });
       const output = await response.json();
       if (!response.ok) throw new Error(typeof output.detail === "string" ? output.detail : "AI Build could not generate a design.");
-      setPreview({ proposal: output, draft: prepare(output) });
+      setPreview({ proposal: output, draft: prepare(output, scope, destination), base: project });
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "AI Build could not generate a design.");
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
-  const changeScope = (value: AIProposal["scope"]) => {
+  const changeScope = (value: AIProjectDraft["scope"]) => {
     setScope(value);
     setPreview(null);
     setError("");
   };
+  const addFiles = (input: HTMLInputElement, previous: File[], set: (value: File[]) => void, maxFiles: number, limit: number, limits: string) => {
+    const incoming = [...(input.files || [])];
+    input.value = "";
+    if (!incoming.length) return;
+    const all = [...previous, ...incoming];
+    if (all.length > maxFiles || incoming.some(file => !file.size || file.size > limit)) {
+      setError(limits);
+      return;
+    }
+    if (new Set(all.map(file => file.name.toLowerCase())).size !== all.length) {
+      setError("Use distinct filenames. Remove the previous file before replacing it.");
+      return;
+    }
+    set(all);
+    setPreview(null);
+    setError("");
+  };
+  const removeFile = (files: File[], set: (value: File[]) => void, file: File) => {
+    set(files.filter(item => item !== file));
+    setPreview(null);
+    setError("");
+  };
+  const fileList = (files: File[], set: (value: File[]) => void) => !!files.length && <ul className="ai-file-list">
+    {files.map(file => <li key={file.name}><span>{file.name}</span><button type="button" disabled={busy}
+      aria-label={`Remove ${file.name}`} onClick={() => removeFile(files, set, file)}>Remove</button></li>)}
+  </ul>;
   const issues = preview?.draft.issues ?? [];
+  const legacyTest = preview?.proposal.sampleVerification;
+  const sampleResults = preview?.proposal.sampleResults ?? (legacyTest ? [{ name: "Sample input", ...legacyTest }] : []);
+  const sampleFailures = sampleResults.filter(result => result.status === "failed").length;
   const provider = preview?.proposal.provider ?? status?.provider;
   return <ModalLayer className="modal-backdrop">
     <div className="runtime-modal ai-builder-dialog" role="dialog" aria-modal="true" aria-labelledby="ai-builder-title">
@@ -5623,48 +5698,74 @@ function AIBuilderDialog({ currentTask, projectId, onClose, prepare, onApply }: 
       <main>
         <section className="ai-requirement">
           <div className="ai-scope">
-            <button disabled={busy} className={scope === "task" ? "active" : ""} onClick={() => changeScope("task")}><Activity/> Current Task</button>
-            <button disabled={busy} className={scope === "project" ? "active" : ""} onClick={() => changeScope("project")}><Package/> Complete Project</button>
+            <button type="button" disabled={busy} aria-pressed={scope === "append"} onClick={() => changeScope("append")}><Package/> Add Tasks</button>
+            <button type="button" disabled={busy || !!designFiles.length || !!sampleFiles.length} aria-pressed={scope === "task"} onClick={() => changeScope("task")}><Activity/> Replace Task</button>
+            <button type="button" disabled={busy} aria-pressed={scope === "project"} onClick={() => changeScope("project")}><Package/> Replace Project</button>
             <small>{provider === "openai" ? ("Model-assisted" + (status?.model ? ` · ${status.model}` : "")) :
               provider === "local-blueprint" ? "Local blueprint · recognizes named activities and common flow patterns" :
               provider === "unavailable" ? "Builder status unavailable" : "Checking builder status…"}</small>
           </div>
+          {scope === "append" && <label>Task package
+            <select value={destination} disabled={busy} onChange={event => { setDestination(event.target.value); setPreview(null); }}>
+              {[...new Set([destination, ...packages])].map(path => <option key={path}>{path}</option>)}
+            </select>
+          </label>}
           <label>Describe the integration requirement
             <textarea autoFocus disabled={busy} maxLength={20000} value={requirement}
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
-          <label>Design files
+          <label>Add design files
             <input type="file" multiple accept=".xsd,.json,.schema,.xlsx" disabled={busy} onChange={event => {
-              const files = [...(event.currentTarget.files ?? [])];
-              event.currentTarget.value = "";
-              setPreview(null);
-              if (files.length > 12 || files.some(file => file.size > 2 * 1024 * 1024)) {
-                setError("Select up to 12 design files, each at most 2 MiB.");
-                return;
-              }
-              setDesignFiles(files);
-              if (files.length) setScope("project");
-              setError("");
+              addFiles(event.currentTarget, designFiles, files => {
+                setDesignFiles(files);
+                if (scope === "task") setScope("append");
+              }, 12, 2 * 1024 * 1024, "Select up to 12 nonempty design files, each at most 2 MiB.");
             }}/>
           </label>
-          {designFiles.length > 0 && <div>
-            <small>{designFiles.map(file => file.name).join(", ")}</small>
-            <button type="button" disabled={busy} onClick={() => { setDesignFiles([]); setPreview(null); }}>Clear design files</button>
+          {fileList(designFiles, setDesignFiles)}
+          {scope !== "task" && <div className="ai-sample-input">
+            <label>Add sample payloads for local mapping tests (optional)
+              <input type="file" multiple accept=".json,.xml,.txt" disabled={busy} onChange={event =>
+                addFiles(event.currentTarget, sampleFiles, setSampleFiles, 5, 256 * 1024,
+                  "Select up to five nonempty sample payloads, each at most 256 KiB.")}/>
+            </label>
+            {fileList(sampleFiles, setSampleFiles)}
           </div>}
           <button className="generate-ai-design" disabled={busy || requirement.trim().length < 10} onClick={generate}>
             <WandSparkles/> {busy ? "Generating…" : "Generate design preview"}
           </button>
-          {error && <p className="ai-builder-error" role="alert">{error}</p>}
+          {(error || generated && !preview) && <p className="ai-builder-error" role="alert">
+            {error || "The project changed after generation. Generate a new preview before applying."}
+          </p>}
         </section>
         <section className="ai-preview" aria-live="polite">
           {preview ? <>
             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
+            {!!preview.proposal.planningDecisions?.length && <details open>
+              <summary>Planning decisions</summary>
+              <ul>{preview.proposal.planningDecisions.map(decision => <li key={decision}>{decision}</li>)}</ul>
+            </details>}
+            {!!preview.proposal.deliveryChecks?.length && <details open>
+              <summary>Confirmed delivery</summary>
+              <ul>{preview.proposal.deliveryChecks.map(check => <li key={check}>{check}</li>)}</ul>
+            </details>}
+            {!!sampleResults.length && <details open>
+              <summary>Local mapping tests · {sampleResults.length - sampleFailures} of {sampleResults.length} passed</summary>
+              {sampleResults.map(test => <details key={test.name} open={test.status === "failed" || sampleResults.length === 1}>
+                <summary>{test.name} · {test.status === "passed" ? "Passed" : "Failed"}</summary>
+                {test.status === "passed" ? <>
+                  <small>{test.format} output{test.truncated ? " · preview truncated" : ""}</small>
+                  <pre>{test.output}</pre>
+                </> : <p role="alert">{test.message}</p>}
+              </details>)}
+              {sampleFailures > 0 && <p>Update or remove failed samples and generate the preview again before applying.</p>}
+            </details>}
             {Boolean(preview.proposal.assetFindings?.length) && <details open>
               <summary>Schema mapping findings</summary>
               <ul>{preview.proposal.assetFindings?.slice(0, 25).map(finding => <li key={finding}>{finding}</li>)}</ul>
             </details>}
-            {preview.proposal.project.tasks.map(item => <article key={item.id}>
+            {preview.draft.tasks.map(item => <article key={item.id}>
               <b>{item.name}</b><small>{item.kind}</small>
               <div>{item.activities.map(activity => <span key={activity.id}>{activity.name}</span>)}</div>
             </article>)}
@@ -5673,14 +5774,16 @@ function AIBuilderDialog({ currentTask, projectId, onClose, prepare, onApply }: 
               <ul>{issues.slice(0, 15).map(issue => <li key={issue.id}>{issue.message} {issue.remedy}</li>)}</ul>
               {issues.length > 15 && <p>Use Studio validation to see the remaining findings after applying the draft.</p>}
             </details>}
+            <details><summary>Review generated task JSON</summary><pre>{JSON.stringify(preview.draft.tasks, null, 2)}</pre></details>
             <details><summary>Review generated project JSON</summary><pre>{JSON.stringify(preview.proposal.project, null, 2)}</pre></details>
           </> : <div className="ai-preview-empty"><WandSparkles/><b>{busy ? "Generating the design…" : "Your design preview appears here"}</b></div>}
         </section>
       </main>
       <footer>
-        {preview && <span>{scope === "task" ? "Applying replaces the current task’s flow." : "Applying replaces the current project design."}</span>}
+        {preview && <span>{scope === "append" ? `Adds ${preview.draft.tasks.length} ${preview.draft.tasks.length === 1 ? "task" : "tasks"} to ${destination}.` :
+          scope === "task" ? "Applying replaces the current task’s flow." : "Applying replaces the current project design."}</span>}
         <button onClick={onClose}>Cancel</button>
-        <button className="primary" disabled={!preview || busy} onClick={() => preview && onApply(preview.draft)}>Apply draft</button>
+        <button className="primary" disabled={!preview || busy || sampleFailures > 0} onClick={() => preview && onApply(preview.draft)}>Apply draft</button>
       </footer>
     </div>
   </ModalLayer>;
@@ -6364,7 +6467,7 @@ function ThemePicker({ theme, setTheme, plainMode, setPlainMode }: any) {
     </div>
   );
 }
-type SampleProject = { id: string; name: string; category: string; description: string; activities: string[]; file: string; ready: boolean; family?: string };
+type SampleProject = { id: string; name: string; category: string; description: string; activities: string[]; file: string; ready: boolean; family?: string; kit?: string };
 function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (file: File) => Promise<any> }) {
   const [samples, setSamples] = useState<SampleProject[]>([]), [search, setSearch] = useState(""), [loading, setLoading] = useState(true), [opening, setOpening] = useState(""), [error, setError] = useState("");
   useEffect(() => {
@@ -6392,7 +6495,13 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
   return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div className="sample-gallery">
     <div className="sample-gallery-header"><span><BookOpen/><span><b>Installed sample projects</b><small>Learn with editable projects bundled with MINA Studio</small></span></span><button aria-label="Close samples" onClick={onClose}>×</button></div>
     <div className="sample-gallery-search"><Search/><input autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search samples, activities, or technologies…"/><button onClick={() => setSearch("HTTP & REST")}>HTTP &amp; REST examples</button></div>
-    <div className="sample-gallery-content">{loading ? <div className="sample-gallery-empty"><LoaderCircle/> Loading installed samples…</div> : visible.map((sample) => <article key={sample.id}><div className="sample-card-heading"><span><Package/></span><div><em>{sample.category}</em><h3>{sample.name}</h3></div><i className={sample.ready ? "ready" : "setup"}>{sample.ready ? "READY TO RUN" : "CONNECTION SETUP"}</i></div><p>{sample.description}</p><div className="sample-activities">{sample.activities.map((activity) => <code key={activity}>{activity}</code>)}</div><button disabled={!!opening} onClick={() => void open(sample)}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> Open editable sample</>}</button></article>)}{!loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
+    <div className="sample-gallery-content">{loading ? <div className="sample-gallery-empty"><LoaderCircle/> Loading installed samples…</div> : visible.map((sample) => <article key={sample.id}>
+      <div className="sample-card-heading"><span><Package/></span><div><em>{sample.category}</em><h3>{sample.name}</h3></div><i className={sample.ready ? "ready" : "setup"}>{sample.ready ? "READY TO RUN" : "CONNECTION SETUP"}</i></div>
+      <p>{sample.description}</p>
+      <div className="sample-activities">{sample.activities.map((activity) => <code key={activity}>{activity}</code>)}</div>
+      <button disabled={!!opening} onClick={() => void open(sample)}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> Open editable sample</>}</button>
+      {sample.kit && <a className="sample-kit-download" href={sample.kit} download>Download sample kit</a>}
+    </article>)}{!loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
     <div className="sample-gallery-footer"><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a><button onClick={onClose}>Close</button></div>{error && <p className="sample-gallery-error"><AlertTriangle/>{error}</p>}
   </div></ModalLayer>;
 }
@@ -7981,21 +8090,20 @@ function Mappings({ value, change }: any) {
     </div>
   );
 }
-function EdgeConfig({ edge, properties, update, onDelete }: any) {
-  const [sample, setSample] = useState('{\n  "last": { "status": "OK", "amount": 100 },\n  "input": {},\n  "properties": {}\n}'), [result, setResult] = useState<any>(null), [testing, setTesting] = useState(false);
-  const functions = ["exists()", "empty()", "contains(, )", "startsWith(, )", "endsWith(, )", "matches(, )", "not()", " and ", " or "];
-  const paths = ["${last.status}", "${last.amount}", "${input}", ...properties.slice(0, 8).map((property: Property) => `\${properties.${property.key}}`)];
-  const evaluate = async () => {
-    setTesting(true);
-    try {
-      const context = JSON.parse(sample), response = await fetch("/api/conditions/evaluate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ expression: edge.condition || "", bw_xpath: edge.bw_xpath, context }) });
-      const output = await response.json(); setResult(response.ok ? output.result : output.detail || "Evaluation failed");
-    } catch (error: any) { setResult(error.message); }
-    setTesting(false);
-  };
+function EdgeConfig({ edge, project, task, update, onDelete }: {
+  edge: Edge; project: Project; task: Task; update: (patch: Partial<Edge>) => void; onDelete: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
   return <div className="transition-editor">
-    <header><label>Transition type<select value={edge.type || "success"} onChange={(event) => update({ type: event.target.value })}><option value="success">Success</option><option value="success_condition">Success with condition</option><option value="success_no_match">Otherwise</option><option value="error">Error</option></select></label><label className="transition-label">Canvas label <small>optional</small><input value={edge.label || ""} onChange={(event) => update({ label: event.target.value })} placeholder="Plain transition" maxLength={80}/></label><label className="transition-color">Line color<input type="color" aria-label="Transition color" value={/^#[0-9a-f]{6}$/i.test(edge.color || "") ? edge.color : "#5b7590"} onChange={(event) => update({ color: event.target.value })}/></label><button type="button" className="transition-color-reset" onClick={() => update({ color: "" })} disabled={!edge.color}>Reset color</button><button className="delete-transition" title="Delete selected transition (Delete or Backspace)" onClick={onDelete}><Trash2/> Delete Transition</button></header>
-    {edge.type === "success_condition" && <div className="condition-workbench"><section><h4>CONDITION EXPRESSION</h4><textarea aria-label="Transition condition expression" value={edge.condition || ""} onChange={(event) => update({ condition: event.target.value })} placeholder='contains(${last.status}, "READY") and ${last.amount} > 0'/><div className="condition-functions"><b>Functions</b>{functions.map((name) => <button key={name} onClick={() => update({ condition: `${edge.condition || ""}${edge.condition ? " " : ""}${name}` })}>{name}</button>)}</div><div className="condition-paths"><b>Paths</b>{paths.map((path) => <button key={path} onClick={() => update({ condition: `${edge.condition || ""}${edge.condition ? " " : ""}${path}` })}>{path}</button>)}</div></section><section><h4>EVALUATE PATH / FUNCTION</h4><textarea aria-label="Condition sample context" value={sample} onChange={(event) => setSample(event.target.value)} spellCheck={false}/><button className="evaluate-condition" onClick={evaluate} disabled={testing}><CirclePlay/> {testing ? "Evaluating…" : "Evaluate condition"}</button>{result !== null && <output className={result === true ? "true" : result === false ? "false" : "error"}>{typeof result === "boolean" ? `Result: ${result}` : String(result)}</output>}</section></div>}
+    <header><label>Transition type<select value={edge.type || "success"} onChange={(event) => { setEditing(false); update({ type: event.target.value as Edge["type"] }); }}><option value="success">Success</option><option value="success_condition">Success with condition</option><option value="success_no_match">Otherwise</option><option value="error">Error</option></select></label><label className="transition-label">Canvas label <small>optional</small><input value={edge.label || ""} onChange={(event) => update({ label: event.target.value })} placeholder="Plain transition" maxLength={80}/></label><label className="transition-color">Line color<input type="color" aria-label="Transition color" value={/^#[0-9a-f]{6}$/i.test(edge.color || "") ? edge.color : "#5b7590"} onChange={(event) => update({ color: event.target.value })}/></label><button type="button" className="transition-color-reset" onClick={() => update({ color: "" })} disabled={!edge.color}>Reset color</button><button className="delete-transition" title="Delete selected transition (Delete or Backspace)" onClick={onDelete}><Trash2/> Delete Transition</button></header>
+    {edge.type === "success_condition" && <div className="transition-condition-summary">
+      <button type="button" onClick={() => setEditing(true)} aria-haspopup="dialog">Edit condition</button>
+      {edge.condition ? <code>{edge.condition}</code> : <span>No condition configured</span>}
+      {editing && <TransitionConditionEditor edge={edge} project={project} task={task} onClose={() => setEditing(false)} onApply={condition => {
+        if (condition !== (edge.condition || "")) update({ condition, bw_xpath: null });
+        setEditing(false);
+      }}/>}
+    </div>}
     {edge.type !== "success_condition" && <p className="transition-help">{edge.type === "success_no_match" ? "Runs when none of the conditions on the source activity match. Plain Success transitions can also run." : edge.type === "error" ? "Runs when the source activity raises an unhandled error." : "Runs whenever the source activity completes successfully."}</p>}
   </div>;
 }

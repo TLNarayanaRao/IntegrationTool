@@ -1,5 +1,15 @@
 [
   {
+    "id": "ai-ems-pubsub-order-settlement",
+    "name": "AI Build · EMS to Pub/Sub Orders",
+    "category": "Messaging",
+    "description": "Generate a JSON-to-XML order settlement flow from an Excel workbook with 20 direct mappings and 10 calculations.",
+    "activities": ["EMS Queue Receiver", "Parse JSON", "Native Mapping", "Pub/Sub Publisher", "Confirm Message"],
+    "file": "/samples/ai-ems-pubsub/project.json",
+    "kit": "/samples/ai-ems-pubsub/AI-EMS-PubSub-Sample.zip",
+    "ready": false
+  },
+  {
     "id": "mapper-foundations",
     "name": "DataCompose Foundations",
     "category": "Transformation",

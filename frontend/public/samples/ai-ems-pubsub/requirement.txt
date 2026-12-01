@@ -1,0 +1,6 @@
+Create an EMS receiver for an order JSON text message. Source queue: "MINA.SAMPLE.ORDERS.IN".
+Use the source schema "source-order.schema.json".
+Transform the message using workbook "order-mapping.xlsx". Mapping sheet: "Mappings".
+Use the target schema "order-settlement.xsd", target root "OrderSettlement".
+Publish to Pub/Sub. Target topic: "mina-sample-order-settlements".
+Delivery policy: confirmed

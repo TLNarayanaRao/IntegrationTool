@@ -6,3 +6,60 @@ body .wires g.transition-edge .edge-line{stroke:var(--transition-color)!importan
 .transition-color input[type="color"]{width:65px;height:32px;padding:2px;cursor:pointer}
 .transition-color-reset{padding:8px;border:1px solid var(--line);border-radius:5px;color:var(--text);background:var(--surface)}
 .tabs .delete-selected-activity{margin-left:auto;display:flex;align-items:center;gap:6px;color:#ff8795;border-color:#a13b4b}.tabs .delete-selected-activity svg{width:14px}.transition-editor{height:calc(100% - 36px);padding:14px 17px;overflow:auto}.transition-editor>header{display:flex;align-items:end;gap:14px}.transition-editor>header label{width:min(340px,50%)}.transition-editor>header select{margin-top:5px}.delete-transition{display:flex;align-items:center;gap:7px;margin-left:auto;padding:8px 12px;color:#ffdce0;background:#59212c;border:1px solid #b84d60;border-radius:7px}.delete-transition svg{width:15px}.condition-workbench{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(280px,.8fr);gap:15px;margin-top:14px}.condition-workbench>section{min-width:0;padding:13px;border:1px solid #294b61;border-radius:9px;background:#091824}.condition-workbench h4{margin:0 0 8px;color:#78a0b8;font:9px "DM Mono";letter-spacing:.8px}.condition-workbench textarea{width:100%;min-height:78px;padding:9px;resize:vertical;color:#c8eee1;background:#06131f;border:1px solid #31556c;border-radius:6px;font:11px/1.45 "DM Mono"}.condition-workbench>section:nth-child(2) textarea{min-height:120px}.condition-functions,.condition-paths{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:9px}.condition-functions>b,.condition-paths>b{width:58px;color:#7694a8;font-size:9px}.condition-functions button,.condition-paths button{padding:5px 7px;color:#a9e8ff;background:#102d42;border:1px solid #285870;border-radius:5px;font:9px "DM Mono"}.condition-paths button{color:#7ce1bb}.evaluate-condition{display:flex;align-items:center;gap:6px;margin-top:9px;padding:8px 11px;color:#fff;background:#117d65;border:1px solid #31bd94;border-radius:6px}.evaluate-condition svg{width:14px}.condition-workbench output{display:block;margin-top:9px;padding:8px;border-radius:5px;font:11px "DM Mono"}.condition-workbench output.true{color:#65e3ad;background:#11362b}.condition-workbench output.false{color:#ffbd70;background:#3a2a14}.condition-workbench output.error{color:#ff8794;background:#3a1d24}.transition-help{margin-top:16px;padding:12px;color:#91a9ba;background:#0b2030;border:1px solid #29485d;border-radius:7px}@media(max-width:900px){.condition-workbench{grid-template-columns:1fr}}
+.transition-condition-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+.transition-condition-summary button { flex: 0 0 auto; }
+.transition-condition-summary code { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.runtime-modal.transition-condition-dialog {
+  width: min(1030px, 100%);
+  height: min(680px, 90dvh);
+  max-height: calc(100dvh - 24px) !important;
+}
+.transition-condition-dialog > header > span { display: grid; gap: 4px; min-width: 0; }
+.transition-condition-dialog > header small { color: var(--muted); overflow-wrap: anywhere; }
+.transition-condition-dialog > header button { display: grid; place-items: center; }
+.transition-condition-dialog > header button svg { width: 16px; }
+.runtime-modal.transition-condition-dialog > main {
+  display: grid;
+  grid-template-columns: minmax(220px, 30%) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+  overflow: hidden;
+}
+.transition-condition-dialog .source-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.transition-condition-dialog .source-list { flex: 1 1 auto; }
+.condition-source-actions { padding: 8px; border-top: 1px solid var(--line); }
+.condition-source-actions button { width: 100%; }
+.transition-condition-dialog .condition-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  overflow: auto;
+}
+.transition-condition-dialog .condition-workbench p { margin: 6px 0 10px; color: var(--muted); }
+.transition-condition-dialog .condition-workbench h4 { font: inherit; font-weight: 600; }
+.transition-condition-dialog .condition-workbench textarea { max-height: 230px; }
+.transition-condition-dialog .condition-workbench output { overflow-wrap: anywhere; }
+@media (max-width: 640px), (max-height: 390px) {
+  .runtime-modal.transition-condition-dialog > main { overflow: auto; }
+  .transition-condition-dialog .condition-workbench { overflow: visible; }
+  .transition-condition-dialog .source-pane { max-height: 250px; }
+}
+@media (max-width: 640px) {
+  .runtime-modal.transition-condition-dialog > main { grid-template-columns: minmax(0, 1fr); }
+}

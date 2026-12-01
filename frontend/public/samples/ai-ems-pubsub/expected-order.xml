@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OrderSettlement>
+  <OrderId>ORD-10482</OrderId>
+  <OrderDate>2026-11-30</OrderDate>
+  <CustomerId>C-1741</CustomerId>
+  <SalesChannel>ONLINE</SalesChannel>
+  <Sku>HD-012</Sku>
+  <ProductName>Desk Organizer</ProductName>
+  <Currency>USD</Currency>
+  <Quantity>12</Quantity>
+  <UnitPriceCents>2499</UnitPriceCents>
+  <UnitCostCents>1250</UnitCostCents>
+  <DiscountCentsPerUnit>199</DiscountCentsPerUnit>
+  <TaxCentsPerUnit>184</TaxCentsPerUnit>
+  <ShippingCents>799</ShippingCents>
+  <ShippingCostCents>550</ShippingCostCents>
+  <HandlingFeeCents>250</HandlingFeeCents>
+  <WarehouseId>PHX-01</WarehouseId>
+  <PostalCode>08540-3210</PostalCode>
+  <CountryCode>US</CountryCode>
+  <PromotionCode>NOV-199</PromotionCode>
+  <UnitsPerCase>6</UnitsPerCase>
+  <GrossMerchandiseCents>29988</GrossMerchandiseCents>
+  <DiscountTotalCents>2388</DiscountTotalCents>
+  <NetMerchandiseCents>27600</NetMerchandiseCents>
+  <TaxTotalCents>2208</TaxTotalCents>
+  <InvoiceTotalCents>30857</InvoiceTotalCents>
+  <MerchandiseCostCents>15000</MerchandiseCostCents>
+  <FulfillmentCostCents>15550</FulfillmentCostCents>
+  <NetRevenueCents>28649</NetRevenueCents>
+  <ContributionCents>13099</ContributionCents>
+  <CasesEquivalent>2</CasesEquivalent>
+</OrderSettlement>

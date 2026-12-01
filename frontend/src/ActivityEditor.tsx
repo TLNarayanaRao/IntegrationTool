@@ -2847,7 +2847,7 @@ function useSourcePaneWidth(initial = 250) {
   }, []);
   return { width, begin: (event: React.PointerEvent) => { const box = event.currentTarget.parentElement!.getBoundingClientRect(); drag.current = box.left; event.preventDefault(); } };
 }
-type ActivitySource = { activity: any; distance: number; fields: DataField[]; scope?: string };
+type ActivitySource = { activity: any; distance: number; fields: DataField[]; scope?: string; reference?: string };
 function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas:any[] = [], resources:any[] = []) {
   const cache = useRef<{keys:any[]; sources:ActivitySource[]; variables:any[]} | null>(null);
   const keys = [node.id, task.id, task.transitions, task.groups, task.input_schema, task.output_schema, schemas, resources,
@@ -2873,19 +2873,22 @@ export function upstreamActivityDistances(node: any, task: any) {
   }
   return distance;
 }
-export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = []): ActivitySource[] {
+export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeSource = false): ActivitySource[] {
   const distance = upstreamActivityDistances(node, task);
+  if (includeSource && node) distance.set(node.id, 0);
   return [...distance.entries()].map(([id, pathDistance]) => {
     const activity = (task.activities || []).find((item: any) => item.id === id);
     if (!activity) return null;
     const fields = isMapperActivity(activity.type)
       ? mapperOutputFields(activity.config || {}, schemas).map((field) => ({ key: field.path, label: field.name, type: field.type, repeating: field.repeating, minOccurs: field.minOccurs, maxOccurs: field.maxOccurs }))
       : resolvedActivityContract(activity, task, tasks, schemas, resources).output;
-    return { activity, distance: pathDistance, fields };
+    const sourceReference = includeSource ? (pathDistance === 0 ? "last" : `activities.${activity.id}.output`) : undefined;
+    return { activity, distance: pathDistance, fields, reference: sourceReference,
+      ...(pathDistance === 0 ? { scope: "Transition source output" } : {}) };
   }).filter(Boolean).sort((a: any, b: any) => a.distance - b.distance) as ActivitySource[];
 }
 
-function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = []) {
+export function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = []) {
   const groups = task?.groups || [], byId = new Map<string, any>(groups.map((group: any) => [group.id, group])), direct = groups.find((group: any) => group.member_activity_ids?.includes(node.id));
   const active: any[] = [];
   const visited = new Set<string>();
@@ -2944,7 +2947,7 @@ function CreateFunctionDialog({ names, close, create }: {
     <footer><button type="button" onClick={close}>Cancel</button><button type="submit" className="primary" disabled={!ready}>Create function</button></footer>
   </form></ModalLayer>;
 }
-export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], coercions = {}, xpathFunctions = true }: any) {
+export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], coercions = {}, xpathFunctions = true, onInsert }: any) {
   customFunctions = customFunctions.length ? customFunctions : properties?.customFunctions || [];
   updateCustomFunctions = updateCustomFunctions || properties?.updateCustomFunctions;
   const [tab, setTab] = useState<"data" | "functions" | "constants">("data"), [search, setSearch] = useState(""), [selectedSource, setSelectedSource] = useState("");
@@ -3025,7 +3028,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
       </details>;
     })}
     {visibleSources.map((source: ActivitySource) => {
-      const sourceRows = dataTreeRows(source.fields), reference = activityReferenceName(source.activity.name);
+      const sourceRows = dataTreeRows(source.fields), reference = source.reference || activityReferenceName(source.activity.name);
       return <details className="activity-source" key={source.activity.id} open={source.distance === 1 || !!source.scope || !!query}>
         <summary><span className="tree-disclosure"/><Braces/><span><b>{source.activity.name}</b><small>{source.scope || (source.distance === 1 ? "Immediate predecessor" : `${source.distance} steps upstream`)} · {source.activity.type}</small></span><code>{source.fields.length}</code></summary>
         {item("Output", `\${${reference}}`, "object", false)}
@@ -3041,6 +3044,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     <h4>GLOBAL VARIABLES</h4>{dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
   return <aside className="source-pane"><div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div><input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}
+    {onInsert && <div className="condition-source-actions"><button type="button" disabled={!selectedSource} onClick={() => onInsert(selectedSource)}>Insert selected</button></div>}
     {builtInHelp && <FunctionHelpDialog name={builtInHelp.name} category={builtInHelp.category} description={builtInHelp.description}
       signature={builtInHelp.signature} onClose={() => setFunctionHelp(null)}>
       {sample && <>
@@ -3093,11 +3097,11 @@ function isComplexSchemaType(fieldType: any): boolean {
   return type === "complex" || type === "json" || type.includes("array") || type.endsWith("[]") || type.includes("complex[]") || type.includes("object[]");
 }
 const completionPathCache = new WeakMap<any[], string[]>();
-function mappingCompletionPaths(sources: any[] = [], extraPaths: string[] = []): string[] {
+export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[] = []): string[] {
   const cached = completionPathCache.get(sources);
   if (cached) return extraPaths.length ? [...cached,...extraPaths] : cached;
   const paths = ["input", "last", ...(sources || []).flatMap((source: ActivitySource) => {
-    const root = activityReferenceName(source.activity.name);
+    const root = source.reference || activityReferenceName(source.activity.name);
     const fields = dataTreeRows(source.fields);
     return [root, ...fields.map(field => `${root}.${field.path}`), ...fields.map(field => `activities.${source.activity.id}.output.${field.path}`),
       ...(source.activity.type === "start" ? fields.map(field => `input.${field.path}`) : []),

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="OrderSettlement">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="OrderId" type="xs:string"/>
+        <xs:element name="OrderDate" type="xs:date"/>
+        <xs:element name="CustomerId" type="xs:string"/>
+        <xs:element name="SalesChannel" type="xs:string"/>
+        <xs:element name="Sku" type="xs:string"/>
+        <xs:element name="ProductName" type="xs:string"/>
+        <xs:element name="Currency" type="xs:string"/>
+        <xs:element name="Quantity" type="xs:integer"/>
+        <xs:element name="UnitPriceCents" type="xs:integer"/>
+        <xs:element name="UnitCostCents" type="xs:integer"/>
+        <xs:element name="DiscountCentsPerUnit" type="xs:integer"/>
+        <xs:element name="TaxCentsPerUnit" type="xs:integer"/>
+        <xs:element name="ShippingCents" type="xs:integer"/>
+        <xs:element name="ShippingCostCents" type="xs:integer"/>
+        <xs:element name="HandlingFeeCents" type="xs:integer"/>
+        <xs:element name="WarehouseId" type="xs:string"/>
+        <xs:element name="PostalCode" type="xs:string"/>
+        <xs:element name="CountryCode" type="xs:string"/>
+        <xs:element name="PromotionCode" type="xs:string"/>
+        <xs:element name="UnitsPerCase" type="xs:integer"/>
+        <xs:element name="GrossMerchandiseCents" type="xs:integer"/>
+        <xs:element name="DiscountTotalCents" type="xs:integer"/>
+        <xs:element name="NetMerchandiseCents" type="xs:integer"/>
+        <xs:element name="TaxTotalCents" type="xs:integer"/>
+        <xs:element name="InvoiceTotalCents" type="xs:integer"/>
+        <xs:element name="MerchandiseCostCents" type="xs:integer"/>
+        <xs:element name="FulfillmentCostCents" type="xs:integer"/>
+        <xs:element name="NetRevenueCents" type="xs:integer"/>
+        <xs:element name="ContributionCents" type="xs:integer"/>
+        <xs:element name="CasesEquivalent" type="xs:decimal"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

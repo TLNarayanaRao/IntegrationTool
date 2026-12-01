@@ -1953,11 +1953,17 @@ class WorkflowRuntime(DataFormats):
     def split_function_args(raw: str) -> list[str]:
         return _function_arguments(raw)
 
-    def evaluate_function_expression(self, expression: str, ctx: dict, variables: dict | None = None, depth: int = 0):
+    def evaluate_function_expression(self, expression: str, ctx: dict, variables: dict | None = None, depth: int = 0, *, condition_paths=False):
         if depth > 32: raise RuntimeError('Custom function recursion exceeded 32 calls')
         variables = variables or {}
         text = expression.strip()
         if text in variables: return variables[text]
+        if condition_paths and (reference := re.fullmatch(r'\$\{([^}]+)\}', text)):
+            path = reference.group(1)
+            root = re.split(r'[.\[]', path, maxsplit=1)[0]
+            if root in ('input', 'last', 'vars', 'properties', 'activities', 'tasks', 'context', 'attributes'):
+                return get_path(ctx, path)
+            return get_path(ctx.get('activities', {}), root + '.output' + path[len(root):])
         literal, parsed = parse_literal(text)
         if parsed: return literal
         if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
@@ -1968,7 +1974,23 @@ class WorkflowRuntime(DataFormats):
         if text.lower() in ('null', '()'): return None
         call = re.fullmatch(r'([\w:-]+)\((.*)\)', text, re.S)
         if not call: return self.resolve(text, ctx)
-        name = call.group(1); args = [self.evaluate_function_expression(item, ctx, variables, depth + 1) for item in self.split_function_args(call.group(2))]
+        name = call.group(1)
+        arguments = self.split_function_args(call.group(2))
+        def evaluate_argument(value):
+            return self.evaluate_function_expression(value, ctx, variables, depth + 1, condition_paths=condition_paths)
+
+        if condition_paths:
+            operator = name.lower().replace('-', '').replace('_', '')
+            if operator == 'ifthenelse':
+                position = 1 if arguments and evaluate_argument(arguments[0]) else 2
+                return evaluate_argument(arguments[position]) if position < len(arguments) else None
+            if operator in ('default', 'coalesce'):
+                for value in arguments:
+                    result = evaluate_argument(value)
+                    if result not in (None, ''):
+                        return result
+                return None
+        args = [evaluate_argument(item) for item in arguments]
         if name in ('xpath', 'xpath1', 'xpath2'):
             from .mapper_xml import parse_xml, xpath_value, xpath_context_source
             if not 1 <= len(args) <= 2: raise ValueError('xpath expects an expression and optional XML source')
@@ -1981,7 +2003,7 @@ class WorkflowRuntime(DataFormats):
             if not definition: raise RuntimeError(f'Custom function {function_name!r} was not found in this project')
             if len(args) != len(definition.parameters): raise RuntimeError(f'Custom function {function_name!r} expects {len(definition.parameters)} arguments, received {len(args)}')
             bindings = dict(zip(('$' + parameter for parameter in definition.parameters), args))
-            return self.evaluate_function_expression(definition.expression, ctx, bindings, depth + 1)
+            return self.evaluate_function_expression(definition.expression, ctx, bindings, depth + 1, condition_paths=condition_paths)
         try: return apply_function(name, args[0] if args else None, args[1:])
         except (TypeError, ValueError, IndexError) as exc: raise RuntimeError(str(exc)) from exc
 
@@ -2032,14 +2054,7 @@ class WorkflowRuntime(DataFormats):
         return value
 
     def condition(self, expression, ctx):
-        def operand(text):
-            reference = re.fullmatch(r'\$\{([^}]+)\}', text)
-            if reference:
-                path = reference.group(1)
-                if path.split('.')[0] in ('input', 'last', 'vars', 'properties', 'activities', 'tasks', 'context', 'attributes'):
-                    return get_path(ctx, path)
-            return self.evaluate_function_expression(text, ctx)
-        return evaluate_condition(expression, operand)
+        return evaluate_condition(expression, lambda text: self.evaluate_function_expression(text, ctx, condition_paths=True))
 
     def jdbc(self, cfg, ctx):
         resource = ctx['resources'].get(cfg.get('resourceId'))

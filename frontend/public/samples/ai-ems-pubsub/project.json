@@ -1,0 +1,787 @@
+{
+  "name": "AI-Orders-EMS-to-PubSub",
+  "description": "Read a 20-field JSON order from EMS, apply 30 Excel mappings, and publish XSD-valid XML to Pub/Sub.",
+  "resources": [
+    {
+      "id": "ai-ems-connection",
+      "type": "ems",
+      "name": "Order-EMS-Connection",
+      "package_path": "Orders/Connections",
+      "config": {
+        "connectionFactoryType": "Direct",
+        "serverUrl": "${properties.orders.ems.serverUrl}",
+        "username": "${properties.orders.ems.username}",
+        "password": "${properties.orders.ems.password}"
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-pubsub-connection",
+      "type": "pubsub",
+      "name": "Order-PubSub-Connection",
+      "package_path": "Orders/Connections",
+      "config": {
+        "projectId": "${properties.orders.pubsub.projectId}"
+      },
+      "library_origin": null
+    }
+  ],
+  "packaging": {
+    "artifact_name": "ai-ems-pubsub-order-settlement",
+    "version": "1.0.0",
+    "format": "mpkg",
+    "environment": "local",
+    "environments": [
+      "local"
+    ]
+  },
+  "schemas": [
+    {
+      "id": "ai-schema-e28040c353b70eee2ca0",
+      "name": "source-order.schema.json",
+      "content": "{\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"orderId\",\n    \"orderDate\",\n    \"customerId\",\n    \"salesChannel\",\n    \"sku\",\n    \"productName\",\n    \"currency\",\n    \"quantity\",\n    \"unitPriceCents\",\n    \"unitCostCents\",\n    \"discountCentsPerUnit\",\n    \"taxCentsPerUnit\",\n    \"shippingCents\",\n    \"shippingCostCents\",\n    \"handlingFeeCents\",\n    \"warehouseId\",\n    \"postalCode\",\n    \"countryCode\",\n    \"promotionCode\",\n    \"unitsPerCase\"\n  ],\n  \"properties\": {\n    \"orderId\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"orderDate\": {\n      \"type\": \"string\",\n      \"minLength\": 1,\n      \"format\": \"date\",\n      \"pattern\": \"^[0-9]{4}-[0-9]{2}-[0-9]{2}$\"\n    },\n    \"customerId\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"salesChannel\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"sku\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"productName\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"currency\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"quantity\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 10000000\n    },\n    \"unitPriceCents\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"unitCostCents\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"discountCentsPerUnit\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"taxCentsPerUnit\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"shippingCents\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"shippingCostCents\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"handlingFeeCents\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 10000000\n    },\n    \"warehouseId\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"postalCode\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"countryCode\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"promotionCode\": {\n      \"type\": \"string\",\n      \"minLength\": 1\n    },\n    \"unitsPerCase\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 10000000\n    }\n  }\n}\n",
+      "source_path": "source-order.schema.json",
+      "sample": false,
+      "package_path": "Orders/Contracts",
+      "library_origin": null
+    },
+    {
+      "id": "ai-schema-5c761c5e26ff5427c7a2",
+      "name": "order-settlement.xsd",
+      "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n  <xs:element name=\"OrderSettlement\">\n    <xs:complexType>\n      <xs:sequence>\n        <xs:element name=\"OrderId\" type=\"xs:string\"/>\n        <xs:element name=\"OrderDate\" type=\"xs:date\"/>\n        <xs:element name=\"CustomerId\" type=\"xs:string\"/>\n        <xs:element name=\"SalesChannel\" type=\"xs:string\"/>\n        <xs:element name=\"Sku\" type=\"xs:string\"/>\n        <xs:element name=\"ProductName\" type=\"xs:string\"/>\n        <xs:element name=\"Currency\" type=\"xs:string\"/>\n        <xs:element name=\"Quantity\" type=\"xs:integer\"/>\n        <xs:element name=\"UnitPriceCents\" type=\"xs:integer\"/>\n        <xs:element name=\"UnitCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"DiscountCentsPerUnit\" type=\"xs:integer\"/>\n        <xs:element name=\"TaxCentsPerUnit\" type=\"xs:integer\"/>\n        <xs:element name=\"ShippingCents\" type=\"xs:integer\"/>\n        <xs:element name=\"ShippingCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"HandlingFeeCents\" type=\"xs:integer\"/>\n        <xs:element name=\"WarehouseId\" type=\"xs:string\"/>\n        <xs:element name=\"PostalCode\" type=\"xs:string\"/>\n        <xs:element name=\"CountryCode\" type=\"xs:string\"/>\n        <xs:element name=\"PromotionCode\" type=\"xs:string\"/>\n        <xs:element name=\"UnitsPerCase\" type=\"xs:integer\"/>\n        <xs:element name=\"GrossMerchandiseCents\" type=\"xs:integer\"/>\n        <xs:element name=\"DiscountTotalCents\" type=\"xs:integer\"/>\n        <xs:element name=\"NetMerchandiseCents\" type=\"xs:integer\"/>\n        <xs:element name=\"TaxTotalCents\" type=\"xs:integer\"/>\n        <xs:element name=\"InvoiceTotalCents\" type=\"xs:integer\"/>\n        <xs:element name=\"MerchandiseCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"FulfillmentCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"NetRevenueCents\" type=\"xs:integer\"/>\n        <xs:element name=\"ContributionCents\" type=\"xs:integer\"/>\n        <xs:element name=\"CasesEquivalent\" type=\"xs:decimal\"/>\n      </xs:sequence>\n    </xs:complexType>\n  </xs:element>\n</xs:schema>\n",
+      "source_path": "order-settlement.xsd",
+      "sample": false,
+      "package_path": "Orders/Contracts",
+      "library_origin": null
+    }
+  ],
+  "tasks": [
+    {
+      "id": "ai-main-task",
+      "name": "Receive-and-Publish-Order",
+      "activities": [
+        {
+          "id": "EMS-Queue-Receiver",
+          "type": "ems",
+          "name": "EMS-Queue-Receiver",
+          "position": {
+            "x": 80.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "queue_receiver",
+            "queue": "${properties.orders.ems.queue}",
+            "resourceId": "ai-ems-connection",
+            "acknowledgeMode": "Client",
+            "maxMessages": 1
+          }
+        },
+        {
+          "id": "Transform",
+          "type": "call_task",
+          "name": "Transform",
+          "position": {
+            "x": 270.0,
+            "y": 100.0
+          },
+          "config": {
+            "taskId": "ai-contract-mapping",
+            "inputMappings": {
+              "payload": "${last.body}"
+            }
+          }
+        },
+        {
+          "id": "GCP-Pub-Sub-Publisher",
+          "type": "pubsub",
+          "name": "GCP-Pub-Sub-Publisher",
+          "position": {
+            "x": 460.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "publish",
+            "topic": "${properties.orders.pubsub.topic}",
+            "inputMappings": {
+              "data": "${last.document}"
+            },
+            "resourceId": "ai-pubsub-connection",
+            "waitForDelivery": true
+          }
+        },
+        {
+          "id": "Confirm-EMS-Message",
+          "type": "confirm",
+          "name": "Confirm-EMS-Message",
+          "position": {
+            "x": 650.0,
+            "y": 100.0
+          },
+          "config": {
+            "inputMappings": {
+              "ackId": "${activities.EMS-Queue-Receiver.output.ackId}"
+            },
+            "failIfMissing": true
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 850.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "end"
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "ai-edge-1",
+          "source": "EMS-Queue-Receiver",
+          "target": "Transform",
+          "label": "success",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "ai-edge-2",
+          "source": "Transform",
+          "target": "GCP-Pub-Sub-Publisher",
+          "label": "success",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "ai-edge-3",
+          "source": "GCP-Pub-Sub-Publisher",
+          "target": "Confirm-EMS-Message",
+          "label": "success",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "ai-confirm-to-end",
+          "source": "Confirm-EMS-Message",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "starter",
+      "description": "Create an EMS receiver for an order JSON text message. Source queue: \"MINA.SAMPLE.ORDERS.IN\".\nUse the source schema \"design asset\".\nTransform the message using workbook \"design asset\". Mapping sheet: \"Mappings\".\nUse the target schema \"design asset\", target root \"OrderSettlement\".\nPublish to Pub/Sub. Target topic: \"mina-sample-order-settlements\".\nDelivery policy: confirmed\n",
+      "package_path": "Orders/Transport",
+      "input_schema": {},
+      "output_schema": {},
+      "library_origin": null
+    },
+    {
+      "id": "ai-contract-mapping",
+      "name": "Map-Order-Settlement",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {}
+        },
+        {
+          "id": "Parse-Source",
+          "type": "json",
+          "name": "Parse-Source",
+          "position": {
+            "x": 280.0,
+            "y": 120.0
+          },
+          "config": {
+            "operation": "parse",
+            "schemaId": "ai-schema-e28040c353b70eee2ca0",
+            "validateOutput": true
+          }
+        },
+        {
+          "id": "Map-Fields",
+          "type": "native_map",
+          "name": "Map-Fields",
+          "position": {
+            "x": 480.0,
+            "y": 120.0
+          },
+          "config": {
+            "mappings": [
+              {
+                "target": "OrderSettlement.GrossMerchandiseCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "multiply(${last.quantity}, ${last.unitPriceCents})"
+              },
+              {
+                "target": "OrderSettlement.DiscountTotalCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "multiply(${last.quantity}, ${last.discountCentsPerUnit})"
+              },
+              {
+                "target": "OrderSettlement.NetMerchandiseCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "multiply(${last.quantity}, subtract(${last.unitPriceCents}, ${last.discountCentsPerUnit}))"
+              },
+              {
+                "target": "OrderSettlement.TaxTotalCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "multiply(${last.quantity}, ${last.taxCentsPerUnit})"
+              },
+              {
+                "target": "OrderSettlement.InvoiceTotalCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "add(add(add(multiply(${last.quantity}, subtract(${last.unitPriceCents}, ${last.discountCentsPerUnit})), ${last.shippingCents}), ${last.handlingFeeCents}), multiply(${last.quantity}, ${last.taxCentsPerUnit}))"
+              },
+              {
+                "target": "OrderSettlement.MerchandiseCostCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "multiply(${last.quantity}, ${last.unitCostCents})"
+              },
+              {
+                "target": "OrderSettlement.FulfillmentCostCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "add(multiply(${last.quantity}, ${last.unitCostCents}), ${last.shippingCostCents})"
+              },
+              {
+                "target": "OrderSettlement.NetRevenueCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "add(add(multiply(${last.quantity}, subtract(${last.unitPriceCents}, ${last.discountCentsPerUnit})), ${last.shippingCents}), ${last.handlingFeeCents})"
+              },
+              {
+                "target": "OrderSettlement.ContributionCents",
+                "targetType": "integer",
+                "enabled": true,
+                "source": "subtract(add(add(multiply(${last.quantity}, subtract(${last.unitPriceCents}, ${last.discountCentsPerUnit})), ${last.shippingCents}), ${last.handlingFeeCents}), add(multiply(${last.quantity}, ${last.unitCostCents}), ${last.shippingCostCents}))"
+              },
+              {
+                "target": "OrderSettlement.CasesEquivalent",
+                "targetType": "number",
+                "enabled": true,
+                "source": "divide(${last.quantity}, ${last.unitsPerCase})"
+              },
+              {
+                "target": "OrderSettlement.OrderId",
+                "source": "${last.orderId}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.OrderDate",
+                "source": "${last.orderDate}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.CustomerId",
+                "source": "${last.customerId}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.SalesChannel",
+                "source": "${last.salesChannel}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.Sku",
+                "source": "${last.sku}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.ProductName",
+                "source": "${last.productName}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.Currency",
+                "source": "${last.currency}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.Quantity",
+                "source": "${last.quantity}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.UnitPriceCents",
+                "source": "${last.unitPriceCents}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.UnitCostCents",
+                "source": "${last.unitCostCents}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.DiscountCentsPerUnit",
+                "source": "${last.discountCentsPerUnit}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.TaxCentsPerUnit",
+                "source": "${last.taxCentsPerUnit}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.ShippingCents",
+                "source": "${last.shippingCents}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.ShippingCostCents",
+                "source": "${last.shippingCostCents}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.HandlingFeeCents",
+                "source": "${last.handlingFeeCents}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.WarehouseId",
+                "source": "${last.warehouseId}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.PostalCode",
+                "source": "${last.postalCode}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.CountryCode",
+                "source": "${last.countryCode}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.PromotionCode",
+                "source": "${last.promotionCode}",
+                "targetType": "string",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              },
+              {
+                "target": "OrderSettlement.UnitsPerCase",
+                "source": "${last.unitsPerCase}",
+                "targetType": "integer",
+                "enabled": true,
+                "functions": [],
+                "confidence": 100,
+                "autoGenerated": true,
+                "mappingReasons": [
+                  "Same field name (case/separator insensitive)",
+                  "Compatible data types",
+                  "Source explicitly chosen in this review"
+                ]
+              }
+            ],
+            "sourceSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "orderId",
+                "orderDate",
+                "customerId",
+                "salesChannel",
+                "sku",
+                "productName",
+                "currency",
+                "quantity",
+                "unitPriceCents",
+                "unitCostCents",
+                "discountCentsPerUnit",
+                "taxCentsPerUnit",
+                "shippingCents",
+                "shippingCostCents",
+                "handlingFeeCents",
+                "warehouseId",
+                "postalCode",
+                "countryCode",
+                "promotionCode",
+                "unitsPerCase"
+              ],
+              "properties": {
+                "orderId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "orderDate": {
+                  "type": "string",
+                  "minLength": 1,
+                  "format": "date",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                },
+                "customerId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "salesChannel": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sku": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "productName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "quantity": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000000
+                },
+                "unitPriceCents": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "unitCostCents": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "discountCentsPerUnit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "taxCentsPerUnit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "shippingCents": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "shippingCostCents": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "handlingFeeCents": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000000
+                },
+                "warehouseId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "postalCode": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "countryCode": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "promotionCode": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "unitsPerCase": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000000
+                }
+              }
+            },
+            "validateOutput": true,
+            "targetSchemaId": "ai-schema-5c761c5e26ff5427c7a2",
+            "targetSchemaText": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:ns0=\"urn:mina:schema-selection\" ns0:structure=\"element|{}OrderSettlement\" ns0:element=\"{}OrderSettlement\">\n  <xs:element name=\"OrderSettlement\">\n    <xs:complexType>\n      <xs:sequence>\n        <xs:element name=\"OrderId\" type=\"xs:string\"/>\n        <xs:element name=\"OrderDate\" type=\"xs:date\"/>\n        <xs:element name=\"CustomerId\" type=\"xs:string\"/>\n        <xs:element name=\"SalesChannel\" type=\"xs:string\"/>\n        <xs:element name=\"Sku\" type=\"xs:string\"/>\n        <xs:element name=\"ProductName\" type=\"xs:string\"/>\n        <xs:element name=\"Currency\" type=\"xs:string\"/>\n        <xs:element name=\"Quantity\" type=\"xs:integer\"/>\n        <xs:element name=\"UnitPriceCents\" type=\"xs:integer\"/>\n        <xs:element name=\"UnitCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"DiscountCentsPerUnit\" type=\"xs:integer\"/>\n        <xs:element name=\"TaxCentsPerUnit\" type=\"xs:integer\"/>\n        <xs:element name=\"ShippingCents\" type=\"xs:integer\"/>\n        <xs:element name=\"ShippingCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"HandlingFeeCents\" type=\"xs:integer\"/>\n        <xs:element name=\"WarehouseId\" type=\"xs:string\"/>\n        <xs:element name=\"PostalCode\" type=\"xs:string\"/>\n        <xs:element name=\"CountryCode\" type=\"xs:string\"/>\n        <xs:element name=\"PromotionCode\" type=\"xs:string\"/>\n        <xs:element name=\"UnitsPerCase\" type=\"xs:integer\"/>\n        <xs:element name=\"GrossMerchandiseCents\" type=\"xs:integer\"/>\n        <xs:element name=\"DiscountTotalCents\" type=\"xs:integer\"/>\n        <xs:element name=\"NetMerchandiseCents\" type=\"xs:integer\"/>\n        <xs:element name=\"TaxTotalCents\" type=\"xs:integer\"/>\n        <xs:element name=\"InvoiceTotalCents\" type=\"xs:integer\"/>\n        <xs:element name=\"MerchandiseCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"FulfillmentCostCents\" type=\"xs:integer\"/>\n        <xs:element name=\"NetRevenueCents\" type=\"xs:integer\"/>\n        <xs:element name=\"ContributionCents\" type=\"xs:integer\"/>\n        <xs:element name=\"CasesEquivalent\" type=\"xs:decimal\"/>\n      </xs:sequence>\n    </xs:complexType>\n  </xs:element>\n</xs:schema>",
+            "nativeXmlOutput": true
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 680.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "document": "${last.xmlString}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "map-0",
+          "source": "Start",
+          "target": "Parse-Source",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "map-1",
+          "source": "Parse-Source",
+          "target": "Map-Fields",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "map-2",
+          "source": "Map-Fields",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "Orders/Transformation",
+      "input_schema": {},
+      "output_schema": {},
+      "library_origin": null
+    }
+  ],
+  "id": "ai-ems-pubsub-order-settlement",
+  "active_environment": "local",
+  "active_task_id": "ai-main-task",
+  "properties": {
+    "local": [
+      {
+        "key": "orders.ems.serverUrl",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "orders.ems.username",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "orders.ems.password",
+        "value": "",
+        "data_type": "password"
+      },
+      {
+        "key": "orders.ems.queue",
+        "value": "MINA.SAMPLE.ORDERS.IN",
+        "data_type": "string"
+      },
+      {
+        "key": "orders.pubsub.projectId",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "orders.pubsub.topic",
+        "value": "mina-sample-order-settlements",
+        "data_type": "string"
+      }
+    ]
+  }
+}

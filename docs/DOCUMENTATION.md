@@ -38,6 +38,19 @@ When you first add a protocol activity or shared connection, Studio adds the rel
 
 Use **Magnify orchestrator** on the canvas and hover to see a 2× preview. Press Escape to turn it off. Select a transition to set its **Line color** or choose **Reset color** to restore the default. Close task tabs individually or use **Close All** to clear the canvas.
 
+For branching, select a transition, choose **Success with condition**, then
+select **Edit condition**. Browse **Data**, **Functions**, and **Constants**
+as in an activity’s Input tab. Drag an operand into the expression, or
+select it and choose **Insert selected**. The source activity’s output is
+`${last}`. Earlier outputs, environment properties, and applicable group
+variables are also available. Double-click a function for its help.
+
+Select **Evaluate condition** with a JSON sample context to check the rule.
+Use `last` for source output, `input` for task input, and `activities` for
+earlier records keyed by activity ID, each with an `output` member. Select
+**Apply condition** to save the edit to the transition, or **Cancel** to
+discard it.
+
 Use the **Theme** selector to change how Studio looks and feels. **Compact Workbench** uses a shorter ribbon and denser explorer rows. **Blueprint Board** uses a drafting grid and framed canvas activities. **Reading Room** uses larger labels, wider spacing, and a paper-like canvas. Existing themes are still available, and Studio remembers your choice.
 
 The bottom-right **Runtime status** shows startup stages, current Studio operations, and the activities running in the active project. Click it for the designer and runtime details, including parallel activities and the latest detected slow UI operation on supported browsers. Startup progress counts completed stages; an animated bar means the operation has no reliable percentage. The Windows startup screen also shows the current stage before the designer is ready.
@@ -91,14 +104,21 @@ designs for broader requirements. Keep credentials out of prompts. Review
 the generated project JSON and the findings for missing connection settings,
 SQL, schemas, or mappings before running the draft.
 
-**Current Task** replaces that task’s flow, keeps its workspace identity and
-package, and adds any generated connections and schemas. **Complete Project**
-replaces the project design. Applying a preview updates Studio. Saving and
-running are separate actions.
+**Add Tasks** is the default. Select the destination task package and generate
+a preview. The draft adds tasks, connections, and schemas to the open project.
+If a generated task name or ID conflicts, Studio assigns a distinct identity
+and updates calls between generated tasks. Review the generated tasks and
+validation findings before applying.
+
+**Replace Task** rebuilds the current task while retaining its identity and
+package. **Replace Project** rebuilds the open project design. Apply updates
+Studio. Save and Run are separate actions. If a model-assisted design fails
+structural validation, MINA requests one corrected design before showing a
+generation error.
 
 ### Generate from schemas and an Excel mapping workbook
 
-Select **Complete Project** and attach design files in **AI → AI Build**. You
+Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You
 can also refer to a saved project schema by name or to a design file by a
 path relative to the saved project's folder. Use **Design files** for files
 elsewhere on your computer. Quote paths with spaces. File References and
@@ -111,13 +131,46 @@ root selections are required when more than one root is available. Add XSD
 imports and includes as design files or as project schemas. JSON Schema
 contracts can also be used for object payloads.
 
-The workbook's first worksheet uses **Source Field** and **Target Field**
+Add design files in one selection or in several passes. Remove a file
+individually to replace it. AI Build can combine several workbooks for the
+same source and target contracts. Assign each target field in one workbook.
+If two workbooks assign the same target, the error identifies both files
+and rows.
+
+Each workbook’s first worksheet uses **Source Field** and **Target Field**
 column headers, with one literal path per row. For example, `Order.item`
-maps to `Delivery.product`. To use another worksheet, add `Mapping sheet:
-"Mappings"` to the prompt. The optional **Transformation** column accepts
+maps to `Delivery.product`. To use a worksheet named `Mappings` in each
+workbook, add `Mapping sheet: "Mappings"` to the prompt.
+The optional **Transformation** column accepts
 Trim, Uppercase, or Lowercase. The build validates workbook paths and reports
 the row for unresolved or conflicting mappings. Without a workbook, it
 proposes high-confidence matches and shows required target fields for review.
+
+For a numeric target, the same column can contain a text calculation such as
+`${quantity} * (${unitPriceCents} - ${discountCentsPerUnit})`. Include the
+row's Source Field among the referenced input paths. Calculations support
+non-repeating numeric fields, numeric literals, parentheses, and the four
+arithmetic operators. Enter the calculation as text in Transformation.
+Studio Samples includes **AI Build · EMS to Pub/Sub Orders** and a download
+with the workbook, contracts, example input and output, and setup steps.
+
+Use **Add sample payloads for local mapping tests** to check up to five JSON
+or XML files before applying the draft. Each sample runs separately against
+the generated parsing and mapping subtask in the local runtime. The preview
+shows output or a validation failure for each file. Sample data stays local
+and is discarded when the preview closes.
+
+**Planning decisions** shows the chosen contracts, workbook inputs, and
+structural checks. When a default parser feeds only the generated mapping,
+AI Build combines it with schema validation so the input is parsed once.
+Configured parsers and activity outputs used by other steps retain their
+place in the flow.
+
+Add `Delivery policy: confirmed` on a separate line to generate client
+acknowledgement on an EMS/JMS queue receiver, broker confirmation on Kafka
+or Pub/Sub publishers, and a **Confirm Message** step after delivery. This
+policy supports a linear success path. Connection settings and credentials
+are configured separately.
 
 The draft keeps the transport flow separate from its schema mapping subtask.
 A linear local flow with multiple delivery steps can get a delivery subtask.
@@ -126,6 +179,12 @@ File and remote paths, HTTP methods and URLs, and messaging destinations can
 be supplied in the requirement. For example, `Target protocol: file` and
 `Target path: "out/orders.xml"` configure a file delivery. Review endpoint
 configuration and mappings in the preview before applying the project.
+
+Local file flows pass the read text into parsers and use rendered content for
+file writes. In a linear flow with multiple supported deliveries, File Write
+and Kafka, Pub/Sub, and EMS publishers receive the same document instead of
+the previous delivery’s result. Provider connections and destinations still
+need to be verified in the target environment.
 
 Schema and workbook contents are processed locally. Model-assisted generation
 receives the requirement and contract roles for orchestration. It does not

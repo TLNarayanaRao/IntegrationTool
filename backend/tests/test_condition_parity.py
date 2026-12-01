@@ -54,6 +54,55 @@ class ConditionParityTests(unittest.TestCase):
         self.assertEqual(rewrite_references(expression, lambda value: value[2:-1]),
                          'contains(input.text, "${input.missing} and >")')
 
+    def test_transition_editor_operands_match_preview_run_debug_and_archives(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        from app.raw_python import engine_python_files, raw_python_files
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        definitions = [dict(id='normalize', name='normalize', parameters=['value'], expression='upperCase(trim($value))')]
+        payload = {'orders': [{'status': ' ready ', 'total': 24}, {'status': 'hold', 'total': 0}]}
+        context = {'input': payload, 'last': payload, 'activities': {'Start': {'output': payload}},
+                   'context': {'taskId': 'main', 'activityId': 'Check', 'environment': 'local'}}
+        condition = ('custom:normalize(${activities.Start.output.orders[1].status}) = "READY" '
+                     'and add(${last.orders[1].total}, 1) >= 25 '
+                     'and ifThenElse(false(), divide(1, 0), true()) '
+                     'and xpath2("upper-case(\'mina\')") = "MINA" '
+                     'and ${context.taskId} = "main" and ${context.activityId} = "Check" and ${context.environment} = "local"')
+        client = TestClient(app)
+        preview = client.post('/api/conditions/evaluate', json={
+            'expression': condition, 'context': context, 'custom_functions': definitions,
+        })
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertTrue(preview.json()['result'])
+        context['last'] = {'orders': [{'total': 23}]}
+        preview = client.post('/api/conditions/evaluate', json={
+            'expression': condition, 'context': context, 'custom_functions': definitions,
+        })
+        self.assertFalse(preview.json()['result'])
+        nodes = [
+            ('Start', 'start', {}), ('Check', 'log', {'message': 'Check order'}),
+            ('Send', 'end', {'inputMappings': {'branch': '"accepted"'}}),
+            ('Skip', 'end', {'inputMappings': {'branch': '"otherwise"'}}),
+        ]
+        task = {
+            'id': 'main', 'name': 'Main', 'kind': 'subtask',
+            'activities': [dict(id=id_, name=id_, type=kind, config=config) for id_,kind,config in nodes],
+            'transitions': [
+                dict(id='start', source='Start', target='Check'),
+                dict(id='success', source='Check', target='Send', type='success_condition', condition=condition),
+                dict(id='otherwise', source='Check', target='Skip', type='success_no_match'),
+            ],
+        }
+        project = {'id': 'condition-popup', 'name': 'Condition Popup', 'tasks': [task], 'custom_functions': definitions,
+                   'resources': [], 'schemas': [], 'active_environment': 'local'}
+        parity = PythonMapperParityTests()
+        expected = {'branch': 'accepted'}
+        parity.assert_studio(project, payload, expected)
+        for compiler in (engine_python_files, raw_python_files):
+            with self.subTest(archive=compiler.__name__):
+                self.assertEqual(parity.exported_result(compiler, project, payload), expected)
+
     def test_mapper_preview_resolves_custom_function_activity_aliases(self):
         from app.main import mapper_test
         output = mapper_test({'input': {'name': '  ada  ', 'text': '${input.missing}'},
