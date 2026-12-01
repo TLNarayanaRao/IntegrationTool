@@ -1,6 +1,6 @@
 """Extract and verify NSIS payloads without installing over the user's Studio."""
 from __future__ import annotations
-import argparse,json,os,platform,subprocess,sys,tempfile
+import argparse,json,os,subprocess,sys,tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,16 +15,15 @@ def run(*arguments,**options):
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('installer');args=parser.parse_args()
     installer=Path(args.installer).resolve()
-    node_modules = ROOT/'frontend/node_modules'
-    vendor = node_modules/'electron-winstaller/vendor'
-    native = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
-    candidates = [vendor/f'7z-{native}.exe', node_modules/'7zip-bin/win/x64/7za.exe', vendor/'7z.exe']
-    seven=next((path for path in candidates if path.is_file()),None)
-    if seven is None:raise ValueError('Install frontend build dependencies to obtain 7-Zip')
+    # The full 7-Zip binary can read the outer NSIS archive as well as its 7z payload.
+    seven = run(
+        'node', '-p', "require('7zip-bin-full').path7z",
+        cwd=ROOT/'frontend', timeout=30, encoding='utf-8',
+    ).strip()
     # Keep extraction paths independent of the checkout depth on Windows.
     with tempfile.TemporaryDirectory(prefix='mina-install-') as folder:
         folder=Path(folder)
-        run(seven,'x',installer,'-o'+str(folder/'outer'),'-y',timeout=180)
+        run(seven,'x','-tNsis',installer,'-o'+str(folder/'outer'),'-y',timeout=180)
         packages=list((folder/'outer').rglob('app-64.7z'))
         if len(packages)!=1:raise ValueError('Expected one x64 application payload inside NSIS')
         target=folder/'payload';run(seven,'x',packages[0],'-o'+str(target),'-y',timeout=180)

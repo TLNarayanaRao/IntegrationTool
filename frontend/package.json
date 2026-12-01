@@ -32,6 +32,7 @@
     "react-dom": "latest"
   },
   "devDependencies": {
+    "7zip-bin-full": "26.6.0",
     "@eslint/js": "^10.0.1",
     "@resvg/resvg-js": "^2.6.2",
     "@types/react": "latest",
@@ -95,8 +96,15 @@
       "createStartMenuShortcut": true
     }
   },
+  "allowScripts": {
+    "@scarf/scarf": false
+  },
   "overrides": {
-    "minimatch@>=7 <11.0.1": "11.0.5",
+    "@electron/asar": "4.3.4",
+    "cross-spawn@>=7 <7.1.0": "7.1.0",
+    "global-agent@3": "4.1.8",
+    "minimatch@>=7 <11.0.8": "11.0.10",
+    "tar@7": "8.0.4",
     "picomatch": "$picomatch"
   }
 }
