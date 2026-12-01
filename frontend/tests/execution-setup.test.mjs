@@ -59,6 +59,9 @@ test("readiness follows selected-profile dependencies, reports missing keys, and
   assert.deepEqual(report.propertyFindings, [{key: "broker.url", status: "Missing"}, {key: "sender.secret", status: "Empty"}]);
   assert.equal(report.runtimeDependencies, true);
   assert.doesNotMatch(JSON.stringify(report), /sensitive-mistyped-binding|unused/);
+  const combined = executionReadiness(project, [main, project.tasks[2]], "qa");
+  assert.deepEqual(combined.taskIds, ["main", "sub", "unrelated"]);
+  assert.ok(combined.connections.some(connection => connection.id === "unused"));
 });
 
 test("launch input retains JSON object values and rejects other JSON payload types", () => {

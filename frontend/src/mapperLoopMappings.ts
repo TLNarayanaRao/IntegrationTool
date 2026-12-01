@@ -1,6 +1,46 @@
 type Field = {path:string; type?:string; repeating?:boolean};
 export type RepeatingDropMode = 'copy-of' | 'smart-map' | 'for-each';
 
+export function dataComposeRuleList(mappings: unknown) {
+  if (Array.isArray(mappings)) return mappings;
+  return mappings && typeof mappings === 'object' ?
+    Object.entries(mappings).map(([target, source]) => ({target, source})) : [];
+}
+
+export function activeDataComposeRules<T extends {target: string; [key: string]: any}>(mappings: T[]): T[] {
+  const enabled = (rule: T) => rule.enabled !== false && !rule.pending;
+  const loop = (rule: T) => ['for-each', 'for-each-group'].includes(rule.operator || rule.$rule);
+  const target = (rule: T) => rule.target.replace(/^\.+|\.+$/g, '');
+  const key = (scope: string | undefined, path: string) => JSON.stringify([scope || '', path]);
+  const rules = mappings.filter(rule => typeof rule?.target === 'string' && rule.target);
+  const closed = new Set(rules.filter(rule => loop(rule) && !enabled(rule)).map(rule => key(rule.occurrenceId, target(rule))));
+  if (closed.size) {
+    for (const rule of rules) if (loop(rule) && enabled(rule)) closed.delete(key(rule.occurrenceId, target(rule)));
+  }
+  const belowInactiveLoop = (rule: T) => {
+    if (!closed.size) return false;
+    const scope = rule.duplicateOf ? rule.parentOccurrenceId : rule.occurrenceId;
+    let path = target(rule);
+    while (path.includes('.')) {
+      path = path.slice(0, path.lastIndexOf('.'));
+      if (closed.has(key(scope, path))) return true;
+    }
+    return false;
+  };
+  const inactive = new Set<string>(), children = new Map<string, string[]>();
+  for (const rule of rules) {
+    if (!rule.duplicateOf || !rule.occurrenceId) continue;
+    const siblings = children.get(rule.parentOccurrenceId) || [];
+    siblings.push(rule.occurrenceId);
+    children.set(rule.parentOccurrenceId, siblings);
+    if (!enabled(rule) || belowInactiveLoop(rule) || (rule.constant === undefined && !String(rule.select || rule.source || '').trim())) {
+      inactive.add(rule.occurrenceId);
+    }
+  }
+  for (const id of inactive) for (const child of children.get(id) || []) inactive.add(child);
+  return rules.filter(rule => enabled(rule) && !inactive.has(rule.occurrenceId) && !belowInactiveLoop(rule));
+}
+
 export function emptyRepeatOccurrence(target: string, targetType: string | undefined, occurrenceId: string, selectedOccurrence?: string, previous?: any) {
   const grouped = previous?.operator === 'for-each-group';
   return {target, targetType, source:'', operator:grouped ? 'for-each-group' : 'for-each',

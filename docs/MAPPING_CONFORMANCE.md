@@ -24,6 +24,95 @@ Namespace declarations are resolved locally.
 
 ## Changes from this review
 
+### Parent records in nested loops
+
+Visual DataCompose can reference the enclosing record with `parent-item()`.
+For example, inside an order line loop, `jsonPointer(parent-item(), "/id")`
+copies the enclosing order's ID onto the line. Studio suggests the function
+in nested mapping rows. It requires visual mapping execution.
+
+A null item inside a repeating source stays in that iteration's scope.
+Reading a child field on that item follows the configured null policy.
+`round`, `roundHalfToEven`, `floor`, `ceiling`, and `abs` preserve the
+precision of large integer inputs and integer text.
+
+### Typed collections and source isolation
+
+Visual DataCompose converts members of typed repeating fields individually.
+With **Safe coercion**, a single mapped value supplies one member. **Strict**
+requires a collection for a direct mapping to a typed array. **Copy-Of** keeps
+the array shape, including when duplicate occurrences append more members.
+**For Each** on a scalar array can run a function pipeline for each member.
+
+Structured output values are detached from their source. For example, mapping
+an object and overriding a child field in a later rule leaves the original
+object available to other rules. If a child rule targets a field below a scalar,
+the error names the conflicting target path.
+
+Preview, Run, Debug, and Python exports preserve explicit field references such
+as `${true}` and `${1}`, even in older target-to-expression mappings. Function
+pipeline arguments that contain reference-shaped text stay literal in visual
+mappings. Use a field expression when an argument should be resolved at runtime.
+
+### Draft mappings and function pipelines
+
+Pending rules and children of disabled repeating mappings remain editable.
+Preview, Run, Debug, and generated XML skip them until the rule is approved
+or the loop is enabled. An independently configured duplicate keeps its own
+source and runs under its parent scope.
+
+In **AI Mapping**, type a comma-separated function pipeline, such as
+`trim, replace("old,new","new"), upperCase`. Arguments can include JSON arrays
+and objects. Press **Enter** or leave the field to apply a complete pipeline.
+**Escape** reverts the edit, and Studio highlights unfinished pipelines
+before running a preview or saving. Older projects that store mappings as
+target-to-expression objects open in the same editors.
+
+### Grouping formulas, conditional mappings, and integer precision
+
+In DataCompose **Input**, choose **For Each Group** for a repeating target and
+enter a field path or formula in **Grouping key**. For example,
+`lowerCase(trim(${vars.current.region}))` groups rows by normalized region.
+Groups and their members preserve first-seen order. Visual mappings keep
+different scalar types separate, so the number `1` and the string `"1"` form
+different groups. Map `${vars.groupKey}` or `current-grouping-key()` to retrieve
+the key. Both are available inside nested member mappings. Generated XML
+bindings use text keys and support relative XML field paths, `trim`,
+`normalizeSpace`, `upperCase`, and `lowerCase` in grouping formulas.
+
+**If**, **When / Otherwise**, `ifThenElse()`, `default()`, and `coalesce()` only
+evaluate the expressions needed to produce the selected value. For visual
+mappings, **Skip failed field** and **Map null and continue** handle expression,
+pipeline, and conversion errors in individual fields. Lookup tables are also
+available in repeating pipelines. Collection selection errors, grouping errors,
+execution limits, and target schema validation still fail the activity.
+
+Integer literals entered in **Input** and integer operands to `add`,
+`subtract`, `multiply`, `mod`, `sum`, `min`, and `max` preserve large IDs.
+`toInteger` truncates decimal text without rounding through floating point.
+Division, averages, and arithmetic with fractional operands use floating point.
+
+### DataCompose preview and saved tests
+
+**Map & Test** sends JSON sample text to the runtime without rounding large
+integer IDs. Editing or resetting the sample clears the previous generated
+output. **Reset** restores the saved sample, including raw XML.
+
+Open **Saved transformation tests** in **Map & Test** and choose **Use current
+test input** to start a repeatable case from the current JSON or XML sample.
+Enter the expected runtime output as JSON or review the value filled by **Use
+generated output**. To test rejection, select **Expect a mapping or
+validation error** and enter text that identifies the diagnostic. The match is
+case-insensitive. A successful transformation or a malformed JSON test fixture
+cannot satisfy an expected error. Older saved cases keep working.
+
+Preview, saved suites, and the Python archive test runner use the same sample
+evaluation. Whole-input references such as `${last}` work inside functions, and
+an explicit nested sample field takes precedence over an upstream-name fallback.
+Each Python archive contains a `run_tests.py` runner for the saved cases.
+Generated XML bindings and their local schema assets are retained in
+transformation templates.
+
 DataCompose validates JSON Schemas that contain constraints without an explicit
 `type`, including `prefixItems`, `additionalProperties`, and length limits.
 `dependentSchemas` applies a subschema to the complete object when its trigger

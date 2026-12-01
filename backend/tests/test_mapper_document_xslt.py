@@ -193,6 +193,7 @@ with PySaxonProcessor(license=False) as p:
 
     def test_preview_run_debug_and_archives_generated_manual_and_root_removal(self):
         from app.main import mapper_test
+        from app.transformation import read_template, run_cases, template
         root, rules, expected = fixture()
         schema = target_schema(expected)
         stylesheet = generate_binding(rules, schema)
@@ -209,6 +210,11 @@ with PySaxonProcessor(license=False) as p:
         payload = {'xml': etree.tostring(root, encoding='unicode'), 'doc': {'id': 1}}
         preview = mapper_test({'input': payload, 'mappings': rules, 'targetSchemaText': schema, 'options': {'generatedXmlBinding': True, 'xmlSource': '${input.xml}'}})
         self.assertEqual(decode(parse_xml(preview['output']['xmlString']), expected), expected)
+        config = {'mappings': rules, 'targetSchemaText': schema, 'generatedXmlBinding': True,
+                  'xmlSource': '${input.xml}'}
+        reopened = read_template(template(config, 'Document-mapping', '1.0.0'))
+        suite = run_cases(reopened, [{'input': payload, 'expected': preview['output']}])
+        self.assertTrue(suite['passed'], suite)
         spec = importlib.util.spec_from_file_location('xslt_document_flows', Path(__file__).parents[2] / 'scripts/flow-throughput.py')
         flow = importlib.util.module_from_spec(spec); spec.loader.exec_module(flow)
         async def run(folder):

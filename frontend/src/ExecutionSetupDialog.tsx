@@ -44,8 +44,8 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   const [view, setView] = useState<"launch" | "readiness">("launch");
   const environments = Object.keys(project.properties);
   const profile = environments.includes(environment) ? environment : environments[0] || "";
-  const choices = launchTaskChoices(project.tasks, setupMode);
-  const selectedTasks = choices.filter(item => selectedIds.includes(item.id));
+  const choices = useMemo(() => launchTaskChoices(project.tasks, setupMode), [project.tasks, setupMode]);
+  const selectedTasks = useMemo(() => choices.filter(item => selectedIds.includes(item.id)), [choices, selectedIds]);
   const task = selectedTasks.find(item => item.id === taskId) || selectedTasks[0];
   const mode = selectedLaunchMode(setupMode, task);
   const debugWithInput = setupMode === "debug-input";
@@ -68,7 +68,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
     setSetupMode(next);
     setError(""); setInputCheck(undefined);
   };
-  const readiness = useMemo(() => view === "readiness" && task && profile ? executionReadiness(project, task, profile) : null, [project, task, profile, view]);
+  const readiness = useMemo(() => view === "readiness" && selectedTasks.length && profile ? executionReadiness(project, selectedTasks, profile) : null, [project, selectedTasks, profile, view]);
   const findings = useMemo(() => readiness ? validate(readiness.taskIds, profile) : [], [profile, readiness, validate]);
   const inputFields = useMemo(() => inputReport ? guidedInputFields(inputReport) : [], [inputReport]);
   useEffect(() => {
@@ -176,7 +176,8 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
       event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); onClose(); }
       if (event.key === "Tab") {
-        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled, select:enabled, textarea:enabled"));
+        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled, select:enabled, textarea:enabled, summary"))
+          .filter(control => control.getClientRects().length > 0);
         const last = controls[controls.length - 1];
         const edge = event.shiftKey ? controls[0] : last;
         if (document.activeElement === edge) {
@@ -186,101 +187,105 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
       }
     }}>
     <header><h2 id={title}>Execution Setup</h2><button type="button" aria-label="Close execution setup" onClick={onClose}><X aria-hidden="true"/></button></header>
-    <div className="execution-setup-controls">
-      <label>Mode<select disabled={checking} value={setupMode} onChange={event => changeMode(event.target.value as SetupMode)}>
-        <option value="run">Run</option><option value="subtask">Test Subtask</option><option value="debug">Debug</option><option value="debug-input">Debug with Input</option>
-      </select></label>
-      <label>Environment<select disabled={checking} value={profile} onChange={event => setEnvironment(event.target.value)}>
-        {!environments.length && <option value="">No environment profiles</option>}
-        {environments.map(name => <option key={name}>{name}</option>)}
-      </select></label>
-    </div>
-    <nav aria-label="Execution setup views">
-      <button type="button" aria-pressed={view === "launch"} onClick={() => setView("launch")}>Launch</button>
-      <button type="button" aria-pressed={view === "readiness"} onClick={() => setView("readiness")}>Readiness</button>
-    </nav>
-    <main>
-      <fieldset className="execution-task-list" disabled={checking}>
-        <legend>Tasks · {selectedTasks.length} selected</legend>
-        {choices.map((item, index) => <label key={item.id}>
-          <input type="checkbox" aria-label={`${item.package_path ? `${item.package_path} / ` : ""}${item.name}`}
-            autoFocus={index === 0} checked={selectedIds.includes(item.id)}
-            disabled={!selectedIds.includes(item.id) && selectedTasks.length >= maxLaunchTasks}
-            onChange={event => toggleTask(item.id, event.target.checked)}/>
-          <span>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</span><small>{item.kind === "starter" ? "Starter" : "Subtask"}</small>
-        </label>)}
-        {!choices.length && <p>No eligible tasks.</p>}
-      </fieldset>
-      {selectedTasks.length >= maxLaunchTasks && <p>Choose up to {maxLaunchTasks} tasks per launch.</p>}
-      {selectedTasks.length > 1 && <label className="execution-task-configure">Configure task<select value={selectedId} disabled={checking}
-        onChange={event => {setTaskId(event.target.value); setError("");}}>
-        {selectedTasks.map(item => <option key={item.id} value={item.id}>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</option>)}
-      </select></label>}
-      {view === "launch" && <>
-        {!task && <p>Select a task to configure this execution.</p>}
-        {debugWithInput && task && <p>Debug starts paused at the selected task entry without starting a live listener.</p>}
-        {setupMode === "debug" && task && <p>{entry?.kind === "listener" || entry?.kind === "schedule" ? "Debug starts the selected live entry and waits for an event." : "Debug uses the configured breakpoints and pause settings."}</p>}
-        {invalidStarter && <p role="alert">{invalidStarter.name} needs exactly one starter entry activity. Review its flow before running.</p>}
-        {mode === "run" && entry?.kind === "listener" && <p><strong>{entry.name}</strong> will start a live receiver. The sender supplies input when an event arrives.</p>}
-        {mode === "run" && entry?.kind === "schedule" && <p><strong>{entry.name}</strong> will start the configured schedule. The timer supplies each event.</p>}
-        {mode === "subtask" && task && <>
-          <p>Runs this Subtask from its Start activity using the selected environment. Its activities execute normally.</p>
-          {!inputReport && !contractError && <p role="status">Loading Start input structure…</p>}
-          {contractError && <p role="alert">{contractError}</p>}
-          {inputReport?.format === "none" && <p>Start has no input schema. Choose No input to run with an empty object.</p>}
-          {inputReport && inputReport.format !== "none" && <details>
-            <summary>{inputReport.name} · {inputReport.format === "xsd" ? "XSD structure" : "JSON Schema"}</summary>
-            {inputReport.format === "xsd" && <p>Paste or load XML, or use JSON with the selected XML root as its top-level field.</p>}
-            {!!inputReport.fields?.length && <ul>{inputReport.fields.map(field => <li key={field.path}>
-              <code>{field.path}</code><span>{field.type}{field.repeating ? " · repeating" : ""}{field.required ? " · required" : ""}</span>
-            </li>)}</ul>}
-          </details>}
-          {inputReport && <SubtaskInputEditor key={selectedId} report={inputReport} fields={inputFields}
-            draft={subtaskDraft} update={updateSubtaskDraft} loadFile={(file, method) => void loadSubtaskFile(file, method)} disabled={checking}
-            onError={setError} validate={() => void start(true)} validationDisabled={blocked}/>}
-        </>}
-        {acceptsInput && mode !== "subtask" && <>
-          <label>Initial task input (JSON)<textarea disabled={checking} value={payload} onChange={event => changePayload(event.target.value)} spellCheck={false}/></label>
-          <div className="execution-setup-actions">
-            <label>Load JSON file<input disabled={checking} type="file" accept=".json,application/json" onChange={async event => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              if (!file) return;
-              try { changePayload((await file.text()).replace(/^\uFEFF/, "")); }
-              catch { setError("The selected file could not be read."); }
-            }}/></label>
-            <button type="button" disabled={checking} onClick={() => {
-              const value = parseInput(payload);
-              if (value !== undefined) changePayload(JSON.stringify(value, null, 2));
-            }}>Format JSON</button>
-            <button type="button" disabled={checking} onClick={() => changePayload("{}")}>Reset input</button>
+    <div className="execution-setup-body">
+      <div className="execution-setup-controls">
+        <label>Mode<select autoFocus disabled={checking} value={setupMode} onChange={event => changeMode(event.target.value as SetupMode)}>
+          <option value="run">Run</option><option value="subtask">Test Subtask</option><option value="debug">Debug</option><option value="debug-input">Debug with Input</option>
+        </select></label>
+        <label>Environment<select disabled={checking} value={profile} onChange={event => setEnvironment(event.target.value)}>
+          {!environments.length && <option value="">No environment profiles</option>}
+          {environments.map(name => <option key={name}>{name}</option>)}
+        </select></label>
+      </div>
+      <nav aria-label="Execution setup views">
+        <button type="button" aria-pressed={view === "launch"} onClick={() => setView("launch")}>Launch</button>
+        <button type="button" aria-pressed={view === "readiness"} onClick={() => setView("readiness")}>Readiness</button>
+      </nav>
+      <div className="execution-setup-content">
+        <fieldset className="execution-task-list" disabled={checking}>
+          <legend>Tasks · {selectedTasks.length} of {choices.length} selected</legend>
+          <div className="execution-task-options">
+            {choices.map(item => <label key={item.id}>
+              <input type="checkbox" aria-label={`${item.package_path ? `${item.package_path} / ` : ""}${item.name}`}
+                checked={selectedIds.includes(item.id)}
+                disabled={!selectedIds.includes(item.id) && selectedTasks.length >= maxLaunchTasks}
+                onChange={event => toggleTask(item.id, event.target.checked)}/>
+              <span>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</span><small>{item.kind === "starter" ? "Starter" : "Subtask"}</small>
+            </label>)}
+            {!choices.length && <p>No eligible tasks.</p>}
           </div>
+        </fieldset>
+        {selectedTasks.length >= maxLaunchTasks && <p>Choose up to {maxLaunchTasks} tasks per launch.</p>}
+        {invalidStarter && <p role="alert">{invalidStarter.name} needs exactly one starter entry activity. Review its flow before running.</p>}
+        {selectedTasks.length > 1 && <label className="execution-task-configure">Configure task<select value={selectedId} disabled={checking}
+          onChange={event => {setTaskId(event.target.value); setError("");}}>
+          {selectedTasks.map(item => <option key={item.id} value={item.id}>{item.package_path ? `${item.package_path} / ` : ""}{item.name}</option>)}
+        </select></label>}
+        {view === "launch" && <>
+          {!task && <p>Select a task to configure this execution.</p>}
+          {debugWithInput && task && <p>Debug starts paused at the selected task entry without starting a live listener.</p>}
+          {setupMode === "debug" && task && <p>{entry?.kind === "listener" || entry?.kind === "schedule" ? "Debug starts the selected live entry and waits for an event." : "Debug uses the configured breakpoints and pause settings."}</p>}
+          {mode === "run" && entry?.kind === "listener" && <p><strong>{entry.name}</strong> will start a live receiver. The sender supplies input when an event arrives.</p>}
+          {mode === "run" && entry?.kind === "schedule" && <p><strong>{entry.name}</strong> will start the configured schedule. The timer supplies each event.</p>}
+          {mode === "subtask" && task && <>
+            <p>Runs this Subtask from its Start activity using the selected environment. Its activities execute normally.</p>
+            {!inputReport && !contractError && <p role="status">Loading Start input structure…</p>}
+            {contractError && <p role="alert">{contractError}</p>}
+            {inputReport?.format === "none" && <p>Start has no input schema. Choose No input to run with an empty object.</p>}
+            {inputReport && inputReport.format !== "none" && <details>
+              <summary>{inputReport.name} · {inputReport.format === "xsd" ? "XSD structure" : "JSON Schema"}</summary>
+              {inputReport.format === "xsd" && <p>Paste or load XML, or use JSON with the selected XML root as its top-level field.</p>}
+              {!!inputReport.fields?.length && <ul>{inputReport.fields.map(field => <li key={field.path}>
+                <code>{field.path}</code><span>{field.type}{field.repeating ? " · repeating" : ""}{field.required ? " · required" : ""}</span>
+              </li>)}</ul>}
+            </details>}
+            {inputReport && <SubtaskInputEditor key={selectedId} report={inputReport} fields={inputFields}
+              draft={subtaskDraft} update={updateSubtaskDraft} loadFile={(file, method) => void loadSubtaskFile(file, method)} disabled={checking}
+              onError={setError} validate={() => void start(true)} validationDisabled={blocked}/>}
+          </>}
+          {acceptsInput && mode !== "subtask" && <>
+            <label>Initial task input (JSON)<textarea disabled={checking} value={payload} onChange={event => changePayload(event.target.value)} spellCheck={false}/></label>
+            <div className="execution-setup-actions">
+              <label>Load JSON file<input disabled={checking} type="file" accept=".json,application/json" onChange={async event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (!file) return;
+                try { changePayload((await file.text()).replace(/^\uFEFF/, "")); }
+                catch { setError("The selected file could not be read."); }
+              }}/></label>
+              <button type="button" disabled={checking} onClick={() => {
+                const value = parseInput(payload);
+                if (value !== undefined) changePayload(JSON.stringify(value, null, 2));
+              }}>Format JSON</button>
+              <button type="button" disabled={checking} onClick={() => changePayload("{}")}>Reset input</button>
+            </div>
+          </>}
+          {mode === "debug" && <label className="execution-setup-capture"><input type="checkbox" checked={capture} onChange={event => setCapture(event.target.checked)}/> Record thread paths</label>}
+          {error && <p role="alert">{error}</p>}
+          {inputCheck && (inputCheck.length ? <ul role="alert">{inputCheck.map((message, index) => <li key={index}>{message}</li>)}</ul>
+            : <p role="status">Input is valid.</p>)}
         </>}
-        {mode === "debug" && <label className="execution-setup-capture"><input type="checkbox" checked={capture} onChange={event => setCapture(event.target.checked)}/> Record thread paths</label>}
-        {error && <p role="alert">{error}</p>}
-        {inputCheck && (inputCheck.length ? <ul role="alert">{inputCheck.map((message, index) => <li key={index}>{message}</li>)}</ul>
-          : <p role="status">Input is valid.</p>)}
-      </>}
-      {view === "readiness" && readiness && <>
-        <p>Configuration check for <strong>{profile}</strong>. Live connectivity is tested from each connection editor.</p>
-        <h3>Shared connections</h3>
-        {readiness.connections.length ? <ul>{readiness.connections.map(connection => <li key={connection.id}>
-          <span><strong>{connection.name}</strong> · {connection.missing ? "Missing" : connection.type}<small>{connection.usedBy.join(", ")}</small></span>
-          {!connection.missing && <button type="button" onClick={() => onConnection(connection.id, profile)}>Open connection</button>}
-        </li>)}</ul> : <p>No statically referenced shared connections.</p>}
-        <h3>Environment properties</h3>
-        <p>{readiness.propertyCount} referenced {readiness.propertyCount === 1 ? "property" : "properties"}{!readiness.propertyFindings.length ? " · no missing or empty values" : ""}.</p>
-        {readiness.propertyFindings.length > 0 && <ul>{readiness.propertyFindings.map(({key, status}) => <li key={key}><code>{key}</code><strong>{status}</strong></li>)}</ul>}
-        <button type="button" onClick={() => onProperties(profile)}>Open {profile}.properties</button>
-        <h3>Flow and mapping findings</h3>
-        <p>{readiness.taskIds.length} {readiness.taskIds.length === 1 ? "task" : "tasks"} checked · {findings.length} {findings.length === 1 ? "finding" : "findings"}</p>
-        {findings.length > 0 && <ul>{findings.map(issue => <li key={issue.id}><span><strong>{issue.severity} · {issue.category}</strong><small>{issue.message}</small></span>
-          <button type="button" onClick={() => onFinding(issue)}>Open finding</button>
-        </li>)}</ul>}
-        {readiness.runtimeDependencies && <p>Some task or connection dependencies resolve at runtime. The list covers references Studio can resolve for this environment.</p>}
-      </>}
-      {view === "readiness" && !readiness && <p>Select a task and an environment to review dependencies.</p>}
-    </main>
+        {view === "readiness" && readiness && <>
+          <p>Configuration check for <strong>{profile}</strong>. Live connectivity is tested from each connection editor.</p>
+          <h3>Shared connections</h3>
+          {readiness.connections.length ? <ul>{readiness.connections.map(connection => <li key={connection.id}>
+            <span><strong>{connection.name}</strong> · {connection.missing ? "Missing" : connection.type}<small>{connection.usedBy.join(", ")}</small></span>
+            {!connection.missing && <button type="button" onClick={() => onConnection(connection.id, profile)}>Open connection</button>}
+          </li>)}</ul> : <p>No statically referenced shared connections.</p>}
+          <h3>Environment properties</h3>
+          <p>{readiness.propertyCount} referenced {readiness.propertyCount === 1 ? "property" : "properties"}{!readiness.propertyFindings.length ? " · no missing or empty values" : ""}.</p>
+          {readiness.propertyFindings.length > 0 && <ul>{readiness.propertyFindings.map(({key, status}) => <li key={key}><code>{key}</code><strong>{status}</strong></li>)}</ul>}
+          <button type="button" onClick={() => onProperties(profile)}>Open {profile}.properties</button>
+          <h3>Flow and mapping findings</h3>
+          <p>{readiness.taskIds.length} {readiness.taskIds.length === 1 ? "task" : "tasks"} checked · {findings.length} {findings.length === 1 ? "finding" : "findings"}</p>
+          {findings.length > 0 && <ul>{findings.map(issue => <li key={issue.id}><span><strong>{issue.severity} · {issue.category}</strong><small>{issue.message}</small></span>
+            <button type="button" onClick={() => onFinding(issue)}>Open finding</button>
+          </li>)}</ul>}
+          {readiness.runtimeDependencies && <p>Some task or connection dependencies resolve at runtime. The list covers references Studio can resolve for this environment.</p>}
+        </>}
+        {view === "readiness" && !readiness && <p>Select a task and an environment to review dependencies.</p>}
+      </div>
+    </div>
     <footer>
       {selectedTasks.some(canSupplyInput) && <label><input type="checkbox" checked={retainHistoryInput} onChange={event => setRetainHistoryInput(event.target.checked)}/> Save input in execution history</label>}
       <button type="button" onClick={onClose}>Cancel</button>

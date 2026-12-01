@@ -8,6 +8,7 @@
 .mapper-schema-details select { width:100%; margin:8px 0; }
 .mapper-studio .map-rule { grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr); }
 .mapper-studio .map-rule input[aria-label^="Function pipeline"] { grid-column:1 / -1; }
+.mapper-studio .map-rule .mapper-pipeline[aria-invalid="true"] { border-color: var(--danger, #f36b78); }
 .mapper-studio .map-rule.selected { border-color:#4bdcff; }
 .mapper-unmapped-targets>div { display:flex; align-items:center; gap:6px; padding:5px 0; border-bottom:1px solid #183b52; }
 .mapper-unmapped-targets code { flex:1; overflow-wrap:anywhere; }

@@ -175,12 +175,14 @@ class TransformFeatureTests(unittest.TestCase):
     def test_streamed_mapper_keeps_properties_and_conditions(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'input.jsonl'; target = Path(directory) / 'out.jsonl'
-            source.write_text('{"id":2,"include":true}\n')
+            source.write_text('{"id":2,"include":true,"true":"field"}\n')
             cfg = {'streamEnabled': True, 'streamInputFile': str(source), 'streamOutputFile': str(target), 'mappings': [
-                {'target': 'label', 'source': '${properties.label}'},
+                {'target': 'label', 'source': '${properties.label}'}, {'target': 'flag', 'source': '${true}'},
                 {'target': 'id', 'operator': 'if', 'condition': '${input.include} = true', 'source': '${input.id}'}]}
             execute_activity(cfg, {}, kind='mapper', mapping_context={'properties': {'label': 'kept'}})
-            self.assertEqual(json.loads(target.read_text()), {'label': 'kept', 'id': 2})
+            self.assertEqual(json.loads(target.read_text()), {'label': 'kept', 'id': 2, 'flag': 'field'})
+            execute_activity({**cfg, 'mappings': {'flag': '${true}'}}, {}, kind='mapper')
+            self.assertEqual(json.loads(target.read_text()), {'flag': 'field'})
 
     def test_async_stream_stop_drains_worker_and_preserves_destination(self):
         import threading

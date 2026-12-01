@@ -1,5 +1,7 @@
 import { avroMappingSchema, hasXsdDependencies, isAvroSchemaAsset, isXsdSchema, projectSchemaContract } from "./schemaAssets";
 import XPathFunctionPalette from "./XPathFunctionPalette";
+import FunctionHelpDialog, {ProjectFunctionExample} from "./FunctionHelpDialog";
+import mapperFunctionSamples from "./mapper-function-examples.json";
 import {designerXPathFunctions} from "./xpathPalette";
 import XsdStructurePicker from "./XsdStructurePicker";
 import {selectXsdStructure, selectedSchemaText} from "./xsdSelection";
@@ -34,7 +36,7 @@ import {
 import MapperStudio from "./MapperStudio";
 import MappingExpressionInput from "./MappingExpressionInput";
 import {mappingSchemaDefinition} from "./mapperSchemaSample";
-import {activityMappingRules, activityMappingsFromRules, autoMapLoopChildren, emptyRepeatOccurrence, mapActivityRepeatingDrop, mapRepeatingDrop, relativeLoopExpression, expandLoopExpression, removeRepeatOccurrence, removeMappingSubtree, type RepeatingDropMode} from "./mapperLoopMappings";
+import {activeDataComposeRules, dataComposeRuleList, activityMappingRules, activityMappingsFromRules, autoMapLoopChildren, emptyRepeatOccurrence, mapActivityRepeatingDrop, mapRepeatingDrop, relativeLoopExpression, expandLoopExpression, removeRepeatOccurrence, removeMappingSubtree, type RepeatingDropMode} from "./mapperLoopMappings";
 import { hasInputValue, missingRequiredInputs } from "./requiredInputMappings";
 import InputTargetSearch, { useInputTargetSearch } from "./InputTargetSearch";
 import { removedInputTargetKey, type InputTarget } from "./inputTargetNavigation";
@@ -44,7 +46,7 @@ import { activityCircuitDefaults, activityCircuitErrors, supportsActivityCircuit
 import { mappingTreeRows, MappingTreeRow } from "./mappingTree";
 import { validateMapping } from "./mappingValidation";
 import DataNodeIcon from "./DataNodeIcon";
-import { resolveWorkspaceSubtask } from "./studioObjectName";
+import { newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
 const Braces = DataNodeIcon;
 
@@ -1986,7 +1988,7 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
   const contract = mapper ? undefined : resolvedActivityContract(node, task, tasks, schemas, resources);
   const fields = contract ? dataTreeRows(runtimeMappableInputs(node, contract)) : mapperSchemaFields(config, schemas);
   const types = Object.fromEntries(fields.map(field => [field.path, ("validationType" in field && field.validationType) || field.type || "any"]));
-  const rules = mapper ? config.mappings || [] : activityMappingRules(config.inputMappings || {});
+  const rules = mapper ? activeDataComposeRules(dataComposeRuleList(config.mappings)) : activityMappingRules(config.inputMappings || {});
   if (fields.some(field => field.required) && !isEventActivity(node) && !(mapper && (config.xmlStylesheet || config.generatedXmlBinding))) {
     const expressionInputs = contract && isParseRender(node) ? formatInputMappings(config, contract).values : config.inputMappings || {};
     const coverageRules = mapper ? rules : activityMappingRules(expressionInputs);
@@ -2699,6 +2701,8 @@ function JdbcDesigner({ config, resource, properties, setConfig }: any) {
 
 function FieldEditor({ field, value, set, resources, tasks, properties = [], selectedResourceId, navigateTask, createConnection, httpRole }: any) {
   const change = (v: any) => set(field.key, v);
+  const taskReference = field.type === "task" && value ? resolveWorkspaceSubtask<any>(tasks, String(value)) : undefined;
+  const openTask = taskReference && !taskReference.library_origin && navigateTask ? () => navigateTask(taskReference.id) : undefined;
   const propertyPanel = useRef<HTMLDetailsElement>(null);
   const [propertySearch, setPropertySearch] = useState("");
   const mappedKey = typeof value === "string" ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : "";
@@ -2802,10 +2806,11 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
           })}
         </select>
       ) : field.type === "task" ? (
-        <span className="task-reference-picker"><select value={value || ""} onChange={(e) => change(e.target.value)} onDoubleClick={() => value && navigateTask?.(value)}>
+        <span className="task-reference-picker"><select value={taskReference?.id ?? (value || "")} onChange={(e) => change(e.target.value)} onDoubleClick={openTask}>
             <option value="">Select Sub Task…</option>
+            {value && !taskReference && <option value={value} disabled>Unavailable · {value}</option>}
             {tasks.filter((t: any) => t.kind === "subtask").map((t: any) => <option value={t.id} key={t.id}>{`${t.package_path || "Default"}/${t.name}`}</option>)}
-          </select>{value && <button type="button" title="Open selected Sub Task" aria-label="Open selected Sub Task" onClick={() => navigateTask?.(value)}><ExternalLink/></button>}</span>
+          </select>{openTask && <button type="button" title="Open selected Sub Task" aria-label="Open selected Sub Task" onClick={openTask}><ExternalLink/></button>}</span>
       ) : (
         field.propertyBrowse ? <span className="configuration-property-field">
           <input
@@ -2913,28 +2918,92 @@ function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas
   });
   return variables;
 }
+function CreateFunctionDialog({ names, close, create }: {
+  names: string[];
+  close: () => void;
+  create: (name: string, parameters: string[], expression: string) => void;
+}) {
+  const [name, setName] = useState(""), [parameters, setParameters] = useState("value"), [expression, setExpression] = useState("");
+  const functionName = name.trim();
+  const argumentsList = parameters.split(",").map(parameter => parameter.trim()).filter(Boolean);
+  const validParameters = argumentsList.every(parameter => /^[A-Za-z_][\w.-]*$/.test(parameter)) && new Set(argumentsList).size === argumentsList.length;
+  const error = functionName && !/^[A-Za-z_][\w.-]*$/.test(functionName) ? "Enter a valid function name."
+    : names.includes(functionName) ? "A function with this name already exists."
+    : !validParameters ? "Enter distinct parameter names separated by commas." : "";
+  const ready = !!functionName && !!expression.trim() && !error;
+  return <ModalLayer><form className="runtime-modal function-create-dialog" role="dialog" aria-modal="true" aria-label="New project function"
+    onSubmit={event => { event.preventDefault(); if (ready) create(functionName, argumentsList, expression.trim()); }}
+    onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
+    <header><b>New project function</b><button type="button" aria-label="Close" onClick={close}>×</button></header>
+    <main>
+      <label>Function name<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="normalizeCustomerId"/></label>
+      <label>Parameters<input value={parameters} onChange={event => setParameters(event.target.value)} placeholder="value, prefix"/></label>
+      <label className="function-expression">Expression<textarea value={expression} onChange={event => setExpression(event.target.value)} placeholder="upperCase(trim($value))"/></label>
+      {error && <p role="alert">{error}</p>}
+    </main>
+    <footer><button type="button" onClick={close}>Cancel</button><button type="submit" className="primary" disabled={!ready}>Create function</button></footer>
+  </form></ModalLayer>;
+}
 export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], coercions = {}, xpathFunctions = true }: any) {
   customFunctions = customFunctions.length ? customFunctions : properties?.customFunctions || [];
   updateCustomFunctions = updateCustomFunctions || properties?.updateCustomFunctions;
   const [tab, setTab] = useState<"data" | "functions" | "constants">("data"), [search, setSearch] = useState(""), [selectedSource, setSelectedSource] = useState("");
+  const [creatingFunction, setCreatingFunction] = useState(false);
+  const [functionHelp, setFunctionHelp] = useState<{kind: "built-in" | "project"; name: string} | null>(null);
+  const firstFunctionClick = useRef<{name: string; kind: string; source: string} | null>(null);
   const tree = useTreeCollapse();
   const item = (label: string, expression: string, type = "object", showExpression = true, depth = 0, group = false, enabled = true, treePath = expression, repeating = /\[\]|array/i.test(type)) => {
     const branch = group ? <TreeToggle path={treePath} label={label} collapsed={tree.collapsed.has(treePath)} toggle={tree.toggle}/> : <i className="tree-elbow"/>;
     return enabled ? <button className={`source-tree-node ${group ? "tree-group-node" : ""} ${selectedSource === expression ? "source-selected" : ""}`} aria-pressed={selectedSource === expression} style={{ "--tree-depth": depth } as React.CSSProperties} data-expression={expression} key={`${label}-${expression}`} draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("expression", expression); event.dataTransfer.setData("sourceType", type); event.dataTransfer.setData("sourceLabel", label); event.dataTransfer.setData("sourceComplex", String(group || /^(?:object|complex)(?:\[\])?$/.test(type.toLowerCase()))); event.dataTransfer.setData("sourceRepeating", String(repeating)); setSelectedSource(expression); }} onClick={() => setSelectedSource(expression)} title={`Drag ${label} onto the desired target field`}>{branch}<Braces/><span><b>{label}</b>{showExpression && <small>{expression}</small>}</span><code>{type}</code></button> : <div className="source-tree-node tree-group-node" style={{ "--tree-depth": depth } as React.CSSProperties} key={`${label}-${depth}`}>{branch}<Braces/><span><b>{label}</b></span><code>{type}</code></div>;
   };
   const functionItems = mapperFunctionCatalog.filter((definition) => !search || `${definition.name} ${definition.signature} ${definition.description} ${definition.category}`.toLowerCase().includes(search.toLowerCase()));
-  const functionItem = (definition: (typeof mapperFunctionCatalog)[number]) => {
-    const expression = functionExpression(definition, selectedSource || "${last}");
-    return <button className="source-tree-node mapper-function-source" key={definition.name} draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("expression", expression); event.dataTransfer.setData("sourceType", "function"); }} onClick={() => setSelectedSource(expression)} title={definition.signature}><DataNodeIcon/><span><b>{definition.name}</b><small>{definition.signature}</small></span><code>fx</code></button>;
+  const functionRow = (name: string, signature: string, expression: string, kind: "built-in" | "project") => {
+    const showHelp = () => setFunctionHelp({kind, name});
+    return <button type="button" className="source-tree-node mapper-function-source" key={name} draggable
+      aria-keyshortcuts="F1" title={`${signature}. Double-click for help or press F1.`}
+      onDragStart={event => {
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData("expression", expression);
+        event.dataTransfer.setData("sourceType", kind === "project" ? "custom" : "function");
+        event.dataTransfer.setData("sourceLabel", name);
+        event.dataTransfer.setData("text/plain", expression);
+        if (kind === "project") setSelectedSource(expression);
+      }}
+      onClick={event => {
+        if (event.detail > 1) return;
+        firstFunctionClick.current = event.detail === 1 ? {name, kind, source: selectedSource} : null;
+        setSelectedSource(expression);
+      }}
+      onDoubleClick={() => {
+        const first = firstFunctionClick.current;
+        if (first?.name === name && first.kind === kind) setSelectedSource(first.source);
+        firstFunctionClick.current = null;
+        showHelp();
+      }}
+      onKeyDown={event => {
+        if (event.key !== "F1") return;
+        event.preventDefault(); event.stopPropagation(); showHelp();
+      }}><DataNodeIcon/><span><b>{name}</b><small>{signature}</small></span><code>{kind === "project" ? "custom" : "fx"}</code></button>;
   };
-  const constantItem = (label: string, value: any, type: string) => <button className="source-tree-node constant-source" key={label} draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("expression", `__mina_constant__:${JSON.stringify(value)}`); event.dataTransfer.setData("sourceType", type); }} title={`Drag ${label} onto a simple target field`}><Braces/><span><b>{label}</b><small>{JSON.stringify(value)}</small></span><code>{type}</code></button>;
-  const createFunction = () => {
-    const name = window.prompt("Custom XPath function name", "normalizeCustomerId")?.trim();
-    if (!name) return;
-    const parameters = (window.prompt("Comma-separated parameters", "value") || "").split(",").map((entry) => entry.trim()).filter(Boolean);
-    const expression = window.prompt("XPath-style body; reference parameters with $name", "upperCase(trim($value))")?.trim();
-    if (!expression) return;
-    updateCustomFunctions?.([...customFunctions.filter((entry: any) => entry.name !== name), { id: `function-${Date.now()}`, name, parameters, expression, description: "Project custom XPath function" }]);
+  const functionItem = (definition: (typeof mapperFunctionCatalog)[number]) =>
+    functionRow(definition.name, definition.signature, functionExpression(definition, selectedSource || "${last}"), "built-in");
+  const projectSignature = (fn: {name: string; parameters: string[]}) =>
+    `custom:${fn.name}(${fn.parameters.map(name => `$${name}`).join(", ")})`;
+  const builtInHelp = functionHelp?.kind === "built-in" ? mapperFunctionCatalog.find(item => item.name === functionHelp.name) : undefined;
+  const projectHelp = functionHelp?.kind === "project" ? customFunctions.find((fn: any) => fn.name === functionHelp.name) : undefined;
+  const sample = builtInHelp ? (mapperFunctionSamples as Record<string, {args: unknown[]; result: unknown; variable?: boolean; lookupTables?: unknown}>)[builtInHelp.name] : undefined;
+  const constantItem = (label: string, value: any, type: string) => {
+    const literal = JSON.stringify(value);
+    const selected = selectedSource === literal;
+    return <button type="button" className={`source-tree-node constant-source ${selected ? "source-selected" : ""}`} aria-pressed={selected} key={label}
+      draggable onDragStart={event => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("expression", `__mina_constant__:${literal}`); event.dataTransfer.setData("sourceType", type); }}
+      onClick={() => setSelectedSource(literal)} title={`Select ${label} as a function input or drag it onto a target field`}>
+      <Braces/><span><b>{label}</b><small>{literal}</small></span><code>{type}</code>
+    </button>;
+  };
+  const createFunction = (name: string, parameters: string[], expression: string) => {
+    updateCustomFunctions?.([...customFunctions, { id: `function-${Date.now()}`, name, parameters, expression, description: "Project custom XPath function" }]);
+    setCreatingFunction(false);
   };
   const query = search.toLowerCase(), visibleSources = sources.map((source: ActivitySource) => ({ ...source, fields: source.fields.filter((field) => !query || field.label.toLowerCase().includes(query) || field.key.toLowerCase().includes(query) || source.activity.name.toLowerCase().includes(query)) })).filter((source: ActivitySource) => !query || source.activity.name.toLowerCase().includes(query) || source.fields.length);
   const propertyFields = properties.filter((property: any) => property.key.toLowerCase().includes(query)).map((property: any) => d(property.key, property.key.split(".").pop() || property.key, property.data_type));
@@ -2971,7 +3040,26 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}
     <h4>GLOBAL VARIABLES</h4>{dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
-  return <aside className="source-pane"><div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div><input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button onClick={createFunction}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => item(fn.name, `custom:${fn.name}(${fn.parameters.map((name: string) => `$${name}`).join(", ")})`, "custom", false))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}</aside>;
+  return <aside className="source-pane"><div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div><input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}
+    {builtInHelp && <FunctionHelpDialog name={builtInHelp.name} category={builtInHelp.category} description={builtInHelp.description}
+      signature={builtInHelp.signature} onClose={() => setFunctionHelp(null)}>
+      {sample && <>
+        <h3>Sample inputs</h3>
+        {sample.args.length ? <pre>{JSON.stringify(sample.args, null, 2)}</pre> : <p>This function takes no arguments.</p>}
+        {sample.lookupTables !== undefined && <><h3>Sample lookup tables</h3><pre>{JSON.stringify(sample.lookupTables, null, 2)}</pre></>}
+        <h3>Example expression</h3>
+        <pre>{builtInHelp.name + "(" + sample.args.map(arg => JSON.stringify(arg)).join(", ") + ")"}</pre>
+        <h3>{sample.variable ? "Example result" : "Expected result"}</h3>
+        <pre>{JSON.stringify(sample.result, null, 2)}</pre>
+        {sample.variable && <p>The result varies each time the function runs.</p>}
+      </>}
+    </FunctionHelpDialog>}
+    {projectHelp && <FunctionHelpDialog name={projectHelp.name} category="Project function" signature={projectSignature(projectHelp)}
+      description={projectHelp.description || "A reusable expression defined in this project. Supply arguments in signature order."}
+      onClose={() => setFunctionHelp(null)}>
+      <ProjectFunctionExample definition={projectHelp} functions={customFunctions}/>
+    </FunctionHelpDialog>}
+  </aside>;
 }
 function describeMapping(expression: any, sources: ActivitySource[]): string {
   if (expression === undefined || expression === null || expression === "") return "Drop a source field or enter a constant";
@@ -3045,7 +3133,10 @@ function MappingBindingContent({ expression, sources, extraPaths, onChange, onCo
       try { (onConstantChange || onChange)(JSON.parse(raw)); } catch { /* Preserve expressions; they resolve at runtime. */ }
     }
     else if (/^(true|false)$/.test(raw.trim()) && type === "boolean") (onConstantChange || onChange)(raw.trim() === "true");
-    else if (/^(number|integer|int|long|short|byte|decimal|double|float)$/.test(type) && Number.isFinite(Number(raw)) && raw.trim()) (onConstantChange || onChange)(Number(raw));
+    else if (/^(number|integer|int|long|short|byte|decimal|double|float)$/.test(type) && Number.isFinite(Number(raw)) && raw.trim()) {
+      const number = Number(raw);
+      if (!/^-?\d+$/.test(raw.trim()) || Number.isSafeInteger(number)) (onConstantChange || onChange)(number);
+    }
     else if (onConstantChange && /^(['"])[\s\S]*\1$/.test(raw)) onConstantChange(raw.slice(1, -1));
     return true;
   };
@@ -3130,19 +3221,19 @@ function ExpandedInputMappingDialog({ title, mappingCount, onClose, onApply, chi
   </ModalLayer>, document.body);
 }
 
-function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, duplicate, sources, onContextMenu, onLoopDrop }: { row: MappingTreeRow; highlighted?: boolean; collapsed: boolean; toggle: (key: string) => void; patch: (value: any) => void; remove: () => void; duplicate?: () => void; sources: any[]; onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onLoopDrop?: (event: React.DragEvent) => boolean }) {
+function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, duplicate, sources, computedGrouping = false, onContextMenu, onLoopDrop }: { row: MappingTreeRow; highlighted?: boolean; collapsed: boolean; toggle: (key: string) => void; patch: (value: any) => void; remove: () => void; duplicate?: () => void; sources: any[]; computedGrouping?: boolean; onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onLoopDrop?: (event: React.DragEvent) => boolean }) {
   const grouped = (row.rule.operator || row.rule.$rule) === "for-each-group";
-  const paths = ["input", "last", "current-group()", ...(sources || []).flatMap((source: ActivitySource) => [activityReferenceName(source.activity.name), ...source.fields.map(field => `${activityReferenceName(source.activity.name)}.${field.key}`)])];
+  const paths = ["input", "last", "current-group()", ...(computedGrouping ? ["vars.current"] : []), ...(sources || []).flatMap((source: ActivitySource) => [activityReferenceName(source.activity.name), ...source.fields.map(field => `${activityReferenceName(source.activity.name)}.${field.key}`)])];
   return <div tabIndex={-1} data-input-row={row.key} data-input-jump={highlighted || undefined} className={`mapping-loop-row ${row.kind === "grouping" ? "mapping-grouping-row" : ""}`} data-target={row.kind === "loop" ? `${row.key}:source` : undefined} style={{ paddingLeft: 10 + row.depth * 16 }} onContextMenu={event => {event.stopPropagation(); if (row.kind === "loop") onContextMenu?.(event);}} onDragOver={event => {event.preventDefault();event.stopPropagation();}} onDrop={event => {
     event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;
     if(row.kind === "grouping") {
       const source = String(mappingSource(row.rule) || "").replace(/^\$\{|\}$/g, "");
       const path = value.replace(/^\$\{|\}$/g, "");
-      patch({groupBy:path.startsWith(`${source}.`) ? path.slice(source.length+1) : path});
+      patch({groupBy:path.startsWith(`${source}.`) ? path.slice(source.length+1) : computedGrouping ? value : path});
     } else if (!onLoopDrop?.(event)) patch({source:value,select:value});
   }}>
     {row.kind === "loop" ? <TreeToggle path={row.key} label={`${row.field.name} loop`} collapsed={collapsed} toggle={toggle}/> : <i className="tree-elbow"/>}
-    <span className="mapping-loop-label"><Braces/><b>{row.kind === "grouping" ? "Grouping" : `${row.field.name} - [${grouped ? "For-Each-Group" : "For-Each"}]`}</b></span>
+    <span className="mapping-loop-label" title={computedGrouping && row.kind === "grouping" ? "Drag a field or enter a formula evaluated for each record. Use vars.current for the record." : undefined}><Braces/><b>{row.kind === "grouping" ? "Grouping key" : `${row.field.name} - [${grouped ? "For-Each-Group" : "For-Each"}]`}</b></span>
     <MappingExpressionInput label={row.kind === "grouping" ? `${row.field.name} grouping key` : `${row.field.name} loop source`} paths={paths} value={row.kind === "grouping" ? row.rule.groupBy || "" : mappingSource(row.rule)} onChange={(value: string) => patch(row.kind === "grouping" ? { groupBy: value } : { source: value, select: value })}/>
     {row.kind === "loop" && <span className="mapping-loop-actions">{duplicate && <button type="button" aria-label={`Duplicate ${row.field.name} loop`} onClick={duplicate}><Plus/></button>}<button type="button" aria-label={`Remove ${row.field.name} loop`} onClick={remove}><X/></button></span>}
   </div>;
@@ -3231,7 +3322,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, runtime
   const duplicateRow = (path:string, occurrenceId?:string) => {
     const field = schemaRows.find(item => item.path === path);
     if (!field?.repeating) return;
-    set(activityMappingsFromRules([...rules,emptyRepeatOccurrence(path,field.type,`occurrence-${crypto.randomUUID()}`,occurrenceId,
+    set(activityMappingsFromRules([...rules,emptyRepeatOccurrence(path,field.type,`occurrence-${newStudioId()}`,occurrenceId,
       ruleIndex.get(`${occurrenceId || "primary"}:${path}`))]));
   };
   const sourceScope = (row:MappingTreeRow) => {
@@ -3875,7 +3966,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
   const sourcePaths = useMemo(() => mapperSourceSchemaFields(config, schemas).map(field => 'last.' + field.path),
     [config.sourceSchemaText,config.sourceSchema,config.sourceSchemaId,schemas]);
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
-  const fields = useMemo<SchemaTreeField[]>(() => mapperSchemaFields(config, schemas), [config.targetSchemaText, config.targetSchema, config.targetSchemaId, schemas]), resize = useSourcePaneWidth(expanded ? 360 : 280), tree = useTreeCollapse(), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(fields[0]?.path || ""), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any[]>([]), mappings = Array.isArray(config.mappings) ? config.mappings : [];
+  const fields = useMemo<SchemaTreeField[]>(() => mapperSchemaFields(config, schemas), [config.targetSchemaText, config.targetSchema, config.targetSchemaId, schemas]), resize = useSourcePaneWidth(expanded ? 360 : 280), tree = useTreeCollapse(), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(fields[0]?.path || ""), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any[]>([]), mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
   const [selectedConnectionsOnly, setSelectedConnectionsOnly] = useState(false);
   const [selectedOccurrence, setSelectedOccurrence] = useState<string>();
   const [repeatingDrop, setRepeatingDrop] = useState<RepeatingDrop | null>(null);
@@ -3889,6 +3980,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     ...sources.map((entry:any) => ({...entry, reference:activityReferenceName(entry.activity.name)})),
   ], [sources, config.sourceCoercions, runtimeVariables]);
   const loopScopes = useMemo(() => new Map(mappings.filter((rule:any) => ['for-each','for-each-group'].includes(rule.operator)).map((rule:any) => [`${rule.occurrenceId || 'primary'}:${rule.target}`, rule.select || rule.source])), [mappings]);
+  const groupedPaths = useMemo(() => [...sourcePaths, "vars.groupKey", "vars.currentGroup", "current-group()", "current-grouping-key()"], [sourcePaths]);
   const sourceScopeFor = (row:MappingTreeRow):string | undefined => {
     let path=row.field.path;
     while(path.includes('.')) { path=path.slice(0,path.lastIndexOf('.')); const scope=loopScopes.get(`${row.occurrenceId || 'primary'}:${path}`); if (typeof scope==='string' && scope !== 'current-group()') return scope; }
@@ -3916,11 +4008,22 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     const field = fields.find(field => field.path === target);
     if (!field?.repeating) return;
     const selectedRule = mappings.find((rule: any) => rule.target === target && rule.occurrenceId === selectedOccurrence);
-    const occurrenceId = `occurrence-${crypto.randomUUID()}`;
+    const occurrenceId = `occurrence-${newStudioId()}`;
     setMappings([...mappings, emptyRepeatOccurrence(target, field.type, occurrenceId, selectedOccurrence, selectedRule)]);
   };
   const removeOccurrence = (occurrenceId: string) => setMappings(removeRepeatOccurrence(mappings, occurrenceId));
   const displayRows = useMemo(() => mappingTreeRows(fields, mappings), [fields, mappings]);
+  const groupedAncestors = useMemo(() => new Set(displayRows.filter(row => (row.kind === "loop" || row.duplicateRoot) && row.rule?.operator === "for-each-group").map(row => row.key)), [displayRows]);
+  const loopAncestors = useMemo(() => new Set(displayRows
+    .filter(row => row.kind === "loop" || row.duplicateRoot && ["for-each", "for-each-group"].includes(row.rule?.operator))
+    .map(row => row.key)), [displayRows]);
+  const nestedPaths = useMemo(() => [...sourcePaths, "parent-item()"], [sourcePaths]);
+  const nestedGroupedPaths = useMemo(() => [...groupedPaths, "parent-item()"], [groupedPaths]);
+  const fieldCompletionPaths = (row: MappingTreeRow) => {
+    const grouped = row.ancestors.some(key => groupedAncestors.has(key));
+    const nested = visualMapping && row.ancestors.filter(key => loopAncestors.has(key)).length > 1;
+    return grouped ? (nested ? nestedGroupedPaths : groupedPaths) : (nested ? nestedPaths : sourcePaths);
+  };
   const selectRow = React.useCallback((row: MappingTreeRow) => { setSelected(row.field.path); setSelectedOccurrence(row.occurrenceId); }, []);
   const targetSearch = useInputTargetSearch(displayRows, root, inputTargetRequest, tree.reveal, selectRow);
   const updateRule = (target: string, occurrenceId: string | undefined, patch: any) => {
@@ -3991,7 +4094,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       setContextMenu({x:event.clientX,y:event.clientY,path:field.path,label:field.name,required:field.required,
         occurrenceId:row.occurrenceId,duplicateRoot:row.duplicateRoot,defaultLoopSource:defaultGroupedLoopSource(row, displayRows)});
     };
-    if(row.kind !== "field") return <LoopMappingRow key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} sources={sources} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} patch={patch => updateRule(field.path,row.occurrenceId,patch)} duplicate={field.repeating ? () => duplicateOccurrence(field.path,row.occurrenceId) : undefined} onContextMenu={showMenu} onLoopDrop={event => offerRepeatingDrop(row,event)} remove={() => updateRule(field.path,row.occurrenceId,{operator:undefined,select:undefined})}/>;
+    if(row.kind !== "field") return <LoopMappingRow computedGrouping key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} sources={sources} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} patch={patch => updateRule(field.path,row.occurrenceId,patch)} duplicate={field.repeating ? () => duplicateOccurrence(field.path,row.occurrenceId) : undefined} onContextMenu={showMenu} onLoopDrop={event => offerRepeatingDrop(row,event)} remove={() => updateRule(field.path,row.occurrenceId,{operator:undefined,select:undefined})}/>;
     const change = (value: any) => {
       if (rule?.operator === "copy-of" && value === "") {
         if (row.duplicateRoot) updateRule(field.path,row.occurrenceId,{operator:"for-each", source:"", select:undefined, constant:undefined});
@@ -4008,7 +4111,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       {row.hasChildren ? <TreeToggle path={row.key} label={field.name} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle}/> : <span className="tree-node-dot"/>}
       <span className="tree-field"><b>{field.name}{rule?.operator === "copy-of" && rule.enabled !== false ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} title="Delete duplicate occurrence" onClick={event => {event.stopPropagation(); removeOccurrence(row.occurrenceId!);}}>×</button>}</b><small>{field.type} · {field.minOccurs || "1"}..{field.maxOccurs || "1"}</small></span>
       <span className={`mapping-connection ${rule ? "connected" : ""}`}><i/><ArrowRight/></span>
-      {row.loopKey || (structural&&!canMapStructure) ? <span/> : <MappingBinding extraPaths={sourcePaths} sourceScope={sourceScopeFor(row)} structural={structural} expression={rule?.operator && rule.operator !== "copy-of" ? {...rule,$rule:rule.operator} : rule && rule.constant !== undefined ? (typeof rule.constant === "string" ? JSON.stringify(rule.constant) : rule.constant) : rule?.source ?? ""} fieldType={field.type} fieldLabel={`${field.name}${cardinalitySymbol(field)}`} sources={sources} onChange={(value: any) => value?.$rule ? updateRule(field.path,row.occurrenceId,{...value,operator:value.$rule}) : change(value)} onConstantChange={(value: any) => row.occurrenceId ? updateRule(field.path,row.occurrenceId,{constant:value,source:undefined}) : mapConstant(field.path,value)}/>}
+      {row.loopKey || (structural&&!canMapStructure) ? <span/> : <MappingBinding extraPaths={fieldCompletionPaths(row)} sourceScope={sourceScopeFor(row)} structural={structural} expression={rule?.operator && rule.operator !== "copy-of" ? {...rule,$rule:rule.operator} : rule && rule.constant !== undefined ? (typeof rule.constant === "string" ? JSON.stringify(rule.constant) : rule.constant) : rule?.source ?? ""} fieldType={field.type} fieldLabel={`${field.name}${cardinalitySymbol(field)}`} sources={sources} onChange={(value: any) => value?.$rule ? updateRule(field.path,row.occurrenceId,{...value,operator:value.$rule}) : change(value)} onConstantChange={(value: any) => row.occurrenceId ? updateRule(field.path,row.occurrenceId,{constant:value,source:undefined}) : mapConstant(field.path,value)}/>}
     </div>;
   })}{!fields.length && <div className="contract-empty">Select a project XSD or enter a valid inline target schema on Configuration.</div>}</div></section><MappingConnections root={root} mappings={visibleConnections} targetRows={targetSearch.rows} collapsed={tree.collapsed}/><MappingContextMenu menu={contextMenu} value={contextValue} canDelete={!!contextMenu && removeMappingSubtree(mappings,contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot).length < mappings.length} canDuplicate={!!contextField?.repeating} duplicate={() => contextMenu && duplicateOccurrence(contextMenu.path,contextMenu.occurrenceId)} close={() => setContextMenu(null)} change={(value: any) => contextMenu && updateRule(contextMenu.path,contextMenu.occurrenceId,value?.$rule ? {...value,operator:value.$rule} : {source:value,operator:undefined})} remove={() => {if (!contextMenu) return; setMappings(removeMappingSubtree(mappings,contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot));}}/></div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishRepeatingDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={editorTitle} mappingCount={draftMappings.length} onClose={() => setDialogOpen(false)} onApply={() => {
     if (saveInputDraft) saveInputDraft(draftMappings, draftSourceCoercions);
@@ -4048,38 +4151,54 @@ function TransformMapTestEditor({ node, config, schemas = [], customFunctions = 
     : config.targetSchemaText || (typeof config.targetSchema === "string" ? config.targetSchema : "");
   const sourceSchemaText = selectedSource ? selectedSchemaText(selectedSource.content, config.sourceSchemaText) : config.sourceSchemaText;
   const initialInput = config.sampleInput ?? {};
-  const [inputText, setInputText] = useState(() => typeof initialInput === "string" && initialInput.trimStart().startsWith("<") ? initialInput : JSON.stringify(initialInput, null, 2));
+  const savedInputText = config.sampleInputText ?? (typeof initialInput === "string" && initialInput.trimStart().startsWith("<") ? initialInput : JSON.stringify(initialInput, null, 2));
+  const [inputText, setInputText] = useState(savedInputText);
   const [outputText, setOutputText] = useState(() => config.lastTestOutputText ?? (config.lastTestOutput !== undefined ? JSON.stringify(config.lastTestOutput, null, 2) : ""));
   const [status, setStatus] = useState<"idle" | "running" | "valid" | "error">("idle");
   const [message, setMessage] = useState("Enter representative input data, then execute the mappings saved in the Input tab.");
-  const mappings = Array.isArray(config.mappings) ? config.mappings : [];
+  const preview = useRef<AbortController | null>(null);
+  useEffect(() => () => preview.current?.abort(), []);
+  const mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
   const xmlSchemaDocuments = useMemo(() => hasXsdDependencies(targetSchemaText) || config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
     ? {...config.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)} : undefined,
     [targetSchemaText, config.xmlStylesheet, config.generatedXmlBinding, config.sourceCoercions, config.nativeXmlOutput, config.xmlSchemaDocuments, schemas]);
   const xmlTargetSchemaPath = selectedTarget?.source_path || selectedTarget?.name || config.xmlTargetSchemaPath;
+  const previewConfig = {...config, nativeOnly: node.type === "native_map", sourceSchemaText, xmlSchemaDocuments, xmlTargetSchemaPath,
+    targetSchema: targetSchemaText || config.targetSchema, targetSchemaText};
+  const changeInput = (text: string) => {
+    preview.current?.abort();
+    setInputText(text); setOutputText(""); setStatus("idle"); setMessage("Run the mapping test for this input.");
+  };
   const run = async () => {
+    preview.current?.abort();
+    const controller = new AbortController();
+    preview.current = controller;
     setStatus("running"); setMessage("Executing mapping rules and formulas…");
     try {
-      const input = inputText.trimStart().startsWith("<") ? inputText : JSON.parse(inputText);
-      const response = await fetch("/api/mapper/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input, mappings, targetSchema: targetSchemaText || config.targetSchema || {}, targetSchemaText, options: { ...config, nativeOnly: node.type === "native_map", customFunctions, sourceSchemaText, xmlSchemaDocuments, xmlTargetSchemaPath } }) });
+      const xml = inputText.trimStart().startsWith("<");
+      const input = xml ? inputText : JSON.parse(inputText);
+      const sample = xml ? {input} : {inputJson: inputText};
+      const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...sample, mappings, options: {...previewConfig, customFunctions} }) });
       const result = await response.json();
+      if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(result.detail || result.message || "Mapping test failed");
       setOutputText(result.outputText ?? (typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? {}, null, 2)));
       setStatus(result.valid === false ? "error" : "valid");
       setMessage(result.valid === false ? (result.validationErrors || []).join(" · ") || "Output validation failed." : config.xmlStylesheet ? "XSLT binding executed successfully." : `${result.mappingCount ?? mappings.length} mapping rule${(result.mappingCount ?? mappings.length) === 1 ? "" : "s"} executed successfully.`);
-      setConfig({ sampleInput: input, lastTestOutput: result.output ?? {}, lastTestOutputText: result.outputText });
+      setConfig({ sampleInput: input, sampleInputText: inputText, lastTestOutput: result.output ?? {}, lastTestOutputText: result.outputText });
     } catch (error: any) {
+      if (controller.signal.aborted) return;
       setStatus("error"); setMessage(error.message || "Mapping test failed"); setOutputText("");
-    }
+    } finally { if (preview.current === controller) preview.current = null; }
   };
   return <div className="activity-tab transform-map-test">
     <header><FlaskConical/><span><b>{node.type === "native_map" ? "Native Mapping" : "DataCompose"} · Map &amp; Test</b></span><i>{mappings.length} RULE{mappings.length === 1 ? "" : "S"}</i></header>
     <main>
-      <section className="map-test-input"><header><span><b>TEST INPUT</b></span><button type="button" onClick={() => { setInputText(JSON.stringify(initialInput, null, 2)); setStatus("idle"); }}>Reset</button></header><textarea aria-label="Transform test input" value={inputText} onChange={(event) => { setInputText(event.target.value); setStatus("idle"); }} spellCheck={false}/></section>
+      <section className="map-test-input"><header><span><b>TEST INPUT</b></span><button type="button" onClick={() => changeInput(savedInputText)}>Reset</button></header><textarea aria-label="Transform test input" value={inputText} onChange={(event) => changeInput(event.target.value)} spellCheck={false}/></section>
       <section className="map-test-rules"><header><span><b>APPLIED MAPPINGS &amp; FORMULAS</b></span></header><div>{mappings.map((rule: any, index: number) => <article key={`${rule.target}-${index}`} className={rule.enabled === false ? "disabled" : ""}><em>{index + 1}</em><span><code>{rule.source ?? ("constant" in rule ? JSON.stringify(rule.constant) : "No source")}</code><ArrowRight/><b>{rule.target || "result"}</b><small>{[rule.operator, ...(rule.functions || []).map((fn: any) => typeof fn === "string" ? fn : fn.name)].filter(Boolean).join(" → ") || "Direct mapping"}</small></span></article>)}{!mappings.length && <p>No mappings are saved. Configure target mappings in the Input tab first.</p>}</div></section>
       <section className="map-test-output"><header><span><b>GENERATED OUTPUT</b></span></header><textarea aria-label="Generated mapping output" readOnly spellCheck={false} value={outputText} placeholder="Run the mapping test to generate output."/></section>
     </main>
-    <TransformationTools config={{...config, nativeOnly: node.type === "native_map", xmlSchemaDocuments, xmlTargetSchemaPath}} setConfig={setConfig} customFunctions={customFunctions}/>
+    <TransformationTools config={previewConfig} sampleInputText={inputText} setConfig={setConfig} customFunctions={customFunctions}/>
     <footer className={status}><span>{status === "valid" ? <CheckCircle2/> : status === "error" ? <AlertTriangle/> : <FlaskConical/>}<b>{message}</b></span><button type="button" className="run-map-test" disabled={status === "running" || (!mappings.length && !config.xmlStylesheet)} onClick={run}><FlaskConical/>{status === "running" ? "Running…" : "Run mapping test"}</button></footer>
   </div>;
 }

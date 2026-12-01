@@ -19,10 +19,10 @@ const saveDesktop = handlers.get('mina:save-project-folder');
 const browserSource = fs.readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
 const browserAst = ts.createSourceFile('main.tsx', browserSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function findSave(node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText() === 'saveProjectFolder') return node.initializer;
+  if (ts.isVariableDeclaration(node) && node.name.getText() === 'writeProjectFolder') return node.initializer;
   return ts.forEachChild(node, findSave);
 }
-const browserSave = ts.transpileModule(`const saveProjectFolder = ${findSave(browserAst).getText()};`,
+const browserSave = ts.transpileModule(`const writeProjectFolder = ${findSave(browserAst).getText()};`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 async function saveBrowser(folder, project) {
@@ -37,11 +37,11 @@ async function saveBrowser(folder, project) {
       return { createWritable: async () => ({ write: value => fs.promises.writeFile(next, value), close: async () => {} }) };
     },
   });
-  const context = vm.createContext({ persistProject: async () => project, projectFilename: () => 'Browser',
-    setWorkStatus() {}, setLogs: logs => { assert.notEqual(logs[0].level, 'ERROR', logs[0].message); },
-    window: { showDirectoryPicker: async () => directory(folder) } });
-  await vm.runInContext(`${browserSave}\nsaveProjectFolder()`, context);
-  return path.join(folder, 'Browser');
+  const browserFolder = path.join(folder, 'Browser');
+  await fs.promises.mkdir(browserFolder, {recursive: true});
+  const context = vm.createContext({project, folder: directory(browserFolder), projectFilename: () => 'Browser', window: {}});
+  await vm.runInContext(`${browserSave}\nwriteProjectFolder(project, folder)`, context);
+  return browserFolder;
 }
 
 test('desktop and browser project folders retain sample kind and stable mapping references', async t => {

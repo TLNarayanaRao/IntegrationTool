@@ -45,7 +45,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   const prefix = text.slice(0, caret ?? text.length), suffix = text.slice(caret ?? text.length);
   const token = prefix.match(/(?:\$\{?|)([\w:.@\[\]-]+)$/)?.[1] || "";
   const options = open && token ? mappingPathSuggestions(paths, prefix)
-    .map(path => ({ label: path, insert: `\${${path}}` }))
+    .map(path => ({ label: path, insert: path.endsWith("()") ? path : `\${${path}}` }))
     .concat(xpathSuggestions(prefix), mapperFunctionCatalog.filter(fn => fn.name.toLowerCase().startsWith(token.toLowerCase())).map(fn => ({ label: fn.signature, insert: fn.template }))).slice(0, 30) : [];
   const choose = (option: { insert: string; needsArguments?: boolean }) => {
     const current = input.current?.value ?? text;
@@ -77,7 +77,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
       onKeyDown={event => {
         if (multiline && event.key === "Enter" && event.shiftKey) { event.stopPropagation(); return; }
         if (event.ctrlKey && event.code === "Space") { event.preventDefault(); event.stopPropagation(); setCompletionSelected(true); setRect(input.current?.getBoundingClientRect() || null); setCaret(event.currentTarget.selectionStart); setOpen(true); setIndex(0); return; }
-        if (event.key === "Escape") { setOpen(false); event.stopPropagation(); }
+        if (event.key === "Escape" && open && options.length) { setOpen(false); event.preventDefault(); event.stopPropagation(); }
         if (event.key === "Enter" && (!open || !options.length || !completionSelected)) { event.preventDefault(); event.stopPropagation(); commitAndAdvance(event.currentTarget.value); return; }
         if (!open || !options.length) return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); event.stopPropagation(); setCompletionSelected(true); setIndex((index + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length); }
@@ -85,7 +85,9 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
       }}/>
     {error && <small id={`${id}-error`} className="mapping-validation-error" role="alert">{error}</small>}
     {open && !!options.length && rect && createPortal(<div id={id} role="listbox" style={{ position: "fixed", top: rect.bottom + 200 > window.innerHeight ? Math.max(0, rect.top - 200) : rect.bottom, left: rect.left, width: rect.width, zIndex: 100000, maxHeight: 200, overflow: "auto", background: "var(--panel, #102c3b)", color: "var(--text, #e0edf5)", border: "1px solid #528ba3" }}>
-      {options.map((option, i) => <div id={`${id}-${i}`} role="option" aria-selected={i === index} key={option.label} onMouseDown={event => { event.preventDefault(); choose(option); }} style={{ padding: "6px 8px", cursor: "pointer", background: i === index ? "#246282" : undefined, color: i === index ? "#ffffff" : undefined }}>{option.label}</div>)}
+      {options.map((option, i) => <div id={`${id}-${i}`} role="option" aria-selected={i === index} key={option.label}
+        onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}
+        style={{ padding: "6px 8px", cursor: "pointer", background: i === index ? "#246282" : undefined, color: i === index ? "#ffffff" : undefined }}>{option.label}</div>)}
     </div>, document.body)}
   </div>;
 }

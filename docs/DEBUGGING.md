@@ -114,6 +114,7 @@ When running Studio in a browser from a source checkout, the runtime serves `fro
 ## Execution controls
 
 - **Continue** runs until completion, an enabled breakpoint, a handled exception when pause-on-error is enabled, or a manual pause.
+- Right-click an activity and choose **Before**, **After**, or **Both** under **Toggle breakpoint**. The left marker pauses before the activity runs. The right marker pauses after it returns. Choose **Both** to enable or clear the two rules together.
 - **Ignore Breakpoints** continues for this command without checking breakpoints or logpoints. Pause-on-error still applies, and the command does not advance match counters.
 - **Pause** waits for the in-flight activity to finish and stops at the next activity boundary. **Pausing…** shows that the request is pending.
 - **Step In** opens a Call Sub Task frame. **Step Over** executes through the call until the caller is ready to continue. **Step Out** resumes until the caller is reached. Breakpoints and pause-on-error can interrupt a call.
@@ -124,11 +125,12 @@ When running Studio in a browser from a source checkout, the runtime serves `fro
 Click **Run** or **Debug** on the ribbon, or press **F5** or **F6**, to open
 **Execution Setup**. Select one or more Starter Tasks or Subtasks and choose an
 environment. You can choose up to 50 eligible tasks in the current project,
-including when all task tabs are closed. Use **Configure task** to set each
+including when all task tabs are closed. Scroll the task list to reach more
+tasks. Use **Configure task** to set each
 selected task's input before confirming the launch. All tasks in a batch use
 the same launch environment. The workspace environment stays selected for
 editing. The execution panel and saved-log controls use the launch
-environment. **Readiness** reviews the selected task and its statically
+environment. **Readiness** reviews all selected tasks and their statically
 referenced subtasks, shared connections, missing or empty environment
 properties, and flow and mapping findings. Open a finding to edit it or open
 a connection to run its connection test using the selected profile.

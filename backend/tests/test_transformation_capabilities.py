@@ -62,6 +62,25 @@ class TransformationCapabilityTests(unittest.TestCase):
         asset['config']['mappings'][0]['constant']=4
         with self.assertRaisesRegex(ValueError,'checksum'):read_template(asset)
 
+    def test_saved_cases_assert_specific_errors_and_preserve_large_json_integers(self):
+        config = {
+            'mappings': [{'target': 'id', 'source': 'jsonPointer(${last}, "/id")'}],
+            'targetSchema': {'type': 'object', 'required': ['id'], 'properties': {'id': {'type': 'integer'}}},
+        }
+        cases = [
+            {'name': 'exact', 'inputJson': '{"id":9007199254740993}', 'expectedJson': '{"id":9007199254740993}'},
+            {'name': 'adjacent', 'inputJson': '{"id":9007199254740993}', 'expectedJson': '{"id":9007199254740992}'},
+            {'name': 'invalid', 'inputJson': '{"id":"invalid"}', 'expectedError': 'ID: expected integer'},
+            {'name': 'false-positive', 'inputJson': '{"id":5}', 'expectedError': 'expected integer'},
+            {'name': 'bad fixture', 'inputJson': '{', 'expectedError': 'expecting property name'},
+        ]
+        suite = run_cases(config, cases)
+        self.assertEqual([case['passed'] for case in suite['results']], [True, False, True, False, False])
+        self.assertEqual(suite['results'][1]['differences'][0]['path'], '$/id')
+        execution_error = {'mappings': [{'target': 'id', 'source': 'jsonPatch(${last}, [{"op":"remove","path":"/missing"}])'}]}
+        suite = run_cases(execution_error, [{'input': {}, 'expectedError': 'member does not exist'}])
+        self.assertTrue(suite['passed'], suite)
+
     def test_schema_impact_reports_affected_mappings(self):
         old={'type':'object','properties':{'name':{'type':'string'},'removed':{'type':'integer'}}}
         new={'type':'object','required':['name'],'properties':{'name':{'type':'number'},'added':{'type':'boolean'}}}
@@ -132,7 +151,12 @@ class TransformationCapabilityTests(unittest.TestCase):
             return run
 
     def test_saved_suites_and_streaming_cli_execute_in_both_python_archives(self):
-        config={'mappings':[{'target':'country','source':'lookupTable(${input.code}, "countries", "Unknown")'}], 'lookupTables':{'countries':{'US':'United States'}},'testCases':[{'name':'USA','input':{'code':'US'},'expected':{'country':'United States'}}]}
+        config={'mappings':[{'target':'country','source':'lookupTable(${input.code}, "countries", "Unknown")'}, {'target':'id','source':'jsonPointer(${last}, "/id", null)'}], 'lookupTables':{'countries':{'US':'United States'}},
+                'targetSchema':{'properties':{'id':{'type':'integer'}}},
+                'testCases':[{'name':'USA','input':{'code':'US'},'expected':{'country':'United States'}},
+                             {'name':'Large ID','inputJson':'{"code":"US","id":9007199254740993}',
+                              'expectedJson':'{"country":"United States","id":9007199254740993}'},
+                             {'name':'Invalid ID','inputJson':'{"code":"US","id":"abc"}','expectedError':'id: expected integer'}]}
         for compiler in (raw_python_files,engine_python_files):
             with self.subTest(compiler=compiler.__name__):
                 project=self.project(config)

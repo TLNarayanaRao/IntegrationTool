@@ -8,10 +8,10 @@ const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts
 const validation=await readFile(new URL('../src/mappingValidation.ts',import.meta.url),'utf8');
 const {validateMapping}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(validation,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
 const repeatBindings=await readFile(new URL('../src/mapperLoopMappings.ts',import.meta.url),'utf8');
-const {activityMappingRules}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(repeatBindings,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
+const {activeDataComposeRules,dataComposeRuleList,activityMappingRules}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(repeatBindings,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
 const names=['activityMappingIssues','activityInputMappingTypes','mapperSchemaFields'];
 const code=ts.transpileModule(ast.statements.filter(s=>names.includes(s.name?.text)).map(s=>s.getText(ast).replace('export ','')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-const context=vm.createContext({validateMapping,activityMappingRules,isMapperActivity:type=>type==='mapper',transformSchemaFields:config=>config.fields,
+const context=vm.createContext({validateMapping,activeDataComposeRules,dataComposeRuleList,activityMappingRules,isMapperActivity:type=>type==='mapper',transformSchemaFields:config=>config.fields,
   runtimeMappableInputs:(node,contract)=>contract.input,resolvedActivityContract:node=>({input:node.fields||[]}),dataTreeRows:fields=>fields,
   mappingCompletionPaths:()=>['input','last'],upstreamActivitySources:()=>[]});
 vm.runInContext(code,context);
@@ -22,6 +22,8 @@ test('packaging checks Mapper literals and conditional branches against schema t
     {target:'name',operator:'choose',whens:[{condition:'true',source:'bad'}],otherwise:'"good"'}]}};
   assert.equal(context.activityMappingIssues(node,{},[],[],[]).length,3);
   node.config.mappings=[{target:'name',constant:'good'},{target:'amount',source:'123'}];
+  assert.equal(context.activityMappingIssues(node,{},[],[],[]).length,0);
+  node.config.mappings.push({target:'name',source:'unapproved',enabled:true,pending:true});
   assert.equal(context.activityMappingIssues(node,{},[],[],[]).length,0);
 });
 

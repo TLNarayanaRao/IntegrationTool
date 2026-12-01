@@ -9,7 +9,7 @@ from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, find_subtask
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
-from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, apply_function, evaluate_condition, get_path, has_linked_xsd, rewrite_references, validate_output, execute as execute_mapping, execute_async as execute_mapping_async
+from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, apply_function, evaluate_condition, get_path, has_linked_xsd, validate_output, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
 from .sap import sap_adapter
@@ -1253,24 +1253,8 @@ class WorkflowRuntime(DataFormats):
                 'properties': ctx.get('properties', {}), 'vars': ctx.get('vars', {}),
                 'context': ctx.get('context', {}), 'activities': ctx.get('activities', {}),
             }
-            rules = []
-            for rule in activity.config.get('mappings', []) or []:
-                normalized = {**rule}
-                for key in ('source', 'select'):
-                    value = normalized.get(key)
-                    if isinstance(value, str) and value.startswith('${') and value.endswith('}'):
-                        normalized[key] = value[2:-1]
-                if isinstance(normalized.get('condition'), str):
-                    normalized['condition'] = rewrite_references(normalized['condition'], lambda value: value[2:-1])
-                if isinstance(normalized.get('whens'), list):
-                    normalized['whens'] = [{
-                        **branch,
-                        'condition': rewrite_references(str(branch.get('condition') or ''), lambda value: value[2:-1]),
-                        'source': branch['source'][2:-1] if isinstance(branch.get('source'), str) and branch['source'].startswith('${') and branch['source'].endswith('}') else branch.get('source'),
-                    } for branch in normalized['whens']]
-                rules.append(normalized)
             functions = list({item['name']: item for item in [*cfg.get('customFunctions', []), *[item.model_dump() for item in getattr(ctx.get('project'), 'custom_functions', [])]]}.values())
-            return await execute_mapping_async(source, rules, {**cfg, 'customFunctions': functions})
+            return await execute_mapping_async(source, activity.config.get('mappings'), {**cfg, 'customFunctions': functions})
         if activity.type == 'script_transform':
             try:
                 plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()))

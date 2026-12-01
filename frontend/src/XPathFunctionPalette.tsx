@@ -1,35 +1,13 @@
-import {useEffect,useId,useMemo,useRef,useState} from 'react';
-import ModalLayer from './ModalLayer';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import FunctionHelpDialog from './FunctionHelpDialog';
 import {bundledXPathFunctions,xpathFunctionExpression} from './xpathPalette';
 
 type FunctionEntry = ReturnType<typeof bundledXPathFunctions>[number];
 
 function XPathFunctionHelp({entry, version, onClose}: {entry:FunctionEntry; version:string; onClose:()=>void}) {
-  const dialog=useRef<HTMLDialogElement>(null);
-  const titleId=useId();
   const {example}=entry;
-  const close=()=>{
-    dialog.current?.close();
-    onClose();
-  };
-  useEffect(()=>{
-    const element=dialog.current;
-    element?.showModal();
-    return ()=>element?.close();
-  },[]);
-
-  return <ModalLayer className="xpath-help-layer">
-    <dialog ref={dialog} className="xpath-help-dialog" aria-labelledby={titleId}
-      onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}}}
-      onCancel={event=>{event.preventDefault();event.stopPropagation();close();}}>
-      <header className="xpath-help-header">
-        <div><small>XPath {version} · {entry.category}</small><h2 id={titleId}>{entry.name}()</h2></div>
-        <button type="button" onClick={close}>Close</button>
-      </header>
-      <div className="xpath-help-content" tabIndex={0} role="region" aria-label="Function reference">
-        <p>{entry.description}</p>
-        <h3>Signature</h3>
-        <pre>{entry.signature || `${entry.name}(${entry.args.join(', ')})`}</pre>
+  return <FunctionHelpDialog name={entry.name} category={`XPath ${version} · ${entry.category}`}
+    description={entry.description} signature={entry.signature || `${entry.name}(${entry.args.join(', ')})`} onClose={onClose}>
         <h3>Sample inputs</h3>
         {entry.args.length ? <dl>{entry.args.map((arg,index)=><div key={index}>
           <dt>{arg}</dt><dd><code>{example.args[index]}</code></dd>
@@ -41,9 +19,7 @@ function XPathFunctionHelp({entry, version, onClose}: {entry:FunctionEntry; vers
         <h3>{example.error ? 'Expected error' : example.variable ? 'Example result' : 'Expected result'}</h3>
         <pre>{example.result}</pre>
         {example.note && <p>{example.note}</p>}
-      </div>
-    </dialog>
-  </ModalLayer>;
+  </FunctionHelpDialog>;
 }
 
 export default function XPathFunctionPalette({search='',onSelect}:{search?:string;onSelect:(expression:string)=>void}) {
@@ -84,6 +60,7 @@ export default function XPathFunctionPalette({search='',onSelect}:{search?:strin
       {visible.filter(entry=>entry.category===category).map(entry=>{
         const key = entry.name+'#'+entry.args.length;
         return <button type="button" className="source-tree-node mapper-function-source" key={key} draggable
+          aria-keyshortcuts="F1"
           title={entry.description + ' Double-click for help. Drag onto a target field.'}
           onClick={event=>{
             window.clearTimeout(selectionTimer.current);
@@ -94,6 +71,11 @@ export default function XPathFunctionPalette({search='',onSelect}:{search?:strin
             else select();
           }}
           onDoubleClick={()=>{window.clearTimeout(selectionTimer.current);setHelp(entry);}}
+          onKeyDown={event=>{
+            if(event.key!=='F1')return;
+            event.preventDefault();event.stopPropagation();
+            window.clearTimeout(selectionTimer.current);setHelp(entry);
+          }}
           onDragStart={event=>startDrag(event.dataTransfer,
             selected === key && ready ? expression : xpathFunctionExpression(entry.name, [], version))}>
           <span><b>{entry.name}</b><small>{entry.args.length} argument{entry.args.length===1?'':'s'}</small></span><code>XPath</code>

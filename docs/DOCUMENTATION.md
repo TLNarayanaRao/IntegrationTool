@@ -12,6 +12,14 @@ Only explicitly selected product source files and guides are read. The generator
 
 ## Project Explorer and task canvas
 
+Open a Studio menu with a click or the Down Arrow. Use the arrow keys to move through available commands, Enter to activate one, and Escape to return to the menu button. Menus scroll when the window is too short to display all commands.
+
+In an activity's **Input → Functions** tab, double-click a built-in, XPath, or project function to open its reference. You can also focus the function and press **F1**. Built-in and XPath references include a signature, sample inputs, and an example result. For a project function, enter a JSON array of sample arguments and select **Evaluate example** to see the result. Use **Close** or **Escape** to return to the Input editor.
+
+Use **Import** on the Project ribbon to open a project file. Use **Open** and choose **Structured project folder** to open a folder in desktop Studio. **Save** writes back to the opened project file or folder. For a workspace-only project, Save updates the Studio workspace. **Export** creates a separate copy and keeps the existing Save destination. Deployment archives imported for editing are saved in the workspace.
+
+Click or drag an item from the Activity Palette to add it to the open task. Click an activity’s **+** handle to add and connect its successor, or drag the handle to position the successor on the canvas. To connect two existing activities, click the arrow handle and then the target activity, or drag the arrow handle to the target. Press **Escape** to cancel. In the Input editor, open **Functions → New** to enter the function name, parameters, and expression in one dialog.
+
 New projects start with a Sub Task containing Start and End. Use a Starter Task when an external event, such as HTTP, a timer, or a message, starts the workflow. Use **Call Sub Task** to invoke reusable logic. Starter and Sub Task icons distinguish the two in Project Explorer.
 
 Subtasks and **Call Sub Task** use the same process-network-and-bent-arrow symbol in Project Explorer, task tabs, creation menus, the activity picker, and the canvas. Starter tasks use the process network with a play symbol.

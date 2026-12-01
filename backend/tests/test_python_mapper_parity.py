@@ -88,6 +88,215 @@ class PythonMapperParityTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_whole_input_functions_and_nested_conditions_match_preview_and_runtime(self):
+        from app.main import mapper_test
+        from app.transformation import run_cases
+
+        rules = [
+            {'target': 'id', 'source': 'jsonPointer(${last}, "/order/id")'},
+            {'target': 'approved', 'operator': 'if', 'condition': '${input.order.approved} = true', 'constant': True},
+        ]
+        payload = {'order': {'id': 9007199254740993, 'approved': True}}
+        expected = {'id': 9007199254740993, 'approved': True}
+        preview = mapper_test({'inputJson': json.dumps(payload), 'mappings': rules})
+        self.assertEqual(preview['output'], expected)
+        suite = run_cases({'mappings': rules}, [{'input': payload, 'expected': expected}])
+        self.assertTrue(suite['passed'], suite)
+        project = self.project(rules)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected)
+
+    def test_scalar_arrays_copy_convert_and_iterate_in_all_runtimes(self):
+        from app.main import mapper_test
+
+        schema = {
+            'type': 'object',
+            'properties': {name: {'type': 'array', 'items': {'type': 'integer'}}
+                           for name in ('copied', 'calculated', 'singleton', 'literal')},
+        }
+        rules = [
+            dict(target='copied', targetType='integer[]', operator='copy-of', source='${input.ids}'),
+            dict(target='copied', targetType='integer[]', operator='copy-of', source='${input.extra}',
+                 occurrenceId='more', duplicateOf='primary'),
+            dict(target='calculated', targetType='integer[]', operator='for-each', source='${input.ids}',
+                 functions=[{'name': 'add', 'args': [1]}]),
+            dict(target='singleton', targetType='integer[]', source='${input.single}'),
+            dict(target='literal', targetType='integer[]', constant=[9, 10]),
+        ]
+        payload = {'ids': ['7', '9007199254740993'], 'extra': ['8'], 'single': '11'}
+        expected = {'copied': [7, 9007199254740993, 8], 'calculated': [8, 9007199254740994],
+                    'singleton': [11], 'literal': [9, 10]}
+        self.assertEqual(mapper_test({'input': payload, 'mappings': rules, 'targetSchema': schema})['output'], expected)
+        project = self.project(rules)
+        project['tasks'][0]['activities'][1]['config']['targetSchema'] = schema
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_nested_parent_lookup_and_null_rows_match_all_runtimes(self):
+        from app.main import mapper_test
+        from app.mapper_binding import generate_binding
+
+        with self.assertRaisesRegex(ValueError, 'requires visual mapping execution'):
+            generate_binding([dict(target='result.owner', source='jsonPointer(parent-item(), "/id")')])
+
+        rules = [
+            dict(target='orders', operator='for-each', source='${input.orders}'),
+            dict(target='orders.id', source='${input.orders.id}'),
+            dict(target='orders.lines', operator='for-each', source='${input.orders.lines}'),
+            dict(target='orders.lines.owner', source='jsonPointer(parent-item(), "/id")'),
+            dict(target='orders.lines.sku', source='${input.orders.lines.sku}'),
+            dict(target='exact.round', source='round(${input.integer}, 0)'),
+            dict(target='exact.floor', source='floor(${input.integer})'),
+            dict(target='exact.ceiling', source='ceiling(${input.integer})'),
+            dict(target='exact.absolute', source='abs(${input.negative})'),
+            dict(target='exact.halfEven', source='roundHalfToEven(${input.integer}, 0)'),
+        ]
+        integer = 9007199254740993
+        payload = {'orders': [{'id': 'A', 'lines': [{'sku': 'a1'}, None]},
+                              {'id': 'B', 'lines': [{'sku': 'b1'}]}],
+                   'integer': str(integer), 'negative': -integer}
+        expected = {'orders': [{'id': 'A', 'lines': [{'owner': 'A', 'sku': 'a1'}, {'owner': 'A'}]},
+                               {'id': 'B', 'lines': [{'owner': 'B', 'sku': 'b1'}]}],
+                    'exact': dict.fromkeys(('round', 'floor', 'ceiling', 'absolute', 'halfEven'), integer)}
+        self.assertEqual(mapper_test({'input': payload, 'mappings': rules})['output'], expected)
+        project = self.project(rules)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_mapping_overlays_and_literal_pipeline_arguments_match_all_runtimes(self):
+        from app.main import mapper_test
+
+        rules = [
+            dict(target='profile', operator='copy-of', source='${input.profile}'),
+            dict(target='profile.details.status', constant='updated'),
+            dict(target='sourceStatus', source='${input.profile.details.status}'),
+            dict(target='marker', source='${input.marker}', functions=[{'name': 'replace', 'args': ['old', '${last.tag}']}]),
+        ]
+        payload = {'profile': {'details': {'status': 'original'}}, 'marker': 'old', 'tag': 'live'}
+        expected = {'profile': {'details': {'status': 'updated'}}, 'sourceStatus': 'original', 'marker': '${last.tag}'}
+        preview = mapper_test({'input': payload, 'mappings': rules})
+        self.assertEqual(preview['output'], expected)
+        self.assertEqual(payload['profile']['details']['status'], 'original')
+        project = self.project(rules)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_legacy_mapping_objects_resolve_literal_like_field_names(self):
+        from app.main import mapper_test
+
+        mappings = {'flag': '${true}', 'code': '${1}', 'missing': '${null}'}
+        payload = {'true': 'label', '1': 'item', 'null': 'value'}
+        expected = {'flag': 'label', 'code': 'item', 'missing': 'value'}
+        self.assertEqual(mapper_test({'input': payload, 'mappings': mappings})['output'], expected)
+        project = self.project(mappings)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_drafts_and_disabled_loop_children_stay_out_of_all_runtimes(self):
+        from app.main import mapper_test
+
+        rules = [
+            dict(target='status', constant='approved'),
+            dict(target='draft', source='unknownFunction()', pending=True, enabled=True),
+            dict(target='rows', operator='for-each', source='${input.internal}', enabled=False),
+            dict(target='rows.secret', source='unknownFunction()'),
+            dict(target='rows', operator='for-each', source='${input.public}', occurrenceId='public', duplicateOf='primary'),
+            dict(target='rows.name', source='${vars.current.name}', occurrenceId='public'),
+            dict(target='rows.draftEntries', operator='for-each', source='${input.draft}', occurrenceId='draft',
+                 duplicateOf='public', parentOccurrenceId='public', pending=True),
+            dict(target='rows.draftEntries.secret', source='unknownFunction()', occurrenceId='draft'),
+        ]
+        payload = {'internal': [{'secret': 'hidden'}], 'public': [{'name': 'Ada'}], 'draft': [{'secret': 'draft'}]}
+        expected = {'status': 'approved', 'rows': [{'name': 'Ada'}]}
+        preview = mapper_test({'input': payload, 'mappings': rules})
+        self.assertEqual(preview['output'], expected)
+        self.assertEqual(preview['mappedTargets'], ['rows', 'rows.name', 'status'])
+        project = self.project(rules)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_generated_xml_skips_inactive_subtrees_and_reopens_legacy_stylesheets(self):
+        from app.main import mapper_test
+        from app.mapper_binding import generate_binding, reopen_binding
+
+        rules = [
+            dict(target='report.public', constant='ok'),
+            dict(target='report.rows', operator='for-each', source='order.rows', enabled=False),
+            dict(target='report.rows.secret', source='order.secret'),
+            dict(target='report.draft', source='jsonPointer(${input}, "/secret")', pending=True),
+        ]
+        legacy = generate_binding(rules, _legacy_active_rules=True)
+        self.assertEqual(reopen_binding(legacy)['mappings'], rules)
+        generated = generate_binding(rules)
+        self.assertIn('version="2.0"', generated)
+        self.assertEqual(reopen_binding(generated)['mappings'], rules)
+        payload = {'xml': '<order><secret>hidden</secret></order>'}
+        options = {'generatedXmlBinding': True, 'xmlSource': '${input.xml}'}
+        output = mapper_test({'input': payload, 'mappings': rules, 'options': options})['output']
+        self.assertEqual(output['xmlString'], '<report><public>ok</public></report>')
+        project = self.project(rules)
+        project['tasks'][0]['activities'][1]['config'].update(options)
+        self.assert_studio(project, payload, output)
+        self.assert_exports(project, payload, output, test_zip=True)
+
+    def test_computed_grouping_and_exact_integer_fields_across_runtimes(self):
+        from app.main import mapper_test
+
+        rules = [
+            dict(target='groups', operator='for-each-group', source='${input.rows}',
+                 groupBy='ifThenElse(${vars.current.normalize}, lowerCase(trim(${vars.current.key})), ${vars.current.key})'),
+            dict(target='groups.key', source='current-grouping-key()'),
+            dict(target='groups.rows', operator='for-each', source='current-group()'),
+            dict(target='groups.rows.key', source='${vars.groupKey}'),
+            dict(target='groups.rows.id', source='add(toInteger(${vars.current.id}), 1)'),
+            dict(target='groups.rows.checked', operator='if', condition='${vars.current.normalize}', source='"normalized"'),
+            dict(target='groups.rows.failed', source='divide(1, 0)'),
+            dict(target='literal', source='9007199254740993', targetType='integer'),
+            dict(target='fallback', operator='when-otherwise', condition='false()', source='divide(1, 0)', otherwise='"ok"'),
+            dict(target='ignored', operator='if', condition='false()', source='divide(1, 0)'),
+            dict(target='first', source='coalesce("ready", divide(1, 0))'),
+        ]
+        payload = {'rows': [{'key': ' WESt ', 'normalize': True, 'id': '9007199254740993'},
+                            {'key': '1', 'id': '5'}, {'key': 1, 'id': '6'},
+                            {'key': 'west', 'normalize': True, 'id': '7'}]}
+        expected = {'groups': [
+            {'key': 'west', 'rows': [{'key': 'west', 'id': 9007199254740994, 'checked': 'normalized'},
+                                    {'key': 'west', 'id': 8, 'checked': 'normalized'}]},
+            {'key': '1', 'rows': [{'key': '1', 'id': 6}]},
+            {'key': 1, 'rows': [{'key': 1, 'id': 7}]},
+        ], 'literal': 9007199254740993, 'fallback': 'ok', 'first': 'ready'}
+        options = {'onMappingError': 'skip-field'}
+        project = self.project(rules)
+        project['tasks'][0]['activities'][1]['config'].update(options)
+        self.assertEqual(mapper_test({'input': payload, 'mappings': rules, 'options': options})['output'], expected)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_generated_xml_grouping_formula_and_key_across_runtimes(self):
+        from app.main import mapper_test
+        from app.mapper_binding import generate_binding, reopen_binding
+        from xml.etree import ElementTree
+
+        rules = [
+            dict(target='report.region', operator='for-each-group', source='order.line',
+                 groupBy='lowerCase(trim(${vars.current.region}))'),
+            dict(target='report.region.name', source='${vars.groupKey}'),
+        ]
+        stylesheet = generate_binding(rules)
+        self.assertEqual(reopen_binding(stylesheet)['mappings'], rules)
+        old_rules = [dict(rules[0], groupBy='${input.order.line.region}'),
+                     dict(target='report.region.name', source='order.line.region')]
+        old_stylesheet = generate_binding(old_rules, _legacy_group_keys=True)
+        self.assertEqual(reopen_binding(old_stylesheet)['mappings'], old_rules)
+        payload = {'xml': '<order><line><region> West </region></line><line><region>west</region></line><line><region>East</region></line></order>'}
+        options = {'generatedXmlBinding': True, 'xmlSource': '${input.xml}'}
+        output = mapper_test({'input': payload, 'mappings': rules, 'options': options})['output']
+        self.assertEqual([node.text for node in ElementTree.fromstring(output['xmlString']).findall('region/name')], ['west', 'east'])
+        project = self.project(rules)
+        project['tasks'][0]['activities'][1]['config'].update(options)
+        self.assert_studio(project, payload, output)
+        self.assert_exports(project, payload, output, test_zip=True)
+
     def test_native_mapping_shares_rules_and_renders_xml_without_a_stylesheet(self):
         from app.main import mapper_test
         from app.mapper import execute

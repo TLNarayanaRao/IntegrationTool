@@ -67,14 +67,14 @@ export const propertyReferences = (value: unknown) =>
 const normalizedName = (name: string) => name.split("/").map(part => part.normalize("NFKC").trim().replace(/\s+/g, "-").toLowerCase()).join("/");
 const propertyReference = /^\$\{properties\.([^}]+)\}$/;
 
-export function executionReadiness(project: LaunchProject, task: LaunchTask, environment: string) {
+export function executionReadiness(project: LaunchProject, selection: LaunchTask | LaunchTask[], environment: string) {
   const properties = new Map((project.properties[environment] || []).map(item => [item.key, item.value]));
   const usedProperties = new Set<string>();
   const resources = new Map(project.resources.map(resource => [resource.id, resource]));
   const connections = new Map<string, {id: string; name: string; type?: string; usedBy: string[]; missing: boolean}>();
   const tasks = new Map(project.tasks.map(item => [item.id, item]));
   const visited = new Set<string>();
-  const pending = [task];
+  const pending = Array.isArray(selection) ? [...selection].reverse() : [selection];
   let runtimeDependencies = false;
   const gatherProperties = (config: unknown) => propertyReferences(config).forEach(key => usedProperties.add(key));
   const staticReference = (value: unknown) => {

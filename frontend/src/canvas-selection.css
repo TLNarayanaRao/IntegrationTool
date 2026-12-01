@@ -67,6 +67,21 @@
 }
 .runtime-complete-dot{position:absolute!important;z-index:4;right:5px!important;top:5px!important;width:7px!important;height:7px!important;border-radius:50%;background:#38e0a8;box-shadow:0 0 8px #38e0a8;pointer-events:none;}
 
+.node-breakpoint {
+  position: absolute;
+  z-index: 5;
+  top: -9px;
+  width: 13px;
+  height: 13px;
+  background: #ff3e59;
+  border: 2px solid white;
+  border-radius: 50%;
+}
+.node-breakpoint[data-phase="before"] { left: -4px; }
+.node-breakpoint[data-phase="after"] { right: -4px; }
+.node-breakpoint[data-mode="log"] { background: var(--panel); border-color: #ffbd4c; }
+.activity-context-menu button[aria-pressed="true"] { box-shadow: inset 3px 0 var(--accent); }
+
 .transition-editor .transition-label{display:flex;flex-direction:column;gap:5px;min-width:210px;flex:1;}
 .transition-editor .transition-label small{color:#7895a8;font:9px "DM Mono";}
 .transition-editor .transition-label input{width:100%;color:#d8eaf5;background:#081522;border:1px solid #31536c;border-radius:6px;padding:8px;}

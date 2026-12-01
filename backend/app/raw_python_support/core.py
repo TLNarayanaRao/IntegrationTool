@@ -431,17 +431,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
             plan = await execute_activity_async({**cfg, 'mappings': mapping_expression(raw.get('mappings') or [])}, ctx.last, ctx.attributes, ctx.variables, [vars(a) | {'id': key} for key, a in SCHEMAS.items()], kind='mapper', mapping_context=mapping_document(ctx))
             return plan['output']
         from .native.mapper import execute_async as execute_mapping_async
-        mappings = raw.get('mappings') or []
-        rules = [{'target': key, 'source': value} for key, value in mappings.items()] if isinstance(mappings, dict) else mappings
-        normalized = []
-        for rule in rules:
-            if not isinstance(rule, dict): continue
-            item = dict(rule)
-            for field_name in ('source', 'select', 'condition', 'whens', 'otherwise'):
-                if field_name in item: item[field_name] = mapping_expression(item[field_name])
-            normalized.append(item)
-        document = mapping_document(ctx)
-        return await execute_mapping_async(document, normalized, cfg)
+        rules = mapping_expression(raw.get('mappings') or [])
+        return await execute_mapping_async(mapping_document(ctx), rules, cfg)
     # CAPABILITY mapper END
     # CAPABILITY call_task START
     if kind == 'call_task':

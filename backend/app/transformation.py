@@ -4,41 +4,29 @@ import hashlib
 import json
 import time
 from itertools import islice
-from .mapper import execute, flatten_schema, rewrite_references, validate_output
+from .mapper import execute, flatten_schema, validate_output
 
 
-def normalize_rules(mappings):
-    def path(value):
-        text = value[2:-1] if value.startswith('${') and value.endswith('}') else value
-        if text.startswith('activities.') and '.output.' in text: return text.split('.output.', 1)[1]
-        if text in ('input', 'last') or text.startswith('activities.') and text.endswith('.output'): return ''
-        if text.startswith(('input.', 'last.')): return text.split('.', 1)[1]
-        if '.' in text and not text.startswith(('properties.', 'vars.', 'context.', 'tasks.')): return text.split('.', 1)[1]
-        return text
-    def expression(value): return rewrite_references(value, path) if isinstance(value, str) else value
-    output = []
-    for rule in mappings or []:
-        item = copy.deepcopy(rule)
-        for key in ('source', 'select', 'otherwise', 'condition'):
-            if key in item: item[key] = expression(item[key])
-        if isinstance(item.get('whens'), list):
-            for branch in item['whens']:
-                for key in ('source', 'condition'):
-                    if key in branch: branch[key] = expression(branch[key])
-        output.append(item)
-    return output
-
-
-def test_mapping(config, value):
+def test_mapping(config, value, *, executor=execute):
     # Tests emulate the selected upstream output, without invoking connectors.
     document = {**(value if isinstance(value, dict) else {}), 'input': value, 'last': value}
-    xml_binding = bool(config.get('xmlStylesheet') or config.get('nativeOnly') and config.get('nativeXmlOutput'))
+    xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or
+                       config.get('nativeOnly') and config.get('nativeXmlOutput'))
     options = {**config, '_mapperSample': True}
     if not xml_binding: options['validateOutput'] = False
-    result = execute(document, normalize_rules(config.get('mappings', [])), options)
+    result = executor(document, config.get('mappings', []), options)
     schema = config.get('targetSchema') or config.get('targetSchemaText')
     errors = validate_output(result, schema, xsd_options=config) if not xml_binding and config.get('validateOutput', True) else []
     return {'output': result, 'valid': not errors, 'validationErrors': errors}
+
+
+def case_json(case, field):
+    if field + 'Json' not in case:
+        return case[field]
+    text = case[field + 'Json']
+    if not isinstance(text, str) or len(text) > 64 * 1024:
+        raise ValueError(f'{field.capitalize()} JSON must be text of at most 65,536 characters')
+    return json.loads(text)
 
 
 def differences(expected, actual, path='$', limit=100):
@@ -75,13 +63,33 @@ def run_cases(config, cases=None):
         if time.monotonic() >= deadline: raise ValueError('Transformation suite deadline exceeded')
         if not isinstance(case, dict): raise ValueError('Each test case must be an object')
         name = case.get('name') or f'Case {index + 1}'
-        if 'expected' not in case: raise ValueError(f'{name}: expected output is required')
+        expected_error = case.get('expectedError')
+        if 'expectedError' in case:
+            if not isinstance(expected_error, str) or not expected_error.strip() or len(expected_error) > 512:
+                raise ValueError(f'{name}: enter an expected error of at most 512 characters')
+            if 'expected' in case or 'expectedJson' in case:
+                raise ValueError(f'{name}: choose either expected output or an expected error')
+        elif 'expected' not in case and 'expectedJson' not in case:
+            raise ValueError(f'{name}: expected output is required')
         try:
-            mapped = test_mapping(config, case.get('input'))
-            changes = differences(case['expected'], mapped['output'])
-            results.append({'name': name, **mapped, 'differences': changes, 'passed': mapped['valid'] and not changes})
+            sample = case_json(case, 'input') if 'inputJson' in case else case.get('input')
+            expected = case_json(case, 'expected') if not expected_error else None
         except Exception as error:
             results.append({'name': name, 'passed': False, 'differences': [], 'error': str(error)})
+            continue
+        try:
+            mapped = test_mapping(config, sample)
+        except Exception as error:
+            passed = isinstance(error, ValueError) and bool(expected_error and expected_error.casefold() in str(error).casefold())
+            results.append({'name': name, 'passed': passed, 'differences': [], 'error': str(error)})
+            continue
+        changes = [] if expected_error else differences(expected, mapped['output'])
+        passed = (any(expected_error.casefold() in error.casefold() for error in mapped['validationErrors'])
+                  if expected_error else mapped['valid'] and not changes)
+        result = {'name': name, **mapped, 'differences': changes, 'passed': passed}
+        if expected_error and not passed:
+            result['error'] = f'Expected a mapping or validation error containing: {expected_error}'
+        results.append(result)
     return {'passed': all(result['passed'] for result in results), 'count': len(results), 'results': results}
 
 
@@ -103,6 +111,7 @@ def schema_impact(previous, current, mappings=None):
 
 
 ASSET_KEYS = ('mappings', 'targetSchema', 'targetSchemaText', 'sourceSchema', 'sourceSchemaText', 'lookupTables', 'testCases', 'maxIterations', 'maxExecutionMs', 'maxOutputSizeKb', 'nullPolicy', 'typeCoercion', 'customFunctions', 'copyNil', 'removeEmptyStructures', 'trimStrings', 'defaultValue', 'onMappingError', 'validateOutput', 'maxSuiteMs', 'maxBatchSizeKb', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'xpathVersion', 'nativeXmlOutput')
+ASSET_KEYS += ('generatedXmlBinding', 'xmlBindingPreferences', 'xmlTargetSchemaPath', 'xmlSchemaDocuments', 'sourceCoercions')
 
 
 def template(config, name, version):

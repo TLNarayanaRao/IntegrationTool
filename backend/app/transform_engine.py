@@ -136,23 +136,11 @@ def execute_activity(config, payload, attributes=None, variables=None, schemas=(
                 if settings.get('outputs'):
                     return {'payload': plan['output'], 'attributes': plan.get('attributes', attributes or {}), 'variables': plan['variables']}
                 return plan['output']
-            from .mapper import execute, rewrite_references
+            from .mapper import execute
             local = resolved_contracts(settings, schemas)
             local.setdefault('validateTarget', local.get('validateOutput', True))
             validate_contract(record, local, 'source', 'application/json')
-            rules = copy.deepcopy(local.get('mappings') or [])
-            if isinstance(rules, dict): rules = [{'target': key, 'source': value} for key, value in rules.items()]
-            for rule in rules:
-                for field in ('source', 'select'):
-                    expression = rule.get(field)
-                    if isinstance(expression, str) and expression.startswith('${') and expression.endswith('}'):
-                        rule[field] = expression[2:-1]
-                if isinstance(rule.get('condition'), str):
-                    rule['condition'] = rewrite_references(rule['condition'], lambda expression: expression[2:-1])
-                for branch in rule.get('whens') or []:
-                    if isinstance(branch.get('condition'), str): branch['condition'] = rewrite_references(branch['condition'], lambda expression: expression[2:-1])
-                    if isinstance(branch.get('source'), str) and branch['source'].startswith('${') and branch['source'].endswith('}'): branch['source'] = branch['source'][2:-1]
-            value = execute({**(record if isinstance(record, dict) else {}), **(mapping_context or {}), 'input': record, 'last': record, 'vars': variables or {}, 'properties': (mapping_context or {}).get('properties', {})}, rules, local)
+            value = execute({**(record if isinstance(record, dict) else {}), **(mapping_context or {}), 'input': record, 'last': record, 'vars': variables or {}, 'properties': (mapping_context or {}).get('properties', {})}, local.get('mappings'), local)
             validate_contract(value, local, 'target', 'application/json')
             return value
         result = execute_file(settings, transform, cancel)

@@ -9,9 +9,16 @@ async function post(path: string, body: any) {
   return result;
 }
 
-export default function TransformationTools({config, setConfig, customFunctions = []}: any) {
-  const [name, setName] = useState('Regression-case'), [input, setInput] = useState(JSON.stringify(config.sampleInput ?? {}, null, 2));
-  const [expected, setExpected] = useState(JSON.stringify(config.lastTestOutput ?? {}, null, 2));
+const sampleText = (value: unknown) => typeof value === 'string' && value.trimStart().startsWith('<')
+  ? value : JSON.stringify(value ?? null, null, 2);
+
+export default function TransformationTools({config, sampleInputText, setConfig, customFunctions = []}: any) {
+  const currentSample = sampleInputText ?? config.sampleInputText ?? sampleText(config.sampleInput ?? {});
+  const generatedJson = typeof config.lastTestOutput === 'object' && config.lastTestOutputText?.trimStart().startsWith('{')
+    ? config.lastTestOutputText : JSON.stringify(config.lastTestOutput ?? {}, null, 2);
+  const [name, setName] = useState('Regression-case'), [input, setInput] = useState(currentSample);
+  const [expected, setExpected] = useState(generatedJson);
+  const [expectFailure, setExpectFailure] = useState(false), [expectedError, setExpectedError] = useState('');
   const [tables, setTables] = useState(JSON.stringify(config.lookupTables || {}, null, 2));
   const [templateName, setTemplateName] = useState(config.templateName || 'Transformation'), [version, setVersion] = useState(config.templateVersion || '1.0.0');
   const [report, setReport] = useState<any>(null), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
@@ -28,10 +35,27 @@ export default function TransformationTools({config, setConfig, customFunctions 
       if (!caseName) throw new Error('Enter a case name');
       const matches = (item: any) => studioObjectName(item.name) === caseName;
       if (cases.length >= 200 && !cases.some(matches)) throw new Error('A suite supports up to 200 cases');
-      const next = {name:caseName, input:JSON.parse(input), expected:JSON.parse(expected)};
+      const xmlSample = input.trimStart().startsWith('<');
+      if (input.length > 65536 || (!expectFailure && expected.length > 65536)) throw new Error('Sample input and expected output can each hold up to 65,536 characters.');
+      if (!xmlSample) JSON.parse(input);
+      if (expectFailure && !expectedError.trim()) throw new Error('Enter the text expected in the mapping or validation error.');
+      if (!expectFailure) JSON.parse(expected);
+      const next = {
+        name: caseName,
+        ...(xmlSample ? {input} : {inputJson:input}),
+        ...(expectFailure ? {expectedError:expectedError.trim()} : {expectedJson:expected}),
+      };
       setConfig({testCases:[...cases.filter((item:any) => !matches(item)), next]});
+      setReport(null);
       setMessage('Case saved. Expected output is kept separately from generated output.');
     } catch (error:any) {setMessage(error.message);}
+  };
+  const loadCase = (item: any) => {
+    setName(item.name);
+    setInput(item.inputJson ?? sampleText(item.input));
+    setExpected(item.expectedJson ?? JSON.stringify(item.expected ?? null, null, 2));
+    setExpectFailure(typeof item.expectedError === 'string');
+    setExpectedError(item.expectedError ?? '');
   };
   const saveTables = () => {
     try {
@@ -66,9 +90,17 @@ export default function TransformationTools({config, setConfig, customFunctions 
   return <section className="transformation-tools">
     <details><summary>Saved transformation tests · {cases.length}</summary>
       <label>Case name<input value={name} onChange={event=>setName(event.target.value)}/></label>
-      <div className="transformation-test-pair"><label>Input JSON<textarea aria-label="Regression input JSON" value={input} onChange={event=>setInput(event.target.value)}/></label><label>Expected output JSON<textarea aria-label="Regression expected JSON" value={expected} onChange={event=>setExpected(event.target.value)}/></label></div>
-      <button type="button" onClick={capture}>Save case</button><button type="button" disabled={busy || !cases.length} onClick={()=>run(async()=>setReport(await post('suite',{config:current(),cases})))}>Run saved suite</button>
-      {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{item.name}</b><button type="button" onClick={()=>{setName(item.name);setInput(JSON.stringify(item.input,null,2));setExpected(JSON.stringify(item.expected,null,2));}}>Load</button><button type="button" onClick={()=>setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)})}>Delete</button></div>)}
+      <label className="transformation-test-expect-error"><input type="checkbox" checked={expectFailure} onChange={event=>setExpectFailure(event.target.checked)}/> Expect a mapping or validation error</label>
+      <button type="button" disabled={busy} onClick={()=>setInput(currentSample)}>Use current test input</button>
+      {!expectFailure && <button type="button" disabled={busy || config.lastTestOutput === undefined} onClick={()=>setExpected(generatedJson)}>Use generated output</button>}
+      <div className="transformation-test-pair">
+        <label>Input JSON or XML<textarea aria-label="Regression input JSON or XML" value={input} onChange={event=>setInput(event.target.value)}/></label>
+        {expectFailure
+          ? <label>Error message contains<input maxLength={512} value={expectedError} onChange={event=>setExpectedError(event.target.value)}/></label>
+          : <label>Expected output JSON<textarea aria-label="Regression expected JSON" value={expected} onChange={event=>setExpected(event.target.value)}/></label>}
+      </div>
+      <button type="button" disabled={busy} onClick={capture}>Save case</button><button type="button" disabled={busy || !cases.length} onClick={()=>run(async()=>setReport(await post('suite',{config:current(),cases})))}>Run saved suite</button>
+      {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{item.name}{item.expectedError ? ' · Expected error' : ''}</b><button type="button" disabled={busy} onClick={()=>loadCase(item)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
     </details>
     <details><summary>Lookup tables and execution limits</summary>
       <label>Named lookup tables JSON<textarea aria-label="Lookup tables JSON" value={tables} onChange={event=>setTables(event.target.value)}/></label><button type="button" onClick={saveTables}>Save tables</button>

@@ -10,40 +10,89 @@ import { transformSchemaFields, AIMappingAssistance, mapperXmlSchemaDocuments } 
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FlaskConical, Plus, Power, Sparkles, Trash2, X } from "lucide-react";
 import { mapperFunctionCatalog, mapperFunctionCategories, type MapperFunctionDefinition } from "./mapper-functions";
-import { emptyRepeatOccurrence, removeRepeatOccurrence } from "./mapperLoopMappings";
+import { activeDataComposeRules, dataComposeRuleList, emptyRepeatOccurrence, removeRepeatOccurrence } from "./mapperLoopMappings";
+import { newStudioId } from "./studioObjectName";
 
 type Rule = { [key: string]: any; target: string; targetType?: string; source?: string; select?: string; operator?: string; constant?: any; functions?: any[]; confidence?: number; enabled?: boolean; pending?: boolean };
 const EMPTY_ITEMS:any[]=[];
 
 function splitPipeline(value: string) {
-  const output: string[] = []; let start = 0, depth = 0, quote = "";
+  if (!value.trim()) return [];
+  const output: string[] = [], brackets: string[] = [];
+  let start = 0, quote = "", escaped = false;
   for (let index = 0; index < value.length; index += 1) {
     const character = value[index];
-    if (quote) { if (character === quote && value[index - 1] !== "\\") quote = ""; }
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === quote) quote = "";
+    }
     else if (character === "\"" || character === "'") quote = character;
-    else if (character === "(") depth += 1;
-    else if (character === ")") depth = Math.max(0, depth - 1);
-    else if (character === "," && depth === 0) { output.push(value.slice(start, index).trim()); start = index + 1; }
+    else if ("([{".includes(character)) brackets.push(character);
+    else if (")]}".includes(character)) {
+      if (brackets.pop() !== {")":"(", "]":"[", "}":"{"}[character]) throw new Error("Check the pipeline brackets and parentheses.");
+    }
+    else if (character === "," && !brackets.length) { output.push(value.slice(start, index).trim()); start = index + 1; }
   }
-  if (value.slice(start).trim()) output.push(value.slice(start).trim());
+  if (quote || brackets.length) throw new Error("Close the pipeline quotes and brackets.");
+  output.push(value.slice(start).trim());
+  if (output.some(token => !token)) throw new Error("Enter a function or argument after each comma.");
   return output;
 }
 function parseArgument(value: string): any {
   const text = value.trim();
-  if (/^(['"]).*\1$/.test(text)) return text.slice(1, -1);
-  if (/^-?\d+(?:\.\d+)?$/.test(text)) return Number(text);
-  if (text === "true" || text === "false") return text === "true";
-  if (text === "null") return null;
-  try { return JSON.parse(text); } catch { return text; }
+  if (/^'[\s\S]*'$/.test(text)) return text.slice(1, -1).replace(/\\(['\\])/g, "$1");
+  let argument;
+  try { argument = JSON.parse(text); }
+  catch {
+    if (/^["\[{]/.test(text)) throw new Error("Enter valid JSON for this pipeline argument.");
+    return text;
+  }
+  // Match JSON string tokens first so digits inside quoted values stay strings.
+  for (const token of text.match(/"(?:\\[\s\S]|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) || []) {
+    if (token.startsWith('"')) continue;
+    const number = Number(token);
+    if (!Number.isFinite(number) || Number.isInteger(number) && !Number.isSafeInteger(number)) {
+      throw new Error("Use a field expression for numbers outside the safe JSON argument range.");
+    }
+  }
+  return argument;
 }
 function parseFunctions(value: string): any[] {
   return splitPipeline(value).map((token) => {
     const match = token.match(/^([\w-]+)(?:\((.*)\))?$/s);
-    return match ? (match[2] === undefined || !match[2].trim() ? match[1] : { name: match[1], args: splitPipeline(match[2]).map(parseArgument) }) : token;
+    if (!match) throw new Error("Enter a function name followed by optional arguments in parentheses.");
+    return match[2] === undefined || !match[2].trim() ? match[1] : { name: match[1], args: splitPipeline(match[2]).map(parseArgument) };
   });
 }
 function formatFunctions(functions: any[] = []) {
-  return functions.map((item) => typeof item === "string" ? item : `${item.name}(${(item.args || []).map((arg: any) => typeof arg === "string" ? JSON.stringify(arg) : JSON.stringify(arg)).join(",")})`).join(", ");
+  return functions.map((item) => typeof item === "string" ? item : `${item.name}(${(item.args || []).map((arg: any) => JSON.stringify(arg)).join(",")})`).join(", ");
+}
+
+function FunctionPipelineInput({ label, functions, onCommit }: { label: string; functions?: any[]; onCommit: (functions: any[]) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const commit = () => {
+    if (draft === null) return;
+    try {
+      onCommit(parseFunctions(draft));
+      setDraft(null);
+      setError("");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Invalid function pipeline.");
+    }
+  };
+  return <input className="mapper-pipeline" aria-label={label} aria-invalid={!!error}
+    title={error || "Separate functions with commas. Press Enter to apply or Escape to revert."}
+    placeholder={'trim, upperCase, replace("old","new")'} value={draft ?? formatFunctions(functions)}
+    onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => {
+      if (event.key === "Enter") { event.preventDefault(); commit(); }
+      if (event.key === "Escape" && draft !== null) {
+        event.stopPropagation();
+        setDraft(null);
+        setError("");
+      }
+    }}/>;
 }
 
 function schemaObject(text: string): any {
@@ -61,6 +110,7 @@ const schemaText = (value: any) => typeof value === "string" ? value : JSON.stri
 const parseMapperSample = (text: string) => text.trimStart().startsWith("<") ? text : JSON.parse(text);
 
 export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: upstreamSources = EMPTY_ITEMS, customFunctions = EMPTY_ITEMS, nativeOnly = false, caseScope, onClose, onSave }: any) {
+  const dialog = useRef<HTMLDivElement>(null);
   const sourceList = useId();
   const targetList = useId();
   const bindingInput = useRef<HTMLInputElement>(null);
@@ -76,7 +126,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     const sample = config.sampleInput ?? (nearest.length===1 ? nearest[0]?.activity?.config?.lastTestOutput : undefined) ?? {};
     return typeof sample === "string" && sample.trimStart().startsWith("<") ? sample : JSON.stringify(sample, null, 2);
   });
-  const [rules, setRules] = useState<Rule[]>(Array.isArray(config.mappings) ? config.mappings : []), [threshold, setThreshold] = useState(config.threshold ?? 70);
+  const [rules, setRules] = useState<Rule[]>(() => dataComposeRuleList(config.mappings)), [threshold, setThreshold] = useState(config.threshold ?? 70);
   const [toolkitConfig, setToolkitConfig] = useState<any>(config);
   const [mappingPlan,setMappingPlan] = useState<any>(null), [undoPlan,setUndoPlan] = useState<any>(null);
   const [fieldSearch,setFieldSearch] = useState(""), [unmappedOnly,setUnmappedOnly] = useState(false), [rowLimit,setRowLimit] = useState(100);
@@ -108,7 +158,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     const asset = id === "inline" ? undefined : schemas.find((item: any) => item.id === id || item.name === id);
     return asset?.source_path || asset?.name || "";
   };
-  const sourceSchemaPath = assetPath(sourceId), targetSchemaPath = assetPath(targetId);
+  const sourceSchemaPath = assetPath(sourceId), targetSchemaPath = assetPath(targetId) || toolkitConfig.xmlTargetSchemaPath || "";
   const sourceFields = useMemo(() => transformSchemaFields({targetSchemaText:sourceText, schemaPath:sourceSchemaPath, schemaDocuments:schemas}).map(field => field.path), [sourceText, sourceSchemaPath, schemas]);
   const immediateSources = useMemo(()=>upstreamSources.filter((entry:any)=>entry.distance===1 && entry.fields?.length),[upstreamSources]);
   const inferredSource = useMemo(()=>immediateSources.length===1 ? schemaFromActivityFields(immediateSources[0].fields) : undefined,[immediateSources]);
@@ -118,10 +168,12 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   const targetFields = useMemo(() => transformSchemaFields({targetSchemaText:targetText, schemaPath:targetSchemaPath, schemaDocuments:schemas}), [targetText, targetSchemaPath, schemas]);
   const targets = useMemo(() => targetFields.map(field => field.path), [targetFields]);
   const scopeOptions = {source: sourceFields.length ? sourceFields : inputFields.length ? inputFields : inferredSource ? immediateSources[0].fields.map((field:any)=>field.key) : [], target: targets};
-  const xmlSchemaDocuments = useMemo(() => ({...config.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)}), [config.xmlSchemaDocuments, schemas]);
+  const xmlSchemaDocuments = useMemo(() => ({...toolkitConfig.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)}), [toolkitConfig.xmlSchemaDocuments, schemas]);
   const mappedTargets = useMemo(() => new Map(rules.map(rule => [rule.target, rule])), [rules]);
-  const activeMappings = useMemo(()=>rules.filter(rule=>rule.enabled!==false && !rule.pending &&
-    (rule.constant!==undefined || rule.source!=null && rule.source!=="" || !!rule.select)),[rules]);
+  const eligibleRules = useMemo(() => activeDataComposeRules(rules), [rules]);
+  const eligibleRuleSet = useMemo(() => new Set(eligibleRules), [eligibleRules]);
+  const activeMappings = useMemo(()=>eligibleRules.filter(rule=>
+    (rule.constant!==undefined || rule.source!=null && rule.source!=="" || !!rule.select)),[eligibleRules]);
   const activeTargets = useMemo(()=>new Set(activeMappings.map(rule=>rule.target)),[activeMappings]);
   const activeCopies = useMemo(()=>activeMappings.filter(rule=>rule.operator==="copy-of").map(rule=>rule.target),[activeMappings]);
   const query = fieldSearch.trim().toLowerCase();
@@ -244,14 +296,21 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     } catch (error: any) { if (!controller.signal.aborted) setMessage(error.message); }
     finally {if (planRequest.current === controller) setBusy(false);}
   };
+  const xmlBinding = toolkitConfig.xmlStylesheet || toolkitConfig.generatedXmlBinding || nativeOnly && toolkitConfig.nativeXmlOutput;
+  const targetContractText = xmlBinding && /^\s*\{\s*\}\s*$/.test(targetText) ? "" : targetText;
+  const previewConfig = {...toolkitConfig, nativeOnly, mappings:rules, targetSchema:targetContractText, targetSchemaText:targetContractText,
+    sourceSchema:sourceText, sourceSchemaText:sourceText, xmlBindingPreferences:bindingPreferences, xmlTargetSchemaPath:targetSchemaPath,
+    xmlSchemaDocuments:hasXsdDependencies(targetText) || xmlBinding || toolkitConfig.sourceCoercions ? xmlSchemaDocuments : undefined};
+  const checkPipelineEdits = () => {
+    const invalid = dialog.current?.querySelector<HTMLInputElement>('.mapper-pipeline[aria-invalid="true"]');
+    if (invalid) throw new Error(invalid.title);
+  };
   const runMapping = async (text: string, signal: AbortSignal) => {
-      const sampleInput = parseMapperSample(text), targetSchema = schemaObject(targetText);
-      const xmlStylesheet = toolkitConfig.xmlStylesheet;
-      const xmlBinding = xmlStylesheet || toolkitConfig.generatedXmlBinding || nativeOnly && toolkitConfig.nativeXmlOutput;
-      const contract = xmlBinding && /^\s*\{\s*\}\s*$/.test(targetText) ? "" : targetSchema;
+      checkPipelineEdits();
+      const sampleInput = parseMapperSample(text);
+      schemaObject(targetContractText);
       const input = text.trimStart().startsWith("<") ? {input: sampleInput} : {inputJson: text};
-      const response = await fetch("/api/mapper/test", { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, mappings: rules, targetSchema: typeof contract === "string" ? undefined : contract, targetSchemaText: typeof contract === "string" ? contract : targetText, options: { ...toolkitConfig, nativeOnly, targetSchema: "", targetSchemaText: "", sourceSchemaText:sourceText, xmlBindingPreferences:bindingPreferences, xmlStylesheet, customFunctions,
-        xmlSchemaDocuments: hasXsdDependencies(targetText) || xmlBinding || toolkitConfig.sourceCoercions ? xmlSchemaDocuments : undefined, xmlTargetSchemaPath: targetSchemaPath } }) });
+      const response = await fetch("/api/mapper/test", { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, mappings: rules, options:{...previewConfig, customFunctions} }) });
       const output = await response.json(); if (!response.ok) throw new Error(output.detail || "Mapping test failed");
       return {output, sampleInput};
   };
@@ -272,7 +331,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     const repeated = targetFields.some(field => field.path === rule.target && field.repeating) ||
       ["copy-of", "for-each", "for-each-group"].includes(rule.operator || "");
     if (repeated) {
-      const occurrenceId = `occurrence-${crypto.randomUUID()}`;
+      const occurrenceId = `occurrence-${newStudioId()}`;
       setRules(items => [...items, emptyRepeatOccurrence(rule.target, rule.targetType, occurrenceId, rule.occurrenceId, rule)]);
       setSelectedRule(rules.length);
     } else setRules(items => [...items.slice(0, index + 1), {...rule, confidence:undefined, pending:false}, ...items.slice(index + 1)]);
@@ -289,6 +348,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   };
   const save = async () => {
     try {
+      checkPipelineEdits();
       const sampleInput = parseMapperSample(inputText), xmlStylesheet = await runtimeBinding();
       const targetContract = xmlStylesheet && /^\s*\{\s*\}\s*$/.test(targetText) ? "" : targetText;
       onSave({ ...toolkitConfig, xmlStylesheet, xmlBindingPreferences:bindingPreferences, sourceSchemaId: sourceId === "inline" ? "" : sourceId, targetSchemaId: targetId === "inline" ? "" : targetId, sourceSchemaText: sourceText, targetSchemaText: targetContract, sourceSchema: sourceFields.length ? schemaObject(sourceText) : typeof sampleInput === "string" ? {} : sampleInput, targetSchema: targetContract ? schemaObject(targetContract) : "", sampleInput, sampleInputText: inputText, lastTestOutput: toolkitConfig.lastTestOutput, lastTestOutputText: toolkitConfig.lastTestOutputText, threshold, mappings: rules });
@@ -302,7 +362,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   </section>;
   const updateToolkit = (patch:any) => {
     setToolkitConfig((previous:any)=>({...previous,...patch}));
-    if(patch.mappings) setRules(patch.mappings);
+    if(patch.mappings) setRules(dataComposeRuleList(patch.mappings));
     if('targetSchemaText' in patch || 'targetSchema' in patch) {setTargetText(patch.targetSchemaText || JSON.stringify(patch.targetSchema || {},null,2));setTargetId('inline');}
     if('sourceSchemaText' in patch || 'sourceSchema' in patch) {setSourceText(patch.sourceSchemaText || JSON.stringify(patch.sourceSchema || {},null,2));setSourceId('inline');}
   };
@@ -351,10 +411,10 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
           onChange={event => updateToolkit({xmlBindingPreferences:{...bindingPreferences, [key]:event.target.checked}})}/>{label}</label>)}
     </div>
   </details>;
-  return <ModalLayer className="modal-backdrop mapper-backdrop"><div className="mapper-studio"><header><div><Sparkles/><span><b>{nativeOnly ? "AI-assisted Native Mapping" : "AI-assisted DataCompose"}</b><small>Schema-aware transformation with executable mapping rules</small></span></div><button aria-label="Close DataCompose" onClick={onClose}><X/></button></header><details className="mapper-ai-options"><summary>AI mapping options · {threshold}% confidence</summary><AIMappingAssistance scopeOptions={scopeOptions} config={{...toolkitConfig,threshold}} setConfig={(patch: any) => { if (patch.threshold !== undefined) setThreshold(patch.threshold); updateToolkit(patch); }}/>
+  return <ModalLayer className="modal-backdrop mapper-backdrop"><div ref={dialog} className="mapper-studio"><header><div><Sparkles/><span><b>{nativeOnly ? "AI-assisted Native Mapping" : "AI-assisted DataCompose"}</b><small>Schema-aware transformation with executable mapping rules</small></span></div><button aria-label="Close DataCompose" onClick={onClose}><X/></button></header><details className="mapper-ai-options"><summary>AI mapping options · {threshold}% confidence</summary><AIMappingAssistance scopeOptions={scopeOptions} config={{...toolkitConfig,threshold}} setConfig={(patch: any) => { if (patch.threshold !== undefined) setThreshold(patch.threshold); updateToolkit(patch); }}/>
     <div className="mapper-vocabulary"><label>Business vocabulary<select value={vocabulary} onChange={event=>updateToolkit({mappingVocabulary:event.target.value})}><option value="general">General</option><option value="commerce">Commerce / orders</option><option value="finance">Finance / payments</option></select></label>
     <p>{sourceFields.length ? "Matching the selected source schema." : inputFields.length ? "Matching the test sample structure." : inferredSource ? `Matching the output contract of ${immediateSources[0].activity.name}.` : "Select a source schema or provide JSON test input; an ambiguous predecessor is not selected automatically."}</p><p>Optional field-name equivalents. Matching stays local; payloads are not sent to an external AI service.</p>
     {aliases.map((pair:string[],index:number)=><div key={index}>{pair.map((term,column)=><input key={column} aria-label={`Vocabulary ${index+1} ${column===0 ? "source" : "target"} term`} value={term} onChange={event=>updateToolkit({mappingAliases:aliases.map((entry:string[],i:number)=>i===index ? entry.map((old:string,c:number)=>c===column ? event.target.value : old) : entry)})}/>)}<button onClick={()=>updateToolkit({mappingAliases:aliases.filter((_:any,i:number)=>i!==index)})}>Remove</button></div>)}
     <button disabled={aliases.length>=100} onClick={()=>updateToolkit({mappingAliases:[...aliases,["",""]]})}>Add vocabulary pair</button></div>
-    </details>{!nativeOnly && xmlBindingOptions}{toolbar}<main>{schemaPane("source", "Source", sourceId, sourceText, setSourceText, sources)}<section className="mapping-pane"><datalist id={sourceList}>{sources.map(path => <option key={path} value={path}/>)}</datalist><datalist id={targetList}>{targets.map(path=><option key={path} value={path}/>)}</datalist>{mappingPlan && <MappingPlanReview plan={mappingPlan} query={query} manualBinding={!!toolkitConfig.xmlStylesheet && !toolkitConfig.generatedXmlBinding} onApply={()=>applyPlan(mappingPlan)} onDiscard={()=>setMappingPlan(null)} onChoose={(target:string,source:string)=>{reviewedChoices.current={...reviewedChoices.current,[target]:source};void suggest(reviewedChoices.current);}}/>}<h3>TARGET SCHEMA &amp; MAPPINGS <small>{rules.filter((rule) => rule.enabled !== false).length} active · {rules.length} total</small></h3>{visibleRules.slice(0,rowLimit).map(({rule, index}) => <div className={`map-rule ${rule.pending ? "pending" : ""} ${rule.enabled === false ? "disabled" : ""} ${selectedRule === index ? "selected" : ""}`} key={index} title={(rule.mappingReasons || []).join("; ")} onClick={() => setSelectedRule(index)}><input aria-label={`Source for mapping ${index + 1}`} list={sourceList} value={rule.constant !== undefined ? JSON.stringify(rule.constant) : rule.select || rule.source || ""} onChange={event => {update(index, "source", event.target.value); if(rule.select !== undefined) update(index,"select",event.target.value); if(rule.constant !== undefined) update(index,"constant",undefined);}}/><span>→</span><input list={targetList} aria-label={`Target for mapping ${index + 1}`} placeholder="Target path" value={rule.target} onChange={event=>update(index,"target",event.target.value)}/><select title="Mapping statement" value={rule.operator || ""} onChange={(event) => update(index, "operator", event.target.value || undefined)}><option value="">Direct</option><option value="copy-of">Copy-Of</option><option value="for-each">For Each</option><option value="for-each-group">For Each Group</option><option value="if">If</option><option value="when-otherwise">When / Otherwise</option><option value="choose">Choose</option></select><input aria-label={`Function pipeline for mapping ${index + 1}`} title="Comma-separated functions; arguments use function(arg1,arg2)" placeholder={'trim, upperCase, replace("old","new")'} value={formatFunctions(rule.functions)} onChange={(event) => update(index, "functions", parseFunctions(event.target.value))}/>{rule.confidence != null && <i className={rule.confidence >= threshold ? "strong" : ""}>{rule.confidence}%</i>}{rule.pending && <button className="approve-rule" aria-label="Approve AI mapping" title="Approve AI mapping" onClick={() => setRules((items) => items.map((item, current) => current === index ? { ...item, pending: false, enabled: true } : item))}><Check/></button>}<button aria-label={`${rule.enabled === false ? "Enable" : "Disable"} mapping`} title={`${rule.enabled === false ? "Enable" : "Disable"} mapping`} onClick={() => update(index, "enabled", rule.enabled === false)}><Power/></button><button aria-label="Duplicate mapping" title="Duplicate mapping" onClick={() => duplicateRule(index)}><Copy/></button><button aria-label="Delete mapping" onClick={() => deleteRule(index)}><Trash2/></button>{rule.operator === "if" && <input className="mapper-rule-detail" aria-label={`Condition for mapping ${index + 1}`} placeholder="Condition" value={rule.condition || ""} onChange={event=>update(index,"condition",event.target.value)}/>} {rule.operator === "for-each-group" && <input className="mapper-rule-detail" aria-label={`Grouping for mapping ${index + 1}`} placeholder="Grouping expression" value={rule.groupBy || ""} onChange={event=>update(index,"groupBy",event.target.value)}/>} {rule.whens?.map((branch:any,branchIndex:number)=><div className="mapper-rule-detail" key={branchIndex}><b>When {branchIndex+1}</b><code>{branch.condition} → {branch.source}</code></div>)} {rule.otherwise !== undefined && <div className="mapper-rule-detail"><b>Otherwise</b><code>{rule.otherwise}</code></div>}</div>)}{visibleRules.length>rowLimit && <button onClick={()=>setRowLimit(value=>value+100)}>Show more mappings ({visibleRules.length-rowLimit} remaining)</button>}<button className="add-rule" onClick={() => { const target=targets.find(path=>!activeTargets.has(path)) || ""; setRules(items=>[{source:"",target,functions:[],enabled:true},...items]);setSelectedRule(0);setFieldSearch(""); }}><Plus/> Add mapping</button>{message && <p className={`mapper-message ${testValid === false ? "error" : ""}`}>{message}</p>}<details className="mapper-unmapped-targets" open><summary>Target schema fields ({targets.length})</summary>{visibleTargets.slice(0,rowLimit).map(field => <div key={field.path} style={{paddingLeft:field.depth*12}}><code>{field.name}{field.repeating ? Number(field.minOccurs) > 0 ? "+" : "*" : field.minOccurs === "0" ? "?" : ""}</code><small>{field.type}</small><span className="target-field-expression" title={field.path}>{mappedTargets.has(field.path) ? mappedTargets.get(field.path)?.constant !== undefined ? JSON.stringify(mappedTargets.get(field.path)?.constant) : mappedTargets.get(field.path)?.select || mappedTargets.get(field.path)?.source || mappedTargets.get(field.path)?.operator || "No source" : "Unmapped"}</span><button type="button" aria-label={`Map ${field.path}`} onClick={() => {const existing=rules.findIndex(rule=>rule.target===field.path);if(existing>=0)setSelectedRule(existing);else {setRules(items=>[...items,{target:field.path,targetType:field.type,source:"",functions:[],enabled:true}]);setSelectedRule(rules.length);}}}>Map</button></div>)}{visibleTargets.length>rowLimit && <button onClick={()=>setRowLimit(value=>value+100)}>Show more fields ({visibleTargets.length-rowLimit} remaining)</button>}</details><details className="function-library"><summary>Executable function library</summary><header><span><b>Executable function library</b><small>Select a mapping, then click a function to append it to that rule.</small></span><code>{mapperFunctionCatalog.length}</code></header>{mapperFunctionCategories.map((category) => <details key={category} open={category === "String"}><summary>{category}<small>{mapperFunctionCatalog.filter((item) => item.category === category).length}</small></summary><div>{mapperFunctionCatalog.filter((item) => item.category === category).map((definition) => <button type="button" key={definition.name} title={definition.description} onClick={() => addFunction(definition)}><b>{definition.name}</b><small>{definition.signature}</small></button>)}</div></details>)}</details></section>{schemaPane("target", "Target", targetId, targetText, setTargetText, targets)}</main><TransformationTools config={{...toolkitConfig,nativeOnly,mappings:rules,targetSchema:targetText,targetSchemaText:targetText,xmlTargetSchemaPath:targetSchemaPath,xmlSchemaDocuments,sourceSchema:sourceText,sourceSchemaText:sourceText,sampleInput:toolkitConfig.sampleInput,lastTestOutput:toolkitConfig.lastTestOutput}} setConfig={updateToolkit} customFunctions={customFunctions}/><footer><span><Check/> Manual overrides remain editable and take precedence.</span><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Save mappings</button></footer></div></ModalLayer>;
+    </details>{!nativeOnly && xmlBindingOptions}{toolbar}<main>{schemaPane("source", "Source", sourceId, sourceText, setSourceText, sources)}<section className="mapping-pane"><datalist id={sourceList}>{sources.map(path => <option key={path} value={path}/>)}</datalist><datalist id={targetList}>{targets.map(path=><option key={path} value={path}/>)}</datalist>{mappingPlan && <MappingPlanReview plan={mappingPlan} query={query} manualBinding={!!toolkitConfig.xmlStylesheet && !toolkitConfig.generatedXmlBinding} onApply={()=>applyPlan(mappingPlan)} onDiscard={()=>setMappingPlan(null)} onChoose={(target:string,source:string)=>{reviewedChoices.current={...reviewedChoices.current,[target]:source};void suggest(reviewedChoices.current);}}/>}<h3>TARGET SCHEMA &amp; MAPPINGS <small>{eligibleRules.length} active · {rules.length} total</small></h3>{visibleRules.slice(0,rowLimit).map(({rule, index}) => <div className={`map-rule ${rule.pending ? "pending" : ""} ${!eligibleRuleSet.has(rule) ? "disabled" : ""} ${selectedRule === index ? "selected" : ""}`} key={index} title={(rule.mappingReasons || []).join("; ")} onClick={() => setSelectedRule(index)}><input aria-label={`Source for mapping ${index + 1}`} list={sourceList} value={rule.constant !== undefined ? JSON.stringify(rule.constant) : rule.select || rule.source || ""} onChange={event => {update(index, "source", event.target.value); if(rule.select !== undefined) update(index,"select",event.target.value); if(rule.constant !== undefined) update(index,"constant",undefined);}}/><span>→</span><input list={targetList} aria-label={`Target for mapping ${index + 1}`} placeholder="Target path" value={rule.target} onChange={event=>update(index,"target",event.target.value)}/><select title="Mapping statement" value={rule.operator || ""} onChange={(event) => update(index, "operator", event.target.value || undefined)}><option value="">Direct</option><option value="copy-of">Copy-Of</option><option value="for-each">For Each</option><option value="for-each-group">For Each Group</option><option value="if">If</option><option value="when-otherwise">When / Otherwise</option><option value="choose">Choose</option></select><FunctionPipelineInput key={JSON.stringify([rule.target, rule.occurrenceId])} label={`Function pipeline for mapping ${index + 1}`} functions={rule.functions} onCommit={functions => update(index, "functions", functions)}/>{rule.confidence != null && <i className={rule.confidence >= threshold ? "strong" : ""}>{rule.confidence}%</i>}{rule.pending && <button className="approve-rule" aria-label="Approve AI mapping" title="Approve AI mapping" onClick={() => setRules((items) => items.map((item, current) => current === index ? { ...item, pending: false, enabled: true } : item))}><Check/></button>}<button aria-label={`${rule.enabled === false ? "Enable" : "Disable"} mapping`} title={`${rule.enabled === false ? "Enable" : "Disable"} mapping`} onClick={() => update(index, "enabled", rule.enabled === false)}><Power/></button><button aria-label="Duplicate mapping" title="Duplicate mapping" onClick={() => duplicateRule(index)}><Copy/></button><button aria-label="Delete mapping" onClick={() => deleteRule(index)}><Trash2/></button>{rule.operator === "if" && <input className="mapper-rule-detail" aria-label={`Condition for mapping ${index + 1}`} placeholder="Condition" value={rule.condition || ""} onChange={event=>update(index,"condition",event.target.value)}/>} {rule.operator === "for-each-group" && <input className="mapper-rule-detail" aria-label={`Grouping for mapping ${index + 1}`} placeholder="Grouping expression" value={rule.groupBy || ""} onChange={event=>update(index,"groupBy",event.target.value)}/>} {rule.whens?.map((branch:any,branchIndex:number)=><div className="mapper-rule-detail" key={branchIndex}><b>When {branchIndex+1}</b><code>{branch.condition} → {branch.source}</code></div>)} {rule.otherwise !== undefined && <div className="mapper-rule-detail"><b>Otherwise</b><code>{rule.otherwise}</code></div>}</div>)}{visibleRules.length>rowLimit && <button onClick={()=>setRowLimit(value=>value+100)}>Show more mappings ({visibleRules.length-rowLimit} remaining)</button>}<button className="add-rule" onClick={() => { const target=targets.find(path=>!activeTargets.has(path)) || ""; setRules(items=>[{source:"",target,functions:[],enabled:true},...items]);setSelectedRule(0);setFieldSearch(""); }}><Plus/> Add mapping</button>{message && <p className={`mapper-message ${testValid === false ? "error" : ""}`}>{message}</p>}<details className="mapper-unmapped-targets" open><summary>Target schema fields ({targets.length})</summary>{visibleTargets.slice(0,rowLimit).map(field => <div key={field.path} style={{paddingLeft:field.depth*12}}><code>{field.name}{field.repeating ? Number(field.minOccurs) > 0 ? "+" : "*" : field.minOccurs === "0" ? "?" : ""}</code><small>{field.type}</small><span className="target-field-expression" title={field.path}>{mappedTargets.has(field.path) ? mappedTargets.get(field.path)?.constant !== undefined ? JSON.stringify(mappedTargets.get(field.path)?.constant) : mappedTargets.get(field.path)?.select || mappedTargets.get(field.path)?.source || mappedTargets.get(field.path)?.operator || "No source" : "Unmapped"}</span><button type="button" aria-label={`Map ${field.path}`} onClick={() => {const existing=rules.findIndex(rule=>rule.target===field.path);if(existing>=0)setSelectedRule(existing);else {setRules(items=>[...items,{target:field.path,targetType:field.type,source:"",functions:[],enabled:true}]);setSelectedRule(rules.length);}}}>Map</button></div>)}{visibleTargets.length>rowLimit && <button onClick={()=>setRowLimit(value=>value+100)}>Show more fields ({visibleTargets.length-rowLimit} remaining)</button>}</details><details className="function-library"><summary>Executable function library</summary><header><span><b>Executable function library</b><small>Select a mapping, then click a function to append it to that rule.</small></span><code>{mapperFunctionCatalog.length}</code></header>{mapperFunctionCategories.map((category) => <details key={category} open={category === "String"}><summary>{category}<small>{mapperFunctionCatalog.filter((item) => item.category === category).length}</small></summary><div>{mapperFunctionCatalog.filter((item) => item.category === category).map((definition) => <button type="button" key={definition.name} title={definition.description} onClick={() => addFunction(definition)}><b>{definition.name}</b><small>{definition.signature}</small></button>)}</div></details>)}</details></section>{schemaPane("target", "Target", targetId, targetText, setTargetText, targets)}</main><TransformationTools config={previewConfig} sampleInputText={inputText} setConfig={updateToolkit} customFunctions={customFunctions}/><footer><span><Check/> Manual overrides remain editable and take precedence.</span><button onClick={onClose}>Cancel</button><button className="primary" onClick={save}>Save mappings</button></footer></div></ModalLayer>;
 }

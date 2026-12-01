@@ -9,6 +9,64 @@ const helper=await readFile(new URL('../src/xpathPalette.ts',import.meta.url),'u
 const code=ts.transpileModule(inventory+'\n'+helper.replace(/^import .*;$/gm,''),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {bundledXPathFunctions,designerXPathFunctions,xpathFunctionExpression,xpathSuggestions}=await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
+test('every built-in mapping function has sample inputs and a documented result', async () => {
+ const source=await readFile(new URL('../src/mapper-functions.ts',import.meta.url),'utf8');
+ const builtins=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+ const {mapperFunctionCatalog}=await import(`data:text/javascript;base64,${Buffer.from(builtins).toString('base64')}`);
+ const examples=JSON.parse(await readFile(new URL('../src/mapper-function-examples.json',import.meta.url),'utf8'));
+ assert.deepEqual(Object.keys(examples).sort(),mapperFunctionCatalog.map(entry=>entry.name).sort());
+ for (const example of Object.values(examples)) assert.ok(Array.isArray(example.args) && Object.hasOwn(example,'result'));
+});
+
+test('the shared Functions pane opens built-in and project help without changing the dragged expression', () => {
+ const ast=ts.createSourceFile('editor.tsx',awaitSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const pane=ast.statements.find(node=>node.name?.text==='DataSourcePane');
+ const builtIn={name:'upperCase',signature:'upperCase(value)',category:'String',description:'Convert text to uppercase.'};
+ const project={name:'normalizeLabel',parameters:['value'],expression:'upperCase(trim($value))'};
+ const states=['functions','','${input.label}',false,null];
+ const clickRef={current:null};
+ let stateIndex=0;
+ const component=ts.transpileModule(pane.getText(ast).replace(/^export /,''),{
+  compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022},
+ }).outputText;
+ const context=vm.createContext({
+  React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
+  useState:()=>{const index=stateIndex++;return [states[index],value=>{states[index]=value;}];},
+  useRef:()=>clickRef,useTreeCollapse:()=>({}),
+  mapperFunctionCatalog:[builtIn],mapperFunctionCategories:['String'],mapperFunctionSamples:{},
+  functionExpression:(definition,source)=>definition.name+'('+source+')',
+  XPathFunctionPalette:'xpath-functions',FunctionHelpDialog:'function-help',ProjectFunctionExample:'project-example',
+  Plus:'plus',DataNodeIcon:'icon',
+ });
+ vm.runInContext(component,context);
+ const all=node=>node&&typeof node==='object'?[node,...node.children.flatMap(all)]:[];
+ const render=()=>{
+  stateIndex=0;
+  return all(context.DataSourcePane({properties:[],customFunctions:[project]}));
+ };
+ const row=(nodes,name)=>nodes.find(node=>node.props?.key===name);
+ const drag=button=>{
+  assert.equal(button.props.draggable,true);
+  const data=new Map();
+  button.props.onDragStart({dataTransfer:{setData:(format,value)=>data.set(format,value)}});
+  return data.get('expression');
+ };
+ for(const [name,expression] of [
+  ['upperCase','upperCase(${input.label})'],['normalizeLabel','custom:normalizeLabel($value)'],
+ ]){
+  const button=row(render(),name);
+  button.props.onClick({detail:1});
+  row(render(),name).props.onClick({detail:2});
+  row(render(),name).props.onDoubleClick();
+  const withHelp=render();
+  const help=withHelp.find(node=>node.type==='function-help');
+  assert.equal(help.props.name,name);
+  assert.equal(states[2],'${input.label}');
+  help.props.onClose();
+  assert.equal(drag(row(render(),name)),expression);
+ }
+});
+
 test('all activity input fields suggest versioned XPath expressions and namespaced constructors',()=>{
  assert.ok(xpathSuggestions('flo').some(item=>item.insert==='xpath2("floor()")'));
  assert.ok(xpathSuggestions('xs:da').some(item=>item.insert==='xpath2("xs:date()")'));

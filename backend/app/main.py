@@ -22,12 +22,12 @@ from .models import AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, De
 from . import integration_libraries as libraries
 from . import execution_history
 from .store import delete_project, get_project, list_projects, list_project_summaries, project_dir, save_project, safe_component
-from .project_import import MAX_IMPORT_BYTES, project_payload
+from .project_import import MAX_IMPORT_BYTES, project_payload, read_project_source
 from .runtime import WorkflowRuntime
 from .file_operations import file_poll_events
 from .http_transport import HTTPFault
 from .debugger import DebugManager
-from .mapper import execute as execute_mapping, recommend, rewrite_references, validate_output
+from .mapper import active_mapping_rules, execute as execute_mapping, recommend
 from .mapper_learning import shared_paths
 from .mapper_binding import generate_binding, reopen_binding
 from .script_transform import ScriptTransformError, execute_details as execute_script_transform
@@ -2215,17 +2215,19 @@ async def package_and_deploy_project(project_id: str, payload: ControlPlaneDeplo
         raise HTTPException(502, f'Unable to reach Control Plane at {base_url}: {exc}') from exc
 
 @app.post('/api/projects/import')
-async def import_project(file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[])):
+async def import_project(response: Response, file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[])):
     raw = await file.read(MAX_IMPORT_BYTES + 1)
     try:
-        payload = await asyncio.to_thread(project_payload, raw, file.filename or '')
+        payload, source = await asyncio.to_thread(read_project_source, raw, file.filename or '')
         def import_workspace():
             item = libraries.studio_project_input(json.loads(payload))
             opened = next((project_id for project_id in open_project_ids if project_id.casefold() == item.id.casefold()), None)
             if opened is not None:
                 raise HTTPException(409, {'code': 'project_open', 'projectId': opened})
             return libraries.studio_project(save_project(item))
-        return await asyncio.to_thread(import_workspace)
+        imported = await asyncio.to_thread(import_workspace)
+        response.headers['X-MINA-Project-Source'] = source
+        return imported
     except HTTPException:
         raise
     except Exception as exc: raise HTTPException(400, f'Invalid MINA project: {exc}')
@@ -2503,53 +2505,12 @@ def mapper_xpath_functions(version: str = '1.0'):
 
 @app.post('/api/mapper/test')
 def mapper_test(payload: dict):
+    from .transformation import test_mapping
     try:
         mappings = payload.get('mappings', []) or []
-        def test_path(value: str) -> str:
-            path = value[2:-1] if value.startswith('${') and value.endswith('}') else value
-            if path.startswith('activities.') and '.output.' in path:
-                return path.split('.output.', 1)[1]
-            if path.endswith('.output') and path.startswith('activities.'):
-                return ''
-            # The preview document already supplies the runtime aliases. Keep
-            # them so braced assistant paths and older bare loop selectors share
-            # the same scope (especially for nested collections).
-            if path in ('input','last') or path.startswith(('input.','last.')):
-                return path
-            # Studio activity-name expressions omit the internal activity ID
-            # and output envelope: ${IDoc-Parser.IDOC.EDI_DC40.DOCNUM}.
-            if '.' in path and not path.startswith(('properties.', 'vars.', 'context.', 'tasks.', 'coerced.')):
-                return path.split('.', 1)[1]
-            return path
-        normalized = []
-        for mapping in mappings:
-            rule = dict(mapping)
-            for key in ('source', 'select', 'otherwise'):
-                value = rule.get(key)
-                if not isinstance(value, str):
-                    continue
-                rule[key] = rewrite_references(value, test_path)
-            if isinstance(rule.get('condition'), str):
-                rule['condition'] = rewrite_references(rule['condition'], test_path)
-            if isinstance(rule.get('whens'), list):
-                rule['whens'] = [{
-                    **branch,
-                    'condition': rewrite_references(str(branch.get('condition') or ''), test_path),
-                    'source': rewrite_references(branch['source'], test_path) if isinstance(branch.get('source'), str) else branch.get('source'),
-                } for branch in rule['whens']]
-            normalized.append(rule)
-        options = {**(payload.get('options') or {}), '_mapperSample': True}
-        xml_binding = bool(options.get('xmlStylesheet') or options.get('generatedXmlBinding') or
-                           options.get('nativeOnly') and options.get('nativeXmlOutput'))
-        if not xml_binding: options['validateOutput'] = False
+        options = {**(payload.get('options') or {}), 'mappings': mappings}
         if payload.get('targetSchema'): options = {**options, 'targetSchema': payload.get('targetSchema')}
         if payload.get('targetSchemaText'): options = {**options, 'targetSchemaText': payload.get('targetSchemaText')}
-        # DataCompose expressions use the same aliases as the runtime.  In
-        # particular, the function palette creates expressions such as
-        # ``render-xml(${last})``.  The test endpoint previously passed the
-        # sample document directly, so ``last`` was missing and render-xml
-        # received None, resulting in ``<root />`` even though the function
-        # was otherwise working correctly.
         if 'inputJson' in payload:
             sample_json = payload['inputJson']
             if not isinstance(sample_json, str):
@@ -2557,15 +2518,13 @@ def mapper_test(payload: dict):
             test_input = json.loads(sample_json)
         else:
             test_input = payload.get('input', {})
-        test_document = {
-            **(test_input if isinstance(test_input, dict) else {}),
-            'last': test_input,
-            'input': test_input,
-        }
-        output = execute_mapping(test_document, mappings if options.get('generatedXmlBinding') else normalized, options)
+        mapped = test_mapping(options, test_input, executor=execute_mapping)
+        output = mapped['output']
         schema = options.get('targetSchema') or options.get('targetSchemaText')
-        errors = validate_output(output, schema, xsd_options=options) if not xml_binding and schema and (payload.get('options') or {}).get('validateOutput', True) else []
-        active = [rule for rule in normalized if rule.get('enabled', True)]
+        xml_binding = bool(options.get('xmlStylesheet') or options.get('generatedXmlBinding') or
+                           options.get('nativeOnly') and options.get('nativeXmlOutput'))
+        rules = [{'target': target} for target in mappings] if isinstance(mappings, dict) else mappings
+        active = active_mapping_rules(rules)
         mapped_targets = sorted({str(rule.get('target')) for rule in active if rule.get('target')})
         # Preserve the runtime value and return a separate readable preview.
         output_format = 'json'
@@ -2586,7 +2545,7 @@ def mapper_test(payload: dict):
             value = output.get(root_name, output) if isinstance(output, dict) else output
             output_text = render_xsd_value(shape, value, pretty=True, default_namespace=True)
             output_format = 'xml'
-        return {'output': output, 'outputText': output_text, 'outputFormat': output_format, 'valid': not errors, 'validationErrors': errors, 'mappingCount': len(active), 'mappedTargets': mapped_targets, 'diagnostics': {'mappedTargetCount': len(mapped_targets), 'loopCount': len([rule for rule in active if rule.get('operator') in ('for-each', 'for-each-group')]), 'conditionalCount': len([rule for rule in active if rule.get('operator') in ('if', 'when-otherwise', 'choose')])}}
+        return {**mapped, 'outputText': output_text, 'outputFormat': output_format, 'mappingCount': len(active), 'mappedTargets': mapped_targets, 'diagnostics': {'mappedTargetCount': len(mapped_targets), 'loopCount': len([rule for rule in active if rule.get('operator') in ('for-each', 'for-each-group')]), 'conditionalCount': len([rule for rule in active if rule.get('operator') in ('if', 'when-otherwise', 'choose')])}}
     except Exception as exc: raise HTTPException(400, f'Mapping failed: {exc}')
 
 @app.post('/api/mapper/suite')

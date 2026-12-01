@@ -635,8 +635,27 @@ details:not([open])>summary>.tree-disclosure:after {
 .xpath-help-content dl > div { display: grid; grid-template-columns: minmax(5rem, 1fr) minmax(0, 2fr); gap: 8px; }
 .xpath-help-content dt { color: var(--muted); }
 .xpath-help-content dd { margin: 0; }
+.function-help-input { display: grid; gap: 5px; margin-bottom: 10px; }
+.function-help-input textarea { box-sizing: border-box; width: 100%; resize: vertical; }
 
 .jdbc-parameters label:has(select[aria-label^="Direction"]){grid-template-columns:26px minmax(80px,1fr) 76px 105px;grid-column:1/-1}.jdbc-parameters label input{width:100%;min-width:0}
 @media(max-width:650px){.jdbc-parameters label:has(select[aria-label^="Direction"]){grid-template-columns:26px minmax(0,1fr)}.jdbc-parameters label:has(select[aria-label^="Direction"]) select{grid-column:2}}
 
 .jdbc-parameters .jdbc-remove-parameter{grid-column:2/-1;justify-self:start;padding:3px 7px}
+.tabs .configuration-tab-label {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  color: var(--text);
+  border-bottom: 2px solid var(--accent);
+}
+.function-create-dialog .function-expression { grid-column: 1 / -1; }
+.function-create-dialog textarea {
+  width: 100%;
+  min-height: 5em;
+  resize: vertical;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 8px;
+}

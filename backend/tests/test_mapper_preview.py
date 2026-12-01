@@ -19,6 +19,23 @@ class MapperPreviewTests(unittest.TestCase):
         self.assertEqual(result['output'], {'id': 9007199254740993})
         self.assertEqual(json.loads(result['outputText']), result['output'])
 
+    def test_preview_preserves_nested_paths_and_whole_upstream_values(self):
+        sample = {'customer': {'name': 'Ada'}, 'name': 'Grace', 'Alias': {'name': None}, 'empty': {}}
+        mappings = [
+            {'target': 'nested', 'source': '${customer.name}'},
+            {'target': 'named', 'source': 'upperCase(${Read-File.customer.name})'},
+            {'target': 'wrapped', 'source': 'jsonPointer(${activities.parse.output}, "/customer/name")'},
+            {'target': 'null', 'source': '${Alias.name}', 'nullPolicy': 'keep'},
+            {'target': 'missing', 'source': '${empty.name}'},
+            {'target': 'branch', 'operator': 'if', 'condition': '${input.customer.name} = "Ada"', 'constant': True},
+        ]
+        preview = mapper_test({'input': sample, 'mappings': mappings})
+        expected = {'nested': 'Ada', 'named': 'ADA', 'wrapped': 'Ada', 'null': None, 'branch': True}
+        self.assertEqual(preview['output'], expected)
+        from app.transformation import run_cases
+        suite = run_cases({'mappings': mappings}, [{'input': sample, 'expected': expected}])
+        self.assertTrue(suite['passed'], suite)
+
     def test_named_xsd_target_has_xml_preview_and_repeated_elements(self):
         schema = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:orders" elementFormDefault="qualified"><xs:complexType name="OrderType"><xs:sequence><xs:element name="name" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType><xs:element name="Order" type="OrderType"/></xs:schema>'
         result = mapper_test({'input':{},'mappings':[{'target':'Order.name','constant':['Ada','Grace']}], 'targetSchema':schema,'options':{'validateOutput':False}})
@@ -56,3 +73,10 @@ class MapperPreviewTests(unittest.TestCase):
         self.assertTrue(result['valid'])
         self.assertEqual(result['output'], {'Order': {'line': ['first', 'second']}})
         self.assertEqual([line.text for line in ET.fromstring(result['outputText'])], ['first', 'second'])
+        from app.transformation import read_template, run_cases, template
+        config = {'targetSchemaText': schema, 'mappings': [{'source': '${input.lines}', 'target': 'Order.line'}],
+                  'xmlTargetSchemaPath': 'orders/order.xsd',
+                  'xmlSchemaDocuments': {'orders/types/detail.xsd': included}}
+        reopened = read_template(template(config, 'Order-mapping', '1.0.0'))
+        suite = run_cases(reopened, [{'input': {'lines': ['first', 'second']}, 'expected': result['output']}])
+        self.assertTrue(suite['passed'], suite)

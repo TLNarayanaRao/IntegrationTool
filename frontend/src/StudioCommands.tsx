@@ -22,10 +22,18 @@ export default function StudioCommands({ groups, onClose }: {
   const previousFocus = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const phrase = query.trim().toLowerCase();
+  const terms = phrase.split(/\s+/).filter(Boolean);
+  const labelRank = (label: string) => {
+    const text = label.toLowerCase();
+    if (text === phrase) return 0;
+    if (text.startsWith(phrase)) return 1;
+    return terms.every(term => text.includes(term)) ? 2 : 3;
+  };
   const results = groups.flatMap(group => group.commands.map(command => ({group: group.label, command})))
     .filter(({group, command}) => terms.every(term => `${group} ${command.label} ${command.detail} ${command.shortcut || ""}`.toLowerCase().includes(term)))
-    .sort((a, b) => Number(!!a.command.disabled) - Number(!!b.command.disabled));
+    .sort((a, b) => Number(!!a.command.disabled) - Number(!!b.command.disabled) ||
+      labelRank(a.command.label) - labelRank(b.command.label));
   const available = results.filter(item => !item.command.disabled);
   const selected = available[index] ?? available[0];
   const optionId = (position: number) => `${title}-option-${position}`;

@@ -20,9 +20,12 @@
 .execution-setup header { justify-content: space-between; border-bottom: 1px solid var(--line); }
 .execution-setup h2 { margin: 0; font-size: 1.15em; }
 .execution-setup header svg { display: block; width: 1em; height: 1em; }
-.execution-setup main { min-height: 0; overflow: auto; padding: 0.6em 0.9em; }
-.execution-task-list { min-width: 0; max-height: 10em; overflow: auto; border: 1px solid var(--line); border-radius: 4px; margin: 0 0 0.7em; }
-.execution-setup .execution-task-list label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.55em; padding: 0.28em 0; }
+.execution-setup-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.execution-setup-content { padding: 0.6em 0.9em; }
+.execution-task-list { min-width: 0; padding: 0 0 0.25em; border: 1px solid var(--line); border-radius: 4px; margin: 0 0 0.7em; }
+.execution-task-list legend { margin-inline-start: 0.55em; padding-inline: 0.35em; }
+.execution-task-options { max-height: 16em; overflow: auto; scrollbar-gutter: stable; padding-inline: 0.55em; }
+.execution-setup .execution-task-list label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.55em; min-height: 2.1em; padding: 0.28em 0; }
 .execution-task-list span { overflow-wrap: anywhere; }
 .execution-task-list small { color: var(--muted); }
 .execution-task-configure { margin-bottom: 0.7em; }
@@ -47,6 +50,7 @@
 .execution-setup .execution-setup-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6em; margin-block: 0.6em; }
 .execution-setup .execution-setup-capture { display: flex; align-items: center; gap: 0.4em; }
 .execution-setup footer { justify-content: end; border-top: 1px solid var(--line); }
+.execution-setup footer label { display: flex; align-items: center; overflow-wrap: anywhere; }
 .execution-setup ul { list-style: none; padding: 0; margin: 0 0 0.55em; }
 .execution-setup li { display: flex; gap: 0.45em; align-items: center; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 0.35em 0; }
 .execution-setup li small { display: block; color: var(--muted); }
@@ -80,10 +84,4 @@
   border: 1px solid var(--line);
   border-radius: 4px;
   font-family: monospace;
-}
-@media (max-height: 390px) {
-  .execution-setup main { flex: 0 0 auto; overflow: visible; }
-  .execution-setup header, .execution-setup footer { position: sticky; z-index: 1; background: var(--panel); }
-  .execution-setup header { top: 0; }
-  .execution-setup footer { bottom: 0; }
 }

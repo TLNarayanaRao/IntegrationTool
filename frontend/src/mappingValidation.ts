@@ -48,7 +48,11 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     if (["object", "json", "complex"].includes(type)) return literal !== null && typeof literal === "object" && !Array.isArray(literal);
     if (type === "null") return literal === null;
     if (type === "boolean") return literal === true || literal === false;
-    if (["integer", "int", "long", "short", "byte", "nonnegativeinteger", "positiveinteger"].includes(type)) return !quoted && /^-?\d+$/.test(text) && Number.isSafeInteger(Number(text)) && (type !== "nonnegativeinteger" || Number(text) >= 0) && (type !== "positiveinteger" || Number(text) > 0);
+    if (["integer", "int", "long", "short", "byte", "nonnegativeinteger", "positiveinteger"].includes(type)) {
+      if (quoted || !/^-?\d{1,4096}$/.test(text)) return false;
+      const integer = BigInt(text);
+      return (type !== "nonnegativeinteger" || integer >= 0n) && (type !== "positiveinteger" || integer > 0n);
+    }
     if (["number", "decimal", "double", "float"].includes(type)) return !quoted && /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text) && Number.isFinite(Number(text));
     return true;
   });

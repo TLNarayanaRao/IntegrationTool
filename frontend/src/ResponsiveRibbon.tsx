@@ -116,7 +116,10 @@ export default function ResponsiveRibbon({ label, sections, status }: {
       </div>)}
     {active && createPortal(<div ref={menu} id={menuId} className="ribbon-dropdown" role="group" aria-label={active.label} tabIndex={-1}
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(true); } }}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== anchor.current) close(); }}
+      onBlur={event => {
+        // A scrollbar or another non-focusable area inside the menu can blur its focused button.
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== anchor.current) close();
+      }}
       onClick={event => {
         event.stopPropagation();
         if ((event.target as Element).closest("button:enabled")) close();

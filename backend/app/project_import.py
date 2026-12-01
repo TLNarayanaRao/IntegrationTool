@@ -13,11 +13,15 @@ MAX_IMPORT_FILES = 10000
 
 
 def project_payload(raw: bytes, filename: str = '') -> bytes:
+    return read_project_source(raw, filename)[0]
+
+
+def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
     if len(raw) > MAX_IMPORT_BYTES: raise ValueError('Project upload exceeds the configured size limit')
     if raw[:2] != b'PK':
         if filename.lower().endswith(('.bwp', '.xsd', *BW_DATA_FORMAT_SUFFIXES)):
-            return bw_project({PurePosixPath(filename).name: raw}, filename)
-        return raw
+            return bw_project({PurePosixPath(filename).name: raw}, filename), 'import'
+        return raw, 'json' if filename.lower().endswith('.json') else 'import'
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         members = archive.infolist()
         if len(members) > MAX_IMPORT_FILES: raise ValueError('Project archive contains too many files')
@@ -35,12 +39,12 @@ def project_payload(raw: bytes, filename: str = '') -> bytes:
             relevant = [member for member in members if member.filename.lower().endswith(('.bwp', '.xsd', '.httpclientresource', '.httpconnresource', '.jdbcresource', '.jmsresource', '.jmsconnresource', *property_suffix, *BW_DATA_FORMAT_SUFFIXES))]
             if sum(member.file_size for member in relevant) > MAX_IMPORT_BYTES:
                 raise ValueError('Process and schema files exceed the configured size limit')
-            return bw_project({member.filename: read(member.filename) for member in relevant}, filename)
+            return bw_project({member.filename: read(member.filename) for member in relevant}, filename), 'import'
         manifest = json.loads(read('manifest.json'))
         if not isinstance(manifest, dict): raise ValueError('Project manifest must be an object')
         package_format = manifest.get('format')
-        if package_format in {'mina-project', 'integration-fabric-project'}: return read('project.json')
-        if package_format in {'mina-deployment', 'integration-fabric-deployment'}: return read('application/project.json')
+        if package_format in {'mina-project', 'integration-fabric-project'}: return read('project.json'), 'package'
+        if package_format in {'mina-deployment', 'integration-fabric-deployment'}: return read('application/project.json'), 'import'
         raise ValueError('Unsupported project package')
 
 

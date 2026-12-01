@@ -6,6 +6,8 @@
 .transformation-tools textarea { min-height: 95px; resize: vertical; font: inherit; }
 .transformation-tools button { margin: 4px; }
 .transformation-test-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.transformation-tools .transformation-test-expect-error { display: flex; align-items: center; gap: 8px; }
+.transformation-tools .transformation-test-expect-error input { width: auto; flex: none; }
 .transformation-case { display: flex; gap: 8px; align-items: center; }
 .transformation-case b { flex: 1; overflow-wrap: anywhere; }
 .transformation-tools pre, .transformation-results { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

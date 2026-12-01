@@ -1,0 +1,99 @@
+import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
+import ModalLayer from './ModalLayer';
+
+export default function FunctionHelpDialog({name, category, description, signature, onClose, children}: {
+  name: string;
+  category: string;
+  description: string;
+  signature: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const close = () => {
+    dialog.current?.close();
+    onClose();
+  };
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  return <ModalLayer className="xpath-help-layer">
+    <dialog ref={dialog} className="xpath-help-dialog" aria-labelledby={titleId}
+      onKeyDown={event => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      onCancel={event => {event.preventDefault(); event.stopPropagation(); close();}}>
+      <header className="xpath-help-header">
+        <div><small>{category}</small><h2 id={titleId}>{name}()</h2></div>
+        <button type="button" onClick={close}>Close</button>
+      </header>
+      <div className="xpath-help-content" tabIndex={0} role="region" aria-label="Function reference">
+        <p>{description}</p>
+        <h3>Signature</h3>
+        <pre>{signature}</pre>
+        {children}
+      </div>
+    </dialog>
+  </ModalLayer>;
+}
+
+type ProjectFunction = {name: string; parameters: string[]; expression: string};
+
+export function ProjectFunctionExample({definition, functions}: {definition: ProjectFunction; functions: ProjectFunction[]}) {
+  const {name, parameters, expression} = definition;
+  const [input, setInput] = useState(() => JSON.stringify(parameters.map(() => null))), [output, setOutput] = useState(''), [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => () => request.current?.abort(), []);
+  const run = async () => {
+    setError('');
+    setOutput('');
+    let args;
+    try { args = JSON.parse(input); }
+    catch { setError('Enter a valid JSON array of argument values.'); return; }
+    if (!Array.isArray(args) || args.length !== parameters.length) {
+      setError(`Enter exactly ${parameters.length} argument value(s) in signature order.`);
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      const source = `custom:${name}(${parameters.map((_, i) => '${input[' + (i + 1) + ']}').join(', ')})`;
+      const response = await fetch('/api/mapper/test', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({inputJson: input, mappings: [{target: 'result', source}], options: {customFunctions: functions, nullPolicy: 'keep'}}),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'Function evaluation failed.');
+      if (!controller.signal.aborted) setOutput(result.outputText);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Function evaluation failed.');
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  return <>
+    <h3>Function body</h3>
+    <pre>{expression}</pre>
+    <h3>Try sample inputs</h3>
+    <p>Enter argument values in signature order and evaluate the function.</p>
+    <label className="function-help-input">JSON argument array
+      <textarea rows={3} value={input} disabled={busy} onChange={event => {
+        setInput(event.target.value); setOutput(''); setError('');
+      }}/>
+    </label>
+    <button type="button" disabled={busy} onClick={() => void run()}>{busy ? 'Evaluating…' : 'Evaluate example'}</button>
+    {error && <p role="alert">{error}</p>}
+    {output && <div role="status"><h3>Result</h3><pre>{output}</pre></div>}
+  </>;
+}

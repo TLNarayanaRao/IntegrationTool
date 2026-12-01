@@ -4,7 +4,7 @@ import json
 import math
 import re
 
-from .mapper import flatten_schema
+from .mapper import _function_arguments, active_mapping_rules, flatten_schema
 from .mapper_xml import XSL, etree, parse_xml, saved_xpath_function_aliases, xpath_function_aliases
 from .mapper_document_xslt import NAMES as DOCUMENT_FUNCTIONS, NS as DOCUMENT_NAMESPACES, install as install_document_functions, literal as document_literal
 
@@ -137,13 +137,37 @@ def _binding_xpath_namespaces(mappings):
     return {'xs': XSD[1:-1], **xpath_function_aliases(formulae)} if formulae else {}
 
 
-def generate_binding(mappings, schema='', source_schema='', *, preferences=None, _legacy=False, _xpath_namespaces=None):
+def generate_binding(mappings, schema='', source_schema='', *, preferences=None, _legacy=False,
+                     _legacy_group_keys=False, _legacy_active_rules=False, _xpath_namespaces=None):
     if not isinstance(mappings, list) or not mappings or len(mappings) > 5000:
         raise ValueError('A generated binding needs 1 to 5000 mapping rules')
+    if any(not isinstance(rule, dict) for rule in mappings):
+        raise ValueError('Expected a mapping object')
+    active = active_mapping_rules(mappings)
+    if _legacy_active_rules:
+        # Older editable bindings could contain children outside their disabled loop.
+        # Reproduce their original stylesheet only when checking a saved binding.
+        active = [rule for rule in mappings if rule.get('enabled') is not False and not rule.get('pending')]
+        empty = {rule['occurrenceId'] for rule in active if rule.get('duplicateOf') and rule.get('occurrenceId')
+                 and not str(rule.get('select') or rule.get('source') or '').strip()}
+        if empty:
+            parents = {}
+            for rule in active:
+                if rule.get('parentOccurrenceId') and rule.get('occurrenceId'):
+                    parents.setdefault(rule['parentOccurrenceId'], []).append(rule['occurrenceId'])
+            pending = list(empty)
+            for occurrence in pending:
+                for child in parents.get(occurrence, []):
+                    if child not in empty:
+                        empty.add(child)
+                        pending.append(child)
+            active = [rule for rule in active if rule.get('occurrenceId') not in empty]
+
+    binding_rules = mappings if _legacy_active_rules else active
     fields, namespace, qualified = _contract(schema, 'target')
     source_fields, source_namespace, source_qualified = _contract(source_schema, 'source')
     nsmap = {'xsl': XSL[1:-1], 'mina': META}
-    document_functions = any(re.search(r'\b' + name + r'\b', json.dumps(mappings).replace('-', ''), re.I) for name in DOCUMENT_FUNCTIONS)
+    document_functions = any(re.search(r'\b' + name + r'\b', json.dumps(binding_rules).replace('-', ''), re.I) for name in DOCUMENT_FUNCTIONS)
     if document_functions: nsmap.update(DOCUMENT_NAMESPACES)
     if preferences is not None:
         if not isinstance(preferences, dict) or any(key not in {'implicitExistence', 'omitOptionalNil', 'copyNil'}
@@ -152,7 +176,7 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
         nsmap['xsi'] = 'http://www.w3.org/2001/XMLSchema-instance'
     if source_namespace:
         nsmap['source'] = source_namespace
-    nsmap.update(_binding_xpath_namespaces(mappings) if _xpath_namespaces is None else _xpath_namespaces)
+    nsmap.update(_binding_xpath_namespaces(binding_rules) if _xpath_namespaces is None else _xpath_namespaces)
     binding = etree.Element(XSL + 'stylesheet', nsmap=nsmap, version='3.0' if document_functions else '2.0',
                             attrib={'exclude-result-prefixes': ' '.join(prefix for prefix in nsmap if prefix != 'xsl')})
     metadata = etree.SubElement(binding, f'{{{META}}}rules')
@@ -161,27 +185,6 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
                                ensure_ascii=True, allow_nan=False)
     if document_functions: install_document_functions(binding)
     template = etree.SubElement(binding, XSL + 'template', match='/')
-    active = []
-    for rule in mappings:
-        if not isinstance(rule, dict):
-            raise ValueError('Expected a mapping object')
-        if rule.get('enabled') is not False and not rule.get('pending'):
-            active.append(rule)
-    empty = {rule['occurrenceId'] for rule in active if rule.get('duplicateOf') and rule.get('occurrenceId')
-             and not str(rule.get('select') or rule.get('source') or '').strip()}
-    if empty:
-        parents = {}
-        for rule in active:
-            if rule.get('parentOccurrenceId') and rule.get('occurrenceId'):
-                parents.setdefault(rule['parentOccurrenceId'], []).append(rule['occurrenceId'])
-        pending = list(empty)
-        for occurrence in pending:
-            for child in parents.get(occurrence, []):
-                if child not in empty:
-                    empty.add(child)
-                    pending.append(child)
-        active = [rule for rule in active if rule.get('occurrenceId') not in empty]
-
     def source_path(path):
         if isinstance(path, str) and path.startswith('${') and path.endswith('}'):
             path = path[2:-1]
@@ -203,6 +206,26 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
                 field == '.'.join(path) or field.startswith('.'.join(path) + '.') for field in source_fields):
             return path[1:], path[0]
         return path, ''
+
+    def grouping_expression(value, loop_path):
+        call = re.fullmatch(r'([A-Za-z][\w-]*)\((.*)\)', value, re.S)
+        if call:
+            arguments = _function_arguments(call[2])
+            if call[1] not in FUNCTIONS or len(arguments) != 1:
+                raise ValueError('Generated XML grouping supports field paths and trim, normalizeSpace, upperCase, or lowerCase')
+            return FUNCTIONS[call[1]].format(grouping_expression(arguments[0], loop_path))
+        if not value:
+            return '.'
+        if value.startswith(('"', "'")):
+            return _quoted_literal(value)
+        parts = source_path(value)
+        if parts[0] in ('input', 'last') and parts[1:len(loop_path) + 1] == loop_path:
+            parts = parts[1:]
+        if parts[:len(loop_path)] == loop_path:
+            parts = parts[len(loop_path):]
+        if parts[:2] == ['vars', 'current']:
+            parts = parts[2:]
+        return selector(loop_path + parts, len(loop_path)) if parts else '.'
 
     tree = {}
     def subtree(path, branch=tree):
@@ -252,11 +275,14 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
         grouped = rule['operator'] == 'for-each-group'
         variant = {}
         if not copy:
-            loops[target, occurrence] = (path, variant, grouped)
+            loops[target, occurrence] = (path, variant, grouped or bool(parent and parent[2]))
         grouping = None
         if grouped:
-            key = source_path(rule['groupBy']) if rule.get('groupBy') else []
-            grouping = 'string(' + (selector(path + key, len(path)) if key else '.') + ')'
+            if _legacy or _legacy_group_keys:
+                key = source_path(rule['groupBy']) if rule.get('groupBy') else []
+                grouping = 'string(' + (selector(path + key, len(path)) if key else '.') + ')'
+            else:
+                grouping = 'string(' + grouping_expression(str(rule.get('groupBy') or '').strip(), path) + ')'
         relative_target = target_parts[len(parent_target.split('.')):] if parent else target_parts
         variants = subtree(relative_target, parent[1] if parent else tree).setdefault(LOOP, [])
         if variants and not rule.get('duplicateOf'):
@@ -280,6 +306,14 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
         if destination:
             raise ValueError(f'{target}: target overlaps another mapping')
         def field_expression(source):
+            if source == 'parent-item()':
+                raise ValueError(f'{target}: parent-item() requires visual mapping execution')
+            grouped_alias = (source in ('${vars.groupKey}', 'vars.groupKey') and loop and loop[2]
+                             and not (_legacy or _legacy_group_keys))
+            if source == 'current-grouping-key()' or grouped_alias:
+                if not loop or not loop[2]:
+                    raise ValueError(f'{target}: current-grouping-key() needs a grouped parent')
+                return 'current-grouping-key()'
             parts, alias = unwrap_source(source_path(source))
             relative_start = 0
             if loop:
@@ -311,12 +345,10 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
                 return source
             call = re.fullmatch(r'([A-Za-z][\w-]*)\((.*)\)', str(source), re.S)
             if call and call[1].lower().replace('-', '') in DOCUMENT_FUNCTIONS:
-                from .mapper import _function_arguments
                 args = _function_arguments(call[2])
                 if not args: raise ValueError(f'{target}: document function requires an input')
                 return "md:call(" + _literal(call[1].lower().replace('-', '')) + ', ' + value(args[0]) + ', [' + ', '.join(value(arg) for arg in args[1:]) + '])'
             if call and call[1] in FUNCTIONS:
-                from .mapper import _function_arguments
                 args = _function_arguments(call[2])
                 if len(args) != 1: raise ValueError(f'{target}: {call[1]} requires one argument')
                 argument = value(args[0])
@@ -459,10 +491,15 @@ def reopen_binding(stylesheet):
     canonical = etree.tostring(binding, method='c14n')
     namespaces = {'xs': XSD[1:-1]} if binding.nsmap.get('xs') == XSD[1:-1] else {}
     namespaces.update(saved_xpath_function_aliases(binding.nsmap))
-    for legacy in (False, True):
-        generated = parse_xml(generate_binding(data['mappings'], data['schema'], data['sourceSchema'],
-                                               preferences=data.get('preferences'), _legacy=legacy,
-                                               _xpath_namespaces=namespaces))
+    for legacy, legacy_group_keys, legacy_active_rules in (
+            (False, False, False), (False, False, True), (False, True, True), (True, True, True)):
+        try:
+            generated = parse_xml(generate_binding(data['mappings'], data['schema'], data['sourceSchema'],
+                                                   preferences=data.get('preferences'), _legacy=legacy,
+                                                   _legacy_group_keys=legacy_group_keys, _legacy_active_rules=legacy_active_rules,
+                                                   _xpath_namespaces=namespaces))
+        except ValueError:
+            continue
         if canonical == etree.tostring(generated, method='c14n'):
             break
     else:
