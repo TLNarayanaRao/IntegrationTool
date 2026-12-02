@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "e9a4a3d7e190b1771030979c8489754d9d3197b02dee9b886acc3f6a020ba7be",
+  "fingerprint": "d422828a04233f2c7ec46e098c9aaca788e5cb878913d1926cff99d4b890269f",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -54733,6 +54733,10 @@
             },
             {
               "kind": "p",
+              "text": "Open a JSON or XML file under **Schemas** to see a syntax-highlighted **Preview**. Use the arrows beside nested objects, arrays, or XML elements to expand and collapse them. **Expand all** shows the complete formatted document. Use **Source** to edit or copy the original file."
+            },
+            {
+              "kind": "p",
               "text": "When you first add a protocol activity or shared connection, Studio adds the relevant missing environment properties. Connection setup also offers those properties for binding. Review the generated defaults in the active environment before running the task."
             },
             {
@@ -54837,7 +54841,27 @@
             },
             {
               "kind": "p",
-              "text": "**Replace Task** rebuilds the current task while retaining its identity and package. **Replace Project** rebuilds the open project design. Apply updates Studio. Save and Run are separate actions. If a model-assisted design fails structural validation, MINA requests one corrected design before showing a generation error."
+              "text": "**Replace Task** rebuilds the current task while retaining its identity and package. **Replace Project** rebuilds the open project design. Apply updates Studio. Save and Run are separate actions. If a model-assisted design fails structural validation, including placement into the generated stages, MINA requests one corrected design before showing a generation error."
+            },
+            {
+              "kind": "p",
+              "text": "Generated project calls use fixed targets. MINA resolves subtask names to their generated IDs and checks for missing, ambiguous, or cyclic calls before preview. A named mapping worksheet must contain at least one field mapping."
+            },
+            {
+              "kind": "heading",
+              "text": "Generated integration stages"
+            },
+            {
+              "kind": "p",
+              "text": "AI Build **Add Tasks** and **Replace Project**, and Jira Story **New project**, create six subtasks in order. The entry task owns the listener and calls **Router** first. Router receives the request from that entry, logs the transaction ID and selected business keys, and passes the request onward. Add `Business keys: orderId, customerId` and `Transaction ID: transactionId` on separate lines to select request fields. With no configured ID, Router checks conventional request and transport correlation fields and assigns a UUID when they are empty."
+            },
+            {
+              "kind": "p",
+              "text": "**Enrichment** contains requested database and API lookups. Use `Enrichment URL:` for an HTTP lookup in local blueprint mode, with optional `Enrichment Method:`. Lookup data is available to later stages alongside the request. Without a lookup, the subtask contains Start and End. **Transformation** compiles the workbook field mapping. **Publication** runs the selected target connector. HTTP replies and queue acknowledgements run on the entry task that owns the transport."
+            },
+            {
+              "kind": "p",
+              "text": "Use optional **Filters** and **Validations** worksheets with a **Condition** column and an optional **Message** column. Use `${request.status} = \"CANCELLED\"` to filter an order and `${request.amount} <= 0` to reject an invalid order. Conditions can use `${request.field}` and `${enrichment.field}`, comparisons, and `and`, `or`, and `not`. The first matching row logs its reason and transaction ID, then ends the request before Transformation and Publication. HTTP flows return 204 for a filtered request and 422 for a failed validation. A rules-only workbook can be attached without contracts if the flow already parses the request fields it needs. When a rule reads the body from a listener or connector, add Parse JSON or Parse XML or supply design contracts so Router can decode it. Rules that use enrichment fields require a lookup. A separate rules-only workbook can accompany a workbook with a named mapping sheet. For a source JSON Schema that disallows extra fields, a rule that refers to a missing field reports its workbook, worksheet, and row during generation. Draft a new project-level flow with an ordered success path. **Replace Task** and Jira's existing-flow insertion retain their single-task behavior."
             },
             {
               "kind": "heading",
@@ -54845,7 +54869,7 @@
             },
             {
               "kind": "p",
-              "text": "Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You can also refer to a saved project schema by name or to a design file by a path relative to the saved project's folder. Use **Design files** for files elsewhere on your computer. Quote paths with spaces. File References and documentation may contain user data, so keep credentials out of the prompt."
+              "text": "Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You can also refer to a saved project schema by name or to a design file by a path relative to the saved project's folder. Use the relative path when saved schemas in different folders have the same filename. Each set of contracts and workbooks belongs to one entry flow. Generate independent entry flows separately. Use **Design files** for files elsewhere on your computer. Quote paths with spaces. File References and documentation may contain user data, so keep credentials out of the prompt."
             },
             {
               "kind": "p",
@@ -54857,7 +54881,7 @@
             },
             {
               "kind": "p",
-              "text": "Each workbook’s first worksheet uses **Source Field** and **Target Field** column headers, with one literal path per row. For example, `Order.item` maps to `Delivery.product`. To use a worksheet named `Mappings` in each workbook, add `Mapping sheet: \"Mappings\"` to the prompt. The optional **Transformation** column accepts Trim, Uppercase, or Lowercase. The build validates workbook paths and reports the row for unresolved or conflicting mappings. Without a workbook, it proposes high-confidence matches and shows required target fields for review."
+              "text": "Each workbook’s first mapping worksheet uses **Source Field** and **Target Field** column headers, with one literal path per row. For example, `Order.item` maps to `Delivery.product`. To use a worksheet named `Mappings` in each workbook, add `Mapping sheet: \"Mappings\"` to the prompt. The optional **Transformation** column accepts Trim, Uppercase, or Lowercase. The build validates workbook paths and reports the row for unresolved or conflicting mappings. Without a workbook, it proposes high-confidence matches and shows required target fields for review."
             },
             {
               "kind": "p",
@@ -55447,6 +55471,10 @@
             {
               "kind": "p",
               "text": "The existing-flow extension adds a linear sequence and any draft assets. Use Studio to make changes to existing activities, conditions, group membership, and error handling. Check generated connection settings, schemas and input mappings, then run **Validate Task** or **Validate Project** before using Run or Debug."
+            },
+            {
+              "kind": "p",
+              "text": "For a new project, attach source and target contracts and Excel workbooks in **Design schemas and workbooks**. The preview shows Router, Enrichment, Filters, Validations, Transformation, and Publication in execution order. The **Generated integration stages** section of the MINA documentation describes the workbook columns and request logging settings."
             },
             {
               "kind": "p",
@@ -60919,7 +60947,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -61039,7 +61067,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -61210,7 +61238,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -61386,7 +61414,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -61553,7 +61581,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -61723,7 +61751,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -61894,7 +61922,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -62070,7 +62098,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -62241,7 +62269,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -62417,7 +62445,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -62596,7 +62624,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -62784,7 +62812,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -62955,7 +62983,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -63131,7 +63159,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -63302,7 +63330,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -63478,7 +63506,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -63649,7 +63677,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -63825,7 +63853,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -63996,7 +64024,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -64172,7 +64200,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -64343,7 +64371,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -64519,7 +64547,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -64690,7 +64718,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -64866,7 +64894,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -65037,7 +65065,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -65213,7 +65241,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -65384,7 +65412,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -65560,7 +65588,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -65731,7 +65759,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -65907,7 +65935,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -66078,7 +66106,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -66254,7 +66282,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -66425,7 +66453,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -66601,7 +66629,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -66772,7 +66800,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -66948,7 +66976,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -67119,7 +67147,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -67295,7 +67323,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -67466,7 +67494,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -67642,7 +67670,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -67813,7 +67841,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -67989,7 +68017,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -68160,7 +68188,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -68336,7 +68364,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -68507,7 +68535,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -68683,7 +68711,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -68854,7 +68882,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -69030,7 +69058,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -69201,7 +69229,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -69377,7 +69405,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -69417,7 +69445,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:3014\nasync def invoke_listener("
+                  "backend/app/main.py:3035\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -69552,7 +69580,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -69612,7 +69640,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3014,
+          "line": 3035,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -69734,7 +69762,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -69897,7 +69925,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -70061,7 +70089,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -70224,7 +70252,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -70388,7 +70416,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -70551,7 +70579,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -70715,7 +70743,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -70878,7 +70906,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -71042,7 +71070,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -71082,7 +71110,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:3014\nasync def invoke_listener("
+                  "backend/app/main.py:3035\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -71217,7 +71245,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -71277,7 +71305,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3014,
+          "line": 3035,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -71399,7 +71427,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -71435,7 +71463,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:3014\nasync def invoke_listener("
+                  "backend/app/main.py:3035\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -71570,7 +71598,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -71624,7 +71652,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3014,
+          "line": 3035,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -71746,7 +71774,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -71782,7 +71810,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:3014\nasync def invoke_listener("
+                  "backend/app/main.py:3035\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -71917,7 +71945,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -71971,7 +71999,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3014,
+          "line": 3035,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -72093,7 +72121,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -72133,7 +72161,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:3014\nasync def invoke_listener("
+                  "backend/app/main.py:3035\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -72268,7 +72296,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -72328,7 +72356,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3014,
+          "line": 3035,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -72450,7 +72478,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -72490,7 +72518,7 @@
                 ],
                 [
                   "Inbound HTTP/REST/SOAP hosting and response boundary",
-                  "backend/app/main.py:3014\nasync def invoke_listener("
+                  "backend/app/main.py:3035\nasync def invoke_listener("
                 ],
                 [
                   "Direct-export application hosting",
@@ -72625,7 +72653,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -72685,7 +72713,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 3014,
+          "line": 3035,
           "symbol": "async def invoke_listener(",
           "role": "Inbound HTTP/REST/SOAP hosting and response boundary"
         },
@@ -72807,7 +72835,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -72978,7 +73006,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -73154,7 +73182,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -73325,7 +73353,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -73501,7 +73529,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -73672,7 +73700,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -73848,7 +73876,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -74019,7 +74047,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -74195,7 +74223,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -74366,7 +74394,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -74542,7 +74570,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -74713,7 +74741,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -74889,7 +74917,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -75060,7 +75088,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -75236,7 +75264,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -75407,7 +75435,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -75583,7 +75611,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -75754,7 +75782,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -75930,7 +75958,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -76101,7 +76129,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -76277,7 +76305,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -76448,7 +76476,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -76624,7 +76652,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -76795,7 +76823,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -76971,7 +76999,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -77138,7 +77166,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -77308,7 +77336,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -77475,7 +77503,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -77645,7 +77673,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -77812,7 +77840,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -77982,7 +78010,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -78153,7 +78181,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -78329,7 +78357,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -78500,7 +78528,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -78676,7 +78704,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -78851,7 +78879,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -79033,7 +79061,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -79208,7 +79236,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -79390,7 +79418,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -79565,7 +79593,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -79747,7 +79775,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -79922,7 +79950,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -80104,7 +80132,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -80287,7 +80315,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -80481,7 +80509,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -80656,7 +80684,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -80838,7 +80866,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -81013,7 +81041,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -81195,7 +81223,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -81370,7 +81398,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -81552,7 +81580,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -81727,7 +81755,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -81909,7 +81937,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -82092,7 +82120,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -82286,7 +82314,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -82461,7 +82489,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -82643,7 +82671,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -82818,7 +82846,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -83000,7 +83028,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -83175,7 +83203,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -83357,7 +83385,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -83524,7 +83552,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -83694,7 +83722,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -83861,7 +83889,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -84031,7 +84059,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -84198,7 +84226,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -84368,7 +84396,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -84535,7 +84563,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -84705,7 +84733,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -84872,7 +84900,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -85042,7 +85070,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -85209,7 +85237,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -85379,7 +85407,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -85546,7 +85574,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -85716,7 +85744,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -85883,7 +85911,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -86053,7 +86081,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -86220,7 +86248,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -86390,7 +86418,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -86557,7 +86585,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -86727,7 +86755,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -86894,7 +86922,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -87064,7 +87092,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -87231,7 +87259,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -87401,7 +87429,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -87568,7 +87596,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -87738,7 +87766,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -87905,7 +87933,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -88075,7 +88103,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -88246,7 +88274,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -88422,7 +88450,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -88593,7 +88621,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -88769,7 +88797,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -88936,7 +88964,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -89106,7 +89134,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -89277,7 +89305,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -89453,7 +89481,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -89616,7 +89644,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -89780,7 +89808,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -89947,7 +89975,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -90117,7 +90145,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -90280,7 +90308,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -90444,7 +90472,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -90607,7 +90635,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -90771,7 +90799,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -90938,7 +90966,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -91108,7 +91136,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -91275,7 +91303,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -91445,7 +91473,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -91608,7 +91636,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -91772,7 +91800,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -91935,7 +91963,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -92099,7 +92127,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -92266,7 +92294,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -92436,7 +92464,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -92599,7 +92627,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -92763,7 +92791,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -92926,7 +92954,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -93090,7 +93118,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -93257,7 +93285,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -93427,7 +93455,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -93594,7 +93622,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -93764,7 +93792,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -93931,7 +93959,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -94101,7 +94129,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -94268,7 +94296,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -94438,7 +94466,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -94605,7 +94633,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -94775,7 +94803,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -94942,7 +94970,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -95112,7 +95140,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -95287,7 +95315,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -95469,7 +95497,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -95636,7 +95664,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -95806,7 +95834,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -95973,7 +96001,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -96143,7 +96171,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -96310,7 +96338,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -96480,7 +96508,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -96647,7 +96675,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -96817,7 +96845,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -96984,7 +97012,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -97154,7 +97182,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -97321,7 +97349,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -97491,7 +97519,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -97658,7 +97686,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -97828,7 +97856,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -97995,7 +98023,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -98165,7 +98193,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -98332,7 +98360,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -98502,7 +98530,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -98669,7 +98697,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -98839,7 +98867,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -99006,7 +99034,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -99176,7 +99204,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -99343,7 +99371,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -99513,7 +99541,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -99680,7 +99708,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -99850,7 +99878,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -100017,7 +100045,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -100187,7 +100215,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -100354,7 +100382,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -100524,7 +100552,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -100691,7 +100719,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -100861,7 +100889,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -101028,7 +101056,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -101198,7 +101226,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -101365,7 +101393,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -101535,7 +101563,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -101702,7 +101730,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -101872,7 +101900,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -102039,7 +102067,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -102209,7 +102237,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -102376,7 +102404,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -102546,7 +102574,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -102713,7 +102741,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -102883,7 +102911,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -103050,7 +103078,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -103220,7 +103248,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -103387,7 +103415,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -103557,7 +103585,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -103724,7 +103752,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -103894,7 +103922,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -104061,7 +104089,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -104231,7 +104259,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -104398,7 +104426,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -104568,7 +104596,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -104735,7 +104763,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -104905,7 +104933,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -105072,7 +105100,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -105242,7 +105270,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -105409,7 +105437,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -105579,7 +105607,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -105746,7 +105774,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -105916,7 +105944,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -106083,7 +106111,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -106253,7 +106281,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -106420,7 +106448,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -106590,7 +106618,7 @@
                 ],
                 [
                   "Run HTTP API",
-                  "backend/app/main.py:1124\n@app.post('/api/projects/{project_id}/run')"
+                  "backend/app/main.py:1145\n@app.post('/api/projects/{project_id}/run')"
                 ],
                 [
                   "Graph scheduler",
@@ -106757,7 +106785,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1124,
+          "line": 1145,
           "symbol": "@app.post('/api/projects/{project_id}/run')",
           "role": "Run HTTP API"
         },
@@ -107013,7 +107041,7 @@
                 ],
                 [
                   "Run API",
-                  "backend/app/main.py:1125\nasync def run(project_id:"
+                  "backend/app/main.py:1146\nasync def run(project_id:"
                 ],
                 [
                   "Broker/event polling lifecycle",
@@ -107025,7 +107053,7 @@
                 ],
                 [
                   "Stop endpoint",
-                  "backend/app/main.py:1203\nasync def stop_project("
+                  "backend/app/main.py:1224\nasync def stop_project("
                 ],
                 [
                   "Graph execution",
@@ -107071,7 +107099,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1125,
+          "line": 1146,
           "symbol": "async def run(project_id:",
           "role": "Run API"
         },
@@ -107089,7 +107117,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1203,
+          "line": 1224,
           "symbol": "async def stop_project(",
           "role": "Stop endpoint"
         },
@@ -107185,11 +107213,11 @@
                 ],
                 [
                   "Debug API",
-                  "backend/app/main.py:2731\nasync def start_debug("
+                  "backend/app/main.py:2752\nasync def start_debug("
                 ],
                 [
                   "Trace and metrics API",
-                  "backend/app/main.py:2987\nasync def debug_trace("
+                  "backend/app/main.py:3008\nasync def debug_trace("
                 ],
                 [
                   "Bounded session telemetry",
@@ -107303,13 +107331,13 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2731,
+          "line": 2752,
           "symbol": "async def start_debug(",
           "role": "Debug API"
         },
         {
           "file": "backend/app/main.py",
-          "line": 2987,
+          "line": 3008,
           "symbol": "async def debug_trace(",
           "role": "Trace and metrics API"
         },
@@ -107443,7 +107471,7 @@
                 ],
                 [
                   "Map & Test endpoint",
-                  "backend/app/main.py:2544\ndef mapper_test("
+                  "backend/app/main.py:2565\ndef mapper_test("
                 ],
                 [
                   "Regression suite: mapper_code_general",
@@ -107541,7 +107569,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 2544,
+          "line": 2565,
           "symbol": "def mapper_test(",
           "role": "Map & Test endpoint"
         },
@@ -110543,7 +110571,7 @@
                 ],
                 [
                   "Archive orchestration",
-                  "backend/app/main.py:1868\ndef build_deployment_archive("
+                  "backend/app/main.py:1889\ndef build_deployment_archive("
                 ],
                 [
                   "Capability registry",
@@ -110605,7 +110633,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 1868,
+          "line": 1889,
           "symbol": "def build_deployment_archive(",
           "role": "Archive orchestration"
         },
@@ -111135,7 +111163,7 @@
                 ],
                 [
                   "Logs API",
-                  "backend/app/main.py:872\ndef project_logs("
+                  "backend/app/main.py:893\ndef project_logs("
                 ],
                 [
                   "Regression suite: project_logging",
@@ -111191,7 +111219,7 @@
         },
         {
           "file": "backend/app/main.py",
-          "line": 872,
+          "line": 893,
           "symbol": "def project_logs(",
           "role": "Logs API"
         },

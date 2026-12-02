@@ -7,6 +7,8 @@ import type { NavigationActions } from "./studioNavigation";
 import{CheckCircle2,CodeXml,FileJson,Plus,Sparkles,Trash2,X}from'lucide-react';
 import DataNodeIcon from './DataNodeIcon';
 import {isAvroSchemaAsset, isXsdSchema} from './schemaAssets';
+import {parseSchemaDocumentXml, schemaDocumentPreview} from './schemaDocumentPreview';
+import SchemaPreviewCode from './SchemaPreviewCode';
 const Braces=DataNodeIcon;
 
 export type SchemaDoc={id:string;name:string;content:string;source_path?:string;sample?:boolean;package_path?:string;library_origin?:import("./IntegrationLibraries").LibraryOrigin|null};
@@ -39,17 +41,21 @@ export default function SchemaStudio(props: SchemaStudioProps) {
 function DocumentSchemaStudio({schema, onClose, onSave, validateName, navigation}: SchemaStudioProps & {schema: SchemaDoc}) {
   const [name, setName] = useState(schema.name), [source, setSource] = useState(schema.content), [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [showPreview, setShowPreview] = useState(true);
+  const [wrapLines, setWrapLines] = useState(true);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const close = () => { request.current?.abort(); onClose(); };
-  const xml = schema.content.trimStart().startsWith('<');
-  const format = isAvroSchemaAsset(schema) ? "Avro schema" : xml ? "XML document" : "JSON document or schema";
+  const avro = isAvroSchemaAsset(schema);
+  const xml = !avro && (schema.content.trimStart().startsWith('<') || /\.xml$/i.test(schema.source_path || schema.name));
+  const format = avro ? "Avro schema" : xml ? "XML document" : "JSON document or schema";
+  const preview = useMemo(() => showPreview ? schemaDocumentPreview(source, xml) : undefined, [showPreview, source, xml]);
   const save = async () => {
     const candidate = schemaObjectName(name, schema.name);
     const conflict = candidate && validateName?.(candidate);
     if (!candidate || conflict) { setError(conflict || "Enter a schema name."); return; }
     if (xml) {
-      if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(source) || new DOMParser().parseFromString(source, 'application/xml').querySelector('parsererror')) {
+      try { parseSchemaDocumentXml(source); } catch {
         setError("Enter well-formed XML without DTDs or entities."); return;
       }
     } else {
@@ -63,11 +69,28 @@ function DocumentSchemaStudio({schema, onClose, onSave, validateName, navigation
     catch (error) { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error)); }
     finally { if (!controller.signal.aborted) setSaving(false); }
   };
-  return <ModalLayer className="schema-backdrop"><div className="schema-studio" role="dialog" aria-modal="true" aria-label={format}>
-    <header><div><FileJson/><b>{format}</b></div><label>Schema file<input disabled={saving} value={name} onChange={event => setName(event.target.value)}/></label>
+  return <ModalLayer className="schema-backdrop"><div className="schema-studio schema-document-studio" role="dialog" aria-modal="true" aria-label={format}>
+    <header><div>{xml ? <CodeXml/> : <FileJson/>}<b>{format}</b></div><label>Schema file<input disabled={saving} value={name} onChange={event => setName(event.target.value)}/></label>
       {navigation && !saving && <EditorNavigation actions={navigation} isDirty={() => name !== schema.name || source !== schema.content}/>}
       <button type="button" aria-label="Close schema" onClick={close}><X/></button></header>
-    <main><section className="schema-source"><div className="code-shell"><textarea aria-label={xml ? "Schema XML" : "Schema JSON"} readOnly={saving} spellCheck={false} value={source} onChange={event => setSource(event.target.value)}/></div></section></main>
+    <nav aria-label="Document view">
+      <button type="button" className={showPreview ? 'active' : ''} aria-pressed={showPreview} onClick={() => setShowPreview(true)}>Preview</button>
+      <button type="button" className={!showPreview ? 'active' : ''} aria-pressed={!showPreview} onClick={() => setShowPreview(false)}>Source</button>
+      <label><input type="checkbox" checked={wrapLines} onChange={event => setWrapLines(event.target.checked)}/> Wrap lines</label>
+    </nav>
+    <main>
+      <section className="schema-document-content">
+        {preview?.notice && <p role="status">{preview.notice}</p>}
+        {preview && !preview.notice ? (
+          <SchemaPreviewCode text={preview.text} xml={xml} label={`${format} preview`} wrap={wrapLines}/>
+        ) : preview ? (
+          <textarea key="preview" aria-label={`${format} preview`} readOnly spellCheck={false} wrap={wrapLines ? 'soft' : 'off'} value={preview.text}/>
+        ) : (
+          <textarea key="source" aria-label={`${format} source`} readOnly={saving} spellCheck={false} wrap={wrapLines ? 'soft' : 'off'} value={source}
+            onChange={event => { setSource(event.target.value); setError(''); }}/>
+        )}
+      </section>
+    </main>
     <footer><span role="status">{saving ? "Refreshing activity schemas…" : error}</span><button type="button" onClick={close}>Cancel</button><button type="button" className="primary" disabled={saving} onClick={save}>Save schema</button></footer>
   </div></ModalLayer>;
 }

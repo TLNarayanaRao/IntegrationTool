@@ -8,6 +8,7 @@ import { xpathSuggestions } from "./xpathPalette";
 export default function MappingExpressionInput({ value, onChange, onCommit, error = "", paths = [], label = "Mapping expression", multiline = false }: any) {
   const id = useId();
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const listbox = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<DOMRect | null>(null);
   const [open, setOpen] = useState(false), [index, setIndex] = useState(0);
   const [completionSelected, setCompletionSelected] = useState(false);
@@ -47,6 +48,16 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   const options = open && token ? mappingPathSuggestions(paths, prefix)
     .map(path => ({ label: path, insert: path.endsWith("()") ? path : `\${${path}}` }))
     .concat(xpathSuggestions(prefix), mapperFunctionCatalog.filter(fn => fn.name.toLowerCase().startsWith(token.toLowerCase())).map(fn => ({ label: fn.signature, insert: fn.template }))).slice(0, 30) : [];
+  const activeOption = options.length ? Math.min(index, options.length - 1) : -1;
+  useEffect(() => {
+    const list = listbox.current;
+    const option = list?.children[activeOption];
+    if (!list || !option) return;
+    const viewport = list.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
+    else if (row.top < viewport.top) list.scrollTop -= viewport.top - row.top;
+  }, [activeOption, open, options.length, rect]);
   const choose = (option: { insert: string; needsArguments?: boolean }) => {
     const current = input.current?.value ?? text;
     const position = Math.min(input.current?.selectionStart ?? current.length, current.length);
@@ -66,9 +77,21 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
     const current = input.current;
     if (current) requestAnimationFrame(() => focusNextMapping(current));
   };
+  const dropdown = rect && options.length ? (() => {
+    const margin = 6;
+    const below = window.innerHeight - rect.bottom - margin;
+    const above = rect.top - margin;
+    const flip = below < 200 && above > below;
+    const width = Math.min(rect.width, window.innerWidth - 2 * margin);
+    return {
+      top: flip ? undefined : rect.bottom, bottom: flip ? window.innerHeight - rect.top : undefined,
+      left: Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)), width,
+      maxHeight: Math.max(0, Math.min(200, flip ? above : below)),
+    };
+  })() : null;
   return <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
     <Input ref={input} data-mapping-input rows={multiline ? 1 : undefined} className={multiline ? "mapping-expression-multiline" : undefined} aria-label={label} role="combobox" aria-autocomplete="list" aria-expanded={open && !!options.length}
-      aria-activedescendant={open && options.length ? `${id}-${Math.min(index, options.length - 1)}` : undefined}
+      aria-activedescendant={activeOption >= 0 ? `${id}-${activeOption}` : undefined}
       aria-controls={id} value={text} placeholder="Type a data path or function…" style={{ width: "100%", boxSizing: "border-box" }}
       aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} title={error || text || undefined}
       onFocus={event => { setCompletionSelected(false); setCaret(event.currentTarget.selectionStart); setRect(input.current?.getBoundingClientRect() || null); setOpen(true); }} onBlur={() => setOpen(false)}
@@ -81,13 +104,13 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
         if (event.key === "Enter" && (!open || !options.length || !completionSelected)) { event.preventDefault(); event.stopPropagation(); commitAndAdvance(event.currentTarget.value); return; }
         if (!open || !options.length) return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); event.stopPropagation(); setCompletionSelected(true); setIndex((index + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length); }
-        if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); event.stopPropagation(); const option = options[Math.min(index, options.length - 1)]; const completed = choose(option); if (event.key === "Enter" && !("needsArguments" in option && option.needsArguments)) commitAndAdvance(completed); }
+        if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); event.stopPropagation(); const option = options[activeOption]; const completed = choose(option); if (event.key === "Enter" && !("needsArguments" in option && option.needsArguments)) commitAndAdvance(completed); }
       }}/>
     {error && <small id={`${id}-error`} className="mapping-validation-error" role="alert">{error}</small>}
-    {open && !!options.length && rect && createPortal(<div id={id} role="listbox" style={{ position: "fixed", top: rect.bottom + 200 > window.innerHeight ? Math.max(0, rect.top - 200) : rect.bottom, left: rect.left, width: rect.width, zIndex: 100000, maxHeight: 200, overflow: "auto", background: "var(--panel, #102c3b)", color: "var(--text, #e0edf5)", border: "1px solid #528ba3" }}>
-      {options.map((option, i) => <div id={`${id}-${i}`} role="option" aria-selected={i === index} key={option.label}
+    {dropdown && createPortal(<div ref={listbox} id={id} role="listbox" style={{ position: "fixed", ...dropdown, boxSizing: "border-box", zIndex: 100000, overflow: "auto", background: "var(--panel, #102c3b)", color: "var(--text, #e0edf5)", border: "1px solid #528ba3" }}>
+      {options.map((option, i) => <div id={`${id}-${i}`} role="option" aria-selected={i === activeOption} key={`${option.label}-${i}`}
         onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}
-        style={{ padding: "6px 8px", cursor: "pointer", background: i === index ? "#246282" : undefined, color: i === index ? "#ffffff" : undefined }}>{option.label}</div>)}
+        style={{ padding: "6px 8px", cursor: "pointer", background: i === activeOption ? "#246282" : undefined, color: i === activeOption ? "#ffffff" : undefined }}>{option.label}</div>)}
     </div>, document.body)}
   </div>;
 }

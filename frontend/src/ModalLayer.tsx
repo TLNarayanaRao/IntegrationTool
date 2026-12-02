@@ -18,7 +18,7 @@ export default function ModalLayer({ className = "modal-backdrop", ...props }: H
     if (!root) return;
     const stops = () => [...root.querySelectorAll<HTMLElement>(focusSelector)].filter(control =>
       control.tabIndex >= 0 && !control.matches(":disabled") && !control.closest("[inert]") && visible(control));
-    const focus = (control?: HTMLElement) => (control ?? root).focus({preventScroll: true});
+    const focus = (control?: HTMLElement, preventScroll = true) => (control ?? root).focus({preventScroll});
     const frame = requestAnimationFrame(() => {
       if (topLayer() === root && !root.contains(document.activeElement)) focus(stops()[0]);
     });
@@ -31,7 +31,7 @@ export default function ModalLayer({ className = "modal-backdrop", ...props }: H
         active !== (event.shiftKey ? controls[0] : last)) return;
       event.preventDefault();
       event.stopPropagation();
-      focus(event.shiftKey ? last : controls[0]);
+      focus(event.shiftKey ? last : controls[0], false);
     };
     document.addEventListener("keydown", keepTabInside, true);
     return () => {

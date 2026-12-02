@@ -34,6 +34,8 @@ Task, connection, and schema names must be unique within the same package. Studi
 
 Package contents appear below their folder. If a name is shortened in a narrow Project Explorer, hover over it to see the full name or drag the pane divider to widen it.
 
+Open a JSON or XML file under **Schemas** to see a syntax-highlighted **Preview**. Use the arrows beside nested objects, arrays, or XML elements to expand and collapse them. **Expand all** shows the complete formatted document. Use **Source** to edit or copy the original file.
+
 When you first add a protocol activity or shared connection, Studio adds the relevant missing environment properties. Connection setup also offers those properties for binding. Review the generated defaults in the active environment before running the task.
 
 Use **Magnify orchestrator** on the canvas and hover to see a 2× preview. Press Escape to turn it off. Select a transition to set its **Line color** or choose **Reset color** to restore the default. Close task tabs individually or use **Close All** to clear the canvas.
@@ -113,14 +115,55 @@ validation findings before applying.
 **Replace Task** rebuilds the current task while retaining its identity and
 package. **Replace Project** rebuilds the open project design. Apply updates
 Studio. Save and Run are separate actions. If a model-assisted design fails
-structural validation, MINA requests one corrected design before showing a
-generation error.
+structural validation, including placement into the generated stages, MINA
+requests one corrected design before showing a generation error.
+
+Generated project calls use fixed targets. MINA resolves subtask names to their
+generated IDs and checks for missing, ambiguous, or cyclic calls before preview.
+A named mapping worksheet must contain at least one field mapping.
+
+### Generated integration stages
+
+AI Build **Add Tasks** and **Replace Project**, and Jira Story **New project**, create
+six subtasks in order. The entry task owns the listener and calls **Router** first.
+Router receives the request from that entry, logs the transaction ID and selected
+business keys, and passes the request onward. Add `Business keys: orderId, customerId`
+and `Transaction ID: transactionId` on separate lines to select request fields.
+With no configured ID, Router checks conventional request and transport correlation
+fields and assigns a UUID when they are empty.
+
+**Enrichment** contains requested database and API lookups. Use `Enrichment URL:`
+for an HTTP lookup in local blueprint mode, with optional `Enrichment Method:`.
+Lookup data is available to later stages alongside the request. Without a lookup,
+the subtask contains Start and End. **Transformation** compiles the workbook field
+mapping. **Publication** runs the selected target connector. HTTP replies and queue
+acknowledgements run on the entry task that owns the transport.
+
+Use optional **Filters** and **Validations** worksheets with a **Condition** column
+and an optional **Message** column. Use `${request.status} = "CANCELLED"` to filter
+an order and `${request.amount} <= 0` to reject an invalid order. Conditions can
+use `${request.field}` and `${enrichment.field}`, comparisons, and `and`, `or`,
+and `not`. The first matching row logs its reason and transaction ID, then ends
+the request before Transformation and Publication. HTTP flows return 204 for a
+filtered request and 422 for a failed validation. A rules-only workbook can be
+attached without contracts if the flow already parses the request fields it needs.
+When a rule reads the body from a listener or connector, add Parse JSON or Parse XML
+or supply design contracts so Router can decode it. Rules that use enrichment fields
+require a lookup. A separate rules-only workbook can accompany a workbook with a
+named mapping sheet. For a source JSON Schema that disallows extra fields, a rule
+that refers to a missing field reports its workbook, worksheet, and row during
+generation.
+Draft a new project-level flow with an ordered success path. **Replace Task** and
+Jira's existing-flow insertion retain their single-task behavior.
 
 ### Generate from schemas and an Excel mapping workbook
 
 Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You
 can also refer to a saved project schema by name or to a design file by a
-path relative to the saved project's folder. Use **Design files** for files
+path relative to the saved project's folder. Use the relative path when saved
+schemas in different folders have the same filename. Each set of contracts and
+workbooks belongs to one entry flow. Generate independent entry flows separately.
+Use **Design files** for files
 elsewhere on your computer. Quote paths with spaces. File References and
 documentation may contain user data, so keep credentials out of the prompt.
 
@@ -137,7 +180,7 @@ same source and target contracts. Assign each target field in one workbook.
 If two workbooks assign the same target, the error identifies both files
 and rows.
 
-Each workbook’s first worksheet uses **Source Field** and **Target Field**
+Each workbook’s first mapping worksheet uses **Source Field** and **Target Field**
 column headers, with one literal path per row. For example, `Order.item`
 maps to `Delivery.product`. To use a worksheet named `Mappings` in each
 workbook, add `Mapping sheet: "Mappings"` to the prompt.

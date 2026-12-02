@@ -127,7 +127,12 @@ class AIExceptionDataTests(unittest.TestCase):
             project = {'id': 'ai-file-regression', **response.json()['project']}
             task = project['tasks'][0]
             task['id'] = 'main'
-            _, read, parse, _, render, write, end = task['activities']
+            stages = {item['name']: item for item in project['tasks'][1:]}
+            read = next(item for item in stages['Router']['activities'] if item['type'] == 'file')
+            parse = next(item for item in stages['Router']['activities'] if item['type'] == 'json')
+            render = next(item for item in stages['Transformation']['activities'] if item['type'] == 'json')
+            write = next(item for item in stages['Publication']['activities'] if item['type'] == 'file')
+            end = task['activities'][-1]
             self.assertEqual(parse['config']['inputMappings'], {'jsonString': '${' + read['id'] + '.textContent}'})
             self.assertEqual(render['config']['inputMappings'], {'value': '${' + parse['id'] + '}'})
             self.assertEqual(write['config']['inputMappings'], {'textContent': '${' + render['id'] + '.content}'})

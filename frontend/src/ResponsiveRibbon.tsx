@@ -81,7 +81,7 @@ export default function ResponsiveRibbon({ label, sections, status }: {
       panel.style.bottom = opensAbove ? `${window.innerHeight - bounds.top + 4}px` : "";
     };
     place();
-    (panel.querySelector<HTMLElement>("button:enabled, select:enabled") ?? panel).focus({preventScroll:true});
+    (panel.querySelector<HTMLElement>("button:enabled, select:enabled") ?? panel).focus();
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -106,6 +106,13 @@ export default function ResponsiveRibbon({ label, sections, status }: {
     {sections.map(({label, caption, icon: Icon, commands}, index) =>
       <div className="ribbon-group" data-expanded={!!expanded[index]} role="group" aria-label={label} key={label}>
         <button type="button" className="ribbon-trigger" aria-expanded={open === index} aria-controls={open === index ? menuId : undefined} title={label}
+          onKeyDown={event => {
+            if (event.key === "ArrowDown" && open !== index) {
+              event.preventDefault();
+              anchor.current = event.currentTarget;
+              setOpen(index);
+            }
+          }}
           onClick={event => { anchor.current = event.currentTarget; setOpen(open === index ? null : index); }}>
           <Icon/><span>{label}</span><ChevronDown className="ribbon-chevron"/>
         </button>
@@ -115,16 +122,33 @@ export default function ResponsiveRibbon({ label, sections, status }: {
         </div>
       </div>)}
     {active && createPortal(<div ref={menu} id={menuId} className="ribbon-dropdown" role="group" aria-label={active.label} tabIndex={-1}
-      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(true); } }}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault(); event.stopPropagation(); close(true); return;
+        }
+        if (event.target instanceof HTMLSelectElement || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, select:enabled"));
+        if (!controls.length) return;
+        event.preventDefault(); event.stopPropagation();
+        const current = controls.indexOf(document.activeElement as HTMLElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? controls.length - 1
+          : event.key === "ArrowDown" ? (current + 1) % controls.length
+          : current <= 0 ? controls.length - 1 : current - 1;
+        controls[next].focus();
+      }}
       onBlur={event => {
         // A scrollbar or another non-focusable area inside the menu can blur its focused button.
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== anchor.current) close();
       }}
       onClick={event => {
         event.stopPropagation();
-        if ((event.target as Element).closest("button:enabled")) close();
+        if (event.target instanceof Element && event.target.closest("button:enabled")) {
+          close(event.currentTarget.contains(document.activeElement));
+        }
       }}
-      onChange={event => { if (event.target instanceof HTMLSelectElement) close(); }}>
+      onChange={event => {
+        if (event.target instanceof HTMLSelectElement) close(event.currentTarget.contains(document.activeElement));
+      }}>
       {active.commands}
     </div>, document.body)}
   </section>;

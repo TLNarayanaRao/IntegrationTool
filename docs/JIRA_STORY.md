@@ -14,6 +14,8 @@ Open **Jira Story** in the Studio ribbon under **AI**, alongside **AI Build** an
 
 The existing-flow extension adds a linear sequence and any draft assets. Use Studio to make changes to existing activities, conditions, group membership, and error handling. Check generated connection settings, schemas and input mappings, then run **Validate Task** or **Validate Project** before using Run or Debug.
 
+For a new project, attach source and target contracts and Excel workbooks in **Design schemas and workbooks**. The preview shows Router, Enrichment, Filters, Validations, Transformation, and Publication in execution order. The **Generated integration stages** section of the MINA documentation describes the workbook columns and request logging settings.
+
 Select **Download review** to save the findings, proposed activity names, and selected connection names as JSON for a development handoff. The review file omits the Jira API token and connection configurations.
 
 Without a configured AI provider, the local blueprint matches supported activity keywords such as `parse JSON`, `publish to Kafka`, and `HTTP request`. Its flow review checks matching activity operations. With a configured OpenAI provider, preview requests send the reviewed story text and selected task activity and transition metadata to that provider. The Jira token is used for the issue read and cleared from the dialog afterward. Use the story field for requirements and the Studio connection editor for secrets.

@@ -462,6 +462,9 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         values = mapped(raw, ctx)
         fallback = ctx.last if isinstance(ctx.last, dict) else {'value': ctx.last}
         child = Context(boundary_value(values, 'payload', fallback), ctx.properties, ctx.resources)
+        target_origin = TASK_DETAILS[target][3]
+        if not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias'):
+            child.outputs = ctx.outputs
         return await TASKS[target](child)
     # CAPABILITY call_task END
     # CAPABILITY file START

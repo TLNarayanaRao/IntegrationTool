@@ -769,8 +769,9 @@ app.include_router(jira_story_router)
 @app.post('/api/ai/generate')
 async def ai_generate(request: AIBuildRequest):
     try:
-        from .ai_build_assets import attach_mapping, prepare_assets, references, test_mapping_samples
+        from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, prepare_assets, references, test_mapping_samples
         from .ai_builder import _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested
+        from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages
         from .models import AIBuildSample
 
         confirmed = confirmed_delivery_requested(request.requirement)
@@ -787,16 +788,37 @@ async def ai_generate(request: AIBuildRequest):
             if sample.expected and len(sample.expected.content.encode('utf-8')) > 262144:
                 raise ValueError(f'The expected output for {sample.name} exceeds 256 KiB.')
         graph_check = 'Verified that generated flows reach a terminal and have no cyclic transitions.'
+        assets = None
+        sample_design = None
+
+        def finalize(proposal):
+            nonlocal sample_design
+            if confirmed:
+                apply_confirmed_delivery(proposal, schema_mapping=bool(assets and 'contracts' in assets))
+            if assets and 'contracts' in assets:
+                attach_mapping(proposal, assets)
+                if samples:
+                    # Sample verification runs the mapping in isolation, before
+                    # the stage compiler folds its activities into Transformation.
+                    project = proposal['project']
+                    task = next(item for item in project['tasks'] if item['id'] == MAPPING_TASK_ID)
+                    sample_design = {'project': {'tasks': [task], 'schemas': project['schemas']}}
+            if request.scope == 'project':
+                _review_proposal(proposal)
+                apply_stages(proposal, request.requirement, assets)
+            checked = _review_proposal(proposal)
+            checked.setdefault('planningDecisions', []).append(graph_check)
+            return checked
+
         if not request.design_assets and not references(request.requirement):
             if samples:
                 raise ValueError('Add source and target design contracts to test a generated mapping.')
             design_context = ('Studio adds confirmation locally. Generate a single linear queue receiver and '
                               'publisher path to End without acknowledgement activities.') if confirmed else ''
-            proposal = await generate_ai_design(request.requirement, request.scope, request.current_task,
-                                                design_context=design_context)
-            checked = _review_proposal(apply_confirmed_delivery(proposal)) if confirmed else proposal
-            checked['planningDecisions'] = [graph_check]
-            return checked
+            if request.scope == 'project':
+                design_context += ' ' + STAGE_INSTRUCTIONS
+            return await generate_ai_design(request.requirement, request.scope, request.current_task,
+                                            design_context=design_context, finalize=finalize)
         if request.scope != 'project':
             raise ValueError('Select Add Tasks or Replace Project for a schema-driven flow with generated subtasks.')
         saved = get_project(request.project_id) if request.project_id else None
@@ -805,20 +827,19 @@ async def ai_generate(request: AIBuildRequest):
         prompt = request.requirement
         for name, _ in references(prompt):
             prompt = prompt.replace(name, 'design asset')
+        has_mapping = 'contracts' in assets
+        if samples and not has_mapping:
+            raise ValueError('Add source and target design contracts to test a generated mapping.')
         context = ('The Studio will compile attached contracts and workbook mappings locally. '
                    'Place exactly one mapper activity at the business-document transformation point. '
                    'Do not generate replacement schemas or field mappings. Use the required source and target protocols. '
-                   'Use call_task with config.taskId to separate reusable or complex stages into subtasks. Avoid unnecessary subtasks for simple steps.')
+                   if has_mapping else '') + STAGE_INSTRUCTIONS
         if confirmed:
             context += (' Studio adds confirmation locally. Keep the queue receiver, mapper and publishers on one linear '
                         'success path to End. Omit separate acknowledgement and delivery subtasks.')
-        proposal = await generate_ai_design(prompt, 'project', design_context=context)
-        if confirmed:
-            apply_confirmed_delivery(proposal, schema_mapping=True)
-        checked = _review_proposal(attach_mapping(proposal, assets))
-        checked['planningDecisions'].append(graph_check)
+        checked = await generate_ai_design(prompt, 'project', design_context=context, finalize=finalize)
         if samples:
-            results = await test_mapping_samples(checked, samples, assets['target'][0])
+            results = await test_mapping_samples(sample_design, samples, assets['target'][0])
             if request.sample_input is not None:
                 checked['sampleVerification'] = {key: value for key, value in results[0].items() if key != 'name'}
             else:

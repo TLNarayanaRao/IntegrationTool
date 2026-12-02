@@ -136,7 +136,11 @@ class JiraStories(unittest.TestCase):
         draft = new_project.json()['project']
         self.assertEqual(draft['name'], 'Order-import')
         self.assertIn('INT-42', draft['description'])
-        self.assertEqual([item['type'] for item in draft['tasks'][0]['activities']], ['start', 'json', 'kafka', 'end'])
+        self.assertEqual([item['type'] for item in draft['tasks'][0]['activities']], ['start', *['call_task'] * 6, 'end'])
+        self.assertEqual([item['name'] for item in draft['tasks'][1:]],
+                         ['Router', 'Enrichment', 'Filters', 'Validations', 'Transformation', 'Publication'])
+        self.assertIn('json', [item['type'] for item in draft['tasks'][1]['activities']])
+        self.assertIn('kafka', [item['type'] for item in draft['tasks'][-1]['activities']])
         self.assertEqual(draft['resources'][0]['type'], 'kafka')
         self.assertIsNone(review.json()['project'])
         self.assertIn('found: Parse JSON', review.json()['summary'])
@@ -151,9 +155,9 @@ class JiraStories(unittest.TestCase):
             })
         self.assertEqual(response.status_code, 200, response.text)
         draft = Project.model_validate(response.json()['project'])
-        result = asyncio.run(WorkflowRuntime().run(draft.tasks[0], {'id': 'synthetic'}))
+        result = asyncio.run(WorkflowRuntime().run(draft.tasks[0], {'id': 'synthetic'}, project=draft))
         self.assertEqual(result.status, 'completed')
-        self.assertTrue(any('Jira story activity executed' in entry['message'] for entry in result.logs))
+        self.assertTrue(any('Received request. transactionId=' in entry['message'] for entry in result.logs))
 
     def test_model_receives_story_and_flow_as_data_for_read_only_review(self):
         async_client = httpx.AsyncClient

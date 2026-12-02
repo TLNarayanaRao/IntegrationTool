@@ -40,6 +40,7 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
   const [transitionId, setTransitionId] = useState(preferredTransition || "");
   const [url, setUrl] = useState(""), [email, setEmail] = useState(""), [token, setToken] = useState("");
   const [story, setStory] = useState(""), [name, setName] = useState("");
+  const [designFiles, setDesignFiles] = useState<File[]>([]);
   const [issueKey, setIssueKey] = useState("");
   const [acceptanceField, setAcceptanceField] = useState("");
   const [includeRelated, setIncludeRelated] = useState(false);
@@ -87,7 +88,13 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
           })),
           transitions: task.transitions.map(edge => [edge.source, edge.target, edge.type || "success"]),
         } : undefined;
-        const result = await jiraRequest<Preview>(action, { story, name, scope, flow, issue_key: source === "jira" ? issueKey : "" }, controller.signal);
+        const design_assets = scope === "project" ? await Promise.all(designFiles.map(file => new Promise<{name: string; content: string}>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve({name: file.name, content: String(reader.result).split(",", 2)[1]});
+          reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+          reader.readAsDataURL(file);
+        }))) : [];
+        const result = await jiraRequest<Preview>(action, { story, name, scope, flow, design_assets, issue_key: source === "jira" ? issueKey : "" }, controller.signal);
         setPreview(result);
         if (!result.project) return;
         if (scope === "project") setChange({ scope, draft: result.project });
@@ -171,6 +178,8 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
       <label>Story and acceptance criteria<textarea value={story} maxLength={20000} disabled={!!busy}
         placeholder="Describe the trigger, data contract, destinations, and acceptance criteria."
         onChange={event => { setStory(event.target.value); invalidate(); }}/></label>
+      {scope === "project" && <label>Design schemas and workbooks<input type="file" accept=".xsd,.json,.schema,.xlsx" multiple disabled={!!busy}
+        onChange={event => { invalidate(); setDesignFiles(Array.from(event.target.files ?? [])); }}/></label>}
       {provider === "openai" && <p>Generating a preview sends the story and selected flow metadata to the configured OpenAI model.</p>}
       {provider === "local-blueprint" && <p>Local blueprint mode matches supported activity keywords. Review story coverage and complete the connections and mappings in Studio.</p>}
       {error && <p role="alert" className="jira-story-error">{error}</p>}

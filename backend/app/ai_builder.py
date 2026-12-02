@@ -4,18 +4,20 @@ import json, os, re
 from typing import Any
 import httpx
 from .integration_libraries import validate_credentials
-from .models import Activity, Project, SharedResource, TaskDefinition, effective_event_activities, is_event_activity
+from .models import Activity, Project, SharedResource, TaskDefinition, effective_event_activities, find_subtask, is_event_activity
 
 JMS_RECEIVER = ('jms', 'receive_message', 'JMS Queue Receiver')
 QUEUE_RECEIVERS = {('ems', 'queue_receiver'), JMS_RECEIVER[:2]}
 CATALOG = {
     'http listener': ('http_listener', 'listen', 'HTTP Listener'), 'rest receiver': ('rest', 'receiver', 'REST API Receiver'),
     'file poller': ('file', 'poll', 'File Poller'), 'timer': ('timer', 'schedule', 'Timer / Scheduler'),
-    'ems receiver': ('ems', 'queue_receiver', 'EMS Queue Receiver'), 'jms receiver': ('ems', 'queue_receiver', 'EMS Queue Receiver'),
+    'ems receiver': ('ems', 'queue_receiver', 'EMS Queue Receiver'), 'jms receiver': JMS_RECEIVER,
     'kafka receiver': ('kafka', 'receive', 'Kafka Receive Message'), 'pubsub subscriber': ('pubsub', 'subscribe', 'GCP Pub/Sub Subscriber'),
     'kafka publish': ('kafka', 'publish', 'Kafka Publish Message'),
     'pub/sub publish': ('pubsub', 'publish', 'GCP Pub/Sub Publisher'),
     'ems send': ('ems', 'queue_sender', 'EMS Queue Sender'),
+    'jms send': ('jms', 'send_message', 'JMS Queue Sender'),
+    'sap idoc listener': ('sap', 'idoc_listener', 'SAP IDoc Listener'),
     'sap idoc parser': ('sap', 'idoc_parser', 'SAP IDoc Parser'), 'parse sap idoc': ('sap', 'idoc_parser', 'SAP IDoc Parser'),
     'sap idoc publisher': ('sap', 'post_idoc', 'SAP IDoc Publisher'), 'send sap idoc': ('sap', 'post_idoc', 'SAP IDoc Publisher'),
     'parse xml': ('xml', 'parse', 'Parse XML'), 'render xml': ('xml', 'render', 'Render XML'),
@@ -164,7 +166,9 @@ def _task_outline(task):
     return {**fields(task, 'name', 'kind'), 'activities': activities, 'transitions': transitions}
 
 
-def _wire_local_payloads(activities):
+def _wire_local_payloads(activities, *, staged=False, requirement=''):
+    from .ai_build_stages import is_enrichment
+
     payload = '${last}'
     media_type = None
     delivered = False
@@ -173,6 +177,8 @@ def _wire_local_payloads(activities):
         operation = config.get('operation')
         step = (kind, operation)
         if kind in ('log', 'catch', 'throw', 'rethrow', 'end'):
+            continue
+        if staged and is_enrichment(item, requirement):
             continue
         if kind == 'http_response' and delivered:
             config['inputMappings']['body'] = payload
@@ -185,11 +191,16 @@ def _wire_local_payloads(activities):
             ('kafka', 'publish'): 'message', ('pubsub', 'publish'): 'data',
             ('ems', 'queue_sender'): 'message',
         }.get(step)
+        if staged and step in {('http', 'request'), ('rest', 'invoke')} and str(config.get('method', 'POST')).upper() not in ('GET', 'HEAD'):
+            input_field = 'body'
+        if staged and step == ('jms', 'send_message'):
+            input_field = 'message'
         if input_field:
             config.setdefault('inputMappings', {}).setdefault(input_field, payload)
         # Refer to the producing activity explicitly after a delivery so a later
         # delivery receives the document instead of the preceding receipt.
-        if step in {('file', 'write'), ('kafka', 'publish'), ('pubsub', 'publish'), ('ems', 'queue_sender')}:
+        if step in {('file', 'write'), ('kafka', 'publish'), ('pubsub', 'publish'), ('ems', 'queue_sender')} or staged and step in {
+                ('http', 'request'), ('rest', 'invoke'), ('ftp', 'put'), ('sftp', 'put'), ('jms', 'send_message'), ('sap', 'post_idoc')}:
             delivered = True
             continue
         delivered = False
@@ -199,10 +210,46 @@ def _wire_local_payloads(activities):
             ('http_listener', 'listen'): 'body', ('rest', 'receiver'): 'body',
             ('ems', 'queue_receiver'): 'body', JMS_RECEIVER[:2]: 'body',
             ('file', 'read'): 'textContent', ('json', 'render'): 'content',
+            ('kafka', 'receive'): 'messages.0.data', ('pubsub', 'subscribe'): 'Data',
             ('xml', 'render'): 'content', ('flat', 'render'): 'content',
             ('flat', 'parse'): 'records',
         }.get(step)
         payload = '${' + item['id'] + ('.' + output if output else '') + '}'
+
+
+def _has_cycle(adjacency):
+    remaining = dict.fromkeys(adjacency, 0)
+    for targets in adjacency.values():
+        for target in targets:
+            remaining[target] += 1
+    ready = [node for node, count in remaining.items() if not count]
+    while ready:
+        for target in adjacency[ready.pop()]:
+            remaining[target] -= 1
+            if remaining[target] == 0:
+                ready.append(target)
+    return any(remaining.values())
+
+
+def _review_subtask_calls(tasks):
+    calls = {task.id: [] for task in tasks}
+    for task in tasks:
+        for activity in task.activities:
+            if activity.type != 'call_task':
+                continue
+            config = activity.config
+            reference = config.get('dynamicTaskId') or config.get('taskId')
+            if not isinstance(reference, str) or not reference.strip() or '${' in reference or (
+                    {'taskId', 'dynamicTaskId'}.intersection(config.get('inputMappings') or {})):
+                raise ValueError(f'{task.name} / {activity.name} needs a fixed generated subtask target.')
+            target = find_subtask(tasks, reference.strip(), caller_id=task.id)
+            if target is None:
+                raise ValueError(f'{task.name} / {activity.name} cannot resolve generated subtask {reference!r}.')
+            config['taskId'] = target.id
+            config.pop('dynamicTaskId', None)
+            calls[task.id].append(target.id)
+    if _has_cycle(calls):
+        raise ValueError('The proposed design has cyclic subtask calls. Use a bounded iteration group for repetition.')
 
 
 def _review_proposal(proposal, *, model_generated=False):
@@ -242,14 +289,7 @@ def _review_proposal(proposal, *, model_generated=False):
         for source, targets in next_steps.items():
             for target in targets:
                 incoming[target].append(source)
-        remaining = {id_: len(sources) for id_, sources in incoming.items()}
-        ready = [id_ for id_, count in remaining.items() if not count]
-        while ready:
-            for target in next_steps[ready.pop()]:
-                remaining[target] -= 1
-                if remaining[target] == 0:
-                    ready.append(target)
-        if any(remaining.values()):
+        if _has_cycle(next_steps):
             raise ValueError(f'{task.name} has cyclic transitions. Use an explicit bounded iteration group.')
         main_path = walk([events[0].id], next_steps)
         if len(main_path | walk(catches, next_steps)) != len(task.activities) or len(walk(terminals, incoming)) != len(task.activities):
@@ -267,6 +307,8 @@ def _review_proposal(proposal, *, model_generated=False):
             validate_credentials(resource.config)
         if any(item.library_origin for item in [*project.resources, *project.schemas]):
             raise ValueError('Generated assets cannot claim integration library ownership')
+    if proposal['scope'] == 'project':
+        _review_subtask_calls(project.tasks)
     proposal['project'] = {key: value for key, value in project.model_dump().items() if key in sections}
     return proposal
 
@@ -275,12 +317,14 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
     plan_text = requirement if source_is_story else re.sub(r'```.*?```', ' ', requirement, flags=re.DOTALL)
     lower = plan_text.lower()
     selected = []
-    trigger_words = r'\b(receive|receiver|expose|host|listen|listener)\b'
-    if 'rest' in lower and (re.search(trigger_words, lower) or
-                            not source_is_story and re.search(r'\b(?:GET|POST|PUT|PATCH|DELETE)\s+/', plan_text)):
+    listener = r'\b(?:{protocol}\s+(?:api\s+)?(?:receiver|listener)|(?:receive|expose|host|listen)\b[^.;\r\n]{{0,20}}\b{protocol}\b)'
+    if re.search(listener.format(protocol='rest'), lower):
         selected.append(CATALOG['rest receiver'])
-    elif 'http' in lower and re.search(trigger_words, lower):
+    elif re.search(listener.format(protocol='http'), lower):
         selected.append(CATALOG['http listener'])
+    elif not source_is_story and not _declared_setting(plan_text, r'source\s+protocol') and re.search(
+            r'\brest(?:\s+api)?\s+(?:GET|POST|PUT|PATCH|DELETE)\s+/', plan_text, re.I):
+        selected.append(CATALOG['rest receiver'])
     operations = story_operations(plan_text, extra=None if source_is_story else {
         'insert it with jdbc': CATALOG['jdbc update'], 'jdbc insert': CATALOG['jdbc update'],
         'insert with jdbc': CATALOG['jdbc update'], 'return an http response': CATALOG['send response'],
@@ -306,9 +350,18 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         'source protocol: kafka': CATALOG['kafka receiver'], 'target protocol: kafka': CATALOG['kafka publish'],
         'source protocol: pub/sub': CATALOG['pubsub subscriber'], 'target protocol: pub/sub': CATALOG['pub/sub publish'],
         'source protocol: ems': CATALOG['ems receiver'], 'target protocol: ems': CATALOG['ems send'],
+        'source protocol: jms': JMS_RECEIVER, 'target protocol: jms': CATALOG['jms send'],
+        'source protocol: sap': CATALOG['sap idoc listener'], 'target protocol: sap': CATALOG['sap idoc publisher'],
         'target protocol: rest': CATALOG['rest invoke'], 'target protocol: http': CATALOG['http request'],
     })
     selected.extend(definition for definition in operations if definition not in selected)
+    enrichment_url = _declared_setting(plan_text, r'enrichment\s+url') if not source_is_story else ''
+    enrichment = ('http', 'request', 'Enrichment HTTP Request')
+    if enrichment_url:
+        start = next((i for i, item in enumerate(selected) if item[0] in ('mapper', 'transform', 'native_map')
+                      or item[:2] in {('http', 'request'), ('rest', 'invoke'), ('kafka', 'publish'), ('pubsub', 'publish'),
+                                       ('ems', 'queue_sender'), ('jms', 'send_message'), ('file', 'write'), ('ftp', 'put'), ('sftp', 'put')}), len(selected))
+        selected.insert(start, enrichment)
     if not source_is_story and not selected:
         raise ValueError('The local builder could not identify any supported activities. Name the trigger and steps, or use a model-assisted runtime.')
     if (source_is_story and ('response' in lower or 'reply' in lower)
@@ -374,6 +427,8 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
                     config['url'] = url
                 if method := _declared_setting(plan_text, r'target\s+method'):
                     config['method'] = method.upper()
+                if (kind, operation, label) == enrichment:
+                    config.update(url=enrichment_url, method=_declared_setting(plan_text, r'enrichment\s+method').upper() or 'GET')
             if kind == 'jdbc' and len(sql) == 1 and sum(item[0] == 'jdbc' for item in selected) == 1:
                 config['sql'] = sql[0].strip()
             if index == 0 and existing_event:
@@ -398,7 +453,7 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         if kind == 'catch': config['catchAll'] = True
         activities.append({'id':activity_id,'type':kind,'name':activity_id,'position':{'x':80 + index * 190,'y':100 if kind != 'catch' else 260},'config':config})
     if not source_is_story:
-        _wire_local_payloads(activities)
+        _wire_local_payloads(activities, staged=scope == 'project', requirement=plan_text)
     main_track = [item for item in activities if item['type'] != 'catch']
     if not source_is_story:
         first_terminal = next((index for index, item in enumerate(main_track) if item['type'] in ('throw', 'rethrow')), None)
@@ -449,11 +504,20 @@ def _schema() -> dict[str, Any]:
 async def generate(
     requirement: str, scope='task', current_task: dict | None = None, *,
     design_context: str = '', source_is_story: bool = False, flow_metadata: dict | None = None,
+    staged_project: bool = False, finalize=None,
 ) -> dict[str, Any]:
     key = os.getenv('OPENAI_API_KEY')
     if not key:
-        proposal = local_proposal(requirement, scope, current_task, source_is_story=source_is_story)
-        return proposal if source_is_story else _review_proposal(proposal)
+        try:
+            proposal = local_proposal(requirement, scope, current_task, source_is_story=source_is_story and not staged_project)
+        except ValueError as error:
+            if not (source_is_story and staged_project and 'could not identify any supported activities' in str(error)):
+                raise
+            proposal = local_proposal(requirement, scope, current_task, source_is_story=True)
+        if source_is_story:
+            return proposal
+        proposal = _review_proposal(proposal)
+        return finalize(proposal) if finalize else proposal
     model = os.getenv('MINA_AI_MODEL', 'gpt-5')
     catalog = CATALOG if source_is_story else {**CATALOG, 'jms receiver': JMS_RECEIVER}
     instructions = f'''Build a MINA middleware {scope} using the available activity operations: {json.dumps(catalog)}. A starter task must have exactly one event activity. Catch activities have no incoming transition. Add explicit HTTP Send Response for request/reply listeners. Return a fully connected, editable design with no credentials.'''
@@ -497,12 +561,15 @@ async def generate(
                     for data in proposal['project']['resources']:
                         SharedResource.model_validate(data)
                     return proposal
-                return _review_proposal(proposal, model_generated=True)
-            except (ValueError, KeyError, TypeError, AttributeError):
+                proposal = _review_proposal(proposal, model_generated=True)
+                return finalize(proposal) if finalize else proposal
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
                 if source_is_story or attempt:
                     raise
                 payload = {**payload, 'instructions': payload['instructions'] + (
                     '\nThe first design failed MINA validation. Regenerate the design from the original requirement. '
                     'Check required fields, unique identifiers, transition endpoints, reachable terminals, '
-                    'and the absence of inline credentials.')}
+                    'fixed subtask targets within the generated project, and the absence of inline credentials.')}
+                if finalize and isinstance(error, ValueError):
+                    payload['instructions'] += ' Minimize inferred work and follow the stated stage and design-file constraints.'
     raise AssertionError('AI generation did not return a result')

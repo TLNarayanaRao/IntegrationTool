@@ -54,3 +54,14 @@ test("AI drafts reuse XSDs by project path and reject ambiguous imports", () => 
   assert.throws(() => reuseAiDraftSchemas([original, duplicate], [duplicate], aliases), /conflicts/);
   assert.throws(() => reuseAiDraftSchemas([], [distinct, { ...distinct, id: "other" }], aliases), /more than once/);
 });
+
+test("AI drafts reuse identical saved JSON schemas by qualified path", () => {
+  const source = { id: "in", name: "order.json", source_path: "incoming/order.json", content: '{"type":"object"}' };
+  const target = { ...source, id: "out", source_path: "outgoing/order.json" };
+  const generated = { ...source, id: "generated-in", source_path: "./incoming\\order.json" };
+  const changed = { ...target, id: "new-out", content: '{"type":"string"}' };
+  const aliases = new Map();
+  assert.deepEqual(reuseAiDraftSchemas([source, target], [generated, changed], aliases), [changed]);
+  assert.equal(aliases.get(generated.id), source.id);
+  assert.equal(aliases.has(changed.id), false);
+});

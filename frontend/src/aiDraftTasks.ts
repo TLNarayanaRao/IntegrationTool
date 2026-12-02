@@ -8,7 +8,7 @@ export function reuseAiDraftSchemas(existing: Schema[], generated: Schema[], ali
   const key = (schema: Schema) => {
     let path = (schema.source_path || schema.name).replaceAll("\\", "/");
     try { path = decodeURIComponent(path); } catch { /* The original path remains usable for diagnostics. */ }
-    if (!/\.xsd$/i.test(path)) return "";
+    if (!/\.(xsd|json|schema)$/i.test(path)) return "";
     const parts: string[] = [];
     for (const part of path.split("/")) {
       if (part === "..") parts.pop();
@@ -25,10 +25,16 @@ export function reuseAiDraftSchemas(existing: Schema[], generated: Schema[], ali
   return generated.filter(schema => {
     const path = key(schema);
     if (!path) return true;
+    const matches = byPath.get(path) ?? [];
+    if (!/\.xsd$/i.test(path)) {
+      const identical = matches.filter(item => item.content === schema.content);
+      if (identical.length !== 1) return true;
+      aliases.set(schema.id, identical[0].id);
+      return false;
+    }
     if (generatedPaths.has(path)) throw new Error(`The generated design uses the XSD path “${path}” more than once.`);
     generatedPaths.add(path);
-    const matches = byPath.get(path);
-    if (!matches) return true;
+    if (!matches.length) return true;
     if (matches.length !== 1 || matches[0].content !== schema.content) {
       throw new Error(`The XSD path “${path}” conflicts with another project schema. Use a distinct schema path or the existing XSD.`);
     }

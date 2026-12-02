@@ -94,9 +94,10 @@ class AIBuildAssetsTests(unittest.TestCase):
             result = client.post('/api/ai/generate', json=request)
             self.assertEqual(result.status_code, 200, result.text)
             draft = result.json()
-            main, child = draft['project']['tasks']
-            self.assertEqual([item['type'] for item in main['activities']], ['ems', 'call_task', 'pubsub', 'end'])
-            self.assertEqual(main['activities'][1]['config']['inputMappings'], {'payload': '${EMS-Queue-Receiver.body}'})
+            main = draft['project']['tasks'][0]
+            child = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
+            self.assertEqual([item['type'] for item in main['activities']], ['ems', *['call_task'] * 6, 'end'])
+            self.assertEqual(main['activities'][5]['config']['inputMappings']['value'], '${EMS-Queue-Receiver.body}')
             self.assertEqual([item['type'] for item in child['activities']], ['start', 'json', 'native_map', 'end'])
             decisions = ' '.join(draft['planningDecisions'])
             self.assertIn('identifiers.xlsx, totals.xlsx', decisions)
@@ -146,8 +147,8 @@ class AIBuildAssetsTests(unittest.TestCase):
         exported['active_task_id'] = 'main'
         for compiler in (engine_python_files, raw_python_files):
             with self.subTest(archive=compiler.__name__):
-                result = PythonMapperParityTests().exported_result(compiler, exported, json.loads(event['body']))
-                self.assertEqual(result['document'], expected)
+                result = PythonMapperParityTests().exported_result(compiler, exported, {'value': json.loads(event['body'])})
+                self.assertEqual(result['value']['document'], expected)
 
     def test_optimizer_preserves_parsers_with_explicit_settings_and_rejects_generated_cycles(self):
         from app.ai_build_assets import attach_mapping
@@ -231,16 +232,20 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual(rejected_input.json()['sampleVerification']['status'], 'failed')
         self.assertTrue(draft['deliveryChecks'])
         generated_starter = draft['project']['tasks'][0]
-        receiver, mapping, publisher, confirm, end = generated_starter['activities']
+        receiver, *calls, confirm, end = generated_starter['activities']
+        publication = next(item for item in draft['project']['tasks'] if item['name'] == 'Publication')
+        publisher = next(item for item in publication['activities'] if item['type'] == 'pubsub')
+        transformation = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
+        mapping = next(item for item in calls if item['config']['taskId'] == transformation['id'])
         self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
-        self.assertEqual(mapping['config']['inputMappings'], {'payload': '${last.body}'})
+        self.assertEqual(mapping['config']['inputMappings']['value'], '${last.value.body}')
         self.assertTrue(publisher['config']['waitForDelivery'])
         self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
-        self.assertIn((publisher['id'], confirm['id']), [(edge['source'], edge['target']) for edge in generated_starter['transitions']])
+        self.assertIn((calls[-1]['id'], confirm['id']), [(edge['source'], edge['target']) for edge in generated_starter['transitions']])
         self.assertEqual(end['type'], 'end')
         project = Project.model_validate_json((folder / 'project.json').read_text(encoding='utf-8'))
         starter, mapper_task = project.tasks
-        generated_rules = draft['project']['tasks'][1]['activities'][2]['config']['mappings']
+        generated_rules = transformation['activities'][2]['config']['mappings']
         self.assertEqual(mapper_task.activities[2].config['mappings'], generated_rules)
         self.assertEqual(len(generated_rules), 30)
         self.assertEqual(starter.activities[1].config['inputMappings'], {'payload': '${last.body}'})
@@ -371,11 +376,11 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertNotIn('ORD-10482', json.dumps(requests))
         self.assertNotIn('local-expected-output-marker', json.dumps(requests))
         self.assertNotIn('DiscountTotalCents', json.dumps(requests))
-        starter = proposal['project']['tasks'][0]
-        kafka, pubsub = (item for item in starter['activities'] if item['type'] in ('kafka', 'pubsub'))
+        publication = next(item for item in proposal['project']['tasks'] if item['name'] == 'Publication')
+        kafka, pubsub = (item for item in publication['activities'] if item['type'] in ('kafka', 'pubsub'))
         self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
         self.assertEqual(kafka['config']['inputMappings']['message'], '${last.document}')
-        self.assertEqual(pubsub['config']['inputMappings']['data'], '${activities.Transform.output.document}')
+        self.assertEqual(pubsub['config']['inputMappings']['data'], '${activities.Transformation.output.value.document}')
 
     def test_schema_paths_and_workbook_are_validated(self):
         with TemporaryDirectory() as folder:
@@ -445,10 +450,11 @@ class AIBuildAssetsTests(unittest.TestCase):
                 'requirement': REQUIREMENT, 'scope': 'project', 'design_assets': [item.model_dump() for item in assets]})
         self.assertEqual(reply.status_code, 200, reply.text)
         project = {'id': 'schema-driven-builder', **reply.json()['project']}
-        main, child = project['tasks']
+        main = project['tasks'][0]
+        child = next(item for item in project['tasks'] if item['name'] == 'Transformation')
         main['id'] = 'main'
         self.assertEqual([main['kind'], child['kind']], ['starter', 'subtask'])
-        self.assertEqual(main['activities'][1]['config']['taskId'], child['id'])
+        self.assertEqual(main['activities'][5]['config']['taskId'], child['id'])
         self.assertEqual(len(project['schemas']), 2)
         payload = {'body': '<Order><item> bolts </item></Order>'}
         parity = PythonMapperParityTests()
