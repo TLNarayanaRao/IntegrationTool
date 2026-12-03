@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "13629d9f485c3ab2532cdad9694f082ec46f74c37ccf71386ed31f40c0a10fc4",
+  "fingerprint": "6c1a1d1366bc66dd1fc7fb3c915e81d4415d65cb07bd252af15e62eb2672505e",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -54913,7 +54913,11 @@
             },
             {
               "kind": "p",
-              "text": "Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You can select the uploaded **Source schema** and **Target schema** under **Design file roles** and check each mapping workbook to include. After selecting an XSD, choose its **Source XSD root** or **Target XSD root**. For each checked workbook, choose its **Mapping worksheet**. Selections take precedence over filenames, root names, and worksheet names in the requirement. Keep supporting XSD imports and includes attached. If you leave both schema roles on inference, AI Build uses the requirement and upload order as before."
+              "text": "Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You can select the uploaded **Source schema** and **Target schema** under **Design file roles** and check each mapping workbook to include. Either role can use a plain JSON or XML example, an XSD, or a JSON Schema. AI Build infers structure from an example and saves the inferred contract with the draft. The preview identifies inferred contracts so you can review fields, optionality, and repeats. Use `.schema.json` for an explicit JSON Schema or `.sample.json` to treat schema-shaped JSON as sample data. JSON examples can be objects or root arrays. Use a nonempty array example to infer the items. A root array appears under `value` in the mapping editor and is sent as an array to the destination. In a mapping workbook, use `value.fieldName` to refer to a field in a root array item."
+            },
+            {
+              "kind": "p",
+              "text": "After selecting an XML file or XSD, choose its source or target root when needed. Plain XML uses the root of the sample. Use XSDs for documents that use multiple namespaces or qualified attributes. For each checked workbook, choose its **Mapping worksheet**. Selections take precedence over filenames, root names, and worksheet names in the requirement. Keep supporting XSD imports and includes attached. If you leave both schema roles on inference, AI Build uses the requirement and upload order as before."
             },
             {
               "kind": "p",
@@ -54921,7 +54925,7 @@
             },
             {
               "kind": "p",
-              "text": "An example requirement is “Host POST /orders with a REST receiver. Source schema `order.xsd`, source root `Order`, target schema `delivery.xsd`, target root `Delivery`. Use workbook `mapping.xlsx`. Return the mapped XML.” The XSD root selections are required when more than one root is available. Add XSD imports and includes as design files or as project schemas. JSON Schema contracts can also be used for object payloads."
+              "text": "An example requirement is “Host POST /orders with a REST receiver. Source schema `order.xsd`, source root `Order`, target schema `delivery.xsd`, target root `Delivery`. Use workbook `mapping.xlsx`. Return the mapped XML.” The XSD root selections are required when more than one root is available. Add XSD imports and includes as design files or as project schemas. In the requirement, `Source sample:` and `Target sample:` identify example files."
             },
             {
               "kind": "p",
@@ -54929,7 +54933,11 @@
             },
             {
               "kind": "p",
-              "text": "The selected mapping worksheet in each workbook uses **Source Field** and **Target Field** column headers, with one literal path per row. For example, `Order.item` maps to `Delivery.product`. Leave the selector on inference to use the worksheet named in the requirement or the workbook’s first mapping worksheet. AI Build reads **Filters** and **Validations** from checked workbooks separately. The optional **Transformation** column accepts Trim, Uppercase, or Lowercase. The build validates workbook paths and reports the row for unresolved or conflicting mappings. Without a workbook, it proposes high-confidence matches and shows required target fields for review."
+              "text": "Use **Source**, **Source Type**, **Sample Input**, **Target**, **Target Type**, **Transformation Rule**, **Sample Output**, and **Rule Notes** as workbook headers. Only **Source**, **Target**, and **Transformation Rule** are required. The other columns are for reference. AI Build uses the attached contracts for field types. The header can follow a title or notes within the first 32 rows. For each mapping row, enter a literal source and target path, such as `Order.item` and `Delivery.product`. **Source XSD Element** and **Target XSD Element** also work, including namespace-prefixed slash paths. Existing **Source Field / Target Field** workbooks can leave their legacy **Transformation** column blank for copies."
+            },
+            {
+              "kind": "p",
+              "text": "Leave the selector on inference to use the worksheet named in the requirement or the workbook’s first mapping worksheet. AI Build reads **Filters** and **Validations** from checked workbooks separately. The **Transformation Rule** column accepts Copy, Trim, Uppercase, Lowercase, and supported text rules for whitespace, code lookups, dates, rounding, booleans, and nullable strings. For example, `Trim, uppercase, then map PAID→CONFIRMED; PENDING→OPEN` rejects unknown codes. `Recalculate as net + tax` uses the values produced by other mapped numeric target fields. Unrecognized rules report the workbook row for review. The build validates workbook paths and reports the row for unresolved or conflicting mappings. Without a workbook, it proposes high-confidence matches and shows required target fields for review."
             },
             {
               "kind": "p",
@@ -55523,6 +55531,10 @@
             {
               "kind": "p",
               "text": "For a new project, attach source and target contracts and Excel workbooks in **Design schemas and workbooks**. The preview shows Router, Enrichment, Filters, Validations, Transformation, and Publication in execution order. The **Generated integration stages** section of the MINA documentation describes the workbook columns and request logging settings."
+            },
+            {
+              "kind": "p",
+              "text": "Mapping workbooks use the same **Source**, **Target**, and **Transformation Rule** columns as AI Build. Source and target types, sample values, and rule notes are optional reference columns."
             },
             {
               "kind": "p",
@@ -90301,7 +90313,7 @@
                 ],
                 [
                   "JSON parse/render and validation",
-                  "backend/app/data_formats.py:604\ndef json_activity("
+                  "backend/app/data_formats.py:606\ndef json_activity("
                 ],
                 [
                   "Direct Python implementation; inspect operation parse",
@@ -90478,7 +90490,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 604,
+          "line": 606,
           "symbol": "def json_activity(",
           "role": "JSON parse/render and validation"
         },
@@ -90628,7 +90640,7 @@
                 ],
                 [
                   "JSON parse/render and validation",
-                  "backend/app/data_formats.py:604\ndef json_activity("
+                  "backend/app/data_formats.py:606\ndef json_activity("
                 ],
                 [
                   "Direct Python implementation; inspect operation render",
@@ -90805,7 +90817,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 604,
+          "line": 606,
           "symbol": "def json_activity(",
           "role": "JSON parse/render and validation"
         },
@@ -91629,7 +91641,7 @@
                 ],
                 [
                   "Flat record parse/render",
-                  "backend/app/data_formats.py:772\ndef flat_data("
+                  "backend/app/data_formats.py:775\ndef flat_data("
                 ],
                 [
                   "Direct Python implementation; inspect operation parse",
@@ -91806,7 +91818,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 772,
+          "line": 775,
           "symbol": "def flat_data(",
           "role": "Flat record parse/render"
         },
@@ -91956,7 +91968,7 @@
                 ],
                 [
                   "Flat record parse/render",
-                  "backend/app/data_formats.py:772\ndef flat_data("
+                  "backend/app/data_formats.py:775\ndef flat_data("
                 ],
                 [
                   "Direct Python implementation; inspect operation render",
@@ -92133,7 +92145,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 772,
+          "line": 775,
           "symbol": "def flat_data(",
           "role": "Flat record parse/render"
         },
@@ -92620,7 +92632,7 @@
                 ],
                 [
                   "Schema mapping engine",
-                  "backend/app/mapper.py:1251\ndef execute("
+                  "backend/app/mapper.py:1283\ndef execute("
                 ],
                 [
                   "Direct Python implementation; inspect operation map",
@@ -92797,7 +92809,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1251,
+          "line": 1283,
           "symbol": "def execute(",
           "role": "Schema mapping engine"
         },
@@ -92947,7 +92959,7 @@
                 ],
                 [
                   "Native rule evaluation and XML rendering",
-                  "backend/app/mapper.py:1251\ndef execute("
+                  "backend/app/mapper.py:1283\ndef execute("
                 ],
                 [
                   "Direct Python implementation; inspect operation map",
@@ -93124,7 +93136,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1251,
+          "line": 1283,
           "symbol": "def execute(",
           "role": "Native rule evaluation and XML rendering"
         },
@@ -107313,11 +107325,11 @@
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:8517\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:8519\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
-                  "frontend/src/main.tsx:8383\nfunction DebugToolsDialog("
+                  "frontend/src/main.tsx:8385\nfunction DebugToolsDialog("
                 ],
                 [
                   "Input/output/variables viewer",
@@ -107417,13 +107429,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8517,
+          "line": 8519,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8383,
+          "line": 8385,
           "symbol": "function DebugToolsDialog(",
           "role": "Test bench/tools"
         },
@@ -107595,7 +107607,7 @@
                 ],
                 [
                   "Transformation mapping",
-                  "backend/app/mapper.py:1251\ndef execute("
+                  "backend/app/mapper.py:1283\ndef execute("
                 ],
                 [
                   "Map & Test endpoint",
@@ -107691,7 +107703,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1251,
+          "line": 1283,
           "symbol": "def execute(",
           "role": "Transformation mapping"
         },
@@ -110695,7 +110707,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6053\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6055\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -110755,7 +110767,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6053,
+          "line": 6055,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },

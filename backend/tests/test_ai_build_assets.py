@@ -46,6 +46,132 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_mapping_workbook_only_requires_three_standard_columns(self):
+        def mapping(headers, rows):
+            book = Workbook()
+            book.active.title = 'Field Mapping'
+            book.active.append(['Mapping project description'])
+            book.active.append([])
+            book.active.append(headers)
+            for row in rows:
+                book.active.append(row)
+            output = BytesIO()
+            book.save(output)
+            book.close()
+            return asset('mapping.xlsx', output.getvalue())
+
+        source = {'type': 'object', 'properties': {'status': {'type': 'string'}, 'discount': {'type': 'number'}}}
+        target = {'type': 'object', 'properties': {'code': {'type': 'string'}, 'reduction': {'type': 'number'}}}
+        schemas = [asset('source.schema.json', json.dumps(source).encode()),
+                   asset('target.schema.json', json.dumps(target).encode())]
+        rows = [['status', 'code', 'Trim, uppercase, then map PAID→CONFIRMED; PENDING→OPEN.'],
+                ['discount', 'reduction', 'Convert to decimal, round to two places, and store as a positive reduction amount.']]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            def generate(book):
+                return client.post('/api/ai/generate', json={
+                    'scope': 'project', 'requirement': 'Host POST /orders using a REST receiver. Return the mapped document.',
+                    'design_assets': [item.model_dump() for item in [*schemas, book]],
+                    'samples': [{'name': 'mapped.json', 'content': '{"status":" paid ", "discount":-3.245}',
+                                 'expected': {'format': 'json', 'content': '{"code":"CONFIRMED", "reduction":3.24}'}},
+                                {'name': 'unknown.json', 'content': '{"status":"unknown","discount":4}'}],
+                })
+            valid = generate(mapping(['Source', 'Target', 'Transformation Rule'], rows))
+            self.assertEqual(valid.status_code, 200, valid.text)
+            normal, unknown = valid.json()['sampleResults']
+            self.assertTrue(normal.get('expectedMatched'), normal)
+            self.assertIn('required lookup table', unknown['message'])
+            missing_rule = generate(mapping(['Source', 'Target', 'Sample output'], [['status', 'code', 'CONFIRMED']]))
+            self.assertEqual(missing_rule.status_code, 422)
+            self.assertIn('row 3 needs a Transformation Rule column', missing_rule.json()['detail'])
+            blank_rule = generate(mapping(['Source', 'Target', 'Transformation Rule'], [['status', 'code', None]]))
+            self.assertEqual(blank_rule.status_code, 422)
+            self.assertIn('row 4 needs a Transformation Rule', blank_rule.json()['detail'])
+
+    def test_plain_json_and_xml_samples_can_define_either_side(self):
+        formats = {
+            'json': ('{"order":{"id":"A1"}}', '{"delivery":{"code":"example"}}', '{"delivery":{"code":"A1"}}'),
+            'xml': ('<order xmlns="urn:orders"><id>A1</id></order>',
+                    '<delivery xmlns="urn:delivery"><code>example</code></delivery>',
+                    '<delivery xmlns="urn:delivery"><code>A1</code></delivery>'),
+        }
+        mapping = asset('mapping.xlsx', workbook('order.id', 'delivery.code')).model_dump()
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            for source_format, (source, _, _) in formats.items():
+                for target_format, (_, template, expected) in formats.items():
+                    with self.subTest(source=source_format, target=target_format):
+                        source_name, target_name = f'incoming.{source_format}', f'delivery.{target_format}'
+                        uploads = [asset(target_name, template.encode()).model_dump(),
+                                   asset(source_name, source.encode()).model_dump(), mapping]
+                        checked = client.post('/api/ai/design-assets/inspect', json={'design_assets': uploads})
+                        self.assertEqual(checked.status_code, 200, checked.text)
+                        for name, format_ in ((source_name, source_format), (target_name, target_format)):
+                            info = checked.json()[name]
+                            self.assertTrue(info['sample'], info)
+                            self.assertEqual(info['format'], format_)
+                        request = {'scope': 'project',
+                                   'requirement': 'Host POST /orders with a REST receiver and return the mapped document.',
+                                   'design_assets': uploads,
+                                   'design_file_roles': {'source_schema': source_name, 'target_schema': target_name,
+                                                         'mapping_workbooks': ['mapping.xlsx']},
+                                   'samples': [{'name': source_name, 'content': source,
+                                                'expected': {'format': target_format, 'content': expected}}]}
+                        result = client.post('/api/ai/generate', json=request)
+                        self.assertEqual(result.status_code, 200, result.text)
+                        proposal = result.json()
+                        self.assertTrue(proposal['sampleResults'][0].get('expectedMatched'), proposal['sampleResults'])
+                        self.assertTrue(any(f'Infer the target contract from {target_name}' in decision
+                                            for decision in proposal['planningDecisions']))
+
+    def test_json_sample_preserves_body_field_after_listener_parses_document(self):
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        source = {'body': {'id': 'A1'}}
+        target = {'delivery': {'code': 'A1'}}
+        uploads = [asset('source.json', json.dumps(source).encode()), asset('target.json', json.dumps(target).encode()),
+                   asset('mapping.xlsx', workbook('body.id', 'delivery.code'))]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            generated = client.post('/api/ai/generate', json={
+                'scope': 'project', 'requirement': 'Host POST /convert with a REST receiver and return the mapped document.',
+                'design_assets': [upload.model_dump() for upload in uploads],
+            })
+        self.assertEqual(generated.status_code, 200, generated.text)
+        exported = {'id': 'ai-body-field', **generated.json()['project'], 'active_task_id': 'main'}
+        exported['tasks'][0]['id'] = 'main'
+        PythonMapperParityTests().assert_studio(exported, {'body': source}, {
+            '__httpResponse': True, 'statusCode': 200, 'headers': {'content-type': 'application/json'}, 'body': target,
+        })
+
+    def test_root_array_samples_keep_array_body_in_run_debug_and_archives(self):
+        from app.raw_python import engine_python_files, raw_python_files
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        source = [{'code': 'A'}, {'code': 'B'}]
+        target = [{'id': 'A'}, {'id': 'B'}]
+        uploads = [asset('source.json', json.dumps(source).encode()), asset('target.json', json.dumps(target).encode()),
+                   asset('mapping.xlsx', workbook('code', 'id'))]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            generated = client.post('/api/ai/generate', json={
+                'scope': 'project', 'requirement': 'Host POST /convert with a REST receiver and return the transformed document.',
+                'design_assets': [upload.model_dump() for upload in uploads],
+                'samples': [{'name': 'array.json', 'content': json.dumps(source),
+                             'expected': {'format': 'json', 'content': json.dumps(target)}},
+                            {'name': 'empty-array.json', 'content': '[]',
+                             'expected': {'format': 'json', 'content': '[]'}}],
+            })
+        self.assertEqual(generated.status_code, 200, generated.text)
+        proposal = generated.json()
+        self.assertTrue(all(result.get('expectedMatched') for result in proposal['sampleResults']), proposal['sampleResults'])
+        exported = {'id': 'ai-root-array', **proposal['project'], 'active_task_id': 'main'}
+        exported['tasks'][0]['id'] = 'main'
+        expected = {'__httpResponse': True, 'statusCode': 200, 'headers': {'content-type': 'application/json'}, 'body': target}
+        sample = {'body': source}
+        parity = PythonMapperParityTests()
+        parity.assert_studio(exported, sample, expected)
+        for compiler in (raw_python_files, engine_python_files):
+            result = parity.exported_result(compiler, exported, sample, test_zip=True)
+            self.assertEqual({key: result[key] for key in ('statusCode', 'headers', 'body')},
+                             {key: expected[key] for key in ('statusCode', 'headers', 'body')})
+
     def test_ai_inspects_xsd_roots_and_applies_independent_workbook_sheets(self):
         def xsd(filename, root, fields):
             header = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'

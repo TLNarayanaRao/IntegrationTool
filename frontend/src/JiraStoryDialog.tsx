@@ -178,7 +178,7 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
       <label>Story and acceptance criteria<textarea value={story} maxLength={20000} disabled={!!busy}
         placeholder="Describe the trigger, data contract, destinations, and acceptance criteria."
         onChange={event => { setStory(event.target.value); invalidate(); }}/></label>
-      {scope === "project" && <label>Design schemas and workbooks<input type="file" accept=".xsd,.json,.schema,.xlsx" multiple disabled={!!busy}
+      {scope === "project" && <label>Design files (JSON/XML examples, schemas and workbooks)<input type="file" accept=".xsd,.xml,.json,.schema,.xlsx" multiple disabled={!!busy}
         onChange={event => { invalidate(); setDesignFiles(Array.from(event.target.files ?? [])); }}/></label>}
       {provider === "openai" && <p>Generating a preview sends the story and selected flow metadata to the configured OpenAI model.</p>}
       {provider === "local-blueprint" && <p>Local blueprint mode matches supported activity keywords. Review story coverage and complete the connections and mappings in Studio.</p>}

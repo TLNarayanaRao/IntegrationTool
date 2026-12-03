@@ -223,8 +223,20 @@ settings still need to be reviewed before running the flow.
 
 Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You
 can select the uploaded **Source schema** and **Target schema** under **Design
-file roles** and check each mapping workbook to include. After selecting an XSD,
-choose its **Source XSD root** or **Target XSD root**. For each checked workbook,
+file roles** and check each mapping workbook to include. Either role can use a
+plain JSON or XML example, an XSD, or a JSON Schema. AI Build infers structure
+from an example and saves the inferred contract with the draft. The preview
+identifies inferred contracts so you can review fields, optionality, and repeats.
+Use `.schema.json` for an explicit JSON Schema or `.sample.json` to treat
+schema-shaped JSON as sample data.
+JSON examples can be objects or root arrays. Use a nonempty array example
+to infer the items. A root array appears under `value` in the mapping editor
+and is sent as an array to the destination. In a mapping workbook, use
+`value.fieldName` to refer to a field in a root array item.
+
+After selecting an XML file or XSD, choose its source or target root when needed.
+Plain XML uses the root of the sample. Use XSDs for documents that use multiple
+namespaces or qualified attributes. For each checked workbook,
 choose its **Mapping worksheet**. Selections take precedence over filenames,
 root names, and worksheet names in the requirement. Keep supporting XSD imports and
 includes attached. If you leave both schema roles on inference, AI Build uses
@@ -242,8 +254,8 @@ An example requirement is “Host POST /orders with a REST receiver. Source
 schema `order.xsd`, source root `Order`, target schema `delivery.xsd`, target
 root `Delivery`. Use workbook `mapping.xlsx`. Return the mapped XML.” The XSD
 root selections are required when more than one root is available. Add XSD
-imports and includes as design files or as project schemas. JSON Schema
-contracts can also be used for object payloads.
+imports and includes as design files or as project schemas. In the requirement,
+`Source sample:` and `Target sample:` identify example files.
 
 Add design files in one selection or in several passes. Remove a file
 individually to replace it. AI Build can combine several workbooks for the
@@ -251,13 +263,26 @@ same source and target contracts. Assign each target field in one workbook.
 If two workbooks assign the same target, the error identifies both files
 and rows.
 
-The selected mapping worksheet in each workbook uses **Source Field** and **Target Field**
-column headers, with one literal path per row. For example, `Order.item`
-maps to `Delivery.product`. Leave the selector on inference to use the worksheet
+Use **Source**, **Source Type**, **Sample Input**, **Target**, **Target Type**,
+**Transformation Rule**, **Sample Output**, and **Rule Notes** as workbook
+headers. Only **Source**, **Target**, and **Transformation Rule** are required.
+The other columns are for reference. AI Build uses the attached contracts for
+field types. The header can follow a title or notes within the first 32 rows.
+For each mapping row, enter a literal source and target path, such as
+`Order.item` and `Delivery.product`. **Source XSD Element** and **Target XSD
+Element** also work, including namespace-prefixed slash paths. Existing
+**Source Field / Target Field** workbooks can leave their legacy
+**Transformation** column blank for copies.
+
+Leave the selector on inference to use the worksheet
 named in the requirement or the workbook’s first mapping worksheet. AI Build
 reads **Filters** and **Validations** from checked workbooks separately.
-The optional **Transformation** column accepts
-Trim, Uppercase, or Lowercase. The build validates workbook paths and reports
+The **Transformation Rule** column accepts Copy, Trim, Uppercase, Lowercase,
+and supported text rules for whitespace, code lookups, dates, rounding,
+booleans, and nullable strings. For example, `Trim, uppercase, then map
+PAID→CONFIRMED; PENDING→OPEN` rejects unknown codes. `Recalculate as net + tax`
+uses the values produced by other mapped numeric target fields. Unrecognized
+rules report the workbook row for review. The build validates workbook paths and reports
 the row for unresolved or conflicting mappings. Without a workbook, it
 proposes high-confidence matches and shows required target fields for review.
 

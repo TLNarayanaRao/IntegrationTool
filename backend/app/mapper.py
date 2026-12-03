@@ -382,6 +382,10 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
     if key in ('lookup', 'lookuptable'):
         if not args or not isinstance(args[0], dict): raise ValueError('lookup requires a lookup table object')
         return args[0].get(str(value), args[1] if len(args) > 1 else None)
+    if key == 'requirelookup':
+        if not args or not isinstance(args[0], dict) or str(value) not in args[0]:
+            raise ValueError('Value is missing from the required lookup table.')
+        return args[0][str(value)]
     if key == 'enrich':
         if not isinstance(value, dict) or not args or not isinstance(args[0], dict): raise ValueError('enrich requires two objects')
         return {**value, **args[0]}
@@ -415,6 +419,9 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
         if key == 'subtract': return left - right
         if key == 'multiply': return left * right
         return left / right
+    if key in ('decimaladd', 'decimalsubtract'):
+        left, right = (Decimal(str(_arithmetic_operand(item))) for item in (value, args[0]))
+        return float(left + right if key == 'decimaladd' else left - right)
     if key in ('group', 'groupby'):
         groups = {}
         for item in value or []:
@@ -431,6 +438,25 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
     if key in ('lowercase','lower'): return text.lower()
     if key == 'trim': return text.strip()
     if key == 'normalizespace': return ' '.join(text.split())
+    if key == 'normalizephone':
+        digits = re.sub(r'[^0-9]', '', text)
+        if not digits: raise ValueError('Phone number has no digits.')
+        prefix = str(args[0]) if args else ''
+        return ('+' if text.lstrip().startswith('+') else prefix if len(digits) == 10 else '') + digits
+    if key == 'normalizelanguagetag':
+        parts = text.strip().split('-')
+        if not re.fullmatch(r'[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*', text.strip()):
+            raise ValueError('Invalid language tag.')
+        parts = [part.lower() for part in parts]
+        for index in range(1, len(parts)):
+            part = parts[index]
+            if len(part) == 1:
+                break  # Extension and private-use subtags stay lowercase.
+            if part.isalpha() and len(part) == 4:
+                parts[index] = part.title()
+            elif part.isalpha() and len(part) == 2:
+                parts[index] = part.upper()
+        return '-'.join(parts)
     if key == 'stringlength': return len(text)
     if key == 'substring':
         start = max(0, int(args[0]) - 1) if args else 0; end = start + int(args[1]) if len(args) > 1 else None
@@ -455,6 +481,11 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
     if key in ('number','decimal'): return float(value)
     if key in ('integer','tointeger'): return _integer_value(value)
     if key == 'boolean': return value if isinstance(value, bool) else str(value).strip().lower() in ('true','1','yes','on')
+    if key == 'strictboolean': return _coerce(value, 'boolean', 'safe')
+    if key == 'nonnegativeinteger':
+        result = _coerce(value, 'integer', 'safe')
+        if result is None or result < 0: raise ValueError('Expected a nonnegative whole number.')
+        return result
     if key == 'round': return _round_number(_rounded_operand(value), int(args[0]) if args else 0)
     if key == 'roundhalftoeven':
         places = int(args[0]) if args else 0
@@ -482,6 +513,7 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
     if key == 'currenttime': return now.time().isoformat(timespec='seconds')
     if key in ('currentdatetime','now'): return now.isoformat()
     if key in ('parsedate','parsedatetime'): return _date_value(value).isoformat()
+    if key == 'toutc': return _date_value(value).astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
     if key in ('formatdate','formatdatetime'): return _date_value(value).strftime(_date_pattern(str(args[0] if args else 'yyyy-MM-dd')))
     if key in ('adddays','addhours','addminutes','addseconds'):
         amount = float(args[0] if args else 0); unit = {'adddays':'days','addhours':'hours','addminutes':'minutes','addseconds':'seconds'}[key]

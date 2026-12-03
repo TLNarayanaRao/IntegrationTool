@@ -453,7 +453,7 @@ class DataFormats:
         if self.as_bool(cfg.get('validateOutput', False)):
             if not schema: raise MinaFault('Validate Output requires a project or inline XSD in Output Editor', fault_type='ValidationException')
             self.validate_xml_document(source,schema,bundle)
-        result = self.parse_xml(source, schema=schema, bundle=bundle)
+        result = self.parse_xml(source, schema=schema, bundle=bundle, nil_as_null=self.as_bool(cfg.get('nilAsNull')))
         if cfg.get('rootElement') and result['root'] != cfg['rootElement']:
             raise MinaFault(f'Expected XML root {cfg["rootElement"]}; found {result["root"]}', fault_type='ValidationException')
         return result
@@ -520,11 +520,13 @@ class DataFormats:
         if expected and actual != expected: raise MinaFault(f'XML root {actual!r} does not match XSD root {expected!r}', fault_type='ValidationException', details={'expectedRoot':expected,'actualRoot':actual})
 
     @staticmethod
-    def xml_element_value(root, *, local_names=False, shape=None):
+    def xml_element_value(root, *, local_names=False, shape=None, nil_as_null=False):
         def field_name(name):
             return name.rsplit('}', 1)[-1] if local_names else name
 
         def convert(element, current):
+            if nil_as_null and element.get(XSI_NIL) in ('true', '1'):
+                return None
             children = list(element); result = {'@' + field_name(key): value for key, value in element.attrib.items()}
             if not children:
                 text = element.text or ''
@@ -552,12 +554,12 @@ class DataFormats:
             return result
         return convert(root, shape)
 
-    def parse_xml(self, source, *, schema=None, bundle=()):
+    def parse_xml(self, source, *, schema=None, bundle=(), nil_as_null=False):
         from xml.etree import ElementTree
         if isinstance(source, dict): source = source.get('content') or source.get('body') or ''
         root = ElementTree.fromstring(self.safe_xml(source))
         shape = xsd_shape(schema, root.tag, bundle) if schema else None
-        value = self.xml_element_value(root, shape=shape)
+        value = self.xml_element_value(root, shape=shape, nil_as_null=nil_as_null)
         xml = ElementTree.tostring(root, encoding='unicode')
         result = {
             'mediaType': 'application/xml',
@@ -568,7 +570,7 @@ class DataFormats:
         }
         alias = root.tag.rsplit('}', 1)[-1]
         if alias not in result:
-            result[alias] = self.xml_element_value(root, local_names=True, shape=shape) if schema else value
+            result[alias] = self.xml_element_value(root, local_names=True, shape=shape, nil_as_null=nil_as_null) if schema else value
         return result
 
     def render_xml(self, source, root_name='root', encoding='unicode', pretty=False):
@@ -606,7 +608,8 @@ class DataFormats:
         mode = str(cfg.get('schemaType') or 'Native JSON').lower()
         if mode not in ('native json', 'generic', 'xsd'): raise ValueError('Unknown JSON schema type')
         source=cfg.get('jsonString',cfg.get('value',cfg.get('source',ctx['last']))) if operation=='parse' else cfg.get('xmlString',cfg.get('value',cfg.get('source',ctx['last'])))
-        if isinstance(source, dict) and operation == 'parse': source = next((source[key] for key in ('jsonString','content','body') if key in source and source[key] is not None),source)
+        if isinstance(source, dict) and operation == 'parse' and self.as_bool(cfg.get('unwrapDocumentEnvelope', True)):
+            source = next((source[key] for key in ('jsonString','content','body') if key in source and source[key] is not None), source)
         if operation == 'parse':
             if not isinstance(source, (str, bytes, bytearray)): value = source
             else:

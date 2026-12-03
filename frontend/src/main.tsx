@@ -5615,7 +5615,7 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   return { scope: mode, project: candidate, tasks: nextTasks, issues };
 }
 
-type AIDesignFileOptions = { roots?: { id: string; label: string }[]; worksheets?: string[]; error?: string };
+type AIDesignFileOptions = { roots?: { id: string; label: string }[]; worksheets?: string[]; sample?: boolean; error?: string };
 
 function readAIDesignFiles(files: File[]) {
   return Promise.all(files.map(file => new Promise<{ name: string; content: string }>((resolve, reject) => {
@@ -5668,7 +5668,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const isWorkbook = (file: File) => /\.xlsx$/i.test(file.name);
   const uploadedSchemas = designFiles.filter(file => !isWorkbook(file));
   const hasWorkbooks = designFiles.some(isWorkbook);
-  const needsInspection = designFiles.some(file => /\.(xsd|xlsx)$/i.test(file.name));
+  const needsInspection = designFiles.length > 0;
   const fileOptions = inspection?.files === designFiles && inspection.projectId === project.id ? inspection : undefined;
   useEffect(() => {
     if (!needsInspection) return;
@@ -5831,7 +5831,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           </label>
           {scope !== "task" && <small>Describe rules in plain English, such as “Skip orders when status is CANCELLED” or “Amount must be positive”.</small>}
           <label>Add design files
-            <input type="file" multiple accept=".xsd,.json,.schema,.xlsx" disabled={busy} onChange={event => {
+            <small>Use JSON or XML examples, schemas, or Excel mapping workbooks.</small>
+            <input type="file" multiple accept=".xsd,.xml,.json,.schema,.xlsx" disabled={busy} onChange={event => {
               addFiles(event.currentTarget, designFiles, files => {
                 setDesignFiles(files);
                 const addedWorkbooks = files.slice(designFiles.length).filter(isWorkbook);
@@ -5842,7 +5843,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           </label>
           {!!designFiles.length && <fieldset className="ai-design-file-roles">
             <legend>Design file roles</legend>
-            {needsInspection && !fileOptions && <small role="status">Reading XSD roots and workbook worksheets…</small>}
+            {needsInspection && !fileOptions && <small role="status">Reading sample structures, schema roots and workbook worksheets…</small>}
             {fileOptions?.error && <p className="ai-builder-error" role="alert">{fileOptions.error}</p>}
             {!!uploadedSchemas.length && <div className="ai-schema-roles">
               {[
@@ -5860,14 +5861,15 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                       {uploadedSchemas.map(file => <option key={file.name}>{file.name}</option>)}
                     </select>
                   </label>
-                  {/\.xsd$/i.test(schema) && <label>{role} XSD root
+                  {/\.(xsd|xml)$/i.test(schema) && <label>{role} {/\.xml$/i.test(schema) ? "XML" : "XSD"} root
                     <select value={root} disabled={busy || !options?.roots?.length}
                       onChange={event => changeFileRole(() => setRoot(event.target.value))}>
                       <option value="">Infer from requirement or single root</option>
                       {options?.roots?.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                     </select>
-                    {options?.roots?.length === 0 && <small>No global root elements in this XSD.</small>}
+                    {options?.roots?.length === 0 && <small>No global root elements found.</small>}
                   </label>}
+                  {options?.sample && <small>Contract inferred from this sample.</small>}
                   {options?.error && <small role="alert">{options.error}</small>}
                 </div>;
               })}

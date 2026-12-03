@@ -16,6 +16,8 @@ The existing-flow extension adds a linear sequence and any draft assets. Use Stu
 
 For a new project, attach source and target contracts and Excel workbooks in **Design schemas and workbooks**. The preview shows Router, Enrichment, Filters, Validations, Transformation, and Publication in execution order. The **Generated integration stages** section of the MINA documentation describes the workbook columns and request logging settings.
 
+Mapping workbooks use the same **Source**, **Target**, and **Transformation Rule** columns as AI Build. Source and target types, sample values, and rule notes are optional reference columns.
+
 Write conditions such as “Skip orders when status is CANCELLED” or “Amount must be positive” in a new-project story. For explicit rules, put `Filter when:` or `Reject when:` on its own line and add `=>` followed by an optional reason. Inline rules run before workbook rules in the same stage.
 
 Select **Download review** to save the findings, proposed activity names, and selected connection names as JSON for a development handoff. The review file omits the Jira API token and connection configurations.

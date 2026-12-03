@@ -13,21 +13,24 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
+from jsonschema.exceptions import SchemaError
 
 from .ai_activity_catalog import SOURCE_OUTPUTS
 from .ai_builder import QUEUE_RECEIVERS
+from .ai_workbook_rules import pipeline_expression, recalculate_expression, transformation_pipeline
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .mapper import rewrite_references, validate_mapping_rules
 from .mapper_assistant import fields, plan
+from .schema_import import XSD_TAG, import_schema_document
 from .xsd_catalog import SELECTION, SchemaGraph, asset_path
 from .xsd_openapi import XsdProjection
 
 
 MAX_ASSET = 2 * 1024 * 1024
 MAPPING_TASK_ID = 'ai-contract-mapping'
-EXTENSIONS = {'.xsd', '.json', '.schema', '.xlsx'}
-REFERENCE = re.compile(r'''["'`]([^"'`\r\n]+?\.(?:xsd|json|schema|xlsx))["'`]|(?<![\w./\\:-])([^\s"'`(),;]+?\.(?:xsd|json|schema|xlsx))(?=$|[\s),;.])''', re.IGNORECASE)
+EXTENSIONS = {'.xsd', '.xml', '.json', '.schema', '.xlsx'}
+REFERENCE = re.compile(r'''["'`]([^"'`\r\n]+?\.(?:xsd|xml|json|schema|xlsx))["'`]|(?<![\w./\\:-])([^\s"'`(),;]+?\.(?:xsd|xml|json|schema|xlsx))(?=$|[\s),;.])''', re.IGNORECASE)
 
 
 def _key(path):
@@ -39,8 +42,8 @@ def references(text):
     for match in REFERENCE.finditer(text):
         name = match.group(1) or match.group(2)
         prefix = text[max(0, match.start()-45):match.start()]
-        schema_label = re.search(r'\b(?:schema|contract)(?:\s+(?:file|path))?(?:\s+(?:is|at|from))?\s*[:=]?\s*$', prefix, re.I)
-        if name.lower().endswith('.json') and not name.lower().endswith('.schema.json') and not schema_label:
+        design_label = re.search(r'\b(?:schema|contract|sample|example|document)(?:\s+(?:file|path))?(?:\s+(?:is|at|from))?\s*[:=]?\s*$', prefix, re.I)
+        if name.lower().endswith(('.json', '.xml')) and not name.lower().endswith('.schema.json') and not design_label:
             continue
         result.append((name, match.start()))
     return result
@@ -70,12 +73,35 @@ def _schema_document(name, content):
     return {'id': identifier, 'name': PurePosixPath(name.replace('\\', '/')).name,
             'source_path': name, 'package_path': 'AI-Build', 'content': text}
 
+
+def _design_contract(name, content, *, sample=False):
+    if name.lower().endswith('.xsd'):
+        return _schema_document(name, content), False
+    mode = 'sample' if sample or name.lower().endswith('.sample.json') else 'auto'
+    try:
+        inferred = import_schema_document(content, name, mode)
+    except json.JSONDecodeError as error:
+        raise ValueError(f'{name} is invalid JSON at line {error.lineno}, column {error.colno}.') from error
+    except (ValueError, etree.Error, RecursionError, SchemaError) as error:
+        raise ValueError(f'{name}: {getattr(error, "message", str(error))}') from error
+    if inferred['name'].endswith('.avsc'):
+        raise ValueError(f'{name}: choose a JSON or XML sample or schema for AI Build mapping.')
+    document = inferred['content'].encode('utf-8')
+    if name.lower().endswith('.xml'):
+        path = name + '.xsd'
+        is_sample = etree.fromstring(content, etree.XMLParser(resolve_entities=False, no_network=True)).tag != XSD_TAG + 'schema'
+    else:
+        is_sample = document != content.decode('utf-8-sig').encode('utf-8')
+        path = name + '.schema.json' if is_sample else name
+    return _schema_document(path, document), is_sample
+
+
 def _uploaded_assets(uploads):
     files, paths = {}, {}
     for item in uploads:
         key = _key(item.name)
         if key in files or Path(key).suffix not in EXTENSIONS:
-            raise ValueError('Attach distinct XSD, JSON Schema or XLSX filenames.')
+            raise ValueError('Attach distinct JSON, XML, XSD, JSON Schema or XLSX filenames.')
         content = base64.b64decode(item.content, validate=True)
         if len(content) > MAX_ASSET:
             raise ValueError(f'{key} exceeds the 2 MiB design asset limit.')
@@ -121,8 +147,8 @@ def _contract(asset, root_name, catalog):
             shape = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError(f'{asset["name"]} is invalid JSON at line {exc.lineno}, column {exc.colno}.') from exc
-        if not isinstance(shape, dict) or not ('properties' in shape or '$ref' in shape):
-            raise ValueError(f'{asset["name"]} must be a JSON Schema with an object root.')
+        if not isinstance(shape, dict) or not ('properties' in shape or '$ref' in shape or shape.get('type') in ('object', 'array')):
+            raise ValueError(f'{asset["name"]} must describe a JSON object or array.')
         pending = [shape]
         while pending:
             node = pending.pop()
@@ -238,18 +264,21 @@ def inspect_assets(uploads, workspace_schemas=()):
     schemas = {}
     result = {}
     for key, path in paths.items():
-        if key.endswith('.xsd'):
+        if key.endswith(('.xsd', '.xml', '.json', '.schema')):
             try:
-                schemas[key] = _schema_document(path, files[key])
+                document, sample = _design_contract(path, files[key])
+                schemas[key] = document
+                result[path] = {'format': ('xml' if document['source_path'].lower().endswith('.xsd') else 'json'),
+                                'sample': sample}
             except ValueError as exc:
                 result[path] = {'error': str(exc)}
     catalog = _xsd_catalog(schemas.values(), workspace_schemas)
     for key, path in paths.items():
         try:
-            if key in schemas:
+            if key in schemas and schemas[key]['source_path'].lower().endswith('.xsd'):
                 _, _, roots = _xsd_roots(schemas[key], catalog)
-                result[path] = {'roots': [{'id': ident, 'label': f'{name} ({namespace})' if namespace else name}
-                                          for ident, (name, namespace, _) in roots.items()]}
+                result[path]['roots'] = [{'id': ident, 'label': f'{name} ({namespace})' if namespace else name}
+                                         for ident, (name, namespace, _) in roots.items()]
             elif key.endswith('.xlsx'):
                 with closing(_open_workbook(files[key])) as book:
                     result[path] = {'worksheets': _mapping_sheets(book)}
@@ -271,34 +300,42 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_s
         if not mapping_sheets:
             return
         sheet = book[sheet_name or mapping_sheets[0]]
-        if sheet.max_row and sheet.max_row > 5001 or sheet.max_column and sheet.max_column > 64:
+        if sheet.max_row and sheet.max_row > 5032 or sheet.max_column and sheet.max_column > 64:
             raise ValueError('A mapping worksheet supports up to 5,000 rows and 64 columns.')
         rows = sheet.iter_rows(max_col=64)
-        normals = [re.sub(r'[^a-z]', '', str(cell.value or '').lower()) for cell in next(rows, ())]
-        columns = []
-        for role in ('source', 'target'):
-            matches = [idx for idx, label in enumerate(normals) if label in (role, role+'field', role+'path', role+'element', role+'xpath')]
-            if len(matches) != 1:
-                raise ValueError('Use one Source Field and one Target Field column in the mapping worksheet.')
-            columns.append(matches[0])
-        transforms = [idx for idx, label in enumerate(normals) if label in ('transformation', 'transform', 'function')]
+        for header_row in range(1, 33):
+            normals = [re.sub(r'[^a-z]', '', str(cell.value or '').lower()) for cell in next(rows, ())]
+            columns = [[index for index, label in enumerate(normals) if label in (
+                role, role+'field', role+'path', role+'element', role+'xpath', role+'xsdelement')]
+                for role in ('source', 'target')]
+            if all(columns):
+                break
+        else:
+            raise ValueError('Use one Source and one Target column in the mapping worksheet.')
+        if any(len(matches) != 1 for matches in columns):
+            raise ValueError(f'Workbook row {header_row}: use one Source and one Target column.')
+        source_column, target_column = (matches[0] for matches in columns)
+        transforms = [idx for idx, label in enumerate(normals) if label in ('transformationrule', 'transformation', 'transform', 'function')]
         if len(transforms) > 1:
-            raise ValueError('Use at most one Transformation column in the mapping worksheet.')
-        for index, row in enumerate(rows, 2):
-            if index > 5001:
+            raise ValueError(f'Workbook row {header_row}: use one Transformation Rule column.')
+        legacy = (normals[source_column], normals[target_column]) == ('sourcefield', 'targetfield') and 'transformationrule' not in normals
+        if not transforms and not legacy:
+            raise ValueError(f'Workbook row {header_row} needs a Transformation Rule column.')
+        for index, row in enumerate(rows, header_row + 1):
+            if index > header_row + 5000:
                 raise ValueError('A mapping worksheet supports up to 5,000 rows.')
-            cells = [row[column] for column in columns]
-            if all(cell.value in (None, '') for cell in cells):
+            cells = [row[source_column], row[target_column]]
+            transform = row[transforms[0]] if transforms else None
+            if all(cell.value in (None, '') for cell in cells) and (transform is None or transform.value in (None, '')):
                 continue
             if any(not isinstance(cell.value, str) or cell.data_type == 'f' or not cell.value.strip() for cell in cells):
                 raise ValueError(f'Workbook row {index} needs literal source and target field paths.')
-            transform = row[transforms[0]] if transforms else None
             if transform and (transform.data_type == 'f' or transform.value is not None and not isinstance(transform.value, str)):
-                raise ValueError(f'Workbook row {index} needs a literal transformation name.')
-            names = {'trim': 'trim', 'uppercase': 'upperCase', 'lowercase': 'lowerCase'}
+                raise ValueError(f'Workbook row {index} needs a literal transformation rule.')
             operation = str(transform.value or '').strip() if transform else ''
-            normalized = re.sub(r'[\s_-]', '', operation.lower())
-            yield index, *(cell.value.strip() for cell in cells), names.get(normalized, operation)
+            if not operation and not legacy:
+                raise ValueError(f'Workbook row {index} needs a Transformation Rule. Use Copy for a direct mapping.')
+            yield index, *(cell.value.strip() for cell in cells), operation
 
 
 def _calculation(text, known_source, target, row, primary):
@@ -363,6 +400,13 @@ def _field(path, known, row, role):
     raise ValueError(f'Workbook row {row} has an unknown or ambiguous {role} field: {path}.')
 
 
+def _mapping_shape(shape):
+    if shape.get('type') != 'array':
+        return shape
+    return {**{key: shape[key] for key in ('$schema', '$defs', 'definitions') if key in shape},
+            'type': 'object', 'properties': {'value': shape}, 'required': ['value']}
+
+
 def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None):
     stage_rules = {name: [] for name in RULE_SHEETS.values()}
     for stage, condition, reason, location in declared_rules:
@@ -374,6 +418,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         return {'stageRules': stage_rules} if declared_rules else None
     workspace_files = {}
     workspace_names = {}
+    saved_samples = set()
     files, schema_paths = _uploaded_assets(uploads)
     for item in workspace_schemas:
         path = item.source_path or item.name
@@ -385,7 +430,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     def uploaded_role(name, role, *, workbook=False):
         key = _key(name)
         if key not in selected or (Path(key).suffix == '.xlsx') != workbook:
-            expected = 'XLSX workbook' if workbook else 'XSD or JSON Schema'
+            expected = 'XLSX workbook' if workbook else 'JSON, XML, or schema file'
             raise ValueError(f'Select an uploaded {expected} for {role}.')
         return key
 
@@ -407,8 +452,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 raise ValueError(f'Select one worksheet for the included workbook {name}.')
             chosen_sheets[key] = worksheet
         for role in ('source', 'target'):
-            if getattr(file_roles, f'{role}_root') and (role not in roles or not roles[role].endswith('.xsd')):
-                raise ValueError(f'Select an uploaded XSD as the {role} schema before choosing a root.')
+            if getattr(file_roles, f'{role}_root') and (role not in roles or not roles[role].endswith(('.xsd', '.xml'))):
+                raise ValueError(f'Select an uploaded XML or XSD file as the {role} before choosing a root.')
 
     def resolve(name):
         path = PurePosixPath(name.replace('\\', '/')).as_posix().casefold()
@@ -425,6 +470,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             key = 'workspace:' + item.id
             files[key] = item.content.encode()
             schema_paths[key] = source_path.replace('\\', '/')
+            if item.sample:
+                saved_samples.add(key)
             return key
         if filename in selected:
             return filename
@@ -453,7 +500,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     sheet = re.search(r'(?:\bmapping\s+sheet|^\s*sheet)\s*[:=]\s*["`\']([^"`\']+)["`\']', requirement, re.I | re.M)
     for name, position in resolved:
         prefix = requirement[max(0, position-65):position]
-        role = re.search(r'\b(source|target)(?:\s+(?:xsd|schema|contract)(?:\s+(?:file|path))?)?(?:\s+(?:is|at|from))?\s*[:=]?\s*$', prefix, re.I)
+        role = re.search(r'\b(source|target)(?:\s+(?:xsd|schema|contract|sample|example|document)(?:\s+(?:file|path))?)?(?:\s+(?:is|at|from))?\s*[:=]?\s*$', prefix, re.I)
         if role and name in schema_names:
             key = role[1].lower()
             if key in roles and roles[key] != name:
@@ -483,9 +530,9 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             primary.reverse()
     else:
         raise ValueError('Identify one source schema and one target schema in the requirement.')
-    named_schemas = {name: _schema_document(schema_paths[name], load(name))
+    named_schemas = {name: _design_contract(schema_paths[name], load(name), sample=name in saved_samples)
                      for name in dict.fromkeys([*primary, *(key for key in [*schema_names, *selected] if suffix(key) == '.xsd')])}
-    schemas = list(named_schemas.values())
+    schemas = [document for document, _ in named_schemas.values()]
     catalog = _xsd_catalog(schemas, workspace_schemas)
     def selected_root(role):
         value = getattr(file_roles, f'{role}_root', None)
@@ -494,15 +541,19 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         match = re.search(r'\b'+role+r'\s+root\s*[:=]?\s*["`\']?([\w.-]+)', requirement, re.I)
         return match[1] if match else ''
 
-    contracts = [named_schemas[name] for name in primary]
+    contracts = [named_schemas[name][0] for name in primary]
     source, target = [_contract(asset, selected_root(role), catalog) for asset, role in zip(contracts, ('source', 'target'))]
+    for contract, name in zip((source, target), primary):
+        if named_schemas[name][1] and contract[0].get('type') == 'array' and not contract[0].get('items'):
+            raise ValueError(f'{schema_paths[name]}: use a JSON array sample with at least one representative item.')
+    source_mapping, target_mapping = (_mapping_shape(contract[0]) for contract in (source, target))
     for _, condition, _, location in declared_rules:
         _check_rule_fields(condition, source[0], location)
     existing_ids = {item['id'] for item in schemas}
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
-    choices, transforms, calculations, origins = {}, {}, {}, {}
+    choices, transforms, calculations, origins, recalculations = {}, {}, {}, {}, {}
     if books:
-        known_source, known_target = ({item['path']: item for item in fields(contract[0])} for contract in (source, target))
+        known_source, known_target = ({item['path']: item for item in fields(shape)} for shape in (source_mapping, target_mapping))
         for book in books:
             try:
                 worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
@@ -514,22 +565,51 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                     origins[dst] = f'{schema_paths[book]}, row {row}'
                     if len(origins) > 5000:
                         raise ValueError('Use at most 5,000 target mappings across the attached workbooks.')
-                    if transform and transform not in ('trim', 'upperCase', 'lowerCase'):
+                    if transform.lower().startswith('recalculate as '):
+                        recalculations[dst] = (transform, row)
+                    elif (pipeline := transformation_pipeline(transform)) is None:
                         calculations[dst] = {'target': dst, 'targetType': known_target[dst]['type'], 'enabled': True,
                                              'source': _calculation(transform, known_source, known_target[dst], row, src)}
                     else:
-                        choices[dst] = src
-                        if transform:
-                            transforms[dst] = transform
+                        origin, destination = known_source[src], known_target[dst]
+                        compatible = origin['type'] == destination['type'] or (origin['type'], destination['type']) == ('integer', 'number')
+                        if not compatible and pipeline['functions'] and not (origin['repeats'] or destination['repeats']):
+                            calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
+                                                 'source': '${last.' + src + '}', **pipeline}
+                        else:
+                            choices[dst] = src
+                            transforms[dst] = pipeline
             except ValueError as exc:
                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+
+        def numeric_target(path, row, active=()):
+            field = _field(path, known_target, row, 'target')
+            target_field = known_target[field]
+            if field in active or len(active) >= 16:
+                raise ValueError(f'Cyclic or deeply nested target calculation at {field}.')
+            if field not in origins or target_field['type'] not in ('integer', 'number') or target_field['repeats']:
+                raise ValueError(f'Recalculation needs a mapped, non-repeating numeric target: {field}.')
+            if field in recalculations and field not in calculations:
+                expression, row = recalculations[field]
+                calculations[field] = {'target': field, 'targetType': target_field['type'], 'enabled': True,
+                                       'source': recalculate_expression(expression, lambda path: numeric_target(path, row, (*active, field)))}
+            if field in calculations:
+                rule = calculations[field]
+                return pipeline_expression(rule['source'], rule)
+            return pipeline_expression('${last.' + choices[field] + '}', transforms[field])
+
+        for field, (_, row) in recalculations.items():
+            try:
+                numeric_target(field, row)
+            except ValueError as exc:
+                raise ValueError(f'{origins[field]}: {exc}') from exc
         if not choices and not calculations and not any(stage_rules.values()):
             raise ValueError('The mapping workbook has no field mappings.')
     if sheet and not origins:
         raise ValueError(f'Mapping worksheet {sheet[1]} was not found or has no field mappings.')
     explicit = bool(choices or calculations)
     reviewed = choices.keys() | calculations.keys()
-    result = plan(source[0], target[0], list(calculations.values()), choices=choices,
+    result = plan(source_mapping, target_mapping, list(calculations.values()), choices=choices,
                   threshold=100 if explicit else 85, exact_names=not explicit)
     rules = result['rules']
     if explicit:
@@ -537,24 +617,30 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                  rule.get('operator') == 'for-each' and any(path.startswith(rule['target']+'.') for path in choices)]
         for rule in rules:
             if rule['target'] in transforms:
-                if rule.get('targetType') != 'string':
+                transform = transforms[rule['target']]
+                if transform['functions'] and all(function in ('trim', 'upperCase', 'lowerCase') for function in transform['functions']) and rule.get('targetType') != 'string':
                     raise ValueError(f'{origins[rule["target"]]}: Transformation for {rule["target"]} requires a scalar string field.')
-                rule['functions'] = [transforms[rule['target']]]
+                rule.update(transform)
     if not rules:
         raise ValueError('No unambiguous field mappings were found. Supply a mapping workbook with explicit paths.')
-    errors = validate_mapping_rules(rules, target[0])
+    errors = validate_mapping_rules(rules, target_mapping)
     if errors:
         raise ValueError('Generated mapping is invalid: ' + errors[0])
     findings = [f"Review target field {item['target']} ({item['status']})." for item in result['recommendations']
                 if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or explicit and item['target'] not in reviewed)]
-    decisions = [f'Use {contracts[0]["source_path"]} as the source contract and {contracts[1]["source_path"]} as the target contract.']
+    decisions = [f'Use {schema_paths[primary[0]]} as the source and {schema_paths[primary[1]]} as the target.']
+    decisions.extend(f'Infer the {role} contract from {schema_paths[name]}. Review fields, optionality, and repeats against representative data.'
+                     for role, name in zip(('source', 'target'), primary) if named_schemas[name][1])
+    if source[0].get('type') == 'array' or target[0].get('type') == 'array':
+        decisions.append('Display root array items under value in the mapping editor and preserve arrays on the source or target boundary.')
     decisions.extend(f'Use worksheet {worksheet} from {schema_paths[book]}.' for book, worksheet in chosen_sheets.items())
     if explicit:
         decisions.append(f'Compile {len(reviewed)} target mappings from {", ".join(schema_paths[book] for book in books)}.')
     linked = sorted(source[-1] | target[-1])
     if linked:
         decisions.append(f'Include the XSD dependencies required by the selected roots ({len(linked)}).')
-    return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target, 'rules': rules, 'decisions': decisions,
+    return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target,
+            'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
             'workbookRows': len(reviewed), 'findings': findings, 'stageRules': stage_rules}
 
 
@@ -721,15 +807,26 @@ def attach_mapping(proposal, assets):
 
     parse_config = {'operation': 'parse', 'schemaId': source_schema['id'], 'validateOutput': True}
     if source_xsd:
-        parse_config.update(schemaText=source_xsd, rootElement=source_root)
-    map_config = {'mappings': assets['rules'], 'sourceSchema': source_shape, 'validateOutput': True}
+        parse_config.update(schemaText=source_xsd, rootElement=source_root, nilAsNull=True)
+    else:
+        parse_config['unwrapDocumentEnvelope'] = False
+    map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True}
+    child = [_step('Start', 'start', {}, 0), _step('Parse-Source', source_kind, parse_config, 1)]
+    if source_kind == 'json' and source_shape.get('type') == 'array':
+        child.append(_step('Prepare-Source-Records', 'basic', {
+            'operation': 'assign', 'variable': 'sourceRecords', 'inputMappings': {'value': '${last}'},
+        }, len(child)))
+    document = '${last}'
     if target_xsd:
         map_config.update(targetSchemaId=target_schema['id'], targetSchemaText=target_xsd, nativeXmlOutput=True)
+        document = '${last.xmlString}'
+    elif target_shape.get('type') == 'array':
+        map_config['targetSchema'] = assets['targetMapping']
+        document = '${last.value}'
     else:
         map_config.update(targetSchemaId=target_schema['id'], targetSchema=target_shape)
-    finish = {'inputMappings': {'document': '${last.xmlString}' if target_xsd else '${last}'}}
-    child = [_step('Start', 'start', {}, 0), _step('Parse-Source', source_kind, parse_config, 1),
-             _step('Map-Fields', 'native_map', map_config, 2), _step('End', 'end', finish, 3)]
+    child.append(_step('Map-Fields', 'native_map', map_config, len(child)))
+    child.append(_step('End', 'end', {'inputMappings': {'document': document}}, len(child)))
     tasks.append({'id': child_id, 'name': 'Map-Source-to-Target', 'kind': 'subtask', 'package_path': 'AI-Build',
                   'activities': child, 'transitions': [{'id': f'map-{index}', 'source': a['id'], 'target': b['id'], 'type': 'success'}
                                                        for index, (a, b) in enumerate(zip(child, child[1:]))]})
@@ -792,7 +889,7 @@ async def test_mapping_samples(proposal, samples, target_shape):
     data = proposal['project']
     task = next(item for item in data['tasks'] if item['id'] == MAPPING_TASK_ID)
     preview = Project(id='ai-mapping-preview', name='AI Mapping Preview', tasks=[task], schemas=data['schemas'])
-    xml = task['activities'][2]['config'].get('nativeXmlOutput')
+    xml = next(activity['config'].get('nativeXmlOutput') for activity in task['activities'] if activity['type'] == 'native_map')
     if xml:
         # AI Build mapping paths wrap the selected XSD element in an object.
         # The XML comparator starts at the element itself.
@@ -801,7 +898,9 @@ async def test_mapping_samples(proposal, samples, target_shape):
     for sample in samples:
         result = await WorkflowRuntime().run(preview.tasks[0], sample.content, project=preview)
         if result.status != 'completed':
-            message = result.logs[-1]['message'] if result.logs else 'The sample did not pass the generated mapping.'
+            message = next((entry['message'] for entry in reversed(result.logs)
+                            if entry.get('level') == 'ERROR' and entry.get('kind') != 'lifecycle'),
+                           'The sample did not pass the generated mapping.')
             results.append({'name': sample.name, 'status': 'failed', 'message': str(message)[:1000]})
             continue
         document = result.output.get('document')

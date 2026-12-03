@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "13629d9f485c3ab2532cdad9694f082ec46f74c37ccf71386ed31f40c0a10fc4",
+  "fingerprint": "6c1a1d1366bc66dd1fc7fb3c915e81d4415d65cb07bd252af15e62eb2672505e",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -29362,7 +29362,7 @@
                 ],
                 [
                   "JSON parse/render and validation",
-                  "backend/app/data_formats.py:604\ndef json_activity("
+                  "backend/app/data_formats.py:606\ndef json_activity("
                 ],
                 [
                   "Direct Python implementation; inspect operation parse",
@@ -29539,7 +29539,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 604,
+          "line": 606,
           "symbol": "def json_activity(",
           "role": "JSON parse/render and validation"
         },
@@ -29689,7 +29689,7 @@
                 ],
                 [
                   "JSON parse/render and validation",
-                  "backend/app/data_formats.py:604\ndef json_activity("
+                  "backend/app/data_formats.py:606\ndef json_activity("
                 ],
                 [
                   "Direct Python implementation; inspect operation render",
@@ -29866,7 +29866,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 604,
+          "line": 606,
           "symbol": "def json_activity(",
           "role": "JSON parse/render and validation"
         },
@@ -30690,7 +30690,7 @@
                 ],
                 [
                   "Flat record parse/render",
-                  "backend/app/data_formats.py:772\ndef flat_data("
+                  "backend/app/data_formats.py:775\ndef flat_data("
                 ],
                 [
                   "Direct Python implementation; inspect operation parse",
@@ -30867,7 +30867,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 772,
+          "line": 775,
           "symbol": "def flat_data(",
           "role": "Flat record parse/render"
         },
@@ -31017,7 +31017,7 @@
                 ],
                 [
                   "Flat record parse/render",
-                  "backend/app/data_formats.py:772\ndef flat_data("
+                  "backend/app/data_formats.py:775\ndef flat_data("
                 ],
                 [
                   "Direct Python implementation; inspect operation render",
@@ -31194,7 +31194,7 @@
         },
         {
           "file": "backend/app/data_formats.py",
-          "line": 772,
+          "line": 775,
           "symbol": "def flat_data(",
           "role": "Flat record parse/render"
         },
@@ -31681,7 +31681,7 @@
                 ],
                 [
                   "Schema mapping engine",
-                  "backend/app/mapper.py:1251\ndef execute("
+                  "backend/app/mapper.py:1283\ndef execute("
                 ],
                 [
                   "Direct Python implementation; inspect operation map",
@@ -31858,7 +31858,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1251,
+          "line": 1283,
           "symbol": "def execute(",
           "role": "Schema mapping engine"
         },
@@ -32008,7 +32008,7 @@
                 ],
                 [
                   "Native rule evaluation and XML rendering",
-                  "backend/app/mapper.py:1251\ndef execute("
+                  "backend/app/mapper.py:1283\ndef execute("
                 ],
                 [
                   "Direct Python implementation; inspect operation map",
@@ -32185,7 +32185,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1251,
+          "line": 1283,
           "symbol": "def execute(",
           "role": "Native rule evaluation and XML rendering"
         },
@@ -46374,11 +46374,11 @@
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:8517\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:8519\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
-                  "frontend/src/main.tsx:8383\nfunction DebugToolsDialog("
+                  "frontend/src/main.tsx:8385\nfunction DebugToolsDialog("
                 ],
                 [
                   "Input/output/variables viewer",
@@ -46478,13 +46478,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8517,
+          "line": 8519,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8383,
+          "line": 8385,
           "symbol": "function DebugToolsDialog(",
           "role": "Test bench/tools"
         },
@@ -46656,7 +46656,7 @@
                 ],
                 [
                   "Transformation mapping",
-                  "backend/app/mapper.py:1251\ndef execute("
+                  "backend/app/mapper.py:1283\ndef execute("
                 ],
                 [
                   "Map & Test endpoint",
@@ -46752,7 +46752,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1251,
+          "line": 1283,
           "symbol": "def execute(",
           "role": "Transformation mapping"
         },
@@ -49756,7 +49756,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6053\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6055\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -49816,7 +49816,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6053,
+          "line": 6055,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },

@@ -259,7 +259,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     schema_transactions = []
     if assets and 'contracts' in assets:
         from .mapper_assistant import fields
-        paths = [item['path'] for item in fields(assets['source'][0])
+        paths = [item['path'] for item in fields(assets.get('sourceMapping', assets['source'][0]))
                  if item['type'] in ('string', 'integer', 'number') and not item['repeats']]
 
         def field_name(path):
