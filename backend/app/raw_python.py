@@ -1104,7 +1104,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         for edge in task['transitions']:
             if edge['source'] not in activities or edge['target'] not in activities:
                 raise ValueError(f"Raw Python task {task['name']} contains a dangling transition")
-        core_imports = ['Context', 'execute_with_policy', 'resolve', 'Reference', 'Template']
+        core_imports = ['Context', 'execute_with_policy', 'emit_activity_timing', 'perf_counter', 'resolve', 'Reference', 'Template']
         if any(edge.get('type') == 'success_condition' for edge in task.get('transitions', [])) or any(plan.get('expression') for plan in group_plans):
             core_imports.append('condition')
         if any(plan['type'] == 'critical_section' for plan in group_plans):
@@ -1277,8 +1277,10 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 f'        {prefix} current == {activity["id"]!r}:',
                 '            try:',
                 '                if injected_event_activity == current:',
+                '                    event_handoff_started = perf_counter()',
                 '                    result = event_output',
                 '                    injected_event_activity = None',
+                f'                    emit_activity_timing({activity["type"]!r}, {config.get("operation")!r}, ctx, current, {activity["name"]!r}, event_handoff_started, event=True)',
                 '                else:',
                 f'                    result = await execute_with_policy({activity["type"]!r}, {_direct_literal(config, 20)}, ctx, {activity["id"]!r}, {activity["name"]!r})',
                 '            except Exception as error:',

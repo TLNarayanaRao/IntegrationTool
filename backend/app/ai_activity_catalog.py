@@ -1,0 +1,145 @@
+"""AI Build activity eligibility, backed by the Studio palette contracts."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+from .mapper import activity_occurrence_rules
+from .models import CONTINUOUS_EVENT_OPERATIONS
+
+
+PALETTE = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
+ACTIVITIES = {(row['type'], row['operation']): row for row in PALETTE}
+ALIASES = {('ems', 'queue_sender'): ('ems', 'send'), ('kafka', 'publish'): ('kafka', 'send'),
+           ('transform', 'map'): ('mapper', 'map'), ('ai_transform', 'map'): ('mapper', 'map')}
+MANUAL = {('java', 'invoke'), ('python', 'invoke'), ('basic', 'external_command')}
+BOUNDARIES = {'start', 'end', 'http_response', 'catch', 'throw', 'rethrow', 'call_task'}
+HTTP_ENTRIES = {('http_listener', 'listen'), ('rest', 'receiver'), ('soap', 'service')}
+CONTEXTUAL = HTTP_ENTRIES | {('confirm', 'acknowledge'), ('sap', 'reply_rfc_bapi'),
+                            ('basic', 'sqs_ack'), ('basic', 'cdc_ack'), ('amqp', 'dead_letter')}
+
+
+def definition(kind, operation):
+    key = (kind, operation)
+    return ACTIVITIES.get(ALIASES.get(key, key))
+
+
+def eligibility(row):
+    pair = (row['type'], row['operation'])
+    if pair in MANUAL:
+        return 'manual'
+    if pair[0] in BOUNDARIES or pair in CONTEXTUAL or pair[1] in CONTINUOUS_EVENT_OPERATIONS.get(pair[0], ()):
+        return 'contextual'
+    return 'draftable'
+
+
+def review_activities(tasks, *, model_generated=False, resources=None):
+    resource_types = {resource.id: resource.type for resource in resources or ()}
+    for task in tasks:
+        for item in task.activities:
+            operation = item.config.get('operation') or ''
+            row = definition(item.type, operation) if isinstance(operation, str) else None
+            if not row and operation == '':
+                options = [row for row in PALETTE if row['type'] == item.type]
+                if len(options) == 1:
+                    row = options[0]
+                    item.config['operation'] = row['operation']
+            if not row:
+                raise ValueError(f'{task.name} / {item.name}: unsupported AI Build operation {item.type}/{operation}.')
+            if model_generated and eligibility(row) == 'manual':
+                raise ValueError(f'{task.name} / {item.name}: add {row["label"]} in Studio with your implementation.')
+            mappings = item.config.get('inputMappings') or {}
+            if model_generated and (not isinstance(mappings, dict) or any(
+                    field == 'operation' or field.startswith(('operation.', 'operation['))
+                    for field in [*mappings, *(str(rule.get('target', '')) for rule in activity_occurrence_rules(mappings))])):
+                raise ValueError(f'{task.name} / {item.name}: choose a fixed operation and keep Input mappings on data fields.')
+            reference = item.config.get('resourceId')
+            if reference and (not isinstance(reference, str) or
+                              resources is not None and reference not in resource_types or
+                              reference in resource_types and row.get('resource') and resource_types[reference] != row['resource']):
+                raise ValueError(f'{task.name} / {item.name}: select a compatible {row.get("resource") or "shared"} connection.')
+
+
+def publication_operation(pair):
+    row = definition(*pair)
+    if not row:
+        return False
+    kind, op = row['type'], row['operation']
+    return (
+        kind == 'file' and op in ('write', 'delete', 'rename', 'copy', 'mkdir')
+        or kind in ('ftp', 'sftp') and op in ('put', 'delete')
+        or kind in ('jdbc', 'snowflake') and op in ('insert', 'update', 'delete', 'truncate', 'bulk_load')
+        or kind in ('amqp', 'jms', 'ems', 'kafka', 'pubsub') and op in ('send', 'send_message', 'publish', 'reply', 'reply_message', 'dead_letter')
+        or kind == 'sap' and op in ('post_idoc', 'reply_rfc_bapi', 'idoc_confirmation', 'idoc_acknowledgment')
+        or kind == 'basic' and op in ('as2_send', 'as2_mdn_deliver', 's3_put', 'sqs_send', 'sqs_ack', 'cdc_ack')
+    )
+
+
+SOURCE_OUTPUTS = {
+    ('file', 'read'): 'textContent',
+    ('ftp', 'get'): 'content', ('sftp', 'get'): 'content',
+    ('http_listener', 'listen'): 'body', ('rest', 'receiver'): 'body', ('soap', 'service'): 'body',
+    ('ems', 'queue_receiver'): 'body', ('ems', 'topic_subscriber'): 'body',
+    ('jms', 'receive_message'): 'body', ('jms', 'get_queue_message'): 'body',
+    ('kafka', 'receive'): 'messages.0.data', ('kafka', 'get'): 'messages.0.data',
+    ('pubsub', 'subscribe'): 'Data', ('amqp', 'receive'): 'body', ('amqp', 'get'): 'body',
+    ('basic', 'sqs_receive'): 'body',
+}
+
+
+EXTRA_REQUIREMENTS = {
+    ('http', 'request'): {'url': 'Request URL or shared base URL'},
+    ('rest', 'invoke'): {'url': 'Request URL or shared base URL'},
+    ('http', 'sse_read'): {'url': 'Event stream URL'},
+    ('http', 'websocket_exchange'): {'url': 'WebSocket URL'},
+    ('soap', 'request_reply'): {'url': 'SOAP URL or shared base URL'},
+    ('excel', 'read'): {'filePath': 'Workbook file path'},
+    ('script_transform', 'transform'): {'script': 'Transform script'},
+    ('basic', 'asyncapi_validate'): {'asyncApiDocument': 'AsyncAPI document', 'operationId': 'AsyncAPI operation ID'},
+    ('basic', 'cloudevent_encode'): {'eventAttributes': 'CloudEvents type and source attributes'},
+    ('basic', 'assign'): {'variable': 'Process variable name'},
+    ('basic', 's3_get'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
+    ('basic', 's3_put'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
+    ('basic', 'sqs_send'): {'queueUrl': 'SQS queue URL'},
+    ('basic', 'sqs_receive'): {'queueUrl': 'SQS queue URL'},
+}
+
+
+def activity_review(project):
+    counts = Counter(map(eligibility, PALETTE))
+    resources = {resource['id']: resource.get('config', {}) for resource in project.get('resources', [])}
+    findings = []
+    for task in project['tasks']:
+        for item in task['activities']:
+            cfg = item['config']
+            row = definition(item['type'], cfg.get('operation', ''))
+            if not row:
+                continue
+            kind, op = row['type'], row['operation']
+            required = {**row['required'], **EXTRA_REQUIREMENTS.get((kind, op), {})}
+            if kind == 'jdbc' and op not in ('metadata', 'health_check', 'truncate'):
+                required['sql'] = 'SQL statement'
+            bindings = cfg.get('inputMappings')
+            if not isinstance(bindings, dict):
+                bindings = {}
+            reference = cfg.get('resourceId')
+            shared = resources.get(reference, {}) if isinstance(reference, str) else {}
+            todo = [label for key, label in required.items()
+                    if all(value is None or value == '' for value in (cfg.get(key), bindings.get(key), shared.get(key)))
+                    and not (key == 'url' and shared.get('baseUrl'))]
+            attributes = cfg.get('eventAttributes')
+            if (op == 'cloudevent_encode' and not bindings.get('eventAttributes') and isinstance(attributes, dict)
+                    and not (attributes.get('type') and attributes.get('source'))):
+                todo.append(required['eventAttributes'])
+            if row.get('resource') and not any(key not in ('connectorMode', 'operation') and value not in ('', None)
+                                               for key, value in shared.items()):
+                todo.append(f'{row["resource"].upper()} connection settings')
+            if kind == 'avro' and cfg.get('avroSchemaId') and 'Avro writer schema' in todo:
+                todo.remove('Avro writer schema')
+            if (kind, op) == ('sap', 'rfc_bapi_listener') and not any(
+                    step['type'] == 'sap' and step['config'].get('operation') == 'reply_rfc_bapi'
+                    for step in task['activities']):
+                todo.append('RFC/BAPI Reply for synchronous requests')
+            if todo:
+                findings.append({'task': task['name'], 'activity': item['name'], 'fields': list(dict.fromkeys(todo))})
+    return {'total': len(PALETTE), **dict(counts), 'setup': findings}

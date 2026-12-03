@@ -1,0 +1,1146 @@
+{
+  "id": "router-main-template",
+  "name": "Router-Main-Template",
+  "description": "Connector-neutral integration template. Test Router with a payload, or call Router from your starter.",
+  "resources": [],
+  "packaging": {
+    "artifact_name": "router-main-template",
+    "version": "1.0.0",
+    "format": "mpkg",
+    "target": "on-prem",
+    "environment": "local"
+  },
+  "schemas": [],
+  "object_packages": {
+    "tasks": [
+      "Template",
+      "Template/Router",
+      "Template/Router/Main"
+    ]
+  },
+  "custom_functions": [],
+  "libraries": [],
+  "properties": {
+    "local": [
+      {
+        "key": "runtime.logDirectory",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "advanced.logPayload",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryCount",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.retryIntervalSeconds",
+        "value": 60,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.groupMaxIterations",
+        "value": 10000,
+        "data_type": "integer"
+      }
+    ],
+    "dev": [
+      {
+        "key": "runtime.logDirectory",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "advanced.logPayload",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryCount",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.retryIntervalSeconds",
+        "value": 60,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.groupMaxIterations",
+        "value": 10000,
+        "data_type": "integer"
+      }
+    ],
+    "qa": [
+      {
+        "key": "runtime.logDirectory",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "advanced.logPayload",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryCount",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.retryIntervalSeconds",
+        "value": 60,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.groupMaxIterations",
+        "value": 10000,
+        "data_type": "integer"
+      }
+    ],
+    "pre": [
+      {
+        "key": "runtime.logDirectory",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "advanced.logPayload",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryCount",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.retryIntervalSeconds",
+        "value": 60,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.groupMaxIterations",
+        "value": 10000,
+        "data_type": "integer"
+      }
+    ],
+    "production": [
+      {
+        "key": "runtime.logDirectory",
+        "value": "",
+        "data_type": "string"
+      },
+      {
+        "key": "advanced.logPayload",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryEnabled",
+        "value": false,
+        "data_type": "boolean"
+      },
+      {
+        "key": "advanced.retryCount",
+        "value": 3,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.retryIntervalSeconds",
+        "value": 60,
+        "data_type": "integer"
+      },
+      {
+        "key": "advanced.groupMaxIterations",
+        "value": 10000,
+        "data_type": "integer"
+      }
+    ]
+  },
+  "active_environment": "local",
+  "tasks": [
+    {
+      "id": "enrichment",
+      "name": "Enrichment",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 320.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${input.payload}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-End",
+          "source": "Start",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Add lookup activities before End and map their results into the payload.",
+      "package_path": "Template/Router/Main",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "library_origin": null
+    },
+    {
+      "id": "filters",
+      "name": "Filters",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 320.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result.filtered": "coalesce(${input.filterOut}, false)"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-End",
+          "source": "Start",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Replace the sample filter decision with your filtering rules. A true result stops the request here.",
+      "package_path": "Template/Router/Main",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "filterOut": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "payload"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "filtered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "filtered"
+        ]
+      },
+      "library_origin": null
+    },
+    {
+      "id": "main",
+      "name": "Main",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "Call-Filters",
+          "type": "call_task",
+          "name": "Call-Filters",
+          "position": {
+            "x": 280.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "filters",
+            "inputMappings": {
+              "payload.payload": "${input.payload}",
+              "payload.filterOut": "${input.filterOut}"
+            }
+          }
+        },
+        {
+          "id": "Call-Validation",
+          "type": "call_task",
+          "name": "Call-Validation",
+          "position": {
+            "x": 470.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "validation",
+            "inputMappings": {
+              "payload.payload": "${input.payload}",
+              "payload.validationPassed": "${input.validationPassed}"
+            }
+          }
+        },
+        {
+          "id": "Call-Enrichment",
+          "type": "call_task",
+          "name": "Call-Enrichment",
+          "position": {
+            "x": 660.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "enrichment",
+            "inputMappings": {
+              "payload.payload": "${input.payload}",
+              "payload.transactionId": "${input.transactionId}"
+            }
+          }
+        },
+        {
+          "id": "Call-Transformation",
+          "type": "call_task",
+          "name": "Call-Transformation",
+          "position": {
+            "x": 850.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "transformation",
+            "inputMappings": {
+              "payload.payload": "${last}",
+              "payload.transactionId": "${input.transactionId}"
+            }
+          }
+        },
+        {
+          "id": "Call-Publication",
+          "type": "call_task",
+          "name": "Call-Publication",
+          "position": {
+            "x": 1040.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "publication",
+            "inputMappings": {
+              "payload.payload": "${last}",
+              "payload.transactionId": "${input.transactionId}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 1230.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "End-Filtered",
+          "type": "end",
+          "name": "End-Filtered",
+          "position": {
+            "x": 470.0,
+            "y": 330.0
+          },
+          "config": {
+            "inputMappings": {
+              "result.status": "\"filtered\"",
+              "result.payload": "${input.payload}",
+              "result.transactionId": "${input.transactionId}",
+              "result.reason": "\"Filtered by the Filters task.\""
+            }
+          }
+        },
+        {
+          "id": "End-Rejected",
+          "type": "end",
+          "name": "End-Rejected",
+          "position": {
+            "x": 660.0,
+            "y": 330.0
+          },
+          "config": {
+            "inputMappings": {
+              "result.status": "\"rejected\"",
+              "result.payload": "${input.payload}",
+              "result.transactionId": "${input.transactionId}",
+              "result.reason": "\"Rejected by the Validation task.\""
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Call-Filters",
+          "source": "Start",
+          "target": "Call-Filters",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Filters-End-Filtered",
+          "source": "Call-Filters",
+          "target": "End-Filtered",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${last.filtered} = true",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Filters-Call-Validation",
+          "source": "Call-Filters",
+          "target": "Call-Validation",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Validation-End-Rejected",
+          "source": "Call-Validation",
+          "target": "End-Rejected",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${last.valid} = false",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Validation-Call-Enrichment",
+          "source": "Call-Validation",
+          "target": "Call-Enrichment",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Enrichment-Call-Transformation",
+          "source": "Call-Enrichment",
+          "target": "Call-Transformation",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Transformation-Call-Publication",
+          "source": "Call-Transformation",
+          "target": "Call-Publication",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Publication-End",
+          "source": "Call-Publication",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Orchestrate Filters, Validation, Enrichment, Transformation, and Publication.",
+      "package_path": "Template/Router",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "filterOut": {
+            "type": "boolean",
+            "default": false
+          },
+          "validationPassed": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "payload",
+          "transactionId"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "filtered",
+              "rejected"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "transactionId",
+          "payload"
+        ]
+      },
+      "library_origin": null
+    },
+    {
+      "id": "publication",
+      "name": "Publication",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 320.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result.status": "\"accepted\"",
+              "result.payload": "${input.payload}",
+              "result.transactionId": "${input.transactionId}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-End",
+          "source": "Start",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Add the target connector here. The template returns the final document and its accepted status.",
+      "package_path": "Template/Router/Main",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload",
+          "transactionId"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "filtered",
+              "rejected"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "transactionId",
+          "payload"
+        ]
+      },
+      "library_origin": null
+    },
+    {
+      "id": "router",
+      "name": "Router",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "Set-Transaction-ID",
+          "type": "basic",
+          "name": "Set-Transaction-ID",
+          "position": {
+            "x": 280.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "transactionId",
+            "inputMappings": {
+              "value": "coalesce(${input.transactionId}, uuid())"
+            }
+          }
+        },
+        {
+          "id": "Log-Request",
+          "type": "log",
+          "name": "Log-Request",
+          "position": {
+            "x": 470.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "write",
+            "level": "INFO",
+            "includePayload": false,
+            "inputMappings": {
+              "message": "concat(\"Router transactionId=\", ${vars.transactionId}, \" businessKey=\", coalesce(${input.businessKey}, \"(unspecified)\"))"
+            }
+          }
+        },
+        {
+          "id": "Call-Main",
+          "type": "call_task",
+          "name": "Call-Main",
+          "position": {
+            "x": 660.0,
+            "y": 150.0
+          },
+          "config": {
+            "operation": "call",
+            "taskId": "main",
+            "inputMappings": {
+              "payload.payload": "${input.payload}",
+              "payload.transactionId": "${vars.transactionId}",
+              "payload.filterOut": "coalesce(${input.filterOut}, false)",
+              "payload.validationPassed": "coalesce(${input.validationPassed}, true)"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 850.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Set-Transaction-ID",
+          "source": "Start",
+          "target": "Set-Transaction-ID",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Set-Transaction-ID-Log-Request",
+          "source": "Set-Transaction-ID",
+          "target": "Log-Request",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Log-Request-Call-Main",
+          "source": "Log-Request",
+          "target": "Call-Main",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Main-End",
+          "source": "Call-Main",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Accept the request, reuse or generate the transaction ID, log the business key, then call Main.",
+      "package_path": "Template",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "businessKey": {
+            "type": "string"
+          },
+          "filterOut": {
+            "type": "boolean",
+            "default": false
+          },
+          "validationPassed": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "payload"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "filtered",
+              "rejected"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "transactionId",
+          "payload"
+        ]
+      },
+      "library_origin": null
+    },
+    {
+      "id": "transformation",
+      "name": "Transformation",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 320.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${input.payload}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-End",
+          "source": "Start",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Add a DataCompose activity or another transformation here and map its result into End.",
+      "package_path": "Template/Router/Main",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "library_origin": null
+    },
+    {
+      "id": "validation",
+      "name": "Validation",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "position": {
+            "x": 90.0,
+            "y": 150.0
+          },
+          "config": {}
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 320.0,
+            "y": 150.0
+          },
+          "config": {
+            "inputMappings": {
+              "result.valid": "coalesce(${input.validationPassed}, true)"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-End",
+          "source": "Start",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "Replace the sample validation decision with business checks. A false result rejects the request.",
+      "package_path": "Template/Router/Main",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "validationPassed": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "payload"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid"
+        ]
+      },
+      "library_origin": null
+    }
+  ],
+  "active_task_id": "router",
+  "process": {
+    "id": "router",
+    "name": "Router",
+    "activities": [
+      {
+        "id": "Start",
+        "type": "start",
+        "name": "Start",
+        "position": {
+          "x": 90.0,
+          "y": 150.0
+        },
+        "config": {}
+      },
+      {
+        "id": "Set-Transaction-ID",
+        "type": "basic",
+        "name": "Set-Transaction-ID",
+        "position": {
+          "x": 280.0,
+          "y": 150.0
+        },
+        "config": {
+          "operation": "assign",
+          "variable": "transactionId",
+          "inputMappings": {
+            "value": "coalesce(${input.transactionId}, uuid())"
+          }
+        }
+      },
+      {
+        "id": "Log-Request",
+        "type": "log",
+        "name": "Log-Request",
+        "position": {
+          "x": 470.0,
+          "y": 150.0
+        },
+        "config": {
+          "operation": "write",
+          "level": "INFO",
+          "includePayload": false,
+          "inputMappings": {
+            "message": "concat(\"Router transactionId=\", ${vars.transactionId}, \" businessKey=\", coalesce(${input.businessKey}, \"(unspecified)\"))"
+          }
+        }
+      },
+      {
+        "id": "Call-Main",
+        "type": "call_task",
+        "name": "Call-Main",
+        "position": {
+          "x": 660.0,
+          "y": 150.0
+        },
+        "config": {
+          "operation": "call",
+          "taskId": "main",
+          "inputMappings": {
+            "payload.payload": "${input.payload}",
+            "payload.transactionId": "${vars.transactionId}",
+            "payload.filterOut": "coalesce(${input.filterOut}, false)",
+            "payload.validationPassed": "coalesce(${input.validationPassed}, true)"
+          }
+        }
+      },
+      {
+        "id": "End",
+        "type": "end",
+        "name": "End",
+        "position": {
+          "x": 850.0,
+          "y": 150.0
+        },
+        "config": {
+          "inputMappings": {
+            "result": "${last}"
+          }
+        }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "Start-Set-Transaction-ID",
+        "source": "Start",
+        "target": "Set-Transaction-ID",
+        "label": "",
+        "type": "success",
+        "condition": "",
+        "bw_xpath": null,
+        "color": ""
+      },
+      {
+        "id": "Set-Transaction-ID-Log-Request",
+        "source": "Set-Transaction-ID",
+        "target": "Log-Request",
+        "label": "",
+        "type": "success",
+        "condition": "",
+        "bw_xpath": null,
+        "color": ""
+      },
+      {
+        "id": "Log-Request-Call-Main",
+        "source": "Log-Request",
+        "target": "Call-Main",
+        "label": "",
+        "type": "success",
+        "condition": "",
+        "bw_xpath": null,
+        "color": ""
+      },
+      {
+        "id": "Call-Main-End",
+        "source": "Call-Main",
+        "target": "End",
+        "label": "",
+        "type": "success",
+        "condition": "",
+        "bw_xpath": null,
+        "color": ""
+      }
+    ],
+    "groups": []
+  }
+}

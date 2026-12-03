@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, Field, StrictInt, ValidationError
-from .models import AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask
+from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask
 from . import integration_libraries as libraries
 from . import execution_history
 from .store import delete_project, get_project, list_projects, list_project_summaries, project_dir, save_project, safe_component
@@ -766,15 +766,29 @@ def ai_status():
 
 app.include_router(jira_story_router)
 
+@app.post('/api/ai/design-assets/inspect')
+async def ai_inspect_design_assets(request: AIBuildAssetInspection):
+    from .ai_build_assets import inspect_assets
+
+    saved = await asyncio.to_thread(get_project, request.project_id) if request.project_id else None
+    try:
+        return await asyncio.to_thread(inspect_assets, request.design_assets, saved.schemas if saved else ())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 @app.post('/api/ai/generate')
 async def ai_generate(request: AIBuildRequest):
     try:
         from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, prepare_assets, references, test_mapping_samples
         from .ai_builder import _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested
-        from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages
+        from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, test_policy_samples
+        from .ai_rule_inference import generate_policy_samples
+        from .ai_activity_catalog import activity_review
         from .models import AIBuildSample
 
-        confirmed = confirmed_delivery_requested(request.requirement)
+        requirement, declared_rules = inline_rules(request.requirement)
+        confirmed = confirmed_delivery_requested(requirement)
         samples = request.samples
         if request.sample_input is not None:
             if samples:
@@ -787,17 +801,36 @@ async def ai_generate(request: AIBuildRequest):
                 raise ValueError(f'{sample.name} exceeds the 256 KiB sample input limit.')
             if sample.expected and len(sample.expected.content.encode('utf-8')) > 262144:
                 raise ValueError(f'The expected output for {sample.name} exceeds 256 KiB.')
+            if sample.expected and sample.expected_outcome:
+                raise ValueError(f'{sample.name}: choose either a mapping output comparison or an expected rule outcome.')
+        mapping_samples = [sample for sample in samples if not sample.expected_outcome]
+        policy_samples = [sample for sample in samples if sample.expected_outcome]
+        mentioned = references(requirement)
+        has_files = bool(request.design_assets or mentioned or request.design_file_roles)
+        if request.scope != 'project' and (has_files or declared_rules or samples):
+            raise ValueError('Select Add Tasks or Replace Project to use design files, rule declarations or sample tests.')
+        saved = await asyncio.to_thread(get_project, request.project_id) if has_files and request.project_id else None
+        assets = await asyncio.to_thread(prepare_assets, requirement, request.design_assets,
+                                         saved.schemas if saved else (), project_dir(saved.id) if saved else None,
+                                         declared_rules=declared_rules, file_roles=request.design_file_roles) if has_files or declared_rules else None
+        has_mapping = bool(assets and 'contracts' in assets)
+        if mapping_samples and not has_mapping:
+            raise ValueError('Add source and target design contracts to test a generated mapping.')
+        stage_rules = (assets or {}).get('stageRules', {})
+        has_rules = any(stage_rules.values())
+        if policy_samples and not has_rules:
+            raise ValueError('Add at least one filter or validation rule to check a rule outcome.')
         graph_check = 'Verified that generated flows reach a terminal and have no cyclic transitions.'
-        assets = None
         sample_design = None
+        policy_tasks = []
 
         def finalize(proposal):
             nonlocal sample_design
             if confirmed:
-                apply_confirmed_delivery(proposal, schema_mapping=bool(assets and 'contracts' in assets))
-            if assets and 'contracts' in assets:
+                apply_confirmed_delivery(proposal, schema_mapping=has_mapping)
+            if has_mapping:
                 attach_mapping(proposal, assets)
-                if samples:
+                if mapping_samples:
                     # Sample verification runs the mapping in isolation, before
                     # the stage compiler folds its activities into Transformation.
                     project = proposal['project']
@@ -805,45 +838,46 @@ async def ai_generate(request: AIBuildRequest):
                     sample_design = {'project': {'tasks': [task], 'schemas': project['schemas']}}
             if request.scope == 'project':
                 _review_proposal(proposal)
-                apply_stages(proposal, request.requirement, assets)
+                policy_tasks.clear()
+                apply_stages(proposal, requirement, assets, policy_tasks=policy_tasks if has_rules else None)
             checked = _review_proposal(proposal)
+            if declared_rules:
+                checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
+            inferred = [{'stage': stage, 'condition': condition, 'description': reason, 'location': location}
+                        for stage, condition, reason, location in declared_rules if location.endswith('(inferred rule)')]
+            if inferred:
+                checked['inferredRules'] = inferred
             checked.setdefault('planningDecisions', []).append(graph_check)
             return checked
 
-        if not request.design_assets and not references(request.requirement):
-            if samples:
-                raise ValueError('Add source and target design contracts to test a generated mapping.')
-            design_context = ('Studio adds confirmation locally. Generate a single linear queue receiver and '
-                              'publisher path to End without acknowledgement activities.') if confirmed else ''
-            if request.scope == 'project':
-                design_context += ' ' + STAGE_INSTRUCTIONS
-            return await generate_ai_design(request.requirement, request.scope, request.current_task,
-                                            design_context=design_context, finalize=finalize)
-        if request.scope != 'project':
-            raise ValueError('Select Add Tasks or Replace Project for a schema-driven flow with generated subtasks.')
-        saved = get_project(request.project_id) if request.project_id else None
-        assets = await asyncio.to_thread(prepare_assets, request.requirement, request.design_assets,
-                                         saved.schemas if saved else (), project_dir(saved.id) if saved else None)
-        prompt = request.requirement
-        for name, _ in references(prompt):
+        prompt = requirement
+        for name, _ in mentioned:
             prompt = prompt.replace(name, 'design asset')
-        has_mapping = 'contracts' in assets
-        if samples and not has_mapping:
-            raise ValueError('Add source and target design contracts to test a generated mapping.')
         context = ('The Studio will compile attached contracts and workbook mappings locally. '
                    'Place exactly one mapper activity at the business-document transformation point. '
                    'Do not generate replacement schemas or field mappings. Use the required source and target protocols. '
-                   if has_mapping else '') + STAGE_INSTRUCTIONS
+                   if has_mapping else '')
+        if request.scope == 'project':
+            context += STAGE_INSTRUCTIONS
         if confirmed:
             context += (' Studio adds confirmation locally. Keep the queue receiver, mapper and publishers on one linear '
                         'success path to End. Omit separate acknowledgement and delivery subtasks.')
-        checked = await generate_ai_design(prompt, 'project', design_context=context, finalize=finalize)
+        checked = await generate_ai_design(prompt, request.scope, request.current_task, design_context=context, finalize=finalize)
+        checked['activityReview'] = activity_review(checked['project'])
+        if has_rules:
+            generated, gaps = await asyncio.to_thread(generate_policy_samples, stage_rules)
+            tests = await test_policy_samples(policy_tasks, generated)
+            checked['generatedRuleTests'] = [{**result, 'fixture': sample.content} for result, sample in zip(tests, generated)]
+            checked['ruleCoverageGaps'] = gaps
         if samples:
-            results = await test_mapping_samples(sample_design, samples, assets['target'][0])
+            results = await test_mapping_samples(sample_design, mapping_samples, assets['target'][0]) if mapping_samples else []
+            if policy_samples:
+                results.extend(await test_policy_samples(policy_tasks, policy_samples))
             if request.sample_input is not None:
                 checked['sampleVerification'] = {key: value for key, value in results[0].items() if key != 'name'}
             else:
-                checked['sampleResults'] = results
+                by_name = {result['name']: result for result in results}
+                checked['sampleResults'] = [by_name[sample.name] for sample in samples]
         return checked
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f'AI provider rejected the design request (HTTP {exc.response.status_code}). Check the runtime AI configuration.') from None
@@ -2041,6 +2075,7 @@ class ControlPlaneConnectionRequest(BaseModel):
     credential: str = ''
     verifyTls: bool = True
     caCertificatePath: str = ''
+    teamId: str = ''
 
 def _control_plane_client_options(payload: ControlPlaneDeployRequest | ControlPlaneConnectionRequest) -> tuple[str, dict, bool | str]:
     base_url = payload.controlPlaneUrl.strip().rstrip('/')
@@ -2111,6 +2146,11 @@ async def control_plane_deployment_targets(payload: ControlPlaneConnectionReques
     base_url, headers, verify = _control_plane_client_options(payload)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0), verify=verify, follow_redirects=False) as client:
+            scoped = await client.get(f'{base_url}/api/deployment-targets', headers=headers,
+                                      params={'teamId': payload.teamId.strip()} if payload.teamId.strip() else None)
+            if scoped.status_code != 404:
+                scoped.raise_for_status()
+                return scoped.json()
             planes_response = await client.get(f'{base_url}/api/data-planes', headers=headers)
             planes_response.raise_for_status()
             capabilities_response = await client.get(f'{base_url}/api/capabilities', headers=headers)
@@ -2157,6 +2197,11 @@ async def control_plane_deployment_inventory(payload: ControlPlaneConnectionRequ
             health = deployment.get('health')
             if isinstance(health, dict) and isinstance(health.get('status'), str):
                 row['health'] = health['status']
+                if isinstance(health.get('checkedAt'), str): row['healthCheckedAt'] = health['checkedAt']
+                if type(health.get('readyInstances')) is int: row['runningInstances'] = health['readyInstances']
+            if 'runningInstances' not in row and isinstance(deployment.get('instances'), list):
+                row['runningInstances'] = sum(isinstance(instance, dict) and instance.get('state') == 'RUNNING'
+                                              for instance in deployment['instances'])
             if not row.get('dataPlaneId') and isinstance(deployment.get('machine'), str):
                 row['dataPlaneId'] = deployment['machine']
             rows.append(row)

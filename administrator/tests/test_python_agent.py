@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from administrator.agent.bootstrap import extract_python_package
 from administrator.agent.main import PythonAgent, Settings
+from administrator.app.activity_metric_wire import read_batch
 from administrator.app import main as control_plane
 
 
@@ -25,6 +26,24 @@ def package_bytes(*, unsafe=False):
 
 
 class PythonAgentTests(unittest.TestCase):
+    def test_metrics_reader_only_advances_past_complete_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'instance.log'
+            one = json.dumps({'kind': 'activity', 'time': '2026-01-01T10:00:00Z', 'activityId': 'parse',
+                              'durationMs': 3.2, 'message': 'private'})
+            two = json.dumps({'kind': 'activity', 'time': '2026-01-01T10:00:01Z', 'activityId': 'send', 'durationMs': 1})
+            path.write_bytes(f'INFO {one}\nINFO {two[:10]}'.encode())
+            first = read_batch(path, 'worker-a', {})
+            self.assertEqual([event['activityId'] for event in first['events']], ['parse'])
+            self.assertNotIn('private', str(first))
+            offsets = {first['source']: first['end']}
+            self.assertIsNone(read_batch(path, 'worker-a', offsets))
+            with path.open('ab') as stream:
+                stream.write((two[10:] + '\n').encode())
+            second = read_batch(path, 'worker-a', offsets)
+            self.assertEqual(second['start'], first['end'])
+            self.assertEqual([event['activityId'] for event in second['events']], ['send'])
+
     def test_linux_agent_handles_spaced_paths_restart_and_failed_worker(self):
         with tempfile.TemporaryDirectory(prefix='mina linux ') as folder:
             root = Path(folder)

@@ -1,10 +1,11 @@
 // Operator workspace layered on the existing, API-backed Control Plane actions.
-const desk = {query:'', state:'ALL', plane:'ALL', section:'deployments', selected:null, tab:'overview', serial:0};
+const desk = {query:'', state:'ALL', plane:'ALL', section:'deployments', selected:null, tab:'overview', serial:0, metricsStart:'', metricsEnd:''};
 const deskId = value => encodeURIComponent(value);
 const deskValue = value => value == null || value === '' ? '—' : String(value);
 const deskTime = value => value ? fmt(value) : 'No report yet';
 const deskEmpty = (title, detail) => `<div class="desk-empty"><span>◇</span><b>${esc(title)}</b><p>${esc(detail)}</p></div>`;
 const deskIcon = stateName => ({RUNNING:'●', FAILED:'!', STOPPED:'■', DEPLOYED:'◌', UNDEPLOYED:'—'})[stateName] || '◌';
+const deskCanWrite = () => state.session?.teamKind !== 'delivery' || state.session.roles.includes('Application Manager');
 
 function deskNavigate(view) {
   const target = q(`#nav [data-view="${view}"]`);
@@ -65,6 +66,7 @@ function renderControlDeskApps() {
   ]);
   q('#pageActions').innerHTML = '<button id="deskRefresh">Refresh</button><button class="primary" id="deskUpload">Upload package</button>';
   q('#deskRefresh').onclick = () => load();
+  q('#deskUpload').hidden = !deskCanWrite();
   q('#deskUpload').onclick = () => q('#packageFile').click();
   q('#content').innerHTML = `<div class="desk-workspace"><div class="desk-workspace-main"><div class="desk-toolbar"><div class="desk-switch"><button data-desk-section="deployments" class="${desk.section==='deployments'?'active':''}">Deployments <span>${state.deployments.length}</span></button><button data-desk-section="packages" class="${desk.section==='packages'?'active':''}">Packages <span>${state.applications.length}</span></button></div><span class="desk-live"><i></i> Control Plane connected</span></div><div class="desk-filters"><label class="desk-search">⌕ <input id="deskSearch" type="search" placeholder="Search name, environment, team, package…" value="${esc(desk.query)}" autocomplete="off"></label><select id="deskState" aria-label="Filter by status"><option value="ALL">All states</option>${['RUNNING','DEPLOYED','STOPPED','FAILED','UNDEPLOYED'].map(value=>`<option value="${value}" ${desk.state===value?'selected':''}>${value}</option>`).join('')}</select><select id="deskPlane" aria-label="Filter by data plane"><option value="ALL">All data planes</option>${state.dataPlanes.map(value=>`<option value="${esc(value.id)}" ${desk.plane===value.id?'selected':''}>${esc(value.name)}</option>`).join('')}</select><span>${desk.section==='deployments'?deployments.length:packages.length} shown</span></div><div class="desk-list">${desk.section==='deployments'?(deployments.map(deskDeploymentRow).join('')||deskEmpty('No deployments match', 'Change the filters, or deploy an uploaded package.')):(packages.map(deskPackageRow).join('')||deskEmpty('No packages match', 'Upload an application archive to start a deployment.'))}</div></div><div id="deskInspector" class="desk-inspector">${desk.selected&&desk.section==='deployments'?'<div class="desk-loading">Loading application…</div>':deskEmpty('Select an application', 'Its configuration, starters, logs, revisions, and health will appear here.')}</div></div>`;
   q('#deskSearch').oninput = event => {desk.query=event.target.value;deskRenderList()};
@@ -81,8 +83,51 @@ function deskRenderList() {
   q('.desk-list').innerHTML = items.map(desk.section === 'deployments' ? deskDeploymentRow : deskPackageRow).join('') || deskEmpty('No matches', 'Try a different search or filter.');
 }
 
+function deskMetricsQuery(format = 'json') {
+  const query = new URLSearchParams({format});
+  if (desk.metricsStart) query.set('start', desk.metricsStart);
+  if (desk.metricsEnd) query.set('end', desk.metricsEnd);
+  return query;
+}
+
+function deskMetricsBody(report) {
+  const ms = value => Number(value).toLocaleString(undefined, {maximumFractionDigits:3});
+  return `<div class="desk-inline-tools"><span>Collection ${report.enabled ? 'enabled' : 'paused'}</span>
+    ${report.canConfigure && (report.supported || report.enabled) ? `<button data-desk-metrics-toggle="${!report.enabled}">${report.enabled ? 'Pause collection' : 'Enable collection'}</button>` : ''}</div>
+    ${report.supported ? '' : '<p class="desk-help">Activity timing collection is available on host-based data planes.</p>'}
+    <p class="desk-help">Dates are inclusive and use UTC. Leave both empty for all recorded days.</p>
+    <div class="desk-detail-grid"><label>From <input type="date" id="deskMetricsStart" value="${esc(report.start || '')}"></label>
+    <label>Through <input type="date" id="deskMetricsEnd" value="${esc(report.end || '')}"></label></div>
+    <div class="desk-inline-tools"><span>${report.count} activity timings · ${report.failed} failures</span>
+    <button data-desk-metrics-report>Refresh report</button><button data-desk-metrics-csv>Export CSV</button></div>
+    ${report.truncated ? '<p class="desk-help">Showing the 200 activities with the highest total time. CSV includes every recorded invocation in the range.</p>' : ''}
+    ${report.activities.length ? `<div class="activity-metrics-table" tabindex="0" aria-label="Activity timings"><table><thead><tr><th>Activity</th><th>Calls</th><th>Failed</th><th>Min ms</th><th>Avg ms</th><th>Max ms</th><th>Total ms</th></tr></thead>
+    <tbody>${report.activities.map(row => `<tr><th>${esc(row.activityName)}<small>${esc(row.taskId)} · ${esc(row.operation || row.activityType)}</small></th><td>${row.count}</td><td>${row.failed}</td><td>${ms(row.minMs)}</td><td>${ms(row.averageMs)}</td><td>${ms(row.maxMs)}</td><td>${ms(row.totalMs)}</td></tr>`).join('')}</tbody></table></div>` : deskEmpty('No activity timings recorded', 'Enable collection and execute the application, or change the date range.')}`;
+}
+
+async function deskExportMetrics(id) {
+  let destination;
+  if (window.showSaveFilePicker) {
+    const handle = await window.showSaveFilePicker({suggestedName:`activity-metrics-${id}.csv`, types:[{description:'CSV report', accept:{'text/csv':['.csv']}}]});
+    destination = await handle.createWritable();
+  }
+  try {
+    const response = await fetch(`/api/deployments/${deskId(id)}/activity-metrics?${deskMetricsQuery('csv')}`, {headers:controlPlaneKey ? {'X-Admin-Key':controlPlaneKey} : {}});
+    if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || 'Report export failed');
+    if (destination) return await response.body.pipeTo(destination);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = `activity-metrics-${id}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) {
+    if (destination && !destination.locked) await destination.abort().catch(() => {});
+    throw error;
+  }
+}
+
 function deskInspectorBody(item, extra) {
-  const tabs = [['overview','Overview'],['configuration','Configuration'],['starters','Starter tasks'],['logs','Logs'],['revisions','History']];
+  const tabs = [['overview','Overview'],['configuration','Configuration'],['starters','Starter tasks'],['logs','Logs'],['metrics','Metrics'],['revisions','History']];
   const pkg = state.applications.find(value => value.packageId === item.packageId && value.teamId === item.teamId);
   const starters = pkg?.starterTaskIds || [];
   let body = '';
@@ -97,6 +142,8 @@ function deskInspectorBody(item, extra) {
     body = `<p class="desk-help">Start or stop an event source independently while the application remains deployed.</p>${starters.map(id=>{const task=(pkg?.taskInventory||[]).find(value=>value.id===id);const running=(item.starterStates||{})[id]!=='STOPPED';return `<div class="desk-starter"><span><b>${esc(task?.name||id)}</b><small>${esc(id)}</small></span>${status(running?'STARTED':'STOPPED')}<button data-desk-starter="${running?'stop':'start'}" data-task="${esc(id)}">${running?'Stop':'Start'}</button></div>`}).join('')||deskEmpty('No starters listed', 'The uploaded package did not include starter-task metadata.')}`;
   } else if (desk.tab === 'logs') {
     body = `<div class="desk-inline-tools"><span>Recent runtime output</span><button data-desk-refresh-tab>Refresh logs</button></div>${(extra.logs||[]).map(log=>`<section class="desk-log"><b>${esc(log.instanceId||'runtime')}</b><pre>${esc((log.lines||[]).join('\n')||'No log lines reported.')}</pre></section>`).join('')||deskEmpty('No runtime logs reported', 'Local logs appear after an instance starts. Remote agents must report logs to the Control Plane.')}`;
+  } else if (desk.tab === 'metrics') {
+    body = deskMetricsBody(extra.metrics);
   } else {
     body = `<p class="desk-help">Configuration and lifecycle changes recorded by the Control Plane.</p>${(extra.revisions||[]).map(revision=>`<div class="desk-revision"><span><b>Revision ${esc(revision.revision)}</b><small>${esc(revision.action)} · ${deskTime(revision.time)}</small></span><button data-desk-revert="${esc(revision.revision)}">Revert</button></div>`).join('')||deskEmpty('No revisions yet', 'Changes will be recorded here.')}`;
   }
@@ -114,9 +161,13 @@ async function deskInspect(id) {
     const extra = {};
     if (desk.tab === 'overview') extra.health = await api(`/api/deployments/${deskId(id)}/health`);
     if (desk.tab === 'logs') extra.logs = await api(`/api/deployments/${deskId(id)}/logs?lines=400`);
+    if (desk.tab === 'metrics') extra.metrics = await api(`/api/deployments/${deskId(id)}/activity-metrics?${deskMetricsQuery()}`);
     if (desk.tab === 'revisions') extra.revisions = await api(`/api/revisions/deployment/${deskId(id)}`);
     if (serial !== desk.serial || desk.selected !== id || state.view !== 'applications') return;
     target.innerHTML = deskInspectorBody(item, extra);
+    if (!deskCanWrite()) {
+      for (const button of target.querySelectorAll('[data-desk-action], [data-desk-delete], [data-desk-config], [data-desk-starter], [data-desk-revert], [data-desk-tool]')) button.hidden = true;
+    }
     deskRenderList();
   } catch (error) {
     if (serial === desk.serial) target.innerHTML = `<div class="desk-alert">${esc(error.message)}</div>`;
@@ -213,6 +264,23 @@ q('#content').addEventListener('click', async event => {
   if (button.dataset.deskPackage) return button.dataset.deskPackage==='deploy'?openDeploy(button.dataset.package,button.dataset.team):packageDetails(button.dataset.package,button.dataset.team);
   if (button.hasAttribute('data-desk-close')) {desk.selected=null;desk.serial++;q('#deskInspector').innerHTML=deskEmpty('Select an application','Inspect and operate a deployment here.');return deskRenderList()}
   if (button.dataset.deskTab) {desk.tab=button.dataset.deskTab;return deskInspect(desk.selected)}
+  if (button.hasAttribute('data-desk-metrics-toggle') || button.hasAttribute('data-desk-metrics-report') || button.hasAttribute('data-desk-metrics-csv')) {
+    desk.metricsStart = q('#deskMetricsStart').value;
+    desk.metricsEnd = q('#deskMetricsEnd').value;
+    if (desk.metricsStart && desk.metricsEnd && desk.metricsStart > desk.metricsEnd) return toast('Start date must be on or before end date', true);
+    const id = desk.selected;
+    button.disabled = true;
+    try {
+      if (button.hasAttribute('data-desk-metrics-csv')) return await deskExportMetrics(id);
+      if (button.hasAttribute('data-desk-metrics-toggle')) {
+        await api(`/api/deployments/${deskId(id)}/activity-metrics`, {method:'PUT', headers:{'content-type':'application/json'}, body:JSON.stringify({enabled:button.dataset.deskMetricsToggle==='true'})});
+      }
+      if (desk.selected === id && desk.tab === 'metrics') await deskInspect(id);
+    } catch (error) {
+      if (error.name !== 'AbortError') toast(error.message, true);
+    } finally { button.disabled = false; }
+    return;
+  }
   if (button.dataset.deskAction) return lifecycle(desk.selected,button.dataset.deskAction);
   if (button.dataset.deskConfig) return deskSaveConfig(button.dataset.deskConfig==='redeploy');
   if (button.dataset.deskStarter) return deskStarter(button.dataset.deskStarter,button.dataset.task);

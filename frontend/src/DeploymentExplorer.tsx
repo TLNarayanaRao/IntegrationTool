@@ -6,6 +6,7 @@ type Target = { id: string; name: string; url: string };
 type Deployment = {
   id: string; application?: string; packageId?: string; environment?: string; state?: string;
   dataPlaneId?: string; namespace?: string; health?: string; desiredInstances?: number;
+  runningInstances?: number; healthCheckedAt?: string;
 };
 const storageKey = "mina-deployment-explorer-targets";
 const freshTarget = (): Target => ({ id: "", name: "", url: "" });
@@ -108,9 +109,11 @@ export default function DeploymentExplorer({ onClose }: { onClose: () => void })
           <span>{visible?.length} of {rows.length} deployments on {connectedName}</span>
         </div>
         {visible?.length ? <div className="deployment-table"><table><thead><tr>
-          <th>Application</th><th>Package</th><th>Environment</th><th>State</th><th>Health</th><th>Data plane</th><th>Namespace</th><th>Instances</th>
+          <th>Application</th><th>Package</th><th>Environment</th><th>State</th><th>Health</th><th>Last health check</th><th>Data plane</th><th>Namespace</th><th>Running / desired</th>
         </tr></thead><tbody>{visible.map(row => <tr key={row.id}>
-          {[row.application, row.packageId, row.environment, row.state, row.health, row.dataPlaneId, row.namespace, row.desiredInstances].map((value,index) =>
+          {[row.application, row.packageId, row.environment, row.state, row.health,
+            row.healthCheckedAt ? new Date(row.healthCheckedAt).toLocaleString() : undefined, row.dataPlaneId, row.namespace,
+            row.desiredInstances !== undefined ? `${row.runningInstances ?? "—"} / ${row.desiredInstances}` : undefined].map((value,index) =>
             <td key={index}>{value ?? "—"}</td>)}
         </tr>)}</tbody></table></div> : <p>No matching deployments.</p>}
       </>}

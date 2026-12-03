@@ -1,5 +1,14 @@
 [
   {
+    "id": "router-main-template",
+    "name": "Router–Main Integration Template",
+    "category": "MINA Templates",
+    "description": "Router calls Main, which runs Filters, Validation, Enrichment, Transformation, and Publication. Open Router and select Test Subtask to try the template.",
+    "activities": ["Router", "Call Sub Task", "Filters", "Validation", "Enrichment", "Transformation", "Publication"],
+    "file": "/samples/router-main-template.json",
+    "ready": true
+  },
+  {
     "id": "ai-ems-pubsub-order-settlement",
     "name": "AI Build · EMS to Pub/Sub Orders",
     "category": "Messaging",

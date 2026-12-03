@@ -1,4 +1,5 @@
 import io
+import csv
 import json
 import sys
 import tempfile
@@ -306,16 +307,26 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/health").json()["component"], "mina-control-plane")
 
     def test_delivery_team_assets_are_namespace_and_api_isolated(self):
-        plane = self.client.post("/api/data-planes", json={"id":"shared-cluster", "name":"Shared Cluster", "type":"kubernetes", "host":"cluster.example", "namespaces":["team-a", "team-b"]}).json()
+        plane = self.client.post("/api/data-planes", json={"id":"shared-host", "name":"Shared Host", "type":"agent", "host":"qa.example", "namespaces":["team-a", "team-b"]}).json()
         for namespace in ("team-a", "team-b"):
             capability = self.client.post("/api/capabilities", json={"name":f"Runtime {namespace}", "type":"integration-runtime", "dataPlaneId":plane["id"], "namespace":namespace})
             self.assertEqual(capability.status_code, 200, capability.text)
-        team_a = self.client.post("/api/teams", json={"id":"delivery-a", "name":"Delivery A", "namespaceScopes":[{"dataPlaneId":plane["id"], "namespace":"team-a"}]}).json()
-        team_b = self.client.post("/api/teams", json={"id":"delivery-b", "name":"Delivery B", "namespaceScopes":[{"dataPlaneId":plane["id"], "namespace":"team-b"}]}).json()
+        teams = [self.client.post('/api/teams', json={'id':f'delivery-{letter}', 'name':f'Delivery {letter.upper()}',
+                 'namespaceScopes':[{'dataPlaneId':plane['id'], 'namespace':f'team-{letter}'}],
+                 'initialAccessKey':{'name':'First key'}}) for letter in ('a', 'b')]
+        for response in teams:
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers.get('Cache-Control'), 'no-store')
+        team_a, team_b = (response.json() for response in teams)
         duplicate = self.client.post("/api/teams", json={"id":"delivery-c", "name":"Delivery C", "namespaceScopes":[{"dataPlaneId":plane["id"], "namespace":"team-a"}]})
         self.assertEqual(duplicate.status_code, 409)
-        token_a = self.client.post(f"/api/teams/{team_a['id']}/tokens", json={"name":"Team A pipeline"}).json()["token"]
-        token_b = self.client.post(f"/api/teams/{team_b['id']}/tokens", json={"name":"Team B pipeline"}).json()["token"]
+        token_a, token_b = (team['initialAccessKey']['token'] for team in (team_a, team_b))
+        self.assertNotEqual(token_a, token_b)
+        self.assertNotIn(token_a, main.TOKENS_FILE.read_text())
+        team_keys = self.client.get(f"/api/teams/{team_a['id']}/tokens").json()
+        self.assertEqual([item['id'] for item in team_keys], [team_a['initialAccessKey']['id']])
+        self.assertNotIn('tokenHash', team_keys[0])
+        self.assertNotIn('initialAccessKey', self.client.get('/api/teams').json()[-1])
         viewer = self.client.post(f"/api/teams/{team_a['id']}/tokens", json={"name":"Team A viewer", "roles":["Application Viewer"]}).json()["token"]
         headers_a, headers_b = {"x-control-plane-key":token_a}, {"x-control-plane-key":token_b}
 
@@ -336,8 +347,46 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/data-planes", headers=headers_a).status_code, 403)
         self.assertEqual(self.client.get("/api/control-plane/overview", headers=headers_a).status_code, 403)
         self.assertEqual(self.client.get("/api/observability", headers=headers_b).json()["summary"]["applications"], 0)
+        self.assertEqual(self.client.get('/api/operator/metrics', headers=headers_a).json()['dataPlanes'], [])
+        targets = self.client.get('/api/deployment-targets', headers=headers_a).json()
+        self.assertEqual(targets['dataPlanes'][0]['namespaces'], ['team-a'])
+        self.assertEqual([item['namespace'] for item in targets['capabilities']], ['team-a'])
+        self.assertEqual(self.client.get('/api/deployment-targets?teamId=delivery-b', headers=headers_a).status_code, 403)
+        self.assertFalse(self.client.get('/api/deployment-targets', headers={'X-Control-Plane-Key':viewer}).json()['canDeploy'])
         viewer_upload = self.client.post("/api/packages", headers={"x-control-plane-key":viewer}, files={"file":("orders.ifpkg", package_bytes(), "application/zip")})
         self.assertEqual(viewer_upload.status_code, 403)
+
+        metrics = f'/api/deployments/{deployment_id}/activity-metrics'
+        self.assertEqual(self.client.get(metrics, headers=headers_b).status_code, 404)
+        self.assertEqual(self.client.put(metrics, headers={'X-Control-Plane-Key':viewer}, json={'enabled':True}).status_code, 403)
+        with patch.object(main, 'now', return_value='2020-01-01T00:00:00+00:00'):
+            self.assertTrue(self.client.put(metrics, headers=headers_a, json={'enabled':True}).json()['enabled'])
+        remote = f'/api/data-planes/{plane["id"]}/agent/deployments/{deployment_id}/activity-metrics'
+        batch = {'source':'worker-log', 'instance':'worker-one', 'start':0, 'end':120, 'events':[
+            {'kind':'activity', 'time':'2020-03-05T08:00:00Z', 'activityId':'map', 'taskId':'main',
+             'activityName':'=private formula', 'durationMs':12.75, 'payload':'do not store'},
+            {'kind':'activity', 'time':'2025-10-15T08:00:00Z', 'activityId':'map', 'taskId':'main',
+             'durationMs':7, 'level':'ERROR'},
+            {'kind':'activity', 'time':'2019-12-31T08:00:00Z', 'activityId':'old', 'durationMs':10}]}
+        self.assertEqual(self.client.post(remote, headers=headers_a, json=batch).status_code, 403)
+        for _ in range(2):
+            result = self.client.post(remote, json=batch)
+            self.assertEqual(result.json(), {'offset':120}, result.text)
+        self.assertEqual(self.client.get(metrics, headers=headers_a).json()['count'], 2)
+        self.assertEqual(self.client.get(metrics + '?start=2020-03-05&end=2020-03-05', headers=headers_a).json()['count'], 1)
+        self.assertEqual(self.client.get(metrics + '?start=2021-01-01&end=2020-01-01', headers=headers_a).status_code, 422)
+        with patch.object(main, 'now', return_value='2025-12-01T00:00:00+00:00'):
+            self.assertFalse(self.client.put(metrics, headers=headers_a, json={'enabled':False}).json()['enabled'])
+        batch.update(start=120, end=240, events=[{**batch['events'][0], 'time':'2025-12-01T01:00:00Z'}])
+        self.assertEqual(self.client.post(remote, json=batch).json(), {'offset':240})
+        report = self.client.get(metrics + '?format=csv', headers={'X-Control-Plane-Key':viewer})
+        self.assertEqual(report.status_code, 200)
+        rows = list(csv.DictReader(report.text.splitlines()))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['Activity name'], "'=private formula")
+        self.assertNotIn('do not store', report.text)
+        self.assertEqual(self.client.delete(f"/api/teams/{team_a['id']}/tokens/{team_a['initialAccessKey']['id']}").status_code, 200)
+        self.assertEqual(self.client.get(metrics, headers=headers_a).status_code, 401)
 
     def test_technology_api_key_is_required_when_configured(self):
         main.API_KEY = "technology-secret"

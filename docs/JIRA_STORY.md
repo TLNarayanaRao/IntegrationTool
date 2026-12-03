@@ -16,8 +16,10 @@ The existing-flow extension adds a linear sequence and any draft assets. Use Stu
 
 For a new project, attach source and target contracts and Excel workbooks in **Design schemas and workbooks**. The preview shows Router, Enrichment, Filters, Validations, Transformation, and Publication in execution order. The **Generated integration stages** section of the MINA documentation describes the workbook columns and request logging settings.
 
+Write conditions such as “Skip orders when status is CANCELLED” or “Amount must be positive” in a new-project story. For explicit rules, put `Filter when:` or `Reject when:` on its own line and add `=>` followed by an optional reason. Inline rules run before workbook rules in the same stage.
+
 Select **Download review** to save the findings, proposed activity names, and selected connection names as JSON for a development handoff. The review file omits the Jira API token and connection configurations.
 
-Without a configured AI provider, the local blueprint matches supported activity keywords such as `parse JSON`, `publish to Kafka`, and `HTTP request`. Its flow review checks matching activity operations. With a configured OpenAI provider, preview requests send the reviewed story text and selected task activity and transition metadata to that provider. The Jira token is used for the issue read and cleared from the dialog afterward. Use the story field for requirements and the Studio connection editor for secrets.
+Without a configured AI provider, the local blueprint recognizes Studio palette names and common phrases such as `parse JSON`, `publish to Kafka`, and `HTTP request`. Its flow review compares activity operations. Add Java Activity, Python Invoke, and External Command in Studio with your own implementation. With a configured OpenAI provider, preview requests send the reviewed story text and selected task activity and transition metadata to that provider. The Jira token is used for the issue read and cleared from the dialog afterward. Use the story field for requirements and the Studio connection editor for secrets.
 
 See the [Jira Cloud Get issue API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-get) for Jira issue access requirements.

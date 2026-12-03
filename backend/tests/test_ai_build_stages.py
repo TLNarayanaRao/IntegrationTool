@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from app.ai_build_assets import attach_mapping, prepare_assets
-from app.ai_build_stages import STAGES, apply_stages, compile_condition
+from app.ai_build_stages import STAGES, apply_stages, compile_condition, inline_rules
 from app.ai_builder import _review_proposal, local_proposal
 from app.main import app
 from app.models import Project, SchemaAsset
@@ -21,6 +21,204 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_activity_eligibility_matches_palette_and_drafts_each_applicable_operation(self):
+        from app.ai_activity_catalog import ACTIVITIES, PALETTE, definition, eligibility
+        from app.ai_builder import story_operations
+        from app.models import ActivityKind
+        from typing import get_args
+
+        self.assertEqual(len(PALETTE), len(ACTIVITIES))
+        self.assertTrue({kind for kind, _ in ACTIVITIES}.issubset(get_args(ActivityKind)))
+        for row in PALETTE:
+            kind, op, label = row['type'], row['operation'], row['label']
+            with self.subTest(activity=label):
+                phrase = 'Script Transform' if kind == 'script_transform' else label
+                if kind not in ('start', 'end'):
+                    matches = story_operations(phrase)
+                    self.assertEqual(len(matches), 1, matches)
+                    self.assertEqual(definition(*matches[0][:2]), row)
+                if eligibility(row) == 'draftable':
+                    draft = _review_proposal(local_proposal(f'Use {phrase}.', 'task'))
+                    actual = [definition(item['type'], item['config']['operation'])
+                              for item in draft['project']['tasks'][0]['activities']]
+                    self.assertIn(row, actual)
+                if eligibility(row) == 'manual':
+                    with self.assertRaisesRegex(ValueError, 'supply your implementation'):
+                        local_proposal(f'Use {label}.', 'task')
+
+    def test_activity_review_uses_operation_and_connection_eligibility(self):
+        requirement = ('AMQP Receive Message. Source queue: "incoming". Parse JSON. '
+                       'Script Transform. Snowflake Insert. AS2 Send.')
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+        self.assertEqual(response.status_code, 200, response.text)
+        proposal = response.json()
+        self.assertEqual({item['type'] for item in proposal['project']['resources']}, {'amqp','snowflake','trading_partner'})
+        review = proposal['activityReview']
+        self.assertEqual(review['total'], review['draftable'] + review['contextual'] + review['manual'])
+        self.assertTrue(any(item['activity'] == 'Snowflake-Insert' and item['task'] == 'Publication' for item in review['setup']))
+        self.assertTrue(any(item['activity'] == 'Transform' and item['task'] == 'Transformation' for item in review['setup']))
+
+        invalid = local_proposal('Read File.', 'task')
+        invalid['project']['tasks'][0]['activities'][1]['config']['operation'] = 'read_imaginary_operation'
+        with self.assertRaisesRegex(ValueError, 'unsupported AI Build operation'):
+            _review_proposal(invalid, model_generated=True)
+        dynamic = local_proposal('Assign. Variable: "flag".', 'task')
+        dynamic['project']['tasks'][0]['activities'][1]['config']['inputMappings']['operation'] = '${input.operation}'
+        with self.assertRaisesRegex(ValueError, 'choose a fixed operation'):
+            _review_proposal(dynamic, model_generated=True)
+        self.assertNotIn('delete', [item['config']['operation'] for item in local_proposal(
+            'Use Read File without Delete File.', 'task')['project']['tasks'][0]['activities']])
+
+    def test_cloudevent_flow_in_run_debug_and_both_python_archives(self):
+        from app.raw_python import engine_python_files, raw_python_files
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+
+        requirement = ('Host POST /events using an HTTP Listener. Parse JSON. Create CloudEvent. '
+                       'Event type: "order.received". Event source: "/orders". Event id: "order-7".')
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+        self.assertEqual(response.status_code, 200, response.text)
+        exported = {'id': 'cloud-event-ai-build', **response.json()['project'], 'active_task_id': 'main'}
+        exported['tasks'][0]['id'] = 'main'
+        fixture = {'body': {'id': 7}}
+        expected = {'__httpResponse': True, 'statusCode': 200, 'headers': {'content-type': 'application/cloudevents+json'}, 'body': {
+            'specversion': '1.0', 'id': 'order-7', 'type': 'order.received', 'source': '/orders', 'data': {'id': 7},
+        }}
+        parity = PythonMapperParityTests()
+        parity.assert_studio(exported, fixture, expected)
+        for compiler in (engine_python_files, raw_python_files):
+            result = parity.exported_result(compiler, exported, fixture, test_zip=True)
+            self.assertEqual({key: result[key] for key in ('statusCode', 'headers', 'body')},
+                             {key: expected[key] for key in ('statusCode', 'headers', 'body')})
+
+    def test_plain_english_generates_three_rule_tests_and_executes_in_each_runtime(self):
+        from app.raw_python import engine_python_files, raw_python_files
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+
+        requirement = ('Host POST /orders using an HTTP Listener. Parse JSON. '
+                       'Skip orders when status is CANCELLED. Amount must be positive.')
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+        self.assertEqual(response.status_code, 200, response.text)
+        proposal = response.json()
+        self.assertEqual([rule['condition'] for rule in proposal['inferredRules']],
+                         ['${input.request.status} = "CANCELLED"', 'not (${input.request.amount} > 0)'])
+        tests = proposal['generatedRuleTests']
+        self.assertEqual([(test['outcome'], test['status']) for test in tests],
+                         [('accepted', 'passed'), ('filtered', 'passed'), ('validation-failed', 'passed')])
+        self.assertFalse(proposal['ruleCoverageGaps'])
+        exported = {'id': 'plain-english-rule-build', **proposal['project'], 'active_task_id': 'main'}
+        exported['tasks'][0]['id'] = 'main'
+        model = Project.model_validate(exported)
+        resources = {item.id: item for item in model.resources}
+        parity = PythonMapperParityTests()
+        for test, status in zip(tests, (200, 204, 422)):
+            request = json.loads(test['fixture'])['request']
+            fixture = {'body': {**request, 'transactionId': 'rule-parity'}}
+            result = asyncio.run(WorkflowRuntime().run(model.tasks[0], fixture, resources=resources, project=model))
+            self.assertEqual(result.status, 'completed', result.logs)
+            self.assertEqual(result.output['statusCode'], status)
+            parity.assert_studio(exported, fixture, result.output)
+            for compiler in (engine_python_files, raw_python_files):
+                self.assertEqual(parity.exported_result(compiler, exported, fixture, test_zip=True)['statusCode'], status)
+
+    def test_generated_coverage_does_not_claim_a_shadowed_validation_case(self):
+        from app.ai_rule_inference import generate_policy_samples
+
+        prompt, rules = inline_rules('Parse JSON. Skip records where amount is less than or equal to zero. '
+                                     'Reject requests if amount is below zero. Require OAuth for HTTP Request.')
+        self.assertIn('Require OAuth', prompt)
+        self.assertEqual([rule[1] for rule in rules], ['${input.request.amount} <= 0', '${input.request.amount} < 0'])
+        assets = prepare_assets(prompt, declared_rules=rules)
+        generated, gaps = generate_policy_samples(assets['stageRules'])
+        self.assertEqual([sample.expected_outcome for sample in generated], ['accepted', 'filtered'])
+        self.assertEqual([gap['outcome'] for gap in gaps], ['validation-failed'])
+        with self.assertRaisesRegex(ValueError, 'Requirement line 2.*enter a filter'):
+            inline_rules('Parse JSON.\nFilter when:')
+
+    def test_inline_rule_sample_previews_and_generated_http_outcomes(self):
+        requirement = ('Host POST /orders using an HTTP Listener and Parse JSON.\n'
+                       'Filter when: ${request.status} = "OLD => CANCELLED" => Skip cancelled orders\n'
+                       'Reject when: ${request.amount} <= 0 => Amount must be positive')
+        expected = [('filtered', 'OLD => CANCELLED', 0, 204), ('validation-failed', 'NEW', 0, 422), ('accepted', 'NEW', 10, 200)]
+        samples = [{'name': f'{outcome}.json', 'expected_outcome': outcome,
+                    'content': json.dumps({'request': {'status': status, 'amount': amount}})}
+                   for outcome, status, amount, _ in expected]
+        samples.append({**samples[0], 'name': 'wrong.json', 'expected_outcome': 'accepted'})
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement, 'samples': samples})
+            self.assertEqual(response.status_code, 200, response.text)
+            proposal = response.json()
+            self.assertEqual([(row['status'], row['outcome']) for row in proposal['sampleResults']],
+                             [('passed', outcome) for outcome, *_ in expected] + [('failed', 'filtered')])
+            self.assertEqual(proposal['sampleResults'][0]['reason'], 'Skip cancelled orders')
+            invalid = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement + '\nFilter when: nonsense'})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertIn('Requirement line 4', invalid.json()['detail'])
+            jira = client.post('/api/ai/jira/design', json={'scope': 'project', 'name': 'Orders', 'story': requirement})
+            self.assertEqual(jira.status_code, 200, jira.text)
+
+        async def verify(project):
+            resources = {asset.id: asset for asset in project.resources}
+            for _, status, amount, code in expected:
+                result = await WorkflowRuntime().run(project.tasks[0], {'body': {'status': status, 'amount': amount}},
+                                                     resources=resources, project=project)
+                self.assertEqual(result.status, 'completed', result.logs)
+                self.assertEqual(result.output['statusCode'], code)
+
+        for draft in (proposal['project'], jira.json()['project']):
+            asyncio.run(verify(Project.model_validate({'id': 'inline-gates', **draft})))
+
+        from app.raw_python import engine_python_files, raw_python_files
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+        exported = deepcopy(proposal['project'])
+        exported.update(id='inline-gates', active_task_id='main')
+        exported['tasks'][0]['id'] = 'main'
+        parity = PythonMapperParityTests()
+        fixture = {'body': {'status': 'OLD => CANCELLED', 'amount': 0}}
+        parity.assert_studio(exported, fixture, {'__httpResponse': True, 'statusCode': 204, 'headers': {}, 'body': ''})
+        for compiler in (engine_python_files, raw_python_files):
+            self.assertEqual(parity.exported_result(compiler, exported, fixture, test_zip=True)['statusCode'], 204)
+
+    def test_policy_sample_uses_fixture_instead_of_calling_enrichment(self):
+        requirement = ('Parse JSON, then File write.\nEnrichment URL: "https://example.test/customers"\n'
+                       'Reject when: ${enrichment.active} = false => Account blocked')
+        execute = WorkflowRuntime.execute
+
+        async def only_rules(runtime, activity, ctx):
+            self.assertIn(activity.type, {'start', 'end', 'log', 'basic'})
+            return await execute(runtime, activity, ctx)
+
+        samples = [{'name': 'no-lookup.json', 'expected_outcome': 'validation-failed', 'content': '{"request":{}}'},
+                   {'name': 'blocked.json', 'expected_outcome': 'validation-failed',
+                    'content': '{"request":{},"enrichment":{"active":false}}'}]
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), patch.object(WorkflowRuntime, 'execute', only_rules), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement, 'samples': samples})
+        self.assertEqual(response.status_code, 200, response.text)
+        first, second = response.json()['sampleResults']
+        self.assertEqual(first['status'], 'failed')
+        self.assertIn('Supply enrichment', first['message'])
+        self.assertEqual((second['status'], second['reason']), ('passed', 'Account blocked'))
+
+    def test_inline_rules_precede_workbook_rules_and_check_closed_schema_fields(self):
+        schema = json.dumps({'type': 'object', 'additionalProperties': False,
+                             'properties': {'id': {'type': 'string'}}}).encode()
+        book = Workbook()
+        book.active.title = 'Filters'
+        book.active.append(['Condition', 'Message'])
+        book.active.append(['${request.id} = "one"', 'workbook'])
+        binary = BytesIO()
+        book.save(binary)
+        files = [asset('source.json', schema), asset('target.json', schema), asset('filters.xlsx', binary.getvalue())]
+        base = 'Source schema: "source.json"\nTarget schema: "target.json"'
+        prompt, rules = inline_rules(base + '\nFilter when: ${request.id} = "one" => inline')
+        prepared = prepare_assets(prompt, files, declared_rules=rules)
+        self.assertEqual([reason for _, reason in prepared['stageRules']['Filters']], ['inline', 'workbook'])
+        prompt, rules = inline_rules(base + '\nReject when: ${request.missing} = "one"')
+        with self.assertRaisesRegex(ValueError, r'Requirement line 3 .*request field missing'):
+            prepare_assets(prompt, files, declared_rules=rules)
+
     def test_project_review_checks_subtask_calls_and_resolves_names_to_ids(self):
         def task(id_, name, target=None):
             nodes = [{'id': 'Start', 'type': 'start', 'name': 'Start'}]

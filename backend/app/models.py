@@ -279,6 +279,19 @@ class AIBuildAsset(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     content: str = Field(max_length=2_796_204)
 
+class AIBuildFileRoles(BaseModel):
+    source_schema: str | None = Field(default=None, min_length=1, max_length=512)
+    target_schema: str | None = Field(default=None, min_length=1, max_length=512)
+    mapping_workbooks: list[Annotated[str, Field(min_length=1, max_length=512)]] | None = Field(default=None, max_length=12)
+    source_root: str | None = Field(default=None, min_length=1, max_length=4096)
+    target_root: str | None = Field(default=None, min_length=1, max_length=4096)
+    mapping_worksheets: dict[Annotated[str, Field(min_length=1, max_length=512)],
+                             Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=dict, max_length=12)
+
+class AIBuildAssetInspection(BaseModel):
+    project_id: str | None = Field(default=None, max_length=128)
+    design_assets: list[AIBuildAsset] = Field(max_length=12)
+
 class AIBuildExpectedOutput(BaseModel):
     format: Literal['json', 'xml']
     content: str = Field(min_length=1, max_length=262144)
@@ -287,6 +300,7 @@ class AIBuildSample(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     content: str = Field(min_length=1, max_length=262144)
     expected: AIBuildExpectedOutput | None = None
+    expected_outcome: Literal['accepted', 'filtered', 'validation-failed'] | None = None
 
 class AIBuildRequest(BaseModel):
     requirement: str = Field(min_length=10, max_length=20000)
@@ -294,6 +308,7 @@ class AIBuildRequest(BaseModel):
     current_task: dict[str, Any] | None = None
     project_id: str | None = Field(default=None, max_length=128)
     design_assets: list[AIBuildAsset] = Field(default_factory=list, max_length=12)
+    design_file_roles: AIBuildFileRoles | None = None
     sample_input: str | None = Field(default=None, min_length=1, max_length=262144)
     samples: list[AIBuildSample] = Field(default_factory=list, max_length=5)
 

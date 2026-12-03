@@ -10,9 +10,10 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
-from .ai_builder import CATALOG, JMS_RECEIVER, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate, story_operations
+from .ai_activity_catalog import ALIASES, review_activities
+from .ai_builder import _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate, story_operations
 from .ai_build_assets import attach_mapping, prepare_assets, references
-from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages
+from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules
 from .models import AIBuildAsset, Project, TaskDefinition, is_event_activity
 
 router = APIRouter(prefix='/api/ai/jira')
@@ -240,13 +241,16 @@ async def design_story(request: DesignStory):
         staged = request.scope == 'project'
         if request.design_assets and not staged:
             raise ValueError('Attach design files when generating a new Jira project.')
-        assets = await asyncio.to_thread(prepare_assets, story, request.design_assets) if staged and request.design_assets else None
+        prompt, declared_rules = inline_rules(story) if staged else (story, [])
+        if request.design_assets:
+            assets = await asyncio.to_thread(prepare_assets, prompt, request.design_assets, declared_rules=declared_rules)
+        else:
+            assets = await asyncio.to_thread(prepare_assets, '', declared_rules=declared_rules) if declared_rules else None
         has_mapping = bool(assets and 'contracts' in assets)
-        prompt = story
         if staged:
             context += STAGE_INSTRUCTIONS
-        if assets:
-            for filename, _ in references(story):
+        if request.design_assets:
+            for filename, _ in references(prompt):
                 prompt = prompt.replace(filename, 'design asset')
             if has_mapping:
                 context += ' Place one mapper at the transformation point. Studio compiles the attached workbook and schemas locally.'
@@ -257,8 +261,8 @@ async def design_story(request: DesignStory):
         if request.scope == 'analyze':
             summary = proposal['summary']
             if proposal['provider'] == 'local-blueprint':
-                mentioned = {(kind, op): label for kind, op, label in story_operations(story)}
-                present = {(item.type, item.operation) for item in flow.activities}
+                mentioned = {ALIASES.get((kind, op), (kind, op)): label for kind, op, label in story_operations(story)}
+                present = {ALIASES.get((item.type, item.operation), (item.type, item.operation)) for item in flow.activities}
                 matches = [label for operation, label in mentioned.items() if operation in present]
                 gaps = [label for operation, label in mentioned.items() if operation not in present]
                 summary = (f"Activity types mentioned and found: {', '.join(matches) or 'none'}. "
@@ -266,24 +270,18 @@ async def design_story(request: DesignStory):
                            "Local review compares activity types. Verify configurations, mappings and acceptance criteria in Studio.")
             return {'provider': proposal['provider'], 'summary': summary, 'project': None}
         project = Project.model_validate({**proposal['project'], 'id': 'jira-draft', 'name': name})
-        available = {(kind, operation) for kind, operation, _ in CATALOG.values()} | {JMS_RECEIVER[:2]}
-        if any(
-            (item.type, item.config.get('operation')) not in available and item.type not in ('start', 'end')
-            and not (staged and has_mapping and item.type in ('mapper', 'native_map', 'transform'))
-            for task in project.tasks for item in task.activities
-        ):
-            raise ValueError('The proposed design uses activity operations outside the Jira Story catalog.')
+        review_activities(project.tasks, model_generated=proposal['provider'] == 'openai')
         if any(task.library_origin for task in project.tasks) or project.libraries or any(
             item.library_origin for item in [*project.resources, *project.schemas]
         ):
             raise ValueError('This design cannot create linked library objects.')
-        if staged and any(item.type not in ('start', 'end') for task in project.tasks for item in task.activities):
+        if staged and (declared_rules or any(item.type not in ('start', 'end') for task in project.tasks for item in task.activities)):
             _review_proposal(proposal, model_generated=proposal['provider'] == 'openai')
             if confirmed_delivery_requested(story):
                 apply_confirmed_delivery(proposal, schema_mapping=has_mapping)
             if has_mapping:
                 attach_mapping(proposal, assets)
-            _review_proposal(apply_stages(proposal, story, assets))
+            _review_proposal(apply_stages(proposal, prompt, assets))
             project = Project.model_validate({**proposal['project'], 'id': 'jira-draft', 'name': name})
         issue_note = f'Designed from Jira issue {issue_key}: {name}' if issue_key else f'Designed from a Jira story: {name}'
         project.description = issue_note

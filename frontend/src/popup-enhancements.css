@@ -233,6 +233,11 @@
 .ai-file-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .ai-file-list li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ai-file-list li button { flex: 0 0 auto; }
+.ai-design-file-roles { min-width: 0; margin: 12px 0; border: 1px solid var(--line); border-radius: 8px; }
+.ai-schema-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; }
+.ai-schema-roles label, .ai-schema-roles select { min-width: 0; }
+.ai-workbook-options { flex: 1; min-width: 0; }
+.ai-file-list .ai-workbook-choice { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; }
 .ai-sample-cases li { display: grid; gap: 6px; padding: 9px 0; border-top: 1px solid var(--line); }
 .ai-sample-case-heading { display: flex; align-items: center; gap: 8px; }
 .ai-sample-case-heading span { overflow-wrap: anywhere; }

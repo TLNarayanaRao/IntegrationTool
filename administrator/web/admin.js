@@ -62,7 +62,55 @@ function openResource(){populatePlaneSelect(q('#resourcePlane'),true);q('#resour
 function openTeam(){q('#teamScopes').innerHTML=state.dataPlanes.flatMap(plane=>(plane.namespaces||[]).map(namespace=>`<label><input type="checkbox" data-plane="${esc(plane.id)}" data-namespace="${esc(namespace)}"><span><b>${esc(namespace)}</b><small>${esc(plane.name)}</small></span></label>`)).join('');q('#teamDialog').showModal()}
 function openPrincipal(){populatePlaneSelect(q('#principalResource'),true);q('#principalTeam').innerHTML=state.teams.filter(x=>x.status==='ACTIVE').map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');q('#principalDialog').showModal()}
 function openDeploy(packageId,teamId){const pkg=state.applications.find(x=>x.packageId===packageId&&x.teamId===teamId);if(!pkg)return;q('#deployPackageId').value=packageId;q('#deployTeamId').value=teamId;q('#deployPackage').textContent=`${pkg.applicationName} · ${packageId} · ${teamName(teamId)}`;q('#deployEnvironment').innerHTML=(pkg.environments||[]).map(x=>`<option>${esc(x)}</option>`).join('');const owner=state.teams.find(x=>x.id===teamId),scopes=teamId==='technology-team'?null:(owner?.namespaceScopes||[]);const allowedPlanes=state.dataPlanes.filter(x=>!scopes||scopes.some(s=>s.dataPlaneId===x.id));q('#deployDataPlane').innerHTML=allowedPlanes.map(x=>`<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.status)}</option>`).join('');const refresh=()=>{const plane=q('#deployDataPlane').value,allowedNamespaces=scopes?scopes.filter(s=>s.dataPlaneId===plane).map(s=>s.namespace):namespaces(plane);q('#deployNamespace').innerHTML=allowedNamespaces.map(x=>`<option>${esc(x)}</option>`).join('');const updateCaps=()=>{const ns=q('#deployNamespace').value;q('#deployCapability').innerHTML=state.capabilities.filter(x=>x.dataPlaneId===plane&&x.namespace===ns&&x.type==='integration-runtime').map(x=>`<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.version)}</option>`).join('')};q('#deployNamespace').onchange=updateCaps;updateCaps()};q('#deployDataPlane').onchange=refresh;refresh();const secretRefresh=()=>{const keys=(pkg.secretKeysByEnvironment||{})[q('#deployEnvironment').value]||[];q('#secretFields').innerHTML=keys.length?`<h3>Required secrets</h3><p class="notice">Encrypted at rest and isolated to ${esc(teamName(teamId))}.</p><div class="form-grid">${keys.map(k=>`<label>${esc(k)}<input class="secret" data-key="${esc(k)}" type="password" required></label>`).join('')}</div>`:'<p class="notice success">No secrets required for this profile.</p>'};q('#deployEnvironment').onchange=secretRefresh;secretRefresh();q('#deploymentDialog').showModal()}
-async function issueTeamToken(teamId){try{const output=await api(`/api/teams/${encodeURIComponent(teamId)}/tokens`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:`${teamName(teamId)} automation`,roles:['Application Manager']})});q('#detailsTitle').textContent='Automation credential created';q('#detailsSubtitle').textContent=`${teamName(teamId)} · shown once`;q('#detailsContent').innerHTML=`<p class="notice success">Copy this credential now. Only its SHA-256 hash is stored by the Control Plane.</p><pre>${esc(output.token)}</pre><p>Send it as <code>X-Control-Plane-Key</code>. It can access only ${esc(teamName(teamId))} packages, deployments, logs, secrets, and observability.</p>`;q('#detailsDialog').showModal()}catch(error){toast(error.message,true)}}
+function showTeamKey(name, token) {
+  q('#teamKeyTeam').textContent = name;
+  q('#teamKeyValue').value = token;
+  q('#teamKeyDialog').showModal();
+  q('#teamKeyValue').select();
+}
+q('#teamKeyDialog').addEventListener('close', () => { q('#teamKeyValue').value = ''; });
+q('#copyTeamKey').onclick = async () => {
+  const field = q('#teamKeyValue');
+  field.focus(); field.select();
+  try { await navigator.clipboard.writeText(field.value); toast('Access key copied'); }
+  catch { toast('Press Ctrl+C or Command+C to copy the selected key'); }
+};
+q('#teamGenerateKey').onchange = event => { q('#teamKeyRole').disabled = !event.target.checked; };
+
+async function issueTeamToken(teamId) {
+  try {
+    const base = `/api/teams/${encodeURIComponent(teamId)}/tokens`;
+    const keys = await api(base);
+    const dialog = q('#detailsDialog');
+    q('#detailsTitle').textContent = 'Delivery team access keys';
+    q('#detailsSubtitle').textContent = teamName(teamId);
+    const content = q('#detailsContent');
+    content.innerHTML = `<form id="issueKeyForm"><div class="form-grid"><label>Key name<input name="name" required value="Studio access"></label><label>Role<select name="role"><option>Application Manager</option><option>Application Viewer</option></select></label></div><div class="modal-actions"><button class="primary">Generate key</button></div></form>
+      <h3>Issued keys</h3>${keys.map(key => `<div class="asset-row"><span><b>${esc(key.name)}</b><small>${esc(key.roles.join(', '))} · ${esc(key.expiresAt ? fmt(key.expiresAt) : 'No expiry')}</small></span>${status(key.status)}${key.status==='ACTIVE' ? `<button data-team-revoke="${esc(key.id)}">Revoke</button>` : ''}</div>`).join('') || '<p>No keys have been issued.</p>'}`;
+    content.querySelector('form').onsubmit = async event => {
+      event.preventDefault();
+      const button = event.submitter || event.currentTarget.querySelector("button.primary");
+      if (button.disabled) return;
+      button.disabled = true;
+      const fields = new FormData(event.currentTarget);
+      try {
+        const result = await api(base, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({name:fields.get('name'), roles:[fields.get('role')]})});
+        dialog.close();
+        showTeamKey(teamName(teamId), result.token);
+      } catch (error) { toast(error.message, true); }
+      finally { button.disabled = false; }
+    };
+    content.querySelectorAll('[data-team-revoke]').forEach(button => {
+      button.onclick = async () => {
+        if (!confirm('Revoke this access key? Clients using it will lose access.')) return;
+        button.disabled = true;
+        try { await api(`${base}/${encodeURIComponent(button.dataset.teamRevoke)}`, {method:'DELETE'}); await issueTeamToken(teamId); }
+        catch (error) { toast(error.message, true); button.disabled = false; }
+      };
+    });
+    if (!dialog.open) dialog.showModal();
+  } catch (error) { toast(error.message, true); }
+}
 async function lifecycle(id,name){if((name==='kill'||name==='undeploy')&&!confirm(`${name} this application deployment?`))return;try{await api(`/api/deployments/${id}/${name}`,{method:'POST'});toast(`${name} completed`);await load()}catch(error){toast(error.message,true);await load()}}
 async function packageDetails(packageId,teamId){try{const [artifact,version]=packageId.split(':'),item=await api(`/api/packages/${encodeURIComponent(artifact)}/${encodeURIComponent(version)}?teamId=${encodeURIComponent(teamId)}`),revisions=await api(`/api/revisions/package/${encodeURIComponent(packageId)}`);q('#detailsTitle').textContent=item.applicationName;q('#detailsSubtitle').textContent=`${packageId} · archive contents`;q('#detailsContent').innerHTML=`<div class="detail-grid"><div><small>TARGET</small><b>${esc(item.target)}</b></div><div><small>FILES</small><b>${item.fileCount||0}</b></div><div><small>STARTERS</small><b>${(item.tasks||[]).filter(x=>x.starter).length}</b></div><div><small>CHECKSUM</small><b title="${esc(item.sha256)}">${esc((item.sha256||'—').slice(0,12))}</b></div></div><h3>Packaged tasks</h3><div class="task-inventory">${(item.tasks||[]).map(task=>`<article><div><b>${esc(task.name)}</b><small>${esc(task.id)} · ${task.activityCount} activities</small></div>${status(task.starter?'STARTER':'SUB TASK')}</article>`).join('')||'<div class="empty">No task descriptors found.</div>'}</div><h3>Environment profiles</h3>${tags(item.environments||[])}<h3>Revision history</h3>${revisionHtml(revisions)}`;q('#detailsDialog').showModal()}catch(error){toast(error.message,true)}}
 async function deletePackage(packageId,teamId){if(!confirm(`Permanently delete package ${packageId} from team ${teamName(teamId)}? This removes the stored archive. To restore it, upload it again. All deployments using it must be undeployed first.`))return;try{const [artifact,version]=packageId.split(':');await api(`/api/packages/${encodeURIComponent(artifact)}/${encodeURIComponent(version)}?teamId=${encodeURIComponent(teamId)}`,{method:'DELETE'});toast('Package deleted');await load()}catch(error){toast(error.message,true)}}
@@ -80,16 +128,62 @@ q('#deploymentForm').onsubmit=async e=>{e.preventDefault();const secrets={};docu
 q('#dataPlaneForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/data-planes',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#planeName').value,type:q('#planeType').value,host:q('#planeHost').value,region:q('#planeRegion').value,namespaces:q('#planeNamespaces').value.split(',').map(x=>x.trim()).filter(Boolean),tags:q('#planeTags').value.split(',').map(x=>x.trim()).filter(Boolean),capacity:Number(q('#planeCapacity').value)})});q('#dataPlaneDialog').close();e.target.reset();toast('Data plane registered');await load()}catch(error){toast(error.message,true)}};
 q('#capabilityForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/capabilities',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#capabilityName').value,type:q('#capabilityType').value,version:q('#capabilityVersion').value,dataPlaneId:q('#capabilityPlane').value,namespace:q('#capabilityNamespace').value})});q('#capabilityDialog').close();toast('Capability provisioned');await load()}catch(error){toast(error.message,true)}};
 q('#resourceForm').onsubmit=async e=>{e.preventDefault();try{const global=q('#resourceScope').value==='global';await api('/api/resources',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#resourceName').value,type:q('#resourceType').value,scope:q('#resourceScope').value,dataPlaneId:global?'*':q('#resourcePlane').value,configuration:JSON.parse(q('#resourceConfiguration').value||'{}')})});q('#resourceDialog').close();toast('Resource configured');await load()}catch(error){toast(error.message,true)}};
-q('#teamForm').onsubmit=async e=>{e.preventDefault();const namespaceScopes=[...document.querySelectorAll('#teamScopes input:checked')].map(x=>({dataPlaneId:x.dataset.plane,namespace:x.dataset.namespace}));try{await api('/api/teams',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:q('#teamId').value,name:q('#teamName').value,description:q('#teamDescription').value,kind:'delivery',namespaceScopes})});q('#teamDialog').close();e.target.reset();toast('Delivery team provisioned with isolated namespaces');await load()}catch(error){toast(error.message,true)}};
+q('#teamForm').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter || event.currentTarget.querySelector("button.primary");
+  if (button.disabled) return;
+  button.disabled = true;
+  const namespaceScopes = [...document.querySelectorAll('#teamScopes input:checked')].map(input => ({dataPlaneId:input.dataset.plane, namespace:input.dataset.namespace}));
+  const name = q('#teamName').value;
+  const initialAccessKey = q('#teamGenerateKey').checked ? {name:'Initial access key', roles:[q('#teamKeyRole').value]} : null;
+  try {
+    const result = await api('/api/teams', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({id:q('#teamId').value, name, description:q('#teamDescription').value, kind:'delivery', namespaceScopes, initialAccessKey})});
+    q('#teamDialog').close();
+    event.target.reset();
+    q('#teamKeyRole').disabled = false;
+    if (result.initialAccessKey) showTeamKey(result.name, result.initialAccessKey.token);
+    toast('Delivery team provisioned');
+    await load();
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+};
 q('#principalForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/access/principals',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#principalName').value,type:q('#principalType').value,teamId:q('#principalTeam').value,permissions:[{role:q('#principalRole').value,scope:q('#principalScope').value,resourceId:q('#principalResource').value}]})});q('#principalDialog').close();toast('Access principal created');await load()}catch(error){toast(error.message,true)}};
-async function load(){try{const [health,session,teams]=await Promise.all(['/api/health','/api/session','/api/teams'].map(url=>api(url)));const [overview,dataPlanes,capabilities,applications,deployments,resources,principals,observability,audit]=await Promise.all(['/api/control-plane/overview','/api/data-planes','/api/capabilities','/api/applications','/api/deployments','/api/resources','/api/access/principals','/api/observability','/api/audit?limit=250'].map(url=>api(url)));Object.assign(state,{health,session,teams,overview,dataPlanes,capabilities,applications,deployments,resources,principals,observability,audit});if(!state.teams.some(x=>x.id===state.assetTeam))state.assetTeam='technology-team';q('#health').textContent=`ONLINE · v${health.version}`;q('#health').classList.remove('offline');q('#version').textContent=health.version;render()}catch(error){q('#health').textContent='CONTROL PLANE OFFLINE';q('#health').classList.add('offline');toast(error.message,true)}}
+async function load() {
+  try {
+    const session = await api('/api/session');
+    const delivery = session.teamKind === 'delivery';
+    const [health, applications, deployments, observability] = await Promise.all(['/api/health','/api/applications','/api/deployments','/api/observability'].map(url => api(url)));
+    if (delivery) {
+      const targets = await api('/api/deployment-targets');
+      Object.assign(state,{teams:[session.team], dataPlanes:targets.dataPlanes, capabilities:targets.capabilities,
+        assetTeam:session.teamId, overview:null, resources:[], principals:[], audit:[]});
+    } else {
+      const [teams,overview,dataPlanes,capabilities,resources,principals,audit] = await Promise.all(['/api/teams','/api/control-plane/overview','/api/data-planes','/api/capabilities','/api/resources','/api/access/principals','/api/audit?limit=250'].map(url => api(url)));
+      Object.assign(state,{teams,overview,dataPlanes,capabilities,resources,principals,audit});
+      if (!teams.some(item => item.id === state.assetTeam)) state.assetTeam = 'technology-team';
+    }
+    Object.assign(state,{health,session,applications,deployments,observability});
+    document.body.toggleAttribute('data-delivery-readonly', delivery && !session.roles.includes('Application Manager'));
+    const selected = q(`#nav [data-view="${state.view}"]`);
+    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && button.dataset.view !== 'applications';
+    q('#health').textContent = `ONLINE · v${health.version}`;
+    q('#health').classList.remove('offline');
+    q('#version').textContent = health.version;
+    if (selected?.hidden) q('#nav [data-view="applications"]').click();
+    else render();
+  } catch (error) {
+    q('#health').textContent = 'CONTROL PLANE UNAVAILABLE';
+    q('#health').classList.add('offline');
+    toast(error.message,true);
+  }
+}
 async function editDataPlane(id){const x=state.dataPlanes.find(v=>v.id===id);if(!x)return;const name=await askControlPlaneValue('Data plane name',x.name);if(!name||name===x.name)return;try{await api(`/api/data-planes/${id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({...x,id,name})});toast('Data plane updated');await load()}catch(e){toast(e.message,true)}}
 async function editCapability(id){const x=state.capabilities.find(v=>v.id===id);if(!x)return;const name=await askControlPlaneValue('Capability name',x.name);if(!name||name===x.name)return;try{await api(`/api/capabilities/${id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({...x,name})});toast('Capability updated');await load()}catch(e){toast(e.message,true)}}
 async function editTeam(id){const x=state.teams.find(v=>v.id===id);if(!x)return;const name=await askControlPlaneValue('Delivery team name',x.name);if(!name||name===x.name)return;try{await api(`/api/teams/${id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({...x,id,name})});toast('Delivery team updated');await load()}catch(e){toast(e.message,true)}}
 async function editPrincipal(id){const x=state.principals.find(v=>v.id===id);if(!x)return;const name=await askControlPlaneValue('User/principal name',x.name);if(!name||name===x.name)return;try{await api(`/api/access/principals/${id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({...x,name})});toast('User/principal updated');await load()}catch(e){toast(e.message,true)}}
 function renderDataPlanes(){setStats([metric(state.dataPlanes.length,'REGISTERED'),metric(state.dataPlanes.filter(x=>x.status==='ONLINE').length,'RUNNING'),metric(state.dataPlanes.filter(x=>x.type==='kubernetes').length,'KUBERNETES'),metric(state.dataPlanes.reduce((n,x)=>n+(x.applicationCount||0),0),'APPLICATIONS')]);action('Register data plane',()=>q('#dataPlaneDialog').showModal());q('#content').innerHTML=panel('Data planes','Logical runtime boundaries across Kubernetes and on-premises infrastructure',`<div class="cards">${state.dataPlanes.map(x=>`<article class="card"><div class="card-head"><div><small>${esc(x.type).toUpperCase()}</small><b>${esc(x.name)}</b></div>${status(x.status)}</div><dl><dt>Region</dt><dd>${esc(x.region)}</dd><dt>Namespaces</dt><dd>${esc((x.namespaces||[]).join(', '))}</dd><dt>Capacity</dt><dd>${x.capacity||0}</dd></dl><div class="actions"><button onclick="dataPlaneDetails('${esc(x.id)}')">View</button><button onclick="editDataPlane('${esc(x.id)}')">Edit</button></div></article>`).join('')}</div>`)}
 function renderCapabilities(){setStats([metric(state.capabilities.length,'PROVISIONED'),metric(state.capabilities.filter(x=>x.health==='RUNNING').length,'RUNNING'),metric(new Set(state.capabilities.map(x=>x.dataPlaneId)).size,'DATA PLANES'),metric(new Set(state.capabilities.map(x=>x.type)).size,'CAPABILITY TYPES')]);action('Provision capability',openCapability);q('#content').innerHTML=panel('Capabilities','Product runtimes provisioned into data-plane namespaces',`<div class="cards">${state.capabilities.map(x=>`<article class="card"><div class="card-head"><div><small>${esc(x.type).toUpperCase()}</small><b>${esc(x.name)}</b></div>${status(x.health)}</div><p>${esc(planeName(x.dataPlaneId))} / ${esc(x.namespace)} · ${esc(x.version)}</p><button onclick="editCapability('${esc(x.id)}')">Edit configuration</button></article>`).join('')||'<div class="empty">No capabilities provisioned.</div>'}</div>`)}
-function renderTeams(){const delivery=state.teams.filter(x=>x.kind==='delivery'&&x.status==='ACTIVE');setStats([metric(state.teams.filter(x=>x.status==='ACTIVE').length,'ACTIVE TEAMS'),metric(delivery.length,'DELIVERY TEAMS'),metric(delivery.reduce((n,x)=>n+(x.namespaceScopes||[]).length,0),'ISOLATED NAMESPACES'),metric('TECHNOLOGY','CONTROL PLANE OWNER')]);action('Provision delivery team',openTeam);q('#content').innerHTML=panel('Delivery teams','Assets and namespaces isolated by team',`<div class="cards">${delivery.map(x=>`<article class="card"><div class="card-head"><b>${esc(x.name)}</b>${status(x.status)}</div><p>${esc(x.description||'Delivery team')}</p>${tags((x.namespaceScopes||[]).map(s=>`${planeName(s.dataPlaneId)} / ${s.namespace}`))}<div class="actions"><button onclick="editTeam('${esc(x.id)}')">Edit configuration</button><button onclick="issueTeamToken('${esc(x.id)}')">Issue credential</button></div></article>`).join('')||'<div class="empty">No delivery teams.</div>'}</div>`)}
+function renderTeams(){const delivery=state.teams.filter(x=>x.kind==='delivery'&&x.status==='ACTIVE');setStats([metric(state.teams.filter(x=>x.status==='ACTIVE').length,'ACTIVE TEAMS'),metric(delivery.length,'DELIVERY TEAMS'),metric(delivery.reduce((n,x)=>n+(x.namespaceScopes||[]).length,0),'ISOLATED NAMESPACES'),metric('TECHNOLOGY','CONTROL PLANE OWNER')]);action('Provision delivery team',openTeam);q('#content').innerHTML=panel('Delivery teams','Assets and namespaces isolated by team',`<div class="cards">${delivery.map(x=>`<article class="card"><div class="card-head"><b>${esc(x.name)}</b>${status(x.status)}</div><p>${esc(x.description||'Delivery team')}</p>${tags((x.namespaceScopes||[]).map(s=>`${planeName(s.dataPlaneId)} / ${s.namespace}`))}<div class="actions"><button onclick="editTeam('${esc(x.id)}')">Edit configuration</button><button onclick="issueTeamToken('${esc(x.id)}')">Access keys</button></div></article>`).join('')||'<div class="empty">No delivery teams.</div>'}</div>`)}
 function renderAccess(){setStats([metric(state.principals.length,'PRINCIPALS'),metric(state.principals.filter(x=>x.type==='user').length,'USERS'),metric(state.teams.filter(x=>x.kind==='delivery'&&x.status==='ACTIVE').length,'DELIVERY TEAMS'),metric(state.principals.filter(x=>x.type==='idp-group').length,'IDP GROUPS')]);action('Add principal',openPrincipal);q('#content').innerHTML=panel('Access control','Technology-owned RBAC principals',`<div class="access-list">${state.principals.map(x=>`<div class="principal"><div class="avatar">${esc(x.name.slice(0,2).toUpperCase())}</div><div><b>${esc(x.name)}</b><small>${esc(x.type)} · ${esc(teamName(x.teamId))}</small></div><div class="actions"><button onclick="editPrincipal('${esc(x.id)}')">Edit configuration</button></div></div>`).join('')}</div>`)}
 function ensureActionDialog(){let dialog=q('#applicationActionsDialog');if(dialog)return dialog;dialog=document.createElement('dialog');dialog.id='applicationActionsDialog';dialog.innerHTML='<div class="modal-title"><div><h2 id="applicationActionsTitle">Application actions</h2><small id="applicationActionsSubtitle"></small></div><button class="icon" data-close>×</button></div><div id="applicationActionsContent"></div>';document.body.appendChild(dialog);dialog.querySelector('[data-close]').onclick=()=>dialog.close();return dialog}
 function ensureLogsDialog(){let dialog=q('#applicationLogsDialog');if(dialog)return dialog;dialog=document.createElement('dialog');dialog.id='applicationLogsDialog';dialog.innerHTML='<div class="modal-title"><div><h2>Runtime logs</h2><small id="applicationLogsSubtitle"></small></div><button class="icon" data-close>×</button></div><div id="applicationLogsContent"></div>';document.body.appendChild(dialog);dialog.querySelector('[data-close]').onclick=()=>dialog.close();return dialog}

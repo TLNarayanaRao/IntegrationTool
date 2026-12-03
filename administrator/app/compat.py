@@ -32,8 +32,12 @@ def application_environment(values):
 
 
 def worker_environment():
-    """Keep the frozen Linux Control Plane's private libraries out of external workers."""
+    """Keep platform credentials and private library paths out of workers."""
     result = os.environ.copy()
+    for name in ('ADMIN_KEY', 'MINA_ADMIN_API_KEY', 'FABRIC_ADMIN_API_KEY', 'MINA_ADMIN_SECRET_KEY',
+                 'FABRIC_ADMIN_SECRET_KEY', 'MINA_AGENT_KEY', 'FABRIC_AGENT_KEY', 'MINA_AGENT_KEY_FILE',
+                 'FABRIC_AGENT_KEY_FILE'):
+        result.pop(name, None)
     if sys.platform.startswith('linux') and getattr(sys, 'frozen', False):
         original = result.pop('LD_LIBRARY_PATH_ORIG', None)
         if original is None:

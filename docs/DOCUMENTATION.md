@@ -77,17 +77,22 @@ PostgreSQL accepts libpq connection strings and JDBC-style PostgreSQL URLs. Conf
 
 ## Updating the guide
 
-From the repository root, install the documentation authoring dependencies into your chosen Python environment:
+Install Python 3.9 or newer with `venv` and pip available. From the repository root:
 
 ```powershell
-python -m pip install -r scripts/documentation-requirements.txt
 cd frontend
-npm run docs:build
-npm run docs:check
+npm.cmd ci
+npm.cmd run docs:build
+npm.cmd run docs:check
 node --test scripts/documentation.test.mjs
 ```
 
-If Python is not on PATH, set `MINA_DOCS_PYTHON` to its executable path before running `docs:build`. The Python dependencies are build-time only, not required to read the site or PDF.
+On Linux or macOS, use `npm` in place of `npm.cmd`. The first `docs:build` creates
+`backend/build/docs-venv` and installs `scripts/documentation-requirements.txt`
+using the configured pip package index or cache. Later builds reuse that
+environment. Set `MINA_DOCS_PYTHON` only to use a different interpreter with
+the documentation dependencies already installed. `docs:check` verifies the
+generated files without starting Python.
 
 `npm run build` checks that the generated documentation matches the selected source files. After changing those sources, regenerate the guide. The site and PDF are copied from `frontend/public/help` to `frontend/dist/help` by Vite and included in the normal Studio distribution. Rebuild the frontend and installer to deliver updated documentation to installed machines. Keep the whole help directory together when copying it for offline use; opening `index.html` directly also works without a server.
 
@@ -153,13 +158,79 @@ require a lookup. A separate rules-only workbook can accompany a workbook with a
 named mapping sheet. For a source JSON Schema that disallows extra fields, a rule
 that refers to a missing field reports its workbook, worksheet, and row during
 generation.
+
+In a project-level AI Build requirement or Jira new-project description, write
+rules in plain English. **Filters** runs before **Validations**. Rules within
+each stage run in written order, followed by workbook rules for that stage.
+
+```text
+Host POST /orders using an HTTP Listener. Parse JSON.
+Skip orders when status is CANCELLED. Amount must be positive.
+```
+
+Use field comparisons such as `country is "United States"`, `amount is at most
+zero`, or `customer.id is missing`. Join comparisons with `and` or `or`. Text
+values are case-sensitive. Use backticks around a field name to preserve its
+spelling at the start of a sentence, as in `` `Amount` must be positive ``.
+For explicit rules, start a line with `Filter when:` or `Reject when:` and
+optionally add `=>` followed by a message.
+
+```text
+Host POST /orders using an HTTP Listener. Parse JSON.
+Filter when: ${request.status} = "CANCELLED" => Skip cancelled orders
+Reject when: ${request.amount} <= 0 => Amount must be positive
+```
+
+AI Build shows the inferred conditions and generates sample fixtures for accepted,
+filtered, and rejected outcomes where it finds matching inputs. It checks the
+fixtures against the generated rule tasks. If no sample is found for an outcome,
+the preview shows a coverage gap. A gap can occur when an earlier filter
+intercepts requests before a validation rule can reject them.
+
+To test an additional rule outcome in AI Build, upload a JSON fixture such as
+`{"request":{"status":"OPEN","amount":0}}` and select **Validation failed**
+for that sample. Choose **Accepted** or **Filtered** for other fixtures. Supply
+an `enrichment` field when the rules read lookup results. The `request` field
+represents the parsed document from Router. These are rule-stage tests. They
+skip full request schema validation, listeners, lookups, and publication.
+You can mix rule and mapping tests in one preview. A failed test blocks Apply.
+
 Draft a new project-level flow with an ordered success path. **Replace Task** and
 Jira's existing-flow insertion retain their single-task behavior.
+
+### Choose activities in AI Build
+
+Use the activity name shown in the palette. For example, ask AI Build to use
+**AMQP Receive Message**, **Parse JSON**, and **Snowflake Insert**. Use
+**Script Transform** when requesting MINA's script-based Transform activity.
+Use explicit settings such as `Source queue: "orders.in"` and
+`Target URL: "https://api.example.com/orders"` where applicable.
+
+The preview lists **Activity eligibility and setup**. It checks every palette
+operation and shows which generated activities still need inputs or connection
+settings. An operation may depend on flow context, such as HTTP Response within
+an inbound request flow, or Call Sub Task with a resolvable target. For the local
+builder, create the Sub Task calls in Studio or request a complete call chain
+with model assistance. Add Java Activity, Python Invoke, and External Command
+directly in Studio with your own implementation.
+
+For a CloudEvents flow, try “Host POST /events using an HTTP Listener. Parse
+JSON. Create CloudEvent. Event type: orders.received. Event source: /orders.”
+Connection authentication, partner agreements, schemas and provider-specific
+settings still need to be reviewed before running the flow.
 
 ### Generate from schemas and an Excel mapping workbook
 
 Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You
-can also refer to a saved project schema by name or to a design file by a
+can select the uploaded **Source schema** and **Target schema** under **Design
+file roles** and check each mapping workbook to include. After selecting an XSD,
+choose its **Source XSD root** or **Target XSD root**. For each checked workbook,
+choose its **Mapping worksheet**. Selections take precedence over filenames,
+root names, and worksheet names in the requirement. Keep supporting XSD imports and
+includes attached. If you leave both schema roles on inference, AI Build uses
+the requirement and upload order as before.
+
+You can also refer to a saved project schema by name or to a design file by a
 path relative to the saved project's folder. Use the relative path when saved
 schemas in different folders have the same filename. Each set of contracts and
 workbooks belongs to one entry flow. Generate independent entry flows separately.
@@ -180,10 +251,11 @@ same source and target contracts. Assign each target field in one workbook.
 If two workbooks assign the same target, the error identifies both files
 and rows.
 
-Each workbook’s first mapping worksheet uses **Source Field** and **Target Field**
+The selected mapping worksheet in each workbook uses **Source Field** and **Target Field**
 column headers, with one literal path per row. For example, `Order.item`
-maps to `Delivery.product`. To use a worksheet named `Mappings` in each
-workbook, add `Mapping sheet: "Mappings"` to the prompt.
+maps to `Delivery.product`. Leave the selector on inference to use the worksheet
+named in the requirement or the workbook’s first mapping worksheet. AI Build
+reads **Filters** and **Validations** from checked workbooks separately.
 The optional **Transformation** column accepts
 Trim, Uppercase, or Lowercase. The build validates workbook paths and reports
 the row for unresolved or conflicting mappings. Without a workbook, it

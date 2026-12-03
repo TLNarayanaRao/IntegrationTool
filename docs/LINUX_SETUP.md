@@ -48,14 +48,27 @@ the application archive separately through Studio or the Control Plane, select i
 environment, and provide its secrets and connection settings. For the single-host
 install, select Data Plane `localhost`, namespace `default`, and **Integration Runtime**.
 
-To inspect a running Control Plane from Studio, open **Deployment Explorer**
-from the Deployment ribbon or File menu. Enter the HTTPS URL and access key for
-each environment. Use a local HTTP URL for a Control Plane on the same machine
-as the Studio backend. Studio remembers the connection name and URL. Re-enter
-the key when reconnecting or changing the URL. The inventory shows the applications visible to the
-key, their state, health, environment, data plane, namespace, and instance count.
-Refreshing a connection keeps its search and environment filters when the
-selected environment is still present.
+### Add a deployment environment in Studio
+
+1. Obtain the Control Plane base URL and an **Application Viewer** key for the
+   delivery team. Use an **Application Manager** key if you will also deploy from
+   Packaging. For a remote connection, use the HTTPS URL. HTTP is available for
+   a Control Plane on the same machine as the Studio backend.
+2. In Studio, select **Deployment Explorer** in the **Deployment** ribbon or
+   **File** menu. Select **New connection**, enter a name such as `QA`, enter
+   the Control Plane URL and paste the access key. With a private CA, enter the
+   CA certificate PEM path on the machine running the Studio backend.
+3. Select **Load deployments**. Filter **Environment** to `qa` or the packaged
+   profile you want. Check the application, package version, namespace, desired
+   and running instances, health, and last health check. **PENDING** means the
+   runtime has yet to confirm health. **STALE** means its last report is older
+   than three minutes. **FAILED** or **UNHEALTHY** warrants checking runtime logs
+   in Control Plane.
+4. Select **Refresh deployments** after deploying or starting the application.
+   Repeat **New connection** for other Control Plane URLs. Studio saves the
+   connection name and URL in the browser and asks for the key again when you
+   reconnect. Multiple packaged profiles on one Control Plane appear under
+   **Environment**.
 
 You can qualify either Python archive from a clean directory without a Studio
 checkout. Run `python path/to/application.pympkg --check`, then run a specific
@@ -286,7 +299,20 @@ The built-in **Technology Team** is the permanent Control Plane owner. It regist
 
 Each data delivery team must be assigned one or more exclusive `{data plane, namespace}` scopes. The same namespace cannot be assigned to two active delivery teams. Packages, extracted package storage, deployments, environment requirements, encrypted secrets, runtime logs, lifecycle operations, and application observability carry an immutable `teamId`. Backend authorization returns `404` when another delivery team probes an asset identifier, preventing both access and asset discovery.
 
-Technology Team can upload a package on behalf of a delivery team by selecting its name beside **Upload package**. Delivery automation uses a one-time credential issued from **Delivery teams** and sends it in `X-Control-Plane-Key`. Only a SHA-256 hash of that credential is stored. An Application Manager token can upload, deploy, manage secrets, run lifecycle operations, and inspect its own team assets. An Application Viewer token is read-only. Delivery credentials cannot access Control Plane overview, data-plane registration, capabilities, resources, team/access administration, global monitoring, or audit APIs.
+To onboard each team, register its data plane and namespaces and provision an
+**Integration Runtime** capability in each target namespace. Open **Delivery teams**,
+select **Provision delivery team**, assign the namespaces, and leave **Generate
+initial access key** selected. Choose the role and copy the key when it appears.
+The key is reusable until it expires or is revoked. Control Plane shows it once
+and stores only its SHA-256 hash. To issue a replacement or revoke a key, use the
+team's **Access keys** action. Automation sends the key in `X-Control-Plane-Key`.
+An **Application Manager** can upload, deploy, manage secrets, run lifecycle
+operations, and enable timing collection for their team's deployments. An
+**Application Viewer** can inspect deployments and download timing reports.
+Delivery keys are restricted to the assigned team's assets and deployment targets.
+Technology Team retains access to all teams. Host-based runtimes share the OS
+account used by their data-plane service. Run mutually untrusted teams on separate
+hosts or in appropriately isolated workloads.
 
 For production, configure corporate identity-provider groups at the reverse proxy or identity gateway and exchange their authenticated team identity for scoped Control Plane credentials. Never expose the Technology Team key to delivery pipelines.
 
@@ -324,11 +350,11 @@ The runtime receives `MINA_APPLICATION_DIR`, `MINA_ENVIRONMENT`, `MINA_DEPLOYMEN
 
 ## Package and deployment workflow
 
-1. In Studio Packaging, select the starter tasks, environments, target, archive format (`.mpkg`, `.zip`, `.tar.gz`, or `.ear`), and deployment files. Only selected starter tasks and their recursively called Sub Tasks are packaged. Legacy `.ifpkg` uploads remain supported during the compatibility period.
+1. In Studio Packaging, select the starter tasks, environments, target, and archive format. Choose **Python compatibility archive** or **Direct Python archive** for `.pympkg`. Only selected starter tasks and their recursively called Sub Tasks are packaged. Legacy `.ifpkg` uploads remain supported during the compatibility period.
 2. Select **Export archive** for an offline bundle, or enter the Control Plane URL, credential, team, data plane, namespace, capability, deployment environment, and required secrets and select **Deploy to Control Plane**. Studio builds the archive once, uploads those exact bytes, creates the deployment, and reports the Control Plane deployment ID/state. Credentials and secret values are transient and are not saved in the project or package.
 3. Alternatively, upload an exported archive in **Applications**. Administrator rejects traversal paths, links/devices, duplicate paths, oversized expansion, unsupported formats, missing project/task artifacts, and invalid manifests.
 4. Review checksum, target, profiles, selected task metadata, and secret requirements.
-5. For local on-premises deployment, **Start** uses `MINA_ADMIN_RUNTIME_COMMAND`. Generated packages contain Linux `install.sh`/`deploy.sh` and Windows `install.ps1`/`deploy.ps1`/`start.ps1` assets. If the command adapter is not configured, startup fails visibly rather than reporting a false running state.
+5. For a local on-premises deployment, select **Start**. Standard deployment packages use `MINA_ADMIN_RUNTIME_COMMAND`. Both current Python formats run `python -m application.main --environment <profile>` with the configured `MINA_PYTHON_EXECUTABLE` or the non-frozen Control Plane's interpreter. On a frozen Control Plane, set `MINA_PYTHON_EXECUTABLE` to the installed runtime virtual environment's interpreter. A registered Linux agent starts assigned deployments and uses the installed runtime virtual environment. Run `python application.pympkg --check --environment <profile>` on the target with the same overrides before enabling live traffic. Then send a test request or event and check the response and activity logs.
 6. See the [container deployment guide](CONTAINER_DEPLOYMENT.md) to build standalone images from standard `.mpkg` or Python archives. A Cloud `.mpkg` also includes templates for self-managed Kubernetes. The registered Kubernetes Python agent reconciles Cloud Python exports into Deployments, Services and Secrets.
 
 For GitHub Actions, see [Build and deploy a MINA EAR](GITHUB_ACTIONS_EAR.md) for the headless build, workflow template, and Linux deployment settings.
@@ -341,6 +367,30 @@ Legal lifecycle transitions are enforced. Package deletion is blocked while any 
 Application health is evaluated per deployment. For the local command adapter, Control Plane verifies each managed runtime PID. Remote and Kubernetes agents report `HEALTHY`, `DEGRADED`, `UNHEALTHY`, or `UNKNOWN` in the `deploymentHealth` object of their data-plane heartbeat; Control Plane does not infer application health merely because the data plane is online. Health checks can be disabled per deployment.
 
 Starter Task start/stop changes the deployment's desired starter set. A running local deployment is restarted with `MINA_ENABLED_STARTERS` containing only enabled task IDs. Remote and Kubernetes runtime agents reconcile the same desired state and may report their observed task state with the health heartbeat. Whole-application lifecycle state and individual Starter Task state remain separate.
+
+### Enable and report application timings
+
+1. In Control Plane, select **Applications → Deployments**, open the application,
+   and select **Metrics → Enable collection**. Collection is per deployment and
+   works on the local runtime and registered host-based data-plane agents.
+   Timing collection from Kubernetes pod logs is outside this workflow.
+2. Run the application and select **Refresh report** after the next agent poll.
+   The summary shows invocation and failure counts and minimum, average, maximum,
+   and total duration by activity. Nested calls can contribute to both their own
+   duration and the calling activity's duration. Listener entries measure the
+   event handoff where the runtime supplies that timing.
+3. Enter an inclusive UTC date range or leave both dates blank and select
+   **Export CSV** for all recorded invocations. The CSV includes task, activity,
+   worker, timestamp, duration, outcome, and correlation ID when available.
+   Collection starts when enabled. Pausing it preserves earlier timings and
+   excludes events that occur during the pause. Re-export a Direct Python archive
+   built with an earlier Studio version to include its activity timings.
+4. Control Plane retains timings in `activity-metrics.sqlite3` under
+   `MINA_ADMIN_DATA_DIR` without a day limit or automatic purge. Provide enough
+   disk for the execution rate and include this database in consistent backups.
+   With a live SQLite database, use SQLite's backup API or stop Control Plane
+   before copying its database files. Keep agent worker logs available while
+   delivery is disconnected so the agent can catch up when it reconnects.
 
 ## Control-plane model and screens
 
@@ -363,7 +413,8 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
 - `GET|POST /api/resources`; `DELETE /api/resources/{id}`
 - `GET|POST /api/access/principals`
 - `GET|POST /api/teams`; `PUT|DELETE /api/teams/{id}`
-- `POST /api/teams/{id}/tokens`; `DELETE /api/teams/{id}/tokens/{tokenId}`
+- `GET|POST /api/teams/{id}/tokens`; `DELETE /api/teams/{id}/tokens/{tokenId}`
+- `GET /api/deployment-targets` returns the namespaces and runtime capabilities visible to the access key.
 - `GET /api/session`
 - `GET /api/applications`
 - `GET|POST /api/packages`; `GET|DELETE /api/packages/{artifact}/{version}`
@@ -375,6 +426,7 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
 - `PUT /api/deployments/{id}/secrets`
 - `POST /api/deployments/{id}/{start|stop|restart|kill|undeploy}`
 - `GET /api/deployments/{id}/logs`
+- `GET|PUT /api/deployments/{id}/activity-metrics`. Use `start=YYYY-MM-DD`, `end=YYYY-MM-DD`, and `format=csv` for an invocation export. Omit both dates for all history.
 - `GET /api/revisions/{package|deployment}/{id}`
 
 ## Security, recovery, and troubleshooting

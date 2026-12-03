@@ -21,6 +21,8 @@ from .project import DEFAULT_ENVIRONMENT, build_project
 
 
 LOG = logging.getLogger('mina.python')
+TIMING_LOG = LOG.getChild('timing')
+TIMING_LOG.setLevel(logging.INFO)
 RUNTIME = WorkflowRuntime()
 
 
@@ -57,9 +59,12 @@ def _properties(project, environment: str) -> dict:
 
 
 def _record(result) -> None:
+    managed = bool(os.environ.get('MINA_DEPLOYMENT_ID'))
     for entry in result.logs:
-        LOG.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO),
-                json.dumps(entry, ensure_ascii=False, default=str))
+        timed = managed and entry.get('kind') in ('activity', 'event') and entry.get('durationMs') is not None
+        logger = TIMING_LOG if timed else LOG
+        logger.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO),
+                   json.dumps(entry, ensure_ascii=False, default=str))
 
 
 async def run_task(task_id: str, payload: Any = None, environment_name: str = DEFAULT_ENVIRONMENT) -> Any:

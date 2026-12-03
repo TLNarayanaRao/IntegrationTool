@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from .ai_activity_catalog import publication_operation
 from .mapper import rewrite_references
 
 
@@ -15,6 +16,8 @@ PATH = r'[A-Za-z_@][\w@-]*(?:\.(?:[\w@-]+))*'
 RULE_REF = rf'\$\{{(?:request|enrichment)(?:\.{PATH})?\}}'
 RULE_TOKEN = re.compile(rf'''{RULE_REF}|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|>=|<=|!=|==|[=<>()]|\b(?:and|or|not|true|false|null)\b''', re.I)
 COMPARISONS = {'=', '==', '!=', '<', '>', '<=', '>='}
+INLINE_RULE = re.compile(r'^\s*(?:[-*]\s+)?(Filter when|Reject when)\s*:\s*(.*)$', re.I)
+RULE_MESSAGE = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(=>)''')
 
 
 def compile_condition(condition, location):
@@ -80,6 +83,45 @@ def compile_condition(condition, location):
     return ''.join((' ' if index and token != ')' and tokens[index - 1] != '(' else '') +
                    ('${input.' + token[2:] if token.startswith('${') else token)
                    for index, token in enumerate(tokens))
+
+
+def inline_rules(requirement):
+    """Separate locally compiled rule declarations from connector instructions."""
+    from .ai_rule_inference import infer_line, infer_rule
+
+    prompt, rules = [], []
+    fenced = False
+    for number, line in enumerate(requirement.splitlines(), 1):
+        if line.lstrip().startswith('```'):
+            fenced = not fenced
+        match = None if fenced else INLINE_RULE.fullmatch(line)
+        if not match:
+            if fenced or line.lstrip().startswith('```'):
+                prompt.append(line)
+            else:
+                remaining, inferred = infer_line(line, number)
+                prompt.append(remaining)
+                rules.extend(inferred)
+            continue
+        stage = 'Filters' if match[1].lower() == 'filter when' else 'Validations'
+        declaration = match[2]
+        separator = next((token for token in RULE_MESSAGE.finditer(declaration) if token[1]), None)
+        expression = declaration[:separator.start()] if separator else declaration
+        reason = declaration[separator.end():].strip()[:240] if separator else ''
+        location = f'Requirement line {number} ({match[1]})'
+        expression = expression.strip()
+        if not expression:
+            raise ValueError(f'{location}: enter a filter or validation condition.')
+        if '${' not in expression:
+            natural = 'Filter when ' if stage == 'Filters' else 'Reject when '
+            try:
+                stage, expression = infer_rule(natural + expression)
+            except (ValueError, SyntaxError) as error:
+                raise ValueError(f'{location}: {error}') from error
+            location = f'Requirement line {number} (inferred rule)'
+        rules.append((stage, compile_condition(expression, location), reason, location))
+        prompt.append('')
+    return '\n'.join(prompt).strip(), rules
 
 
 def _rule_context(stage_rules):
@@ -176,7 +218,7 @@ def _success_path(task):
     return path, handlers, handler_edges
 
 
-def apply_stages(proposal, requirement, assets=None):
+def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     from .ai_build_assets import DESTINATIONS, MAPPING_TASK_ID, SOURCES, _wire_document
 
     project = proposal['project']
@@ -248,9 +290,9 @@ def apply_stages(proposal, requirement, assets=None):
                 continue
             if is_enrichment(item, requirement):
                 stage = 'Enrichment'
-            elif operation in DESTINATIONS or operation in {('jdbc', 'update'), ('sap', 'post_idoc'), ('jms', 'send_message')} or cfg.get('taskId') == 'ai-delivery':
+            elif operation in DESTINATIONS or publication_operation(operation) or cfg.get('taskId') == 'ai-delivery':
                 stage = 'Publication'
-            elif kind in ('mapper', 'native_map', 'transform', 'ai_transform') or cfg.get('taskId') == MAPPING_TASK_ID or cfg.get('operation') == 'render':
+            elif kind in ('mapper', 'native_map', 'transform', 'ai_transform', 'script_transform') or cfg.get('taskId') == MAPPING_TASK_ID or cfg.get('operation') == 'render':
                 stage = 'Transformation'
             elif kind == 'log':
                 stage = pending_stage
@@ -270,7 +312,7 @@ def apply_stages(proposal, requirement, assets=None):
         for item in path:
             item['name'] = item['id']
         if 'enrichment' in rule_context and not stages['Enrichment']:
-            raise ValueError(f'{task["name"]}: a workbook rule reads enrichment fields. Add the lookup to Enrichment or update the rule.')
+            raise ValueError(f'{task["name"]}: a rule reads enrichment fields. Add the lookup to Enrichment or update the rule.')
 
         package = 'AI-Build' if len(roots) == 1 else f'AI-Build/Flow-{index}'
         calls = [node(name, 'call_task', {'taskId': unique(f'{task["id"]}-{name.lower()}')}) for name in STAGES]
@@ -297,7 +339,7 @@ def apply_stages(proposal, requirement, assets=None):
                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)
         source_field = SOURCES.get((source['type'], source['config'].get('operation')))
         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
-        request = _ref(parsed['id']) if parsed else _ref(source['id'], source_field)
+        request = _ref(parsed['id'], 'value' if parsed['type'] == 'avro' else '') if parsed else _ref(source['id'], source_field)
         return_value = _ref(router_steps[-1]['id']) if router_steps else '${input.value}'
         # If the workbook checks body fields, decode early, but keep the raw input
         # on the original data path for processors that explicitly consume it.
@@ -312,7 +354,7 @@ def apply_stages(proposal, requirement, assets=None):
                 proposal['planningDecisions'] = [item for item in proposal.get('planningDecisions', []) if 'parsed once' not in item]
                 proposal['planningDecisions'].append('Inspect request fields in Router before evaluating workbook rules or logging selected business keys.')
         if not parsed and 'request' in rule_context and source_field:
-            raise ValueError(f'{task["name"]}: workbook rules need structured request fields. Add Parse JSON or Parse XML before checking the request, or attach the source and target contracts.')
+            raise ValueError(f'{task["name"]}: rules need structured request fields. Add Parse JSON or Parse XML before checking the request, or attach the source and target contracts.')
         request_path = request[:-1] + '.'
         transaction = 'coalesce(' + ', '.join([*(request_path + path + '}' for path in transactions),
                                                _ref(source['id'], 'correlationId'), _ref(source['id'], 'headers.JMSCorrelationID'),
@@ -342,8 +384,11 @@ def apply_stages(proposal, requirement, assets=None):
             if rules := stage_rules.get(name):
                 steps, stage_edges = _rule_steps(name, start, steps[-1], rules, node, edge)
             position(steps)
-            project['tasks'].append({'id': call['config']['taskId'], 'name': name, 'kind': 'subtask', 'package_path': package,
-                                     'activities': steps, 'transitions': stage_edges})
+            stage_task = {'id': call['config']['taskId'], 'name': name, 'kind': 'subtask', 'package_path': package,
+                          'activities': steps, 'transitions': stage_edges}
+            project['tasks'].append(stage_task)
+            if rules and policy_tasks is not None:
+                policy_tasks.append(stage_task)
             call['config']['inputMappings'] = {'value': '${last}' if i == 0 else '${last.value}', 'original': '${input}'}
             if name == 'Transformation' and mapping_call:
                 bound = mapping_call['config']['inputMappings']['payload']
@@ -405,3 +450,48 @@ def _rule_steps(name, start, accepted, rules, node, edge):
         steps.extend([log, rejected])
         edges.extend([edge(check, log, 'success_condition', condition), edge(check, following, 'success_no_match'), edge(log, rejected)])
     return steps, edges
+
+
+async def test_policy_samples(tasks, samples):
+    """Run only the compiler-owned rule subtasks on post-Router fixture data."""
+    from .models import Project
+    from .runtime import WorkflowRuntime
+
+    preview = Project(id='ai-rule-preview', name='AI Rule Preview', tasks=tasks)
+    needs_enrichment = {task.id for task in preview.tasks if 'enrichment' in _rule_context({task.id: [
+        (edge.condition, '') for edge in task.transitions if edge.type == 'success_condition'
+    ]})}
+    results = []
+    for sample in samples:
+        row = {'name': sample.name, 'expectedOutcome': sample.expected_outcome}
+        try:
+            fixture = json.loads(sample.content)
+        except (ValueError, RecursionError):
+            fixture = None
+        if not isinstance(fixture, dict) or 'request' not in fixture:
+            results.append({**row, 'status': 'failed', 'message': 'Use a JSON object with a request field and optional enrichment field.'})
+            continue
+        envelope = {'request': fixture['request'], 'value': fixture['request'], 'transactionId': 'sample-preview'}
+        if 'enrichment' in fixture:
+            envelope['enrichment'] = fixture['enrichment']
+        outcome, reason, error = 'accepted', '', ''
+        runtime = WorkflowRuntime()
+        for task in preview.tasks:
+            if task.id in needs_enrichment and 'enrichment' not in envelope:
+                error = f'{task.name} reads enrichment fields. Supply enrichment in the JSON fixture.'
+                break
+            result = await runtime.run(task, envelope, project=preview)
+            if result.status != 'completed':
+                error = f'{task.name} could not evaluate this fixture.'
+                break
+            if isinstance(result.output, dict) and result.output.get('rejected'):
+                outcome, reason = result.output['status'], result.output['reason']
+                break
+        if error:
+            results.append({**row, 'status': 'failed', 'message': error})
+        elif outcome != sample.expected_outcome:
+            results.append({**row, 'status': 'failed', 'outcome': outcome, 'reason': reason,
+                            'message': f'Expected {sample.expected_outcome}, but the rules returned {outcome}.'})
+        else:
+            results.append({**row, 'status': 'passed', 'outcome': outcome, 'reason': reason})
+    return results

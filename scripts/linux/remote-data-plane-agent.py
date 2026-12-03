@@ -13,6 +13,10 @@ except ImportError:  # The remote agent runs on Linux; keep source importable el
     fcntl = None
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent))
+from administrator.app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
+from administrator.app.compat import worker_environment
+
 CONFIG = Path(os.environ.get("MINA_CONFIG_FILE", HERE / "mina-control-plane.ini"))
 cfg = configparser.ConfigParser(interpolation=None); cfg.read(CONFIG, encoding='utf-8-sig')
 TEAM_MAPPING = dict(cfg["data-teams"]) if "data-teams" in cfg else {}
@@ -217,7 +221,7 @@ def _start_instances(deployment):
             command_parts = shlex.split(command)
         else:
             command_parts = [str(INSTALL_ROOT / "runtime/mina-runtime"), "--application", str(package_dir / "application"), "--environment", str(environment)]
-        env = os.environ.copy(); env.update({"MINA_DEPLOYMENT_ID": deployment_id, "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": deployment.get("environment", "local"), "MINA_ENABLED_STARTERS": enabled})
+        env = worker_environment(); env.update({"MINA_DEPLOYMENT_ID": deployment_id, "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": deployment.get("environment", "local"), "MINA_ENABLED_STARTERS": enabled, "PYTHONUNBUFFERED": "1"})
         if not env.get("MINA_JAVA_BRIDGE_HOME") and DEFAULT_JAVA_BRIDGE_HOME.is_dir():
             env["MINA_JAVA_BRIDGE_HOME"] = str(DEFAULT_JAVA_BRIDGE_HOME)
         if not env.get("MINA_DRIVER_HOME") and DEFAULT_DRIVER_HOME.is_dir():
@@ -252,6 +256,19 @@ def report(deployment, error=None):
     if error: desired="FAILED"
     json_call("POST", f"/api/data-planes/{PLANE}/agent/deployments/{deployment['id']}/report", {"state":desired,"runtimeGeneration":deployment.get("runtimeGeneration"),"instances":instances,"message":error or ("Remote runtime instances started" if healthy and state else "Remote runtime pending"),"lastError":error,"health":{"status":"HEALTHY" if healthy and state else "UNHEALTHY" if state else "PENDING","message":error or "Remote agent health report"},"logs":logs})
 
+def ship_activity_metrics(deployment):
+    cursors = deployment.get('activityMetricOffsets')
+    if cursors is None:
+        return
+    deployment_id = deployment['id']
+    endpoint = f'/api/data-planes/{PLANE}/agent/deployments/{deployment_id}/activity-metrics'
+    for path in LOG_ROOT.glob(f'{deployment_id[:8]}-*.log'):
+        for _ in range(MAX_BATCHES_PER_LOG):
+            batch = read_batch(path, path.stem, cursors)
+            if batch is None:
+                break
+            cursors[batch['source']] = json_call('POST', endpoint, batch)['offset']
+
 def reconcile(deployments):
     wanted={item["id"]:item for item in deployments}
     for deployment_id in list(workers):
@@ -267,6 +284,10 @@ def reconcile(deployments):
             report(deployment)
         except Exception as exc:
             report(deployment, str(exc))
+        try:
+            ship_activity_metrics(deployment)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"Activity metrics upload failed for {deployment['id']}: {exc}", file=sys.stderr, flush=True)
 
 def main():
     if not PLANE or not KEY: raise SystemExit("Set [data-plane] id and [control-plane] admin_key in the INI")

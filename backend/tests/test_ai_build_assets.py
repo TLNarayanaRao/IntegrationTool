@@ -46,6 +46,92 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_ai_inspects_xsd_roots_and_applies_independent_workbook_sheets(self):
+        def xsd(filename, root, fields):
+            header = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
+            elements = ''.join(f'<xs:element name="{field}" type="xs:string"/>' for field in fields)
+            template = ('<xs:element name="Other" type="xs:string"/>'
+                        f'<xs:element name="{root}"><xs:complexType><xs:sequence>{elements}'
+                        '</xs:sequence></xs:complexType></xs:element></xs:schema>')
+            return asset(filename, (header + template).encode())
+
+        def sheets(filename, title, source, target):
+            book = Workbook()
+            book.active.title = 'First (unused)'
+            book.active.append(['Source Field', 'Target Field'])
+            book.active.append(['Other', 'Other'])
+            selected = book.create_sheet(title)
+            selected.append(['Source Field', 'Target Field'])
+            selected.append([source, target])
+            book.create_sheet('Filters').append(['Condition'])
+            output = BytesIO()
+            book.save(output)
+            book.close()
+            return asset(filename, output.getvalue())
+
+        design_assets = [item.model_dump() for item in (
+            xsd('source.xsd', 'Order', ('left', 'right')), xsd('target.xsd', 'Delivery', ('one', 'two')),
+            sheets('first.xlsx', 'Left field', 'Order.left', 'Delivery.one'),
+            sheets('second.xlsx', 'Right field', 'Order.right', 'Delivery.two'),
+        )]
+        roles = {'source_schema': 'source.xsd', 'target_schema': 'target.xsd',
+                 'source_root': '{}Order', 'target_root': '{}Delivery',
+                 'mapping_workbooks': ['first.xlsx', 'second.xlsx'],
+                 'mapping_worksheets': {'first.xlsx': 'Left field', 'second.xlsx': 'Right field'}}
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            inspected = client.post('/api/ai/design-assets/inspect', json={'design_assets': design_assets})
+            self.assertEqual(inspected.status_code, 200, inspected.text)
+            options = inspected.json()
+            self.assertEqual([root['id'] for root in options['source.xsd']['roots']], ['{}Other', '{}Order'])
+            self.assertEqual([root['id'] for root in options['target.xsd']['roots']], ['{}Other', '{}Delivery'])
+            self.assertEqual(options['first.xlsx']['worksheets'], ['First (unused)', 'Left field'])
+            self.assertEqual(options['second.xlsx']['worksheets'], ['First (unused)', 'Right field'])
+            request = {'scope': 'project', 'design_assets': design_assets, 'design_file_roles': roles,
+                       'requirement': ('Host POST /orders with a REST receiver. Return the mapped XML.\n'
+                                       'Source root: "Other". Target root: "Other". Mapping sheet: "Obsolete".'),
+                       'samples': [{'name': 'order.xml', 'content': '<Order><left>L</left><right>R</right></Order>',
+                                    'expected': {'format': 'xml', 'content': '<Delivery><one>L</one><two>R</two></Delivery>'}}]}
+            generated = client.post('/api/ai/generate', json=request)
+            self.assertEqual(generated.status_code, 200, generated.text)
+            self.assertTrue(generated.json()['sampleResults'][0]['expectedMatched'])
+            invalid = client.post('/api/ai/generate', json={**request, 'design_file_roles': {
+                **roles, 'mapping_worksheets': {**roles['mapping_worksheets'], 'first.xlsx': 'Filters'}}})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertIn('worksheet Filters was not found', invalid.json()['detail'])
+
+    def test_selected_upload_roles_override_prompt_and_upload_order(self):
+        uploaded = [
+            asset('first.xsd', schema('Delivery', 'product')),
+            asset('unused.xlsx', workbook('Order.missing', 'Delivery.product')),
+            asset('second.xsd', schema('Order', 'item')),
+            asset('selected.xlsx', workbook(transform='uppercase')),
+        ]
+        request = {
+            'scope': 'project',
+            'requirement': ('Host POST /orders with a REST receiver. Source schema "missing.xsd". '
+                            'Target schema "first.xsd". Use workbook "old.xlsx". Return the mapped XML.'),
+            'design_assets': [item.model_dump() for item in uploaded],
+            'design_file_roles': {
+                'source_schema': 'second.xsd', 'target_schema': 'first.xsd',
+                'mapping_workbooks': ['selected.xlsx'],
+            },
+            'samples': [{
+                'name': 'order.xml', 'content': '<Order><item>blue</item></Order>',
+                'expected': {'format': 'xml', 'content': '<Delivery><product>BLUE</product></Delivery>'},
+            }],
+        }
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json=request)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()['sampleResults'][0]['expectedMatched'])
+            roles = request['design_file_roles']
+            partial = client.post('/api/ai/generate', json={**request, 'design_file_roles': {**roles, 'target_schema': None}})
+            self.assertEqual(partial.status_code, 422)
+            self.assertIn('Select both', partial.json()['detail'])
+            wrong_type = client.post('/api/ai/generate', json={**request, 'design_file_roles': {**roles, 'mapping_workbooks': ['first.xsd']}})
+            self.assertEqual(wrong_type.status_code, 422)
+            self.assertIn('Select an uploaded XLSX workbook', wrong_type.json()['detail'])
+
     def test_expected_output_comparison_is_structural_and_strict(self):
         from app.ai_output_check import first_output_difference
 

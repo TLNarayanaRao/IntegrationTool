@@ -9,6 +9,7 @@ import ts from 'typescript';
 import { connectorDetails, connectorFieldHelp } from './connector-documentation.mjs';
 import { developerPages, developerSources } from './developer-documentation.mjs';
 import { fieldDescription, missingFieldDescriptions } from './field-documentation.mjs';
+import { documentationPython } from './documentation-python.mjs';
 import { Resvg } from '@resvg/resvg-js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const out = path.join(root, 'frontend/public/help');
@@ -57,8 +58,13 @@ const guides = [
  ['Security', 'WEB_DEPENDENCY_SECURITY.md'],
 ];
 const sourceFiles = [...new Set(['frontend/src/main.tsx', 'frontend/src/studioObjectName.ts', 'frontend/src/taskEntry.ts', 'frontend/src/ActivityEditor.tsx', 'frontend/src/activityResilience.ts', 'frontend/src/ActivityPicker.tsx', 'frontend/src/mapper-functions.ts', 'frontend/package.json', 'backend/app/runtime.py', 'backend/app/sap.py', 'backend/app/java_bridge.py', 'java-bridge/src/com/mina/bridge/MinaJavaBridge.java', 'frontend/scripts/connector-documentation.mjs', 'frontend/scripts/build-documentation.mjs', 'scripts/build-documentation-pdf.py', 'frontend/public/help/documentation.js', 'frontend/public/help/documentation.css', 'frontend/public/help/index.html', ...developerSources, ...guides.map(([, f]) => `docs/${f}`)])];
-const sources = new Map(await Promise.all(sourceFiles.map(async name => [name, await read(name)])));
+const aiCatalogPath = 'backend/app/ai_activity_catalog.json';
+const updatingAiCatalog = process.argv.includes('--update-ai-catalog');
+const sources = new Map(await Promise.all(sourceFiles.filter(name => !updatingAiCatalog || name !== aiCatalogPath)
+ .map(async name => [name, await read(name)])));
 sources.set('frontend/scripts/field-documentation.mjs', await read('frontend/scripts/field-documentation.mjs'));
+sources.set('frontend/scripts/documentation-python.mjs', await read('frontend/scripts/documentation-python.mjs'));
+sources.set('scripts/documentation-requirements.txt', await read('scripts/documentation-requirements.txt'));
 const artwork = new Map();
 for (const directory of ['frontend/public/activity-icons','frontend/src/assets/activity-icons']) {
  for (const name of (await fs.readdir(path.join(root,directory))).sort()) {
@@ -66,9 +72,9 @@ for (const directory of ['frontend/public/activity-icons','frontend/src/assets/a
  }
 }
 const fingerprint = sha([...sources].map(([name,body]) => `${name}\n${body}`).join('\n') + [...artwork].map(([name,body]) => `${name}:${sha(body)}`).join('\n'));
-if (process.argv.includes('--check')) {
+if (process.argv.includes('--check') && !updatingAiCatalog) {
  const receipt = JSON.parse(await read('frontend/public/help/documentation-build.json'));
- if (receipt.fingerprint !== fingerprint) throw new Error('Documentation is stale. Run npm run docs:build (requires Python and reportlab).');
+ if (receipt.fingerprint !== fingerprint) throw new Error('Documentation is stale. Run npm run docs:build.');
  for (const [name, digest] of Object.entries(receipt.files)) {
   if (sha(await readHelpAsset(out, name)) !== digest) throw new Error(`Documentation artifact changed or missing: ${name}. Run npm run docs:build.`);
  }
@@ -105,6 +111,24 @@ const extracted = declarations('frontend/src/activityResilience.ts', resilienceN
 const compile = code => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 const load = code => import(`data:text/javascript;base64,${Buffer.from(compile(code)).toString('base64')}`);
 const defs = await load(extracted);
+const aiCatalog = '[\n' + defs.packs.flatMap(pack => pack.items.map(entry => {
+ const node = {type:entry.type,config:{operation:entry.operation}};
+ const contract = defs.activityContract(node);
+ const required = [...contract.configuration,...defs.runtimeMappableInputs(node,contract)]
+  .filter(field => field.required && field.key !== 'resourceId' && !field.when);
+ return '  ' + JSON.stringify({
+  type:entry.type,operation:entry.operation,label:entry.label,category:pack.name,
+  resource:contract.configuration.find(field => field.key === 'resourceId')?.resourceType,
+  required:Object.fromEntries(required.map(field => [field.key,field.label || field.key])),
+ });
+})).join(',\n') + '\n]\n';
+if (updatingAiCatalog) {
+ await fs.writeFile(path.join(root,aiCatalogPath),aiCatalog);
+ process.exit(0);
+}
+if (await read(aiCatalogPath) !== aiCatalog) {
+ throw new Error('AI Build activity coverage is stale. Run node scripts/build-documentation.mjs --update-ai-catalog.');
+}
 const { mapperFunctionCatalog } = await load(sources.get('frontend/src/mapper-functions.ts'));
 const p = text => ({ kind: 'p', text });
 const code = text => ({ kind: 'code', text });
@@ -255,6 +279,7 @@ const unique=new Set();for(const page of pages){if(unique.has(page.id))throw new
 const version=JSON.parse(sources.get('frontend/package.json')).version;
 const model={version,fingerprint,counts:{activities:activityCount,groups:groupDefs.length,functions:mapperFunctionCatalog.length,connections:Object.keys(defs.connectionFieldSets).length,pages:pages.length},pages};
 if (missingFieldDescriptions.size) throw new Error(`Missing authored field documentation:\n${[...missingFieldDescriptions].sort().join('\n')}`);
+const python = documentationPython(root);
 await fs.mkdir(out,{recursive:true});
 const iconFiles = {};
 await fs.mkdir(path.join(out,'activity-icons'),{recursive:true});
@@ -276,12 +301,11 @@ for (const page of pages.filter(page=>page.iconAsset)) {
 for (const [name,bytes] of Object.entries(iconFiles)) await fs.writeFile(path.join(out,name),bytes);
 await fs.writeFile(path.join(out,'documentation-data.json'),JSON.stringify(model,null,2)+'\n');
 await fs.writeFile(path.join(out,'documentation-data.js'),`window.MINA_DOCUMENTATION=${JSON.stringify(model).replace(/</g,'\\u003c')};\n`);
-const python=process.env.MINA_DOCS_PYTHON || 'python';
-const result=spawnSync(python,[path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'documentation-data.json'),path.join(out,'MINA-Documentation.pdf')],{stdio:'inherit'});
-if(result.error||result.status!==0)throw new Error('PDF generation failed. Set MINA_DOCS_PYTHON to a Python environment with scripts/documentation-requirements.txt installed. '+(result.error||''));
+const result=spawnSync(python.command,[...python.args,path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'documentation-data.json'),path.join(out,'MINA-Documentation.pdf')],{stdio:'inherit'});
+if(result.error||result.status!==0)throw new Error('Documentation PDF generation failed. '+(result.error||''));
 const developerModel={...model,counts:{...model.counts,pages:development.pages.length},manual:'developer',title:'Developer Guide and Source Map',pages:development.pages};
 await fs.writeFile(path.join(out,'developer-data.json'),JSON.stringify(developerModel,null,2)+'\n');
-const developerResult=spawnSync(python,[path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'developer-data.json'),path.join(out,'MINA-Developer-Guide.pdf')],{stdio:'inherit'});
+const developerResult=spawnSync(python.command,[...python.args,path.join(root,'scripts/build-documentation-pdf.py'),path.join(out,'developer-data.json'),path.join(out,'MINA-Developer-Guide.pdf')],{stdio:'inherit'});
 if(developerResult.error||developerResult.status!==0)throw new Error('Developer PDF generation failed.');
 const files={};for(const file of ['documentation-data.json','documentation-data.js','MINA-Documentation.pdf','developer-data.json','MINA-Developer-Guide.pdf',...Object.keys(iconFiles)]) files[file]=sha(await readHelpAsset(out,file));
 await fs.writeFile(path.join(out,'documentation-build.json'),JSON.stringify({fingerprint,files,counts:model.counts},null,2)+'\n');

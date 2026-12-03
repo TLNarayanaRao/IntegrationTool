@@ -188,6 +188,11 @@ async function createWindow() {
     splashLoadedAt = performance.now();
   }, () => {});
   mainWindow.removeMenu();
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    // Electron normally honors a renderer's unload veto. Once the workspace
+    // has resolved unsaved projects, let the approved native close finish.
+    if (windowCloseApproved) event.preventDefault();
+  });
   mainWindow.on('close', (event) => {
     // BrowserWindow's native close button bypasses the renderer's project
     // close modal. Ask the renderer to resolve unsaved work first; it invokes
@@ -477,8 +482,10 @@ ipcMain.handle('mina:exit', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
   return true;
 });
-ipcMain.handle('mina:complete-window-close', () => {
+ipcMain.handle('mina:complete-window-close', (event) => {
   if (!mainWindow || mainWindow.isDestroyed()) return true;
+  if (event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame)
+    throw new Error('Untrusted window close request');
   windowCloseApproved = true;
   mainWindow.close();
   return true;

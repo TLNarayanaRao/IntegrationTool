@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import base64
+from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -13,8 +14,9 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
 
+from .ai_activity_catalog import SOURCE_OUTPUTS
 from .ai_builder import QUEUE_RECEIVERS
-from .data_formats import DataFormats, xsd_shape
+from .data_formats import DataFormats
 from .faults import MinaFault
 from .mapper import rewrite_references, validate_mapping_rules
 from .mapper_assistant import fields, plan
@@ -68,8 +70,51 @@ def _schema_document(name, content):
     return {'id': identifier, 'name': PurePosixPath(name.replace('\\', '/')).name,
             'source_path': name, 'package_path': 'AI-Build', 'content': text}
 
+def _uploaded_assets(uploads):
+    files, paths = {}, {}
+    for item in uploads:
+        key = _key(item.name)
+        if key in files or Path(key).suffix not in EXTENSIONS:
+            raise ValueError('Attach distinct XSD, JSON Schema or XLSX filenames.')
+        content = base64.b64decode(item.content, validate=True)
+        if len(content) > MAX_ASSET:
+            raise ValueError(f'{key} exceeds the 2 MiB design asset limit.')
+        files[key], paths[key] = content, item.name
+    return files, paths
 
-def _contract(asset, root_name, schemas):
+
+def _xsd_catalog(schemas, workspace_schemas):
+    catalog = {asset_path(item['source_path']): item for item in schemas if item['source_path'].lower().endswith('.xsd')}
+    for item in workspace_schemas:
+        path = item.source_path or item.name
+        if not path.lower().endswith('.xsd') or len(item.content.encode()) > MAX_ASSET:
+            continue
+        try:
+            key = asset_path(path)
+        except ValueError:
+            continue
+        if key not in catalog:
+            catalog[key] = _schema_document(key, item.content.encode())
+    return catalog
+
+
+def _xsd_roots(asset, catalog):
+    bundle = tuple((item['source_path'], item['content']) for item in catalog.values())
+    try:
+        graph = SchemaGraph(asset['content'], asset['source_path'], bundle, DataFormats.safe_xml)
+        graph.compile()
+        projection = XsdProjection(graph.root, graph)
+    except (MinaFault, etree.Error, ValueError) as exc:
+        raise ValueError(f'{asset["name"]} is not a valid XSD or has unavailable imports: {exc}') from exc
+    roots = {}
+    for node in projection.roots:
+        namespace = projection.scopes[node.getroottree().getroot()] or ''
+        name = node.get('name')
+        roots.setdefault(f'{{{namespace}}}{name}', (name, namespace, node))
+    return graph, projection, roots
+
+
+def _contract(asset, root_name, catalog):
     text, path = asset['content'], asset['source_path']
     if not path.lower().endswith('.xsd'):
         try:
@@ -89,24 +134,15 @@ def _contract(asset, root_name, schemas):
             elif isinstance(node, list):
                 pending.extend(node)
         return shape, '', '', 'json', set()
-    assets = tuple((item['source_path'], item['content']) for item in schemas if item['source_path'].lower().endswith('.xsd'))
-    try:
-        graph = SchemaGraph(text, path, assets, DataFormats.safe_xml)
-        graph.compile()
-        projection = XsdProjection(graph.root, graph).describe()
-    except (MinaFault, etree.Error, ValueError) as exc:
-        raise ValueError(f'{asset["name"]} is not a valid XSD or has unavailable imports: {exc}') from exc
-    roots = (projection[0].get('oneOf') or [projection[0]]) if projection else []
-    names = [item['xml']['name'] for item in roots]
-    if not root_name and len(names) != 1:
-        raise ValueError(f'{asset["name"]} has multiple or no global roots. Specify the root to use ({", ".join(names)}).')
-    try:
-        shape = xsd_shape(text, root_name or names[0], (path, assets))
-    except MinaFault as exc:
-        raise ValueError(str(exc)) from exc
-    name = shape['xml']['name']
-    namespace = shape['xml'].get('namespace', '')
-    qualified = '{' + namespace + '}' + name
+    graph, projection, roots = _xsd_roots(asset, catalog)
+    matches = [key for key, (name, _, _) in roots.items() if not root_name or root_name in (key, name)]
+    if len(matches) != 1:
+        if root_name and not matches:
+            raise ValueError(f'{asset["name"]} has no global root named {root_name}.')
+        raise ValueError(f'{asset["name"]} has multiple or no matching global roots. Select the root to use.')
+    qualified = matches[0]
+    name, namespace, node = roots[qualified]
+    shape, _ = projection.element(node, global_element=True, example=False)
     document = etree.fromstring(DataFormats.safe_xml(text), etree.XMLParser(resolve_entities=False, no_network=True))
     document.set(SELECTION + 'structure', 'element|' + qualified)
     document.set(SELECTION + 'element', qualified)
@@ -133,6 +169,19 @@ def _closed_path_missing(schema, parts):
     return schema.get('additionalProperties') is False and not schema.get('patternProperties')
 
 
+def _check_rule_fields(condition, source_shape, location):
+    def check_request(reference):
+        prefix = '${input.request.'
+        if reference.startswith(prefix):
+            path = reference[len(prefix):-1]
+            if _closed_path_missing(source_shape, path.split('.')):
+                raise ValueError(f'{location}: request field {path} is not in the source schema.')
+        return reference
+
+    if source_shape:
+        rewrite_references(condition, check_request)
+
+
 def _read_rule_sheet(sheet, source_shape):
     if (sheet.max_row or 0) > 251 or (sheet.max_column or 0) > 64:
         raise ValueError(f'{sheet.title} supports up to 250 rules and 64 columns.')
@@ -156,21 +205,14 @@ def _read_rule_sheet(sheet, source_shape):
         location = f'{sheet.title} row {index}'
         compiled = compile_condition(condition.value.strip(), location)
 
-        def check_request(reference):
-            prefix = '${input.request.'
-            if reference.startswith(prefix):
-                path = reference[len(prefix):-1]
-                if _closed_path_missing(source_shape, path.split('.')):
-                    raise ValueError(f'{location}: request field {path} is not in the source schema.')
-            return reference
-
-        rewrite_references(compiled, check_request)
+        _check_rule_fields(compiled, source_shape, location)
         yield (compiled,
                str(message.value or '').strip()[:240] if message is not None else '')
 
 
-def _workbook(content, sheet_name, stage_rules, source_shape=None):
+def _open_workbook(content):
     from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
 
     try:
         with ZipFile(BytesIO(content)) as archive:
@@ -182,12 +224,44 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None):
                     xml = archive.read(info)
                     if b'\0' in xml or re.search(rb'<!\s*(DOCTYPE|ENTITY)\b', xml, re.I):
                         raise ValueError('The workbook contains unsupported XML declarations or encoding.')
-        book = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
-    except (BadZipFile, OSError, KeyError, etree.Error) as exc:
+        return load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
+    except (BadZipFile, InvalidFileException, OSError, KeyError, etree.Error) as exc:
         raise ValueError('Select a readable .xlsx mapping workbook.') from exc
-    try:
-        mapping_sheets = [sheet for sheet in book.worksheets if sheet.title.strip().casefold() not in RULE_SHEETS]
-        if sheet_name and mapping_sheets and not any(sheet.title == sheet_name for sheet in mapping_sheets):
+
+
+def _mapping_sheets(book):
+    return [sheet.title for sheet in book.worksheets if sheet.title.strip().casefold() not in RULE_SHEETS]
+
+
+def inspect_assets(uploads, workspace_schemas=()):
+    files, paths = _uploaded_assets(uploads)
+    schemas = {}
+    result = {}
+    for key, path in paths.items():
+        if key.endswith('.xsd'):
+            try:
+                schemas[key] = _schema_document(path, files[key])
+            except ValueError as exc:
+                result[path] = {'error': str(exc)}
+    catalog = _xsd_catalog(schemas.values(), workspace_schemas)
+    for key, path in paths.items():
+        try:
+            if key in schemas:
+                _, _, roots = _xsd_roots(schemas[key], catalog)
+                result[path] = {'roots': [{'id': ident, 'label': f'{name} ({namespace})' if namespace else name}
+                                          for ident, (name, namespace, _) in roots.items()]}
+            elif key.endswith('.xlsx'):
+                with closing(_open_workbook(files[key])) as book:
+                    result[path] = {'worksheets': _mapping_sheets(book)}
+        except (ValueError, etree.Error) as exc:
+            result[path] = {'error': str(exc)}
+    return result
+
+
+def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False):
+    with closing(_open_workbook(content)) as book:
+        mapping_sheets = _mapping_sheets(book)
+        if sheet_name and (mapping_sheets or selected_sheet) and sheet_name not in mapping_sheets:
             raise ValueError(f'Mapping worksheet {sheet_name} was not found.')
         for sheet in book.worksheets:
             if key := RULE_SHEETS.get(sheet.title.strip().casefold()):
@@ -196,7 +270,7 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None):
                     raise ValueError(f'Use at most 250 {key} rules across the attached workbooks.')
         if not mapping_sheets:
             return
-        sheet = book[sheet_name] if sheet_name else mapping_sheets[0]
+        sheet = book[sheet_name or mapping_sheets[0]]
         if sheet.max_row and sheet.max_row > 5001 or sheet.max_column and sheet.max_column > 64:
             raise ValueError('A mapping worksheet supports up to 5,000 rows and 64 columns.')
         rows = sheet.iter_rows(max_col=64)
@@ -225,8 +299,6 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None):
             operation = str(transform.value or '').strip() if transform else ''
             normalized = re.sub(r'[\s_-]', '', operation.lower())
             yield index, *(cell.value.strip() for cell in cells), names.get(normalized, operation)
-    finally:
-        book.close()
 
 
 def _calculation(text, known_source, target, row, primary):
@@ -291,30 +363,53 @@ def _field(path, known, row, role):
     raise ValueError(f'Workbook row {row} has an unknown or ambiguous {role} field: {path}.')
 
 
-def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None):
+def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None):
+    stage_rules = {name: [] for name in RULE_SHEETS.values()}
+    for stage, condition, reason, location in declared_rules:
+        stage_rules[stage].append((condition, reason))
+        if len(stage_rules[stage]) > 250:
+            raise ValueError(f'{location}: use at most 250 rules per stage.')
     mentioned = references(requirement)
-    if not uploads and not mentioned:
-        return None
+    if not uploads and not mentioned and not file_roles:
+        return {'stageRules': stage_rules} if declared_rules else None
     workspace_files = {}
     workspace_names = {}
-    files = {}
-    schema_paths = {}
+    files, schema_paths = _uploaded_assets(uploads)
     for item in workspace_schemas:
         path = item.source_path or item.name
         key = PurePosixPath(path.replace('\\', '/')).as_posix().casefold()
         workspace_files.setdefault(key, []).append(item)
         workspace_names.setdefault(_key(path), set()).add(key)
-    selected = []
-    for item in uploads:
-        key = _key(item.name)
-        if key in selected or Path(key).suffix not in EXTENSIONS:
-            raise ValueError('Attach distinct XSD, JSON Schema or XLSX filenames.')
-        content = base64.b64decode(item.content, validate=True)
-        if len(content) > MAX_ASSET:
-            raise ValueError(f'{key} exceeds the 2 MiB design asset limit.')
-        files[key] = content
-        schema_paths[key] = item.name
-        selected.append(key)
+    selected = list(files)
+
+    def uploaded_role(name, role, *, workbook=False):
+        key = _key(name)
+        if key not in selected or (Path(key).suffix == '.xlsx') != workbook:
+            expected = 'XLSX workbook' if workbook else 'XSD or JSON Schema'
+            raise ValueError(f'Select an uploaded {expected} for {role}.')
+        return key
+
+    roles = {}
+    chosen_books = None
+    chosen_sheets = {}
+    if file_roles:
+        if file_roles.source_schema or file_roles.target_schema:
+            if not file_roles.source_schema or not file_roles.target_schema:
+                raise ValueError('Select both the source schema and target schema in Design file roles.')
+            roles = {'source': uploaded_role(file_roles.source_schema, 'Source schema'),
+                     'target': uploaded_role(file_roles.target_schema, 'Target schema')}
+        if file_roles.mapping_workbooks is not None:
+            chosen_books = list(dict.fromkeys(uploaded_role(name, 'Mapping workbooks', workbook=True)
+                                              for name in file_roles.mapping_workbooks))
+        for name, worksheet in file_roles.mapping_worksheets.items():
+            key = uploaded_role(name, 'Mapping worksheet', workbook=True)
+            if key in chosen_sheets or chosen_books is not None and key not in chosen_books:
+                raise ValueError(f'Select one worksheet for the included workbook {name}.')
+            chosen_sheets[key] = worksheet
+        for role in ('source', 'target'):
+            if getattr(file_roles, f'{role}_root') and (role not in roles or not roles[role].endswith('.xsd')):
+                raise ValueError(f'Select an uploaded XSD as the {role} schema before choosing a root.')
+
     def resolve(name):
         path = PurePosixPath(name.replace('\\', '/')).as_posix().casefold()
         filename = _key(path)
@@ -336,7 +431,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         schema_paths[path] = PurePosixPath(name.replace('\\', '/')).as_posix()
         return path
 
-    resolved = [(resolve(name), position) for name, position in mentioned]
+    resolved = [(resolve(name), position) for name, position in mentioned
+                if (chosen_books is None if Path(name).suffix.casefold() == '.xlsx' else not roles)]
     names = list(dict.fromkeys(name for name, _ in resolved)) or selected
 
     def load(name):
@@ -352,10 +448,9 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     schema_names = [name for name in names if suffix(name) != '.xlsx']
     if len(schema_names) < 2:
         schema_names = list(dict.fromkeys([*schema_names, *(name for name in selected if not name.endswith('.xlsx'))]))
-    books = [name for name in dict.fromkeys([*names, *selected]) if suffix(name) == '.xlsx']
+    books = chosen_books if chosen_books is not None else [
+        name for name in dict.fromkeys([*names, *selected]) if suffix(name) == '.xlsx']
     sheet = re.search(r'(?:\bmapping\s+sheet|^\s*sheet)\s*[:=]\s*["`\']([^"`\']+)["`\']', requirement, re.I | re.M)
-    stage_rules = {name: [] for name in RULE_SHEETS.values()}
-    roles = {}
     for name, position in resolved:
         prefix = requirement[max(0, position-65):position]
         role = re.search(r'\b(source|target)(?:\s+(?:xsd|schema|contract)(?:\s+(?:file|path))?)?(?:\s+(?:is|at|from))?\s*[:=]?\s*$', prefix, re.I)
@@ -364,7 +459,11 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             if key in roles and roles[key] != name:
                 raise ValueError(f'Identify exactly one {key} schema per mapping stage.')
             roles[key] = name
+    if not books and not schema_names:
+        return {'stageRules': stage_rules} if declared_rules else None
     if books and not schema_names:
+        if chosen_sheets:
+            raise ValueError('Attach source and target schemas to use the selected mapping worksheets.')
         if sheet:
             raise ValueError(f'Attach source and target schemas to use mapping worksheet {sheet[1]}.')
         for book in books:
@@ -387,20 +486,18 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     named_schemas = {name: _schema_document(schema_paths[name], load(name))
                      for name in dict.fromkeys([*primary, *(key for key in [*schema_names, *selected] if suffix(key) == '.xsd')])}
     schemas = list(named_schemas.values())
-    catalog = {asset_path(item['source_path']): item for item in schemas if item['source_path'].lower().endswith('.xsd')}
-    for item in workspace_schemas:
-        path = item.source_path or item.name
-        if not path.lower().endswith('.xsd') or len(item.content.encode()) > MAX_ASSET:
-            continue
-        try:
-            key = asset_path(path)
-        except ValueError:
-            continue
-        if key not in catalog:
-            catalog[key] = _schema_document(key, item.content.encode())
-    roots = [re.search(r'\b'+role+r'\s+root\s*[:=]?\s*["`\']?([\w.-]+)', requirement, re.I) for role in ('source', 'target')]
+    catalog = _xsd_catalog(schemas, workspace_schemas)
+    def selected_root(role):
+        value = getattr(file_roles, f'{role}_root', None)
+        if value:
+            return value
+        match = re.search(r'\b'+role+r'\s+root\s*[:=]?\s*["`\']?([\w.-]+)', requirement, re.I)
+        return match[1] if match else ''
+
     contracts = [named_schemas[name] for name in primary]
-    source, target = [_contract(asset, root[1] if root else '', list(catalog.values())) for asset, root in zip(contracts, roots)]
+    source, target = [_contract(asset, selected_root(role), catalog) for asset, role in zip(contracts, ('source', 'target'))]
+    for _, condition, _, location in declared_rules:
+        _check_rule_fields(condition, source[0], location)
     existing_ids = {item['id'] for item in schemas}
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
     choices, transforms, calculations, origins = {}, {}, {}, {}
@@ -408,7 +505,9 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         known_source, known_target = ({item['path']: item for item in fields(contract[0])} for contract in (source, target))
         for book in books:
             try:
-                for row, raw_source, raw_target, transform in _workbook(load(book), sheet[1] if sheet else '', stage_rules, source[0]):
+                worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
+                for row, raw_source, raw_target, transform in _workbook(
+                        load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets):
                     src, dst = _field(raw_source, known_source, row, 'source'), _field(raw_target, known_target, row, 'target')
                     if dst in origins:
                         raise ValueError(f'Workbook row {row} maps target {dst} more than once. First mapped in {origins[dst]}.')
@@ -449,6 +548,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     findings = [f"Review target field {item['target']} ({item['status']})." for item in result['recommendations']
                 if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or explicit and item['target'] not in reviewed)]
     decisions = [f'Use {contracts[0]["source_path"]} as the source contract and {contracts[1]["source_path"]} as the target contract.']
+    decisions.extend(f'Use worksheet {worksheet} from {schema_paths[book]}.' for book, worksheet in chosen_sheets.items())
     if explicit:
         decisions.append(f'Compile {len(reviewed)} target mappings from {", ".join(schema_paths[book] for book in books)}.')
     linked = sorted(source[-1] | target[-1])
@@ -463,13 +563,11 @@ def _step(identifier, kind, config, position):
             'position': {'x': 80 + 200 * position, 'y': 120}}
 
 
-SOURCES = {('file', 'read'): 'content', ('ftp', 'get'): 'content', ('sftp', 'get'): 'content',
-           ('rest', 'receiver'): 'body', ('http_listener', 'listen'): 'body',
-           ('kafka', 'receive'): 'messages.0.data', ('pubsub', 'subscribe'): 'Data', ('ems', 'queue_receiver'): 'body',
-           ('jms', 'receive_message'): 'body'}
+SOURCES = dict(SOURCE_OUTPUTS)
 DESTINATIONS = {('file', 'write'), ('ftp', 'put'), ('sftp', 'put'), ('rest', 'invoke'), ('http', 'request'),
                 ('kafka', 'publish'), ('pubsub', 'publish'), ('ems', 'queue_sender'), ('jms', 'send_message'),
-                ('sap', 'post_idoc'), ('http_response', 'response')}
+                ('sap', 'post_idoc'), ('http_response', 'response'), ('kafka', 'send'), ('ems', 'send'),
+                ('ems', 'publish'), ('amqp', 'send'), ('basic', 'sqs_send'), ('basic', 's3_put'), ('basic', 'as2_send')}
 
 
 def _wire_document(activity, expression, media):
@@ -479,7 +577,8 @@ def _wire_document(activity, expression, media):
         config['contentType'] = media
     else:
         field = {'file': 'textContent', 'ftp': 'content', 'sftp': 'content', 'sap': 'payload',
-                 'kafka': 'message', 'pubsub': 'data', 'ems': 'message', 'jms': 'message'}[kind]
+                 'kafka': 'message', 'pubsub': 'data', 'ems': 'message', 'jms': 'message',
+                 'amqp': 'body', 'basic': 'payload'}[kind]
     config['inputMappings'] = {**config.get('inputMappings', {}), field: expression}
 
 

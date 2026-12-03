@@ -1604,7 +1604,7 @@ function rememberedProjectLocation(projectId: string): ProjectSaveLocation | nul
     ? { format: "folder", destination: legacy } : null;
 }
 type WorkspaceStatus = { name: string; dirty: boolean; active: boolean; isDirty: () => boolean;
-  save: () => Promise<boolean>; discard: () => Promise<void> };
+  save: () => Promise<boolean>; discard: (exiting: boolean) => Promise<void> };
 type WorkspaceAppearance = ReturnType<typeof useFontPreferences> & {
   theme: string; setTheme: React.Dispatch<React.SetStateAction<string>>;
   plainMode: "light" | "dark"; setPlainMode: React.Dispatch<React.SetStateAction<"light" | "dark">>;
@@ -3659,7 +3659,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       workspace.requestClose(project.id);
     };
   const exitStudio = workspace.exit;
-  const discardProject = async () => {
+  const discardProject = async (exiting: boolean) => {
     if (autosaveTimer.current !== null) {
       window.clearTimeout(autosaveTimer.current);
       autosaveTimer.current = null;
@@ -3667,9 +3667,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     await projectWrites.current;
     const baseline = savedProjectSnapshot.current;
     if (lastRuntimeWrite.current?.id !== project.id || lastRuntimeWrite.current.body === baseline) return;
-    const response = baseline ? await writeProject(project.id, baseline) :
-      await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {method:"DELETE"});
-    if (!response.ok && (baseline || response.status !== 404)) throw new Error("Could not discard the project changes.");
+    const path = `/api/projects/${encodeURIComponent(project.id)}`;
+    let response = baseline ? await writeProject(project.id, baseline) : await fetch(path, {method:"DELETE"});
+    if (!baseline && exiting && response.status === 409) {
+      const stopped = await fetch(`${path}/stop`, {method:"POST"});
+      if (!stopped.ok) throw new Error(`Could not stop ${project.name} before discarding its changes.`);
+      response = await fetch(path, {method:"DELETE"});
+    }
+    if (!response.ok && (baseline || response.status !== 404)) {
+      const result = await response.json().catch(() => null);
+      throw new Error(typeof result?.detail === "string" ? result.detail : `Could not discard changes to ${project.name}.`);
+    }
+    lastRuntimeWrite.current = baseline ? {id:project.id,body:baseline} : null;
   };
   useEffect(() => {
     if (!closed) workspace.update(project.id, { name: project.name, dirty: projectDirty, active: executionActive,
@@ -5482,8 +5491,11 @@ function CatchAIDialog({ options, onClose, onApply }: any) {
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title"><header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header><main><p>Select exceptions from the current process and its called tasks. The Studio will create Catch → Throw mappings automatically.</p><div className="catch-ai-modal-list">{options.map((value: string) => <label key={value} className={selected.includes(value) ? "selected" : ""}><input type="checkbox" checked={selected.includes(value)} onChange={() => toggle(value)}/><ShieldAlert/><span><b>{value}</b><small>Map type, code, message, details, and stack trace</small></span></label>)}</div></main><footer><button onClick={() => setSelected(options)}>Select all</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><ShieldAlert/> Handle selected</button></footer></div></ModalLayer>;
 }
 type AISampleOutput = { format: string; output: string; truncated: boolean };
+const aiRuleOutcomeLabels = { accepted: "Accepted", filtered: "Filtered", "validation-failed": "Validation failed" } as const;
+type AIRuleOutcome = keyof typeof aiRuleOutcomeLabels;
 type AISampleResult = ({ status: "passed"; expectedMatched?: boolean } & AISampleOutput) |
-  { status: "failed"; message: string; actual?: AISampleOutput };
+  { status: "passed"; outcome: AIRuleOutcome; reason?: string } |
+  { status: "failed"; message: string; actual?: AISampleOutput; outcome?: AIRuleOutcome; reason?: string };
 
 type AIProposal = {
   scope: "task" | "project";
@@ -5494,6 +5506,13 @@ type AIProposal = {
   planningDecisions?: string[];
   sampleVerification?: AISampleResult;
   sampleResults?: (AISampleResult & { name: string })[];
+  inferredRules?: { stage: string; condition: string; description: string; location: string }[];
+  generatedRuleTests?: (AISampleResult & { name: string; expectedOutcome: AIRuleOutcome; fixture: string })[];
+  ruleCoverageGaps?: { outcome: AIRuleOutcome; message: string }[];
+  activityReview?: {
+    total: number; draftable: number; contextual: number; manual: number;
+    setup: { task: string; activity: string; fields: string[] }[];
+  };
   project: Partial<Project> & { tasks: Task[] };
 };
 
@@ -5596,6 +5615,17 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   return { scope: mode, project: candidate, tasks: nextTasks, issues };
 }
 
+type AIDesignFileOptions = { roots?: { id: string; label: string }[]; worksheets?: string[]; error?: string };
+
+function readAIDesignFiles(files: File[]) {
+  return Promise.all(files.map(file => new Promise<{ name: string; content: string }>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ name: file.name, content: String(reader.result).split(",", 2)[1] });
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.readAsDataURL(file);
+  })));
+}
+
 function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply }: {
   currentTask: Task;
   project: Project;
@@ -5613,8 +5643,16 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [designFiles, setDesignFiles] = useState<File[]>([]);
+  const [sourceSchema, setSourceSchema] = useState("");
+  const [targetSchema, setTargetSchema] = useState("");
+  const [sourceRoot, setSourceRoot] = useState("");
+  const [targetRoot, setTargetRoot] = useState("");
+  const [mappingWorkbooks, setMappingWorkbooks] = useState<string[]>([]);
+  const [mappingWorksheets, setMappingWorksheets] = useState<Record<string, string>>({});
+  const [inspection, setInspection] = useState<{ files: File[]; projectId: string; assets: Record<string, AIDesignFileOptions>; error?: string }>();
   const [sampleFiles, setSampleFiles] = useState<File[]>([]);
   const [expectedFiles, setExpectedFiles] = useState(() => new Map<string, File>());
+  const [expectedOutcomes, setExpectedOutcomes] = useState(() => new Map<string, AIRuleOutcome>());
   useEffect(() => {
     const request = new AbortController();
     fetch("/api/ai/status", { signal: request.signal }).then(response => {
@@ -5627,28 +5665,63 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   }, []);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
+  const isWorkbook = (file: File) => /\.xlsx$/i.test(file.name);
+  const uploadedSchemas = designFiles.filter(file => !isWorkbook(file));
+  const hasWorkbooks = designFiles.some(isWorkbook);
+  const needsInspection = designFiles.some(file => /\.(xsd|xlsx)$/i.test(file.name));
+  const fileOptions = inspection?.files === designFiles && inspection.projectId === project.id ? inspection : undefined;
+  useEffect(() => {
+    if (!needsInspection) return;
+    const controller = new AbortController();
+    const inspect = async () => {
+      try {
+        const designAssets = await readAIDesignFiles(designFiles);
+        if (controller.signal.aborted) return;
+        const response = await fetch("/api/ai/design-assets/inspect", {
+          method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
+          body: JSON.stringify({ project_id: project.id, design_assets: designAssets }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not inspect design files.");
+        if (!controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: result });
+      } catch (failure) {
+        if (!controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: {},
+          error: failure instanceof Error ? failure.message : "Could not inspect design files." });
+      }
+    };
+    void inspect();
+    return () => controller.abort();
+  }, [designFiles, needsInspection, project.id]);
   const generate = async () => {
+    if (!!sourceSchema !== !!targetSchema) {
+      setError("Select both the source schema and target schema in Design file roles.");
+      return;
+    }
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
     setError("");
     setPreview(null);
     try {
-      const designAssets = await Promise.all(designFiles.map(file => new Promise<{ name: string; content: string }>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve({ name: file.name, content: String(reader.result).split(",", 2)[1] });
-        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-        reader.readAsDataURL(file);
-      })));
+      const designAssets = await readAIDesignFiles(designFiles);
       const samples = await Promise.all(sampleFiles.map(async file => {
         const expected = expectedFiles.get(file.name);
+        const outcome = expectedOutcomes.get(file.name);
         return { name: file.name, content: await file.text(),
-          expected: expected && { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } };
+          expected_outcome: outcome, expected: !outcome && expected ?
+            { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } : undefined };
       }));
       const response = await fetch("/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ requirement: requirement.trim(), scope: scope === "task" ? "task" : "project", project_id: project.id, design_assets: designAssets,
-          current_task: scope === "task" ? currentTask : undefined, samples }),
+          current_task: scope === "task" ? currentTask : undefined, samples,
+          design_file_roles: sourceSchema || hasWorkbooks ? {
+            source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
+            source_root: sourceRoot || undefined, target_root: targetRoot || undefined,
+            mapping_workbooks: hasWorkbooks ? designFiles.filter(file => mappingWorkbooks.includes(file.name)).map(file => file.name) : undefined,
+            mapping_worksheets: Object.fromEntries(Object.entries(mappingWorksheets)
+              .filter(([name, sheet]) => sheet && mappingWorkbooks.includes(name))),
+          } : undefined }),
       });
       const output = await response.json();
       if (!response.ok) throw new Error(typeof output.detail === "string" ? output.detail : "AI Build could not generate a design.");
@@ -5700,14 +5773,35 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
     setPreview(null);
     setError("");
   };
-  const fileList = (files: File[], set: (value: File[]) => void) => !!files.length && <ul className="ai-file-list">
-    {files.map(file => <li key={file.name}><span>{file.name}</span><button type="button" disabled={busy}
-      aria-label={`Remove ${file.name}`} onClick={() => removeFile(files, set, file)}>Remove</button></li>)}
-  </ul>;
+  const setExpectedOutcome = (name: string, outcome?: AIRuleOutcome) => {
+    setExpectedOutcomes(previous => {
+      const next = new Map(previous);
+      if (outcome) next.set(name, outcome);
+      else next.delete(name);
+      return next;
+    });
+    setPreview(null);
+    setError("");
+  };
+  const changeFileRole = (change: () => void) => {
+    change();
+    setPreview(null);
+    setError("");
+  };
+  const removeDesignFile = (file: File) => {
+    if (file.name === sourceSchema) { setSourceSchema(""); setSourceRoot(""); }
+    if (file.name === targetSchema) { setTargetSchema(""); setTargetRoot(""); }
+    setMappingWorkbooks(current => current.filter(name => name !== file.name));
+    setMappingWorksheets(current => Object.fromEntries(Object.entries(current).filter(([name]) => name !== file.name)));
+    removeFile(designFiles, setDesignFiles, file);
+  };
   const issues = preview?.draft.issues ?? [];
   const legacyTest = preview?.proposal.sampleVerification;
   const sampleResults = preview?.proposal.sampleResults ?? (legacyTest ? [{ name: "Sample input", ...legacyTest }] : []);
   const sampleFailures = sampleResults.filter(result => result.status === "failed").length;
+  const generatedTests = preview?.proposal.generatedRuleTests ?? [];
+  const coverageGaps = preview?.proposal.ruleCoverageGaps ?? [];
+  const generatedFailures = generatedTests.some(result => result.status === "failed");
   const provider = preview?.proposal.provider ?? status?.provider;
   return <ModalLayer className="modal-backdrop">
     <div className="runtime-modal ai-builder-dialog" role="dialog" aria-modal="true" aria-labelledby="ai-builder-title">
@@ -5735,17 +5829,83 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
+          {scope !== "task" && <small>Describe rules in plain English, such as “Skip orders when status is CANCELLED” or “Amount must be positive”.</small>}
           <label>Add design files
             <input type="file" multiple accept=".xsd,.json,.schema,.xlsx" disabled={busy} onChange={event => {
               addFiles(event.currentTarget, designFiles, files => {
                 setDesignFiles(files);
+                const addedWorkbooks = files.slice(designFiles.length).filter(isWorkbook);
+                setMappingWorkbooks(current => [...current, ...addedWorkbooks.map(file => file.name)]);
                 if (scope === "task") setScope("append");
               }, 12, 2 * 1024 * 1024, "Select up to 12 nonempty design files, each at most 2 MiB.");
             }}/>
           </label>
-          {fileList(designFiles, setDesignFiles)}
+          {!!designFiles.length && <fieldset className="ai-design-file-roles">
+            <legend>Design file roles</legend>
+            {needsInspection && !fileOptions && <small role="status">Reading XSD roots and workbook worksheets…</small>}
+            {fileOptions?.error && <p className="ai-builder-error" role="alert">{fileOptions.error}</p>}
+            {!!uploadedSchemas.length && <div className="ai-schema-roles">
+              {[
+                { role: "Source", schema: sourceSchema, root: sourceRoot, setSchema: setSourceSchema, setRoot: setSourceRoot },
+                { role: "Target", schema: targetSchema, root: targetRoot, setSchema: setTargetSchema, setRoot: setTargetRoot },
+              ].map(({ role, schema, root, setSchema, setRoot }) => {
+                const options = fileOptions?.assets[schema];
+                return <div key={role}>
+                  <label>{role} schema
+                    <select value={schema} disabled={busy} onChange={event => changeFileRole(() => {
+                      setSchema(event.target.value);
+                      setRoot("");
+                    })}>
+                      <option value="">Infer from requirement or upload order</option>
+                      {uploadedSchemas.map(file => <option key={file.name}>{file.name}</option>)}
+                    </select>
+                  </label>
+                  {/\.xsd$/i.test(schema) && <label>{role} XSD root
+                    <select value={root} disabled={busy || !options?.roots?.length}
+                      onChange={event => changeFileRole(() => setRoot(event.target.value))}>
+                      <option value="">Infer from requirement or single root</option>
+                      {options?.roots?.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                    {options?.roots?.length === 0 && <small>No global root elements in this XSD.</small>}
+                  </label>}
+                  {options?.error && <small role="alert">{options.error}</small>}
+                </div>;
+              })}
+            </div>}
+            {hasWorkbooks && <small>Check the mapping workbooks to include.</small>}
+            <ul className="ai-file-list">
+              {designFiles.map(file => <li key={file.name}>
+                {isWorkbook(file) ? <div className="ai-workbook-options">
+                  <label className="ai-workbook-choice">
+                    <input type="checkbox" aria-label={`Use ${file.name} as a mapping workbook`}
+                      checked={mappingWorkbooks.includes(file.name)} disabled={busy}
+                      onChange={event => changeFileRole(() => {
+                        const checked = event.target.checked;
+                        setMappingWorkbooks(current => checked ? [...current, file.name] : current.filter(name => name !== file.name));
+                      })}/>
+                    <span>{file.name}</span>
+                  </label>
+                  {mappingWorkbooks.includes(file.name) && <>
+                    {!!fileOptions?.assets[file.name]?.worksheets?.length && <label>Mapping worksheet
+                      <select aria-label={`Mapping worksheet for ${file.name}`} value={mappingWorksheets[file.name] || ""} disabled={busy}
+                        onChange={event => changeFileRole(() => {
+                          const sheet = event.target.value;
+                          setMappingWorksheets(current => ({ ...current, [file.name]: sheet }));
+                        })}>
+                        <option value="">Use requirement or first mapping sheet</option>
+                        {fileOptions.assets[file.name].worksheets?.map(sheet => <option key={sheet}>{sheet}</option>)}
+                      </select>
+                    </label>}
+                    {fileOptions?.assets[file.name]?.worksheets?.length === 0 && <small>No mapping worksheets.</small>}
+                    {fileOptions?.assets[file.name]?.error && <small role="alert">{fileOptions.assets[file.name].error}</small>}
+                  </>}
+                </div> : <span>{file.name}</span>}
+                <button type="button" disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => removeDesignFile(file)}>Remove</button>
+              </li>)}
+            </ul>
+          </fieldset>}
           {scope !== "task" && <div className="ai-sample-input">
-            <label>Add sample payloads for local mapping tests (optional)
+            <label>Add samples for local mapping or rule tests (optional)
               <input type="file" multiple accept=".json,.xml,.txt" disabled={busy} onChange={event =>
                 addFiles(event.currentTarget, sampleFiles, setSampleFiles, 5, 256 * 1024,
                   "Select up to five nonempty sample payloads, each at most 256 KiB.")}/>
@@ -5755,21 +5915,31 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                 <div className="ai-sample-case-heading"><span>{file.name}</span>
                   <button type="button" disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => {
                     setExpectedFile(file.name);
+                    setExpectedOutcome(file.name);
                     removeFile(sampleFiles, setSampleFiles, file);
                   }}>Remove</button>
                 </div>
-                <label>{`Expected output for ${file.name} (optional)`}
-                  <input type="file" accept=".json,.xml" disabled={busy} onChange={event => {
-                    const expected = event.currentTarget.files?.[0];
-                    event.currentTarget.value = "";
-                    if (expected) setExpectedFile(file.name, expected);
-                  }}/>
+                <label>Check {file.name}
+                  <select disabled={busy} value={expectedOutcomes.get(file.name) || ""}
+                    onChange={event => setExpectedOutcome(file.name, (event.target.value || undefined) as AIRuleOutcome | undefined)}>
+                    <option value="">Mapping output</option>
+                    {Object.entries(aiRuleOutcomeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
                 </label>
-                {expectedFiles.has(file.name) && <div className="ai-sample-case-heading">
-                  <span>{expectedFiles.get(file.name)?.name}</span>
-                  <button type="button" disabled={busy} aria-label={`Clear expected output for ${file.name}`}
-                    onClick={() => setExpectedFile(file.name)}>Clear expected output</button>
-                </div>}
+                {expectedOutcomes.has(file.name) ? <small>Rules read a JSON fixture with a <code>request</code> field and optional <code>enrichment</code>.</small> : <>
+                  <label>{`Expected output for ${file.name} (optional)`}
+                    <input type="file" accept=".json,.xml" disabled={busy} onChange={event => {
+                      const expected = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (expected) setExpectedFile(file.name, expected);
+                    }}/>
+                  </label>
+                  {expectedFiles.has(file.name) && <div className="ai-sample-case-heading">
+                    <span>{expectedFiles.get(file.name)?.name}</span>
+                    <button type="button" disabled={busy} aria-label={`Clear expected output for ${file.name}`}
+                      onClick={() => setExpectedFile(file.name)}>Clear expected output</button>
+                  </div>}
+                </>}
               </li>)}
             </ul>}
           </div>}
@@ -5783,6 +5953,13 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         <section className="ai-preview" aria-live="polite">
           {preview ? <>
             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
+            {preview.proposal.activityReview && <details open={preview.proposal.activityReview.setup.length > 0}>
+              <summary>Activity eligibility and setup</summary>
+              <p>{preview.proposal.activityReview.total} palette operations checked · {preview.proposal.activityReview.draftable} draftable · {preview.proposal.activityReview.contextual} flow-dependent · {preview.proposal.activityReview.manual} configured in Studio</p>
+              {!!preview.proposal.activityReview.setup.length && <ul>{preview.proposal.activityReview.setup.map((item, index) => <li key={index}>
+                <b>{item.task} / {item.activity}</b> · {item.fields.join(", ")}
+              </li>)}</ul>}
+            </details>}
             {!!preview.proposal.planningDecisions?.length && <details open>
               <summary>Planning decisions</summary>
               <ul>{preview.proposal.planningDecisions.map(decision => <li key={decision}>{decision}</li>)}</ul>
@@ -5791,15 +5968,33 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               <summary>Confirmed delivery</summary>
               <ul>{preview.proposal.deliveryChecks.map(check => <li key={check}>{check}</li>)}</ul>
             </details>}
+            {!!preview.proposal.inferredRules?.length && <details open>
+              <summary>Inferred filters and validations</summary>
+              <ul>{preview.proposal.inferredRules.map((rule, index) => <li key={index}>
+                <b>{rule.stage}</b> · {rule.description}<br/><code>{rule.condition}</code>
+              </li>)}</ul>
+            </details>}
+            {(generatedTests.length > 0 || coverageGaps.length > 0) && <details open>
+              <summary>Generated rule tests</summary>
+              {generatedTests.map(test => <details key={test.name}>
+                <summary>{aiRuleOutcomeLabels[test.expectedOutcome]} · {test.status === "passed" ? "Passed" : "Failed"}</summary>
+                {"reason" in test && test.reason && <p>{test.reason}</p>}
+                {test.status === "failed" && <p role="alert">{test.message}</p>}
+                <pre>{test.fixture}</pre>
+              </details>)}
+              {coverageGaps.map(gap => <p key={gap.outcome}>{aiRuleOutcomeLabels[gap.outcome]} · {gap.message}</p>)}
+            </details>}
             {!!sampleResults.length && <details open>
-              <summary>Local mapping tests · {sampleResults.length - sampleFailures} of {sampleResults.length} passed</summary>
+              <summary>Local sample tests · {sampleResults.length - sampleFailures} of {sampleResults.length} passed</summary>
               {sampleResults.map(test => <details key={test.name} open={test.status === "failed" || sampleResults.length === 1}>
                 <summary>{test.name} · {test.status === "passed" ? "Passed" : "Failed"}</summary>
-                {test.status === "passed" ? <>
+                {"outcome" in test && test.outcome && <p>{aiRuleOutcomeLabels[test.outcome]}{test.reason && ` · ${test.reason}`}</p>}
+                {test.status === "passed" && "format" in test && <>
                   {test.expectedMatched && <p>Expected output matched.</p>}
                   <small>{test.format} output{test.truncated ? " · preview truncated" : ""}</small>
                   <pre>{test.output}</pre>
-                </> : <>
+                </>}
+                {test.status === "failed" && <>
                   <p role="alert">{test.message}</p>
                   {test.actual && <>
                     <small>Actual {test.actual.format} output{test.actual.truncated ? " · preview truncated" : ""}</small>
@@ -5831,7 +6026,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         {preview && <span>{scope === "append" ? `Adds ${preview.draft.tasks.length} ${preview.draft.tasks.length === 1 ? "task" : "tasks"} to ${destination}.` :
           scope === "task" ? "Applying replaces the current task’s flow." : "Applying replaces the current project design."}</span>}
         <button onClick={onClose}>Cancel</button>
-        <button className="primary" disabled={!preview || busy || sampleFailures > 0} onClick={() => preview && onApply(preview.draft)}>Apply draft</button>
+        <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures} onClick={() => preview && onApply(preview.draft)}>Apply draft</button>
       </footer>
     </div>
   </ModalLayer>;
@@ -5936,9 +6131,10 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
     setError(""); setDiscovering(true);
     const controller = new AbortController(), timeout = window.setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch("/api/control-plane/deployment-targets", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ controlPlaneUrl: draft.controlPlaneUrl, credential: draft.credential, verifyTls: draft.verifyTls, caCertificatePath: draft.caCertificatePath }) });
+      const response = await fetch("/api/control-plane/deployment-targets", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ controlPlaneUrl: draft.controlPlaneUrl, credential: draft.credential, verifyTls: draft.verifyTls, caCertificatePath: draft.caCertificatePath, teamId: draft.teamId }) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || "Unable to load Control Plane targets.");
+      if (result.canDeploy === false) throw new Error("This access key can view deployments. Use an Application Manager key to deploy.");
       setTargetCatalog(result);
       const planes = result.dataPlanes.filter((plane: any) => draft.target === "cloud" ? plane.type === "kubernetes" : plane.type !== "kubernetes");
       const selected = planes.find((plane: any) => plane.id === draft.dataPlaneId) || planes[0];
@@ -8407,10 +8603,25 @@ function StudioWorkspace() {
   const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode}),
     [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode]);
   const allowExit = useRef(false);
-  const finishExit = () => {
+  const finishExit = async () => {
     allowExit.current = true;
-    if (window.minaDesktop?.completeWindowClose) void window.minaDesktop.completeWindowClose();
-    else window.close();
+    try {
+      if (window.minaDesktop?.completeWindowClose) await window.minaDesktop.completeWindowClose();
+      else {
+        // A browser tab opened directly by the user may refuse window.close().
+        // Complete the workspace exit and show Home if the tab stays open.
+        entriesRef.current = [];
+        statuses.current.clear();
+        setEntries([]);
+        setActiveId(null);
+        setDialog(null);
+        window.close();
+        allowExit.current = false;
+      }
+    } catch (error) {
+      allowExit.current = false;
+      throw error;
+    }
   };
   const workspace = useMemo<WorkspaceActions>(() => ({
     open(entry) {
@@ -8451,8 +8662,8 @@ function StudioWorkspace() {
     deployments: () => setDialog("deployments"),
     exit() {
       const ids = entriesRef.current.filter(entry => statuses.current.get(entry.project.id)?.isDirty() ?? !entry.saved).map(entry => entry.project.id);
-      if (!ids.length) finishExit();
-      else { setError(""); setPending(value => value || { ids, exit: true }); }
+      if (!ids.length) void finishExit().catch(error => console.error("MINA could not close Studio", error));
+      else { setError(""); setPending(value => value?.exit ? value : { ids, exit: true }); }
     },
     update(id, value) {
       if (!entriesRef.current.some(entry => entry.project.id === id)) return;
@@ -8469,7 +8680,9 @@ function StudioWorkspace() {
       event.returnValue = "";
     };
     const off = window.minaDesktop?.onWindowCloseRequested(workspace.exit);
-    window.addEventListener("beforeunload", warn);
+    // Desktop has its own close confirmation via IPC. Keep the browser's
+    // unload prompt for browser tabs, where that IPC is unavailable.
+    if (!off) window.addEventListener("beforeunload", warn);
     return () => { off?.(); window.removeEventListener("beforeunload", warn); };
   }, [workspace]);
   const resolveClose = async (save: boolean) => {
@@ -8482,12 +8695,12 @@ function StudioWorkspace() {
         if (!status) throw new Error("Open the project tab and try saving again.");
         if (save) {
           if (!await status.save()) throw new Error("The project was not saved. Review the project log or cancel closing.");
-        } else await status.discard();
+        } else await status.discard(pending.exit);
       }
-      if (pending.exit) finishExit();
+      if (pending.exit) await finishExit();
       else pending.ids.forEach(workspace.close);
       setPending(null);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not save the project."); }
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not close Studio."); }
     finally { setSaving(false); }
   };
   return <div className={`studio-workspace${entries.length ? " has-workspace-tabs" : ""}`}>

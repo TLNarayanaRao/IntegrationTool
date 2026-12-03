@@ -17,7 +17,8 @@ from typing import Any
 import httpx
 
 from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
-from ..app.compat import env_value, required_env, application_environment
+from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
+from ..app.compat import env_value, required_env, application_environment, worker_environment
 
 LOG = logging.getLogger('mina.agent')
 
@@ -71,11 +72,13 @@ class PythonAgent:
         return response
 
     async def _report(self, item: dict, *, state: str, message: str, health: str, instances: list[dict] | None = None,
-                      logs: list[dict] | None = None):
+                      logs: list[dict] | None = None, ready_instances: int | None = None):
         payload = {'state': state, 'message': message, 'instances': instances or [],
                    'runtimeGeneration': item.get('runtimeGeneration'),
+                   'lastError': message if state == 'FAILED' else None,
                    'health': {'status': health, 'message': message}}
         if logs is not None: payload['logs'] = logs
+        if ready_instances is not None: payload['health']['readyInstances'] = ready_instances
         await self._request('POST', self._endpoint(f'/agent/deployments/{item["id"]}/report'), json=payload)
 
     async def _heartbeat(self):
@@ -146,7 +149,7 @@ class PythonAgent:
 
     async def _reconcile_local(self, item: dict):
         deployment_id = item['id']
-        if item.get('state') not in {'RUNNING', 'DEPLOYED'} or (item.get('state') == 'DEPLOYED' and item.get('target') != 'cloud'):
+        if item.get('state') not in {'RUNNING', 'DEPLOYED'}:
             self._stop_local(deployment_id)
             return
         current = self.processes.get(deployment_id) or []
@@ -166,35 +169,59 @@ class PythonAgent:
         self._stop_local(deployment_id)
         directory = self._deployment_dir(deployment_id)
         package, digest = await self._package(item)
-        manifest = extract_python_package(package, directory, digest)
+        work = directory / 'package'
+        if work.exists():
+            shutil.rmtree(work)
+        manifest = extract_python_package(package, work, digest)
         if manifest.get('applicationId') != item.get('applicationId'):
             raise ValueError('Deployment application identity does not match package')
         secret_file = directory / '.deployment-secrets.json'
         secret_file.write_text(json.dumps(item.get('secrets') or {}), encoding='utf-8')
         if os.name != 'nt': secret_file.chmod(0o600)
         enabled = [task for task, state in (item.get('starterStates') or {}).items() if state != 'STOPPED']
-        environment = {**os.environ, 'MINA_DEPLOYMENT_ID': deployment_id,
+        environment = {**worker_environment(), 'MINA_DEPLOYMENT_ID': deployment_id,
                        'MINA_ENVIRONMENT': item['environment'], 'MINA_SECRET_FILE': str(secret_file),
-                       'MINA_ENABLED_STARTERS': json.dumps(enabled)}
+                       'MINA_ENABLED_STARTERS': json.dumps(enabled), 'PYTHONUNBUFFERED': '1'}
         environment.update(application_environment({key: environment[key] for key in
             ('MINA_DEPLOYMENT_ID', 'MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_ENABLED_STARTERS')}))
         python = env_value('MINA_PYTHON_EXECUTABLE') or sys.executable
         instances = []
-        for index in range(max(1, int(item.get('desiredInstances') or 1))):
-            log_file = directory / f'instance-{index+1}.log'
-            with log_file.open('ab') as handle:
-                flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
-                instances.append(subprocess.Popen([python, '-m', 'application.main', '--environment', item['environment']],
-                                                  cwd=directory, env=environment, stdout=handle, stderr=subprocess.STDOUT,
-                                                  creationflags=flags))
         self.processes[deployment_id] = instances
+        try:
+            for index in range(max(1, int(item.get('desiredInstances') or 1))):
+                log_file = directory / f'instance-{index+1}.log'
+                with log_file.open('ab') as handle:
+                    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
+                    instances.append(subprocess.Popen([python, '-m', 'application.main', '--environment', item['environment']],
+                                                      cwd=work, env=environment, stdout=handle, stderr=subprocess.STDOUT,
+                                                      creationflags=flags))
+        except OSError:
+            self._stop_local(deployment_id)
+            raise
         self.local_revisions[deployment_id] = revision
         await asyncio.sleep(.25)
         failed = [process.returncode for process in instances if process.poll() is not None]
-        if failed: raise RuntimeError(f'Python runtime exited during startup: {failed}')
+        if failed:
+            self._stop_local(deployment_id)
+            raise RuntimeError(f'Python runtime exited during startup: {failed}')
         await self._report(item, state='RUNNING', message='Python application running', health='HEALTHY',
                            instances=[{'id': f'{deployment_id[:8]}-{index+1}', 'pid': process.pid, 'state': 'RUNNING'} for index, process in enumerate(instances)],
                            logs=self._local_logs(deployment_id, len(instances)))
+
+    async def _ship_local_timings(self, item):
+        cursors = item.get('activityMetricOffsets')
+        if cursors is None:
+            return
+        deployment_id = item['id']
+        endpoint = self._endpoint(f'/agent/deployments/{deployment_id}/activity-metrics')
+        for path in self._deployment_dir(deployment_id).glob('instance-*.log'):
+            instance = f'{deployment_id[:8]}-{path.stem.removeprefix("instance-")}'
+            for _ in range(MAX_BATCHES_PER_LOG):
+                batch = await asyncio.to_thread(read_batch, path, instance, cursors)
+                if batch is None:
+                    break
+                response = await self._request('POST', endpoint, json=batch)
+                cursors[batch['source']] = response.json()['offset']
 
     def _kubernetes(self):
         if self._k8s is None:
@@ -282,7 +309,8 @@ class PythonAgent:
                             'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'},
                                           'limits': {'cpu': '1', 'memory': '1Gi'}}}]}}
         revision = hashlib.sha256(json.dumps({'packageId': item['packageId'], 'secrets': secret_values,
-                                              'starters': enabled, 'environment': item['environment']}, sort_keys=True).encode()).hexdigest()
+                                              'starters': enabled, 'environment': item['environment'],
+                                              'runtimeGeneration': item.get('runtimeGeneration')}, sort_keys=True).encode()).hexdigest()
         pod['metadata']['annotations'] = {'mina/revision': revision}
         body = {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': name, 'namespace': namespace, 'labels': labels},
                 'spec': {'replicas': max(1, int(item.get('desiredInstances') or 1)),
@@ -307,7 +335,7 @@ class PythonAgent:
         desired = int(body['spec']['replicas'])
         await self._report(item, state='RUNNING' if ready == desired else 'DEPLOYED',
                            message=f'Python Kubernetes replicas ready: {ready}/{desired}',
-                           health='HEALTHY' if ready == desired else 'DEGRADED')
+                           health='HEALTHY' if ready == desired else 'DEGRADED', ready_instances=ready)
 
     async def once(self):
         await self._heartbeat()
@@ -323,6 +351,11 @@ class PythonAgent:
             except Exception as error:
                 LOG.exception('Deployment reconciliation failed: %s', item.get('id'))
                 await self._report(item, state='FAILED', message=str(error), health='UNHEALTHY')
+            if self.settings.mode == 'local':
+                try:
+                    await self._ship_local_timings(item)
+                except Exception:
+                    LOG.exception('Activity metrics upload failed for %s', item.get('id'))
         if self.settings.mode == 'local':
             for deployment_id in set(self.processes) - seen: self._stop_local(deployment_id)
 

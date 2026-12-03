@@ -1,0 +1,193 @@
+"""Interpret business-rule prose and propose bounded, local rule fixtures."""
+from __future__ import annotations
+
+import ast
+from itertools import chain, islice, product
+import json
+import math
+import re
+
+
+QUOTED = r'''"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*' '''.strip()
+SENTENCES = re.compile(rf'{QUOTED}|([.!?]+)(?=\s|$)')
+JOINS = re.compile(rf'{QUOTED}|\b(?:greater|less) than or equal to\b|\b(and|or)\b', re.I)
+DIRECTION = re.compile(r'^(filter(?:\s+out)?|skip|drop|discard|ignore|reject|validate|require)\b\s*', re.I)
+SUBJECT = re.compile(r'^(?:(?:the\s+)?(?:orders?|records?|messages?|requests?|rows?|documents?)\s+)?(?:when|where|if|with)\s+', re.I)
+COMPARISONS = {
+    'greater than or equal to': '>=', 'less than or equal to': '<=', 'no more than': '<=', 'no less than': '>=',
+    'at least': '>=', 'at most': '<=', 'greater than': '>', 'more than': '>', 'above': '>', 'over': '>', 'exceeds': '>',
+    'less than': '<', 'fewer than': '<', 'below': '<', 'under': '<', 'equal to': '=', 'equals': '=',
+    'does not equal': '!=', 'not equal to': '!=', 'is not': '!=', 'is': '=',
+    '>=': '>=', '<=': '<=', '!=': '!=', '==': '=', '>': '>', '<': '<', '=': '=',
+}
+FIELD = r'`[^`]+`|[A-Za-z_@][\w@.-]*(?: [A-Za-z_][\w-]*){0,4}?'
+QUALIFY = re.compile(rf'^(?P<field>{FIELD})\s+(?:must\s+(?:be\s+)?|to\s+be\s+)?(?:is\s+)?(?P<qualifier>not empty|present|required|missing|empty|non-positive|non-negative|positive|negative)$', re.I)
+OPERATOR = '|'.join(re.escape(operator) for operator in COMPARISONS)
+COMPARE = re.compile(rf'^(?P<field>{FIELD})\s*(?:(?:must\s+be|to\s+be|be)\s+)?(?:is\s+(?=(?:{OPERATOR})\s))?(?P<op>{OPERATOR})(?!\w)\s*(?P<value>.+)$', re.I)
+ATOM = re.compile(rf'(?P<literal>{QUOTED}|[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b)|(?P<ref>\$\{{input\.(?:request|enrichment)(?:\.[^}}]+)?\}})|(?P<op>>=|<=|!=|==|[=<>])', re.I)
+OUTCOMES = ('accepted', 'filtered', 'validation-failed')
+
+
+def _parts(text, pattern):
+    start = 0
+    for match in pattern.finditer(text):
+        if match[1]:
+            yield text[start:match.start()], match[1]
+            start = match.end()
+    yield text[start:], ''
+
+
+def _path(field):
+    field = field.strip('`')
+    if field.lower().startswith('the '):
+        field = field[4:]
+    if ' ' in field:
+        first, *rest = field.split()
+        field = first.lower() + ''.join(word[:1].upper() + word[1:] for word in rest)
+    if not re.fullmatch(r'[A-Za-z_@][\w@-]*(?:\.[\w@-]+)*', field):
+        raise ValueError('Use a field name such as amount or customer.id.')
+    return '${' + (field if field.startswith(('request.', 'enrichment.')) else 'request.' + field) + '}'
+
+
+def _value(raw):
+    raw = raw.strip()
+    words = {'zero': 0, 'one': 1, 'two': 2, 'ten': 10, 'true': True, 'false': False, 'null': None}
+    if raw.lower() in words:
+        return words[raw.lower()]
+    if re.fullmatch(QUOTED, raw):
+        return ast.literal_eval(raw)
+    if re.fullmatch(r'[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', raw):
+        value = float(raw) if any(mark in raw for mark in '.eE') else int(raw)
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError('Use a finite numeric comparison value.')
+        return value
+    if re.fullmatch(r'[A-Za-z_][\w-]*', raw):
+        return raw
+    raise ValueError('Quote text values with spaces and use explicit field comparisons.')
+
+
+def _clause(text):
+    if match := re.fullmatch(rf'(?:(?:a|an)\s+)?missing\s+({FIELD})', text, re.I):
+        return f'{_path(match[1])} = null'
+    if match := QUALIFY.fullmatch(text):
+        field, test = _path(match['field']), match['qualifier'].lower()
+        if test in ('empty', 'not empty', 'present', 'required', 'missing'):
+            empty = f'({field} = null or {field} = "")'
+            return empty if test in ('empty', 'missing') else 'not ' + empty
+        operator = {'positive': '>', 'negative': '<', 'non-positive': '<=', 'non-negative': '>='}[test]
+        return f'{field} {operator} 0'
+    if match := COMPARE.fullmatch(text):
+        return f"{_path(match['field'])} {COMPARISONS[match['op'].lower()]} {json.dumps(_value(match['value']), ensure_ascii=False)}"
+    raise ValueError('Use a field comparison such as “status is CANCELLED” or “amount is at most zero”.')
+
+
+def infer_rule(sentence):
+    sentence = re.sub(r'^(?:\s*[-*]\s+|\s*\d+[.)]\s+)', '', sentence).strip()
+    reverse = re.fullmatch(r'if\s+(.+),\s*(?:then\s+)?(skip|drop|filter out|reject)\b.*', sentence, re.I)
+    if reverse:
+        sentence = f'{reverse[2]} when {reverse[1]}'
+    direction = DIRECTION.match(sentence)
+    if not direction:
+        if re.search(r'\bmust be\b', sentence, re.I) and (QUALIFY.fullmatch(sentence) or COMPARE.fullmatch(sentence)):
+            return 'Validations', f'not ({_clause(sentence[0].lower() + sentence[1:])})'
+        return None
+    verb = direction[1].lower()
+    body = re.sub(r'^that\s+', '', sentence[direction.end():], flags=re.I)
+    subject = SUBJECT.match(body)
+    shorthand = re.fullmatch(r'(cancelled|canceled|duplicate)\s+(?:orders?|records?|messages?|requests?)', body, re.I)
+    if verb in ('validate', 'require'):
+        if not subject and not (QUALIFY.fullmatch(body) or COMPARE.fullmatch(body)) and not re.match(r'^that\s+', sentence[direction.end():], re.I):
+            return None
+        stage, invert = 'Validations', True
+    elif verb == 'reject':
+        stage, invert = 'Validations', False
+    elif subject or shorthand:
+        stage, invert = 'Filters', False
+    else:
+        return None  # “Filter data” also describes ordinary transformation work.
+    if shorthand:
+        body = f'status is {shorthand[1].upper()}'
+    elif subject:
+        body = body[subject.end():]
+    condition = ' '.join(f'{_clause(text.strip())} {join}'.rstrip() for text, join in _parts(body, JOINS))
+    return stage, f'not ({condition})' if invert else condition
+
+
+def infer_line(line, number):
+    from .ai_build_stages import compile_condition
+
+    remaining, rules = [], []
+    for text, punctuation in _parts(line, SENTENCES):
+        location = f'Requirement line {number} (inferred rule)'
+        try:
+            inferred = infer_rule(text)
+            if not inferred:
+                remaining.append(text + punctuation)
+                continue
+            stage, expression = inferred
+            rules.append((stage, compile_condition(expression, location), text.strip()[:240], location))
+        except (ValueError, SyntaxError) as error:
+            raise ValueError(f'{location}: {error}') from error
+    return ''.join(remaining).strip(), rules
+
+
+def _candidate_values(stage_rules):
+    values = {}
+    for rules in stage_rules.values():
+        for condition, _ in rules:
+            tokens = list(ATOM.finditer(condition))
+            for index, token in enumerate(tokens):
+                if not token['ref']:
+                    continue
+                path = token['ref'][8:-1]
+                candidates = values.setdefault(path, [])
+                for op, other in ((index+1, index+2), (index-1, index-2)):
+                    if not (0 <= other < len(tokens) and 0 <= op < len(tokens) and tokens[op]['op'] and tokens[other]['literal']):
+                        continue
+                    literal = _value(tokens[other]['literal'])
+                    if type(literal) in (int, float):
+                        step = 1 if type(literal) is int else 0.5
+                        candidates.extend((literal, literal-step, literal+step, literal/2 if type(literal) is float else literal//2))
+                    elif isinstance(literal, str):
+                        candidates.extend((literal, 'OPEN', 'OTHER', ''))
+                    else:
+                        candidates.extend((literal, 'sample', True, False, ''))
+    return {path: list(dict.fromkeys(json.dumps(v) for v in values))[:8] or ['true', 'false'] for path, values in values.items()}
+
+
+def generate_policy_samples(stage_rules):
+    from .mapper import evaluate_condition, get_path, set_path
+    from .models import AIBuildSample
+
+    desired = ['accepted']
+    desired.extend(status for stage, status in zip(('Filters', 'Validations'), OUTCOMES[1:]) if stage_rules.get(stage))
+    try:
+        candidates = _candidate_values(stage_rules)
+    except (ValueError, SyntaxError):
+        candidates = {}
+    paths = sorted(candidates)
+    prefixes = {'.'.join(path.split('.')[:depth]) for path in paths for depth in range(1, len(path.split('.')))}
+    supported = (paths and len(paths) <= 16 and
+                 all(len(path.split('.')) > 1 and not any(part.isdigit() for part in path.split('.')) for path in paths) and
+                 prefixes.isdisjoint(paths))
+    cases = {}
+    if supported:
+        # Probe each field's boundary values as well as combinations. Never
+        # synthesize an outcome that the published rule ordering cannot reach
+        # with the candidate fixture.
+        base = [candidates[path][0] for path in paths]
+        assignments = (base[:index] + [value] + base[index+1:] for index, path in enumerate(paths) for value in candidates[path])
+        for assignment in chain(assignments, islice(product(*(candidates[path] for path in paths)), 256)):
+            fixture = {'request': {}}
+            for path, value in zip(paths, assignment):
+                set_path(fixture, path, json.loads(value))
+            resolve = lambda text: get_path(fixture, text[8:-1]) if text.startswith('${input.') else _value(text)
+            outcome = next((status for stage, status in zip(('Filters', 'Validations'), OUTCOMES[1:])
+                            if any(evaluate_condition(condition, resolve) for condition, _ in stage_rules.get(stage, []))), 'accepted')
+            if outcome not in cases:
+                cases[outcome] = AIBuildSample(name=f'Generated {outcome}', content=json.dumps(fixture, indent=2), expected_outcome=outcome)
+            if len(cases) == len(desired):
+                break
+    return ([cases[outcome] for outcome in desired if outcome in cases],
+            [{'outcome': outcome, 'message': 'No example found for this outcome. Review rule ordering or add a fixture.'}
+             for outcome in desired if outcome not in cases])

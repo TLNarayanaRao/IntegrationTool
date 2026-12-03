@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import copy
 from contextlib import nullcontext
@@ -15,6 +16,7 @@ from .observability import instrument
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings, retry_boolean
 from time import perf_counter
 from traceback import format_exception
+from uuid import uuid4
 
 
 REFERENCE = re.compile(r'^\$\{([^}]+)\}$')
@@ -52,6 +54,7 @@ class Context:
     format_cursors: dict[str, Any] = field(default_factory=dict)
     task_id: str = ''
     activity_id: str = ''
+    timing_run_id: str = ''
 
     def __post_init__(self) -> None:
         self.last = self.input
@@ -77,6 +80,7 @@ class Context:
         child.last = copy.deepcopy(self.last)
         child.variables = copy.deepcopy(self.variables)
         child.outputs = self.outputs
+        child.timing_run_id = self.timing_run_id
         child.transactions = self.transactions
         child.transport = self.transport
         child.attributes = dict(self.attributes)
@@ -265,6 +269,32 @@ def choose_transition(edges: list[dict], source: str, ctx: Context, error: Excep
     'mina.activity.id': activity_id, 'mina.activity.type': kind, 'mina.mode': 'direct',
 })
 async def execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: str, name: str) -> Any:
+    if not os.environ.get('MINA_DEPLOYMENT_ID'):
+        return await _execute_with_policy(kind, raw, ctx, activity_id, name)
+    started = perf_counter()
+    failed = True
+    try:
+        result = await _execute_with_policy(kind, raw, ctx, activity_id, name)
+        failed = False
+        return result
+    finally:
+        emit_activity_timing(kind, raw.get('operation'), ctx, activity_id, name, started, failed)
+
+
+def emit_activity_timing(kind, operation, ctx, activity_id, name, started, failed=False, event=False):
+    if os.environ.get('MINA_DEPLOYMENT_ID'):
+        if not ctx.timing_run_id:
+            ctx.timing_run_id = uuid4().hex
+        logging.getLogger('mina.python.timing').log(logging.ERROR if failed else logging.INFO, '%s', json.dumps({
+            'kind': 'event' if event else 'activity', 'activityId': activity_id,
+            'activityName': name, 'activityType': kind, 'taskId': ctx.task_id, 'operation': operation or kind,
+            'time': datetime.now(timezone.utc).isoformat(), 'level': 'ERROR' if failed else 'INFO',
+            'correlationId': ctx.timing_run_id,
+            'durationMs': round((perf_counter() - started) * 1000, 3),
+        }, separators=(',', ':')))
+
+
+async def _execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: str, name: str) -> Any:
     policy = resolve(raw.get('errorPolicy') or {}, ctx)
     operation = raw.get('operation', '')
     outbound = outbound_activity(kind, operation)
@@ -462,6 +492,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         values = mapped(raw, ctx)
         fallback = ctx.last if isinstance(ctx.last, dict) else {'value': ctx.last}
         child = Context(boundary_value(values, 'payload', fallback), ctx.properties, ctx.resources)
+        child.timing_run_id = ctx.timing_run_id
         target_origin = TASK_DETAILS[target][3]
         if not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias'):
             child.outputs = ctx.outputs
