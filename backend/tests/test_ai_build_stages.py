@@ -21,6 +21,101 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_kafka_json_with_xsd_reaches_every_start_and_pubsub_in_run_and_debug(self):
+        from app.debugger import DebugManager
+        from app.transformation import test_mapping
+
+        xsd = b'''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Order"><xs:complexType><xs:sequence>
+            <xs:element name="orderId" type="xs:string"/>
+          </xs:sequence></xs:complexType></xs:element></xs:schema>'''
+        target = b'{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}'
+        requirement = ('Receive the data from a Kafka topic. Parse JSON. Log. Send the data to GCP Pub/Sub.\n'
+                       'Map field Order.orderId to id using uppercase.')
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            reply = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement,
+                'design_assets': [asset('source.xsd', xsd).model_dump(), asset('target.json', target).model_dump()]})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        project = Project.model_validate({'id': 'kafka-stage-payload', **reply.json()['project']})
+        router = project.tasks[0]
+        resources = {resource.id: resource for resource in project.resources}
+        parsers = [step for task in project.tasks for step in task.activities if step.config.get('operation') == 'parse']
+        self.assertEqual([(step.type, step.config.get('schemaType')) for step in parsers], [('json', 'XSD')])
+        sample = {'orderId': 'ord-9'}
+        mapper = next(step for task in project.tasks for step in task.activities if step.type == 'native_map')
+        self.assertEqual(test_mapping(mapper.config, sample)['output'], {'id': 'ORD-9'})
+        event = {'messages': [{'data': json.dumps(sample)}]}
+        output = {'document': {'id': 'ORD-9'}}
+
+        async def verify():
+            runtime = WorkflowRuntime()
+            execute = runtime.execute
+            starts, published = {}, []
+
+            async def with_publisher(step, ctx):
+                if step.type == 'pubsub':
+                    published.append(runtime.resolve_activity_config(step, ctx)['data'])
+                    return {'published': True}
+                value = await execute(step, ctx)
+                if step.type == 'start':
+                    starts[step.id] = (ctx['input'], value)
+                return value
+
+            def assert_starts():
+                self.assertEqual(len(starts), 6)
+                for task in project.tasks[1:]:
+                    entry = task.activities[0]
+                    stage_input, emitted = starts[entry.id]
+                    self.assertEqual(stage_input['request']['Order'], sample, task.name)
+                    self.assertEqual(stage_input['original'], event, task.name)
+                    self.assertEqual(emitted if task.name == 'Publication' else emitted['Order'],
+                                     output if task.name == 'Publication' else sample, task.name)
+                self.assertEqual(published, [output['document']])
+
+            with patch.object(runtime, 'execute', side_effect=with_publisher):
+                result = await runtime.run(router, event, resources=resources, project=project,
+                                           entry_activity_id=router.activities[0].id, event_output=event)
+                self.assertEqual(result.status, 'completed', result.logs)
+                assert_starts()
+                starts.clear()
+                published.clear()
+                debugger = DebugManager(runtime)
+                session = debugger.start(project, router.id, {}, resources, {}, [])['sessionId']
+                try:
+                    view = await debugger.trigger_event(session, event)
+                    self.assertEqual(view['status'], 'listening', view.get('logs'))
+                    assert_starts()
+                finally:
+                    await debugger.stop(session)
+
+        asyncio.run(verify())
+
+    def test_plain_english_receive_data_and_send_data_create_messaging_flow(self):
+        requirement = 'received the data from a kafka topic, send the data to gcp pubsub topic'
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            ai = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+            jira = client.post('/api/ai/jira/design', json={'scope': 'project', 'story': requirement, 'name': 'Kafka relay'})
+            named = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement +
+                                                         '\nSource topic: orders.in\nTarget topic: orders-out'})
+        for reply in (ai, jira, named):
+            self.assertEqual(reply.status_code, 200, reply.text)
+            result = reply.json()
+            router, *tasks = result['project']['tasks']
+            receiver = router['activities'][0]
+            publication = next(task for task in tasks if task['name'] == 'Publication')
+            publisher = publication['activities'][1]
+            self.assertEqual((router['name'], router['kind']), ('Router', 'starter'))
+            self.assertEqual((receiver['type'], receiver['config']['operation']), ('kafka', 'receive'))
+            self.assertEqual((publisher['type'], publisher['config']['operation']), ('pubsub', 'publish'))
+            self.assertEqual(publisher['config']['inputMappings']['data'], '${input.value}')
+            if reply is named:
+                self.assertEqual(receiver['config']['topic'], 'orders.in')
+                self.assertEqual(publisher['config']['topic'], 'orders-out')
+            else:
+                findings = {field for item in result['activityReview']['setup'] for field in item['fields']}
+                self.assertIn('Kafka source topic', findings)
+                self.assertIn('Pub/Sub target topic', findings)
+
     def test_both_project_builders_compile_inline_mappings_and_test_source_example(self):
         files = [asset('incoming.json', b'{"orderId":"ord-3","quantity":2}').model_dump(),
                  asset('outgoing.json', b'{"id":"SHAPE-EXAMPLE","units":1}').model_dump()]

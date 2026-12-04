@@ -13,7 +13,18 @@ def _sample_document(config, value):
     if source.get('stageInput') and isinstance(value, dict) and {'request', 'value', 'original', 'transactionId'} <= value.keys():
         value = value['request']
     else:
-        if (isinstance(value, str) and value.lstrip('\ufeff \r\n\t').startswith('<') and
+        if source.get('xsdJson') and not (
+                isinstance(value, dict) and {'xmlString', 'root', 'value'} <= value.keys()):
+            from .data_formats import DataFormats
+
+            value = DataFormats().json_activity({
+                'jsonString': value, 'schemaText': config.get('sourceSchemaText'), 'schemaType': 'XSD',
+                'rootElement': source.get('rootElement'), 'jsonStyle': source.get('jsonStyle') or 'None',
+                'validateOutput': True, 'unwrapDocumentEnvelope': False,
+                '_formatSchemaPath': config.get('xmlSourceSchemaPath', ''),
+                '_formatSchemaAssets': (config.get('xmlSchemaDocuments') or {}).items(),
+            }, {'last': value})
+        elif (isinstance(value, str) and value.lstrip('\ufeff \r\n\t').startswith('<') and
                 (source.get('format') == 'xml' or source.get('stageInput') or config.get('sourceSchema') or config.get('sourceSchemaText')) and
                 not (config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('sourceCoercions'))):
             from .data_formats import DataFormats

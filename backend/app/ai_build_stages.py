@@ -412,8 +412,13 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             mapping_steps = mapping_task['activities'][2:-1]
             if not mapping_call:
                 steps = [mapping_task['activities'][0], *mapping_steps, mapping_task['activities'][-1]]
+                shape = assets['source'][0]
+                steps[0]['config'].update(outputSchema=shape, inputMappings={'payload': '${input}'})
                 project['tasks'][project['tasks'].index(mapping_task)] = {
                     **mapping_task, 'activities': steps, 'transitions': linear(steps),
+                    'input_schema': shape,
+                    'output_schema': {'type': 'object', 'properties': {'document': (
+                        {'type': 'string'} if assets['target'][3] == 'xml' else assets['target'][0])}},
                 }
                 contract_call['config']['inputMappings']['payload'] = '${input.request}'
             proposal['planningDecisions'].append('The input is parsed once and validated in Router. Downstream stages reuse the parsed request.')

@@ -154,7 +154,10 @@ Publication receives the transformed document as its working value.
 
 Describe the trigger and destination in plain English. For example, “Listen
 on Amazon SQS and publish to Amazon S3,” “Watch for incoming files and upload
-to SFTP,” or “Host a SOAP service and send to a JMS queue.” AI Build uses the
+to SFTP,” or “Receive the data from a Kafka topic and send the data to a
+GCP Pub/Sub topic.” This last request creates a Kafka starter in Router
+and a Pub/Sub publisher in Publication. Add `Source topic: orders.in` and
+`Target topic: orders-out` to set the topic names. AI Build uses the
 Studio activity palette to choose the starter and publication activities.
 Name an exact activity when a connector has several variants, such as
 **EMS Topic Subscriber** or **RFC BAPI Listener**. To state the roles directly,
@@ -178,10 +181,17 @@ the design while these placeholders remain. Run, Debug, and deployment export
 require the placeholders in the selected flow to be resolved.
 
 Open **Input** on Call Main or any stage call to see the request bindings.
-The **Initial task input** tree exposes the passed request. Transformation End
-shows the return mapping. In **DataCompose → Map & Test**, paste the original
-XML or JSON, including root arrays, to test the generated rules without
-starting the transport. When a request names a transformation without mapping
+Open each subtask's **Start → Input** to see the task input tree and its
+**Payload** binding. Child fields marked **Mapped through** are carried by
+the enclosing object mapping. Publication's Start emits the transformed value.
+Its **Initial task input** still includes the original parsed request.
+
+When the source message is JSON and the selected contract is an XSD, specify
+**Parse JSON** or `Source format: JSON` in the requirement. Router parses the
+JSON once against that XSD. Transformation End shows the return mapping.
+In **DataCompose → Map & Test**, paste the original XML or JSON, including
+root arrays, to test the generated rules without starting the transport.
+When a request names a transformation without mapping
 rules or contracts, the local builder supplies an editable pass-through rule.
 
 Router sets the transaction ID in **Call Main → Input**. Add

@@ -60,7 +60,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         if confirmed:
             apply_confirmed_delivery(proposal, schema_mapping=has_mapping)
         if has_mapping:
-            attach_mapping(proposal, assets)
+            attach_mapping(proposal, assets, requirement)
             if mapping_samples or automatic_sample:
                 # Sample verification runs the mapping in isolation, before
                 # the stage compiler folds its activities into Transformation.

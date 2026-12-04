@@ -95,6 +95,8 @@ SOURCE_OUTPUTS = {
 
 
 EXTRA_REQUIREMENTS = {
+    ('kafka', 'receive'): {'topic': 'Kafka source topic'},
+    ('pubsub', 'publish'): {'topic': 'Pub/Sub target topic'},
     ('http', 'request'): {'url': 'Request URL or shared base URL'},
     ('rest', 'invoke'): {'url': 'Request URL or shared base URL'},
     ('http', 'sse_read'): {'url': 'Event stream URL'},

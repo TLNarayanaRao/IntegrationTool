@@ -801,7 +801,7 @@ def _isolate_delivery(tasks, main, operation, first_ids, media):
     return len(chain)
 
 
-def attach_mapping(proposal, assets):
+def attach_mapping(proposal, assets, requirement=''):
     from .ai_build_stages import is_enrichment
 
     project = proposal['project']
@@ -843,7 +843,24 @@ def attach_mapping(proposal, assets):
             if node['position']['y'] < 200:
                 node['position']['x'] = 80 + 200 * index
         edges.append({'id': 'ai-mapping-output', 'source': marker['id'], 'target': target_node['id'], 'type': 'success'})
-    collapsed = _collapse_schema_parser(main, marker, source_kind)
+    nodes = {item['id']: item for item in activities}
+    incoming = {}
+    for edge in edges:
+        if edge.get('type', 'success') == 'success':
+            incoming.setdefault(edge['target'], []).append(edge['source'])
+    cursor, visited, prior_parser = marker['id'], set(), None
+    while cursor not in visited and len(incoming.get(cursor, ())) == 1:
+        visited.add(cursor)
+        cursor = incoming[cursor][0]
+        step = nodes[cursor]
+        if operation(step) in (('json', 'parse'), ('xml', 'parse')):
+            prior_parser = step
+            break
+    json_on_xsd = source_kind == 'xml' and (
+        prior_parser is not None and prior_parser['type'] == 'json'
+        or re.search(r'(?im)^\s*source\s+(?:payload\s+)?format\s*[:=]\s*JSON\s*\.?\s*$', requirement))
+    parser_kind = 'json' if json_on_xsd else source_kind
+    collapsed = _collapse_schema_parser(main, marker, parser_kind)
     if collapsed:
         decisions.append(f'Combine {collapsed[0]} with the selected source schema.')
     predecessors = {edge['source'] for edge in edges if edge['target'] == marker['id']}
@@ -865,14 +882,22 @@ def attach_mapping(proposal, assets):
     parse_config = {'operation': 'parse', 'schemaId': source_schema['id'], 'validateOutput': True}
     if source_xsd:
         parse_config.update(schemaText=source_xsd, rootElement=source_root, nilAsNull=True)
+        if json_on_xsd:
+            parse_config.update(schemaType='XSD', unwrapDocumentEnvelope=False)
+            decisions.append('Parse the JSON source against the selected XSD and forward its structured output from Router.')
+            if prior_parser and prior_parser['config'].get('jsonStyle'):
+                parse_config['jsonStyle'] = prior_parser['config']['jsonStyle']
     else:
         parse_config['unwrapDocumentEnvelope'] = False
     map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True,
-                  'sampleSource': {'format': source_kind, 'rootArray': source_shape.get('type') == 'array'}}
+                  'sampleSource': {'format': parser_kind, 'rootArray': source_shape.get('type') == 'array'}}
+    if json_on_xsd:
+        map_config['sampleSource'].update(xsdJson=True, rootElement=source_root,
+                                          jsonStyle=parse_config.get('jsonStyle') or 'None')
     if source_xsd:
         map_config.update(sourceSchemaId=source_schema['id'], sourceSchemaText=source_xsd,
                           xmlSourceSchemaPath=source_schema.get('source_path') or source_schema['name'])
-    child = [_step('Start', 'start', {}, 0), _step('Parse-Source', source_kind, parse_config, 1)]
+    child = [_step('Start', 'start', {}, 0), _step('Parse-Source', parser_kind, parse_config, 1)]
     if source_kind == 'json' and source_shape.get('type') == 'array':
         child.append(_step('Prepare-Source-Records', 'basic', {
             'operation': 'assign', 'variable': 'sourceRecords', 'inputMappings': {'value': '${last}'},

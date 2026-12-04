@@ -49,11 +49,13 @@ LABELS.update({('kafka', 'publish'): 'Kafka Publish Message', ('ems', 'queue_sen
                ('kafka', 'receive'): 'Kafka Receive Message', ('jms', 'receive_message'): 'JMS Queue Receiver'})
 NEGATED = re.compile(r"\b(?:do not|don't|never|without)\s+(?:(?:use|add|run)\s+)?(?:an?\s+)?$", re.I)
 ARTICLE = r'(?:(?:an?|the)\s+)?'
-SOURCE_VERB = (r'(?:consume|receive|read|subscribe)(?:\s+(?:[\w-]+\s+){0,2}(?:messages?|events?|records?|requests?|notifications?))?'
+PAYLOAD_NOUN = r'(?:data|messages?|events?|records?|requests?|notifications?|payload|document|result|output|rows?)'
+SOURCE_VERB = (rf'(?:consum(?:e|ed|ing)|receiv(?:e|ed|ing)|read(?:ing)?|subscrib(?:e|ed|ing))'
+               rf'(?:\s+(?:[\w-]+\s+){{0,2}}{PAYLOAD_NOUN})?'
                r'\s+(?:from|to|via)|listen\s+for\s+(?:messages?|events?|requests?)\s+(?:from|on|via)'
                r'|(?:listen|watch|poll)\s+(?:on|for|in)|watch|poll|host|expose|trigger(?:ed)?\s+(?:from|on|by)')
-TARGET_VERB = (r'(?:publish|send|post|forward|deliver|write|upload|insert)'
-               r'(?:\s+(?:the\s+)?(?:(?:mapped|transformed)\s+)?(?:messages?|events?|records?|payload|document|request|result|output|rows?))?'
+TARGET_VERB = (r'(?:publish(?:ed|ing)?|sen(?:d(?:ing)?|t)|post|forward|deliver|write|upload|insert)'
+               rf'(?:\s+(?:the\s+)?(?:(?:mapped|transformed)\s+)?{PAYLOAD_NOUN})?'
                r'\s+(?:to|into|via)|invoke|call')
 
 
@@ -89,11 +91,11 @@ def _resolve(direction, value, *, explicit, cue):
         if not match:
             continue
         if direction == 'source' and not explicit:
-            if pair in HTTP_ENTRIES and re.match(r'(?:read|receive|consume)\b', cue, re.I):
+            if pair in HTTP_ENTRIES and re.match(r'(?:read|receiv|consum)', cue, re.I):
                 return None, ''
-            if pair == ('file', 'poll') and re.match(r'read\b', cue, re.I):
+            if pair == ('file', 'poll') and re.match(r'read', cue, re.I):
                 return None, ''
-            if pair is None and re.match(r'read\b', cue, re.I):
+            if pair is None and re.match(r'read', cue, re.I):
                 return None, ''
         return (*pair, LABELS[pair]) if pair else None, match[0]
     name = re.split(r'\s+(?:and|then|using|with|for|from|on|at|to|as)\b|[;,\r\n]', value, maxsplit=1, flags=re.I)[0]
@@ -102,7 +104,7 @@ def _resolve(direction, value, *, explicit, cue):
             r'(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/|https?://|(?:\d+\s+)?(?:seconds?|minutes?|hours?)\b', name, re.I):
         return None, ''
     has_protocol_name = re.search(r'[A-Z]|\b(?:protocol|bus|broker|service)\b', name)
-    if explicit or re.match(r'(?:host|expose|listen|trigger|subscribe|publish|deliver|consume|receive|send)\b', cue, re.I) or has_protocol_name:
+    if explicit or re.match(r'(?:host|expose|listen|trigger|subscrib|publish|deliver|consum|receiv|sen)', cue, re.I) or has_protocol_name:
         if name.casefold() not in {'api', 'endpoint', 'a file', 'file', 'input', 'output', 'response', 'sender', 'main',
                                    'subtask', 'messages', 'events', 'validation', 'enrichment', 'transformation',
                                    'caller', 'client', 'upstream', 'downstream', 'source', 'target'}:

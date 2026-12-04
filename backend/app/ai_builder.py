@@ -638,8 +638,9 @@ async def generate(
 ) -> dict[str, Any]:
     key = os.getenv('OPENAI_API_KEY')
     plan_text = requirement if source_is_story else re.sub(r'```.*?```', ' ', requirement, flags=re.DOTALL)
+    sources, targets, unresolved = transport_intent(plan_text)
     # An unresolved transport is a local, editable draft, even if a model is configured.
-    if not key or transport_intent(plan_text)[2]:
+    if not key or unresolved:
         try:
             proposal = local_proposal(requirement, scope, current_task, source_is_story=source_is_story and not staged_project)
         except ValueError as error:
@@ -660,6 +661,10 @@ async def generate(
                          'credentials, or tools. Note missing acceptance criteria, connection configuration, and mapping details in the summary. '
                          'If the requirement has no actionable MINA design, return an empty task list and explain why.')
     else:
+        if sources:
+            instructions += ' Use the detected source as the event entry: ' + ', '.join(step[2] for step in sources) + '.'
+        if targets:
+            instructions += ' Include the detected publication activities: ' + ', '.join(step[2] for step in targets) + '.'
         instructions += (' For a manual task, include a root Start. Use one executable terminal per path. '
                          'Use HTTP Send Response as the terminal for a listener path, with no success transition to End. '
                          'Use config.inputMappings for runtime inputs, for example jsonString = ${last.body} after an HTTP listener, '
