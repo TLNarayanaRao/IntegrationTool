@@ -407,14 +407,32 @@ def _mapping_shape(shape):
             'type': 'object', 'properties': {'value': shape}, 'required': ['value']}
 
 
-def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None):
+def inline_field_mappings(requirement):
+    """Extract explicit field instructions without handing compiled rules to the model."""
+    prompt, rows = [], []
+    path = r'[\w][\w.\[\]/@:-]*'
+    prefix = r'\s*(?:(?:[-*]|\d+[.)])\s+)?map\s+field\s+'
+    pattern = re.compile(rf'{prefix}[`"]?({path})[`"]?\s+to\s+[`"]?({path})[`"]?(?:\s+using\s+(.+?))?\s*', re.I)
+    for index, line in enumerate(requirement.splitlines(), 1):
+        if not re.match(prefix, line, re.I):
+            prompt.append(line)
+            continue
+        if not (match := pattern.fullmatch(line.rstrip().rstrip('.'))):
+            raise ValueError(f'Requirement line {index}: write Map field SOURCE to TARGET, optionally followed by using a transformation.')
+        rows.append((index, match[1], match[2], match[3] or 'as is'))
+        prompt.append('')
+    return '\n'.join(prompt), rows
+
+
+def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None,
+                   inline_mappings=()):
     stage_rules = {name: [] for name in RULE_SHEETS.values()}
     for stage, condition, reason, location in declared_rules:
         stage_rules[stage].append((condition, reason))
         if len(stage_rules[stage]) > 250:
             raise ValueError(f'{location}: use at most 250 rules per stage.')
     mentioned = references(requirement)
-    if not uploads and not mentioned and not file_roles:
+    if not uploads and not mentioned and not file_roles and not inline_mappings:
         return {'stageRules': stage_rules} if declared_rules else None
     workspace_files = {}
     workspace_names = {}
@@ -507,8 +525,12 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 raise ValueError(f'Identify exactly one {key} schema per mapping stage.')
             roles[key] = name
     if not books and not schema_names:
+        if inline_mappings:
+            raise ValueError('Attach source and target contracts to compile the field mapping instructions.')
         return {'stageRules': stage_rules} if declared_rules else None
     if books and not schema_names:
+        if inline_mappings:
+            raise ValueError('Attach source and target contracts to compile the field mapping instructions.')
         if chosen_sheets:
             raise ValueError('Attach source and target schemas to use the selected mapping worksheets.')
         if sheet:
@@ -522,6 +544,19 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         if not any(stage_rules.values()):
             raise ValueError('The attached workbook has no filter or validation rules.')
         return {'stageRules': stage_rules}
+    if not roles:
+        # Treat unmistakable filenames as role hints when the requirement
+        # and UI left both roles open. Preserve attachment order otherwise.
+        candidates = {'source': [], 'target': []}
+        for schema_name in schema_names:
+            stem = PurePosixPath(schema_paths[schema_name]).stem.casefold()
+            words = set(re.findall(r'[a-z]+', stem))
+            source_hint = bool(words & {'source', 'input', 'incoming', 'request'})
+            target_hint = bool(words & {'target', 'output', 'outgoing', 'response'})
+            if source_hint != target_hint:
+                candidates['source' if source_hint else 'target'].append(schema_name)
+        if all(len(matches) == 1 for matches in candidates.values()):
+            roles = {role: matches[0] for role, matches in candidates.items()}
     if len(roles) == 2:
         primary = [roles['source'], roles['target']]
     elif len(schema_names) == 2:
@@ -552,19 +587,19 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     existing_ids = {item['id'] for item in schemas}
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
     choices, transforms, calculations, origins, recalculations = {}, {}, {}, {}, {}
-    if books:
+    workbook_rows = 0
+    if books or inline_mappings:
         known_source, known_target = ({item['path']: item for item in fields(shape)} for shape in (source_mapping, target_mapping))
-        for book in books:
+
+        def compile_rows(rows, label, position):
             try:
-                worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
-                for row, raw_source, raw_target, transform in _workbook(
-                        load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets):
+                for row, raw_source, raw_target, transform in rows:
                     src, dst = _field(raw_source, known_source, row, 'source'), _field(raw_target, known_target, row, 'target')
                     if dst in origins:
-                        raise ValueError(f'Workbook row {row} maps target {dst} more than once. First mapped in {origins[dst]}.')
-                    origins[dst] = f'{schema_paths[book]}, row {row}'
+                        raise ValueError(f'{position} {row} maps target {dst} more than once. First mapped in {origins[dst]}.')
+                    origins[dst] = f'{label}, {position.split()[-1].lower()} {row}'
                     if len(origins) > 5000:
-                        raise ValueError('Use at most 5,000 target mappings across the attached workbooks.')
+                        raise ValueError('Use at most 5,000 target mappings across instructions and workbooks.')
                     if transform.lower().startswith('recalculate as '):
                         recalculations[dst] = (transform, row)
                     elif (pipeline := transformation_pipeline(transform)) is None:
@@ -580,7 +615,14 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                             choices[dst] = src
                             transforms[dst] = pipeline
             except ValueError as exc:
-                raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+                raise ValueError(f'{label}: {exc}') from exc
+
+        for book in books:
+            worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
+            compile_rows(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets),
+                         schema_paths[book], 'Workbook row')
+        workbook_rows = len(origins)
+        compile_rows(inline_mappings, 'Requirements', 'Line')
 
         def numeric_target(path, row, active=()):
             field = _field(path, known_target, row, 'target')
@@ -635,13 +677,25 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         decisions.append('Display root array items under value in the mapping editor and preserve arrays on the source or target boundary.')
     decisions.extend(f'Use worksheet {worksheet} from {schema_paths[book]}.' for book, worksheet in chosen_sheets.items())
     if explicit:
-        decisions.append(f'Compile {len(reviewed)} target mappings from {", ".join(schema_paths[book] for book in books)}.')
+        origins_list = [schema_paths[book] for book in books] + (['field instructions'] if inline_mappings else [])
+        decisions.append(f'Compile {len(reviewed)} target mappings from {", ".join(origins_list)}.')
     linked = sorted(source[-1] | target[-1])
     if linked:
         decisions.append(f'Include the XSD dependencies required by the selected roots ({len(linked)}).')
+    source_sample = None
+    if named_schemas[primary[0]][1]:
+        content = load(primary[0])
+        if len(content) <= 262144:
+            try:
+                source_sample = {'name': schema_paths[primary[0]][-512:], 'content': content.decode('utf-8-sig')}
+            except UnicodeDecodeError:
+                decisions.append('Upload the source example as UTF-8 to run it as a local mapping test.')
+        else:
+            decisions.append('The source example exceeds the 256 KiB test limit. Upload a smaller representative sample to test the mapping.')
     return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target,
             'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
-            'workbookRows': len(reviewed), 'findings': findings, 'stageRules': stage_rules}
+            'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings,
+            'stageRules': stage_rules, 'sourceSample': source_sample}
 
 
 def _step(identifier, kind, config, position):
@@ -651,18 +705,20 @@ def _step(identifier, kind, config, position):
 
 SOURCES = dict(SOURCE_OUTPUTS)
 DESTINATIONS = {('file', 'write'), ('ftp', 'put'), ('sftp', 'put'), ('rest', 'invoke'), ('http', 'request'),
+                ('soap', 'request_reply'), ('http', 'websocket_exchange'), ('sap', 'invoke_rfc_bapi'),
                 ('kafka', 'publish'), ('pubsub', 'publish'), ('ems', 'queue_sender'), ('jms', 'send_message'),
                 ('sap', 'post_idoc'), ('http_response', 'response'), ('kafka', 'send'), ('ems', 'send'),
                 ('ems', 'publish'), ('amqp', 'send'), ('basic', 'sqs_send'), ('basic', 's3_put'), ('basic', 'as2_send')}
 
 
-def _wire_document(activity, expression, media):
+def _wire_document(activity, expression, media=None):
     kind, config = activity['type'], activity['config']
     if kind in ('http_response', 'http', 'rest'):
         field = 'body'
-        config['contentType'] = media
+        if media:
+            config['contentType'] = media
     else:
-        field = {'file': 'textContent', 'ftp': 'content', 'sftp': 'content', 'sap': 'payload',
+        field = {'file': 'textContent', 'ftp': 'content', 'sftp': 'content', 'sap': 'payload', 'soap': 'envelope',
                  'kafka': 'message', 'pubsub': 'data', 'ems': 'message', 'jms': 'message',
                  'amqp': 'body', 'basic': 'payload'}[kind]
     config['inputMappings'] = {**config.get('inputMappings', {}), field: expression}
@@ -773,6 +829,7 @@ def attach_mapping(proposal, assets):
         raise ValueError('The generated design uses a reserved mapping task identifier.')
     if marker is None:
         target_node = next((node for node in activities if (operation(node) in DESTINATIONS and not is_enrichment(node))
+                            or node['config'].get('aiTransportPlaceholder', {}).get('role') == 'target'
                             or node['type'] in ('end', 'http_response')), None)
         if target_node is None:
             raise ValueError('The mapping needs a success continuation.')
@@ -810,7 +867,11 @@ def attach_mapping(proposal, assets):
         parse_config.update(schemaText=source_xsd, rootElement=source_root, nilAsNull=True)
     else:
         parse_config['unwrapDocumentEnvelope'] = False
-    map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True}
+    map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True,
+                  'sampleSource': {'format': source_kind, 'rootArray': source_shape.get('type') == 'array'}}
+    if source_xsd:
+        map_config.update(sourceSchemaId=source_schema['id'], sourceSchemaText=source_xsd,
+                          xmlSourceSchemaPath=source_schema.get('source_path') or source_schema['name'])
     child = [_step('Start', 'start', {}, 0), _step('Parse-Source', source_kind, parse_config, 1)]
     if source_kind == 'json' and source_shape.get('type') == 'array':
         child.append(_step('Prepare-Source-Records', 'basic', {
@@ -875,7 +936,14 @@ def attach_mapping(proposal, assets):
         if deliveries:
             decisions.append(f'Group {deliveries} consecutive delivery steps so each receives the same mapped document.')
     project['schemas'] = [*project.get('schemas', []), *assets['schemas']]
-    proposal['summary'] += f' Added one schema mapping subtask using {assets["workbookRows"]} workbook rows.' if assets['workbookRows'] else ' Added one schema mapping subtask using high-confidence field matches.'
+    explicit_count, workbook_count = assets['mappingRows'], assets['workbookRows']
+    evidence = []
+    if workbook_count:
+        evidence.append(f'{workbook_count} workbook rows')
+    if explicit_count > workbook_count:
+        evidence.append(f'{explicit_count - workbook_count} field instructions')
+    proposal['summary'] += ' Added one schema mapping subtask using ' + (
+        ' and '.join(evidence) if evidence else 'high-confidence field matches') + '.'
     proposal['assetFindings'] = assets['findings']
     proposal['planningDecisions'] = decisions
     return proposal

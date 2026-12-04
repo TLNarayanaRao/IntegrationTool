@@ -17,7 +17,7 @@ import DebugInputCases from "./DebugInputCases";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import ApiBlueprint from "./ApiBlueprint";
-import JiraStoryDialog, { jiraInsertionTransitions, type JiraStoryChange } from "./JiraStoryDialog";
+import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type JiraStoryChange } from "./JiraStoryDialog";
 import { appendAiDraftTasks, reuseAiDraftSchemas } from "./aiDraftTasks";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
@@ -1390,6 +1390,13 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   };
   const activityNames = new Map<string, string[]>();
   task.activities.forEach((item) => {
+    const placeholder = item.config.aiTransportPlaceholder;
+    if (placeholder?.role === "source" || placeholder?.role === "target") {
+      const starter = placeholder.role === "source";
+      add("error", "Activity", `Configure the ${starter ? "starter" : "publication"} transport for ${placeholder.protocol}.`,
+        starter ? "Add a starter activity from the Activity Palette to replace this placeholder."
+          : "Click the placeholder's add-activity control and select the publication activity. Map the transformed input.", item.id);
+    }
     const name = String(item.name || "").trim().toLowerCase();
     if (name) activityNames.set(name, [...(activityNames.get(name) || []), item.id]);
   });
@@ -1658,6 +1665,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [renameArtifactOpen, setRenameArtifactOpen] = useState(false),
     [collapsedPackages, setCollapsedPackages] = useState<Record<string, boolean>>({}),
     [aiBuilderOpen, setAiBuilderOpen] = useState(false),
+    [aiFlowRequirement, setAiFlowRequirement] = useState<string | null>(null),
     [jiraStoryOpen, setJiraStoryOpen] = useState(false),
     [homeBuildOpen, setHomeBuildOpen] = useState(false),
     [apiBlueprintOpen, setApiBlueprintOpen] = useState(false),
@@ -2647,6 +2655,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         setLogs([{ level: "INFO", message: `Replaced event activity ${existingEvent.name} with ${n.name}.` }]);
         return;
       }
+    }
+    const publicationPlaceholder = nodes.find(activity => activity.id === pos?.connectFrom &&
+      activity.config.aiTransportPlaceholder?.role === "target");
+    if (publicationPlaceholder && !isEventActivity(n) && !isTaskTerminal(n) && n.type !== "catch") {
+      const replacement = { ...n, id: publicationPlaceholder.id, position: publicationPlaceholder.position };
+      mutateTask(current => ({ ...current, activities: current.activities.map(activity =>
+        activity.id === publicationPlaceholder.id ? replacement : activity) }));
+      setSelected(replacement.id); setSelectedIds([replacement.id]); setSelectedEdge(null); setSelectedResource(null); setMenu(null);
+      return;
     }
     mutateTask((t) => {
       const updated: Task = {
@@ -3992,7 +4009,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "About MINA", detail: "Product and project information", icon: Workflow, action: () => setHelpDialog("about") },
       { label: "Third-party licenses", detail: "Licenses, notices and software inventory", icon: BookOpen, action: () => window.open("/legal/index.html", "_blank", "noopener,noreferrer") },
   ];
-  const applyJiraStory = (change: JiraStoryChange) => {
+  const applyJiraStory = (change: JiraStoryChange, origin = "Jira story") => {
     if (executionActive) throw new Error("Stop the active execution before changing the design.");
     if (change.scope === "project") {
       const name = studioObjectName(change.draft.name);
@@ -4080,7 +4097,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setOpenTaskIds(current => [...new Set([...current, target.id])]);
     setSelected(activities[0].id); setSelectedIds([activities[0].id]); setSelectedResource(null); setSelectedEdge(null);
     setJiraStoryOpen(false);
-    setLogs([{ level: "INFO", message: `Inserted ${activities.length} activities from a Jira story into ${target.name}. Validate the task before running.` }]);
+    setAiFlowRequirement(null);
+    setLogs([{ level: "INFO", message: `Inserted ${activities.length} activities from ${origin} into ${target.name}. Validate the task before running.` }]);
   };
   const commandGroups = commandsOpen ? [
     { label: "Project", commands: [
@@ -5161,8 +5179,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onImport={async (file) => { const imported = await importProject(file); if (imported) setSampleGalleryOpen(false); return imported; }}
       />}
       {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={updated=>{const saved=normalizeProject(updated);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
-      {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}/>}
+      {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}
+        renderProjectBuilder={(seed, back) => <ModalLayer>
+          <div className="runtime-modal home-project-build" role="dialog" aria-modal="true" aria-label="Build Jira project"
+            onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setJiraStoryOpen(false); } }}>
+            <header><b>Build Jira project</b><button type="button" aria-label="Close project builder" onClick={() => setJiraStoryOpen(false)}>×</button></header>
+            <div className="home-build-panel"><NewAIProjectBuilder seed={seed} onClose={back}
+              onCreate={draft => applyJiraStory({scope: "project", draft})}/></div>
+          </div>
+        </ModalLayer>}/>}
+      {aiFlowRequirement !== null && <JiraStoryDialog initialRequirement={aiFlowRequirement}
+        project={project} preferredTransition={selectedEdge || undefined} onClose={() => setAiFlowRequirement(null)}
+        onApply={change => applyJiraStory(change, "AI Build")} onDownload={browserDownload}/>}
       {aiBuilderOpen && <AIBuilderDialog currentTask={task} project={project} packages={explorerPackagePaths("tasks")} onClose={() => setAiBuilderOpen(false)}
+        onReviewFlow={requirement => { setAiBuilderOpen(false); setAiFlowRequirement(requirement); }}
         prepare={(proposal: AIProposal, mode, destination) => {
           if (proposal.scope === "task" && task.kind === "subtask" && proposal.project.tasks[0]?.kind === "starter" &&
               project.tasks.some(item => item.activities.some(activity => calledTask(activity)?.id === task.id))) {
@@ -5519,6 +5549,7 @@ type AIProposal = {
   planningDecisions?: string[];
   sampleVerification?: AISampleResult;
   sampleResults?: (AISampleResult & { name: string })[];
+  automaticSampleResult?: AISampleResult & { name: string };
   inferredRules?: { stage: string; condition: string; description: string; location: string }[];
   generatedRuleTests?: (AISampleResult & { name: string; expectedOutcome: AIRuleOutcome; fixture: string })[];
   ruleCoverageGaps?: { outcome: AIRuleOutcome; message: string }[];
@@ -5646,7 +5677,6 @@ function HomeProjectBuildDialog({ onClose, onJiraApply, onCreate, onDownload }: 
   onDownload: (blob: Blob, filename: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<"ai" | "jira">("ai");
-  const [baseline] = useState<Project>(() => ({ ...initial, resources: [] }));
   const tabs = [
     { id: "ai", label: "AI Build", Icon: WandSparkles },
     { id: "jira", label: "Jira", Icon: Ticket },
@@ -5671,19 +5701,30 @@ function HomeProjectBuildDialog({ onClose, onJiraApply, onCreate, onDownload }: 
           tabIndex={activeTab === id ? 0 : -1} onClick={() => setActiveTab(id)}><Icon aria-hidden="true"/>{label}</button>)}
       </div>
       <div className="home-build-panel" role="tabpanel" id="home-build-panel-ai" aria-labelledby="home-build-tab-ai" hidden={activeTab !== "ai"}>
-        <AIBuilderDialog currentTask={baseline.tasks[0]} project={baseline} packages={[]} onClose={onClose}
-          prepare={(proposal, mode, destination) => prepareAiDraft(baseline, baseline.tasks[0], proposal, mode, destination)}
-          onApply={draft => onCreate(draft.project, "AI Build")}
-          createTemplate={(project, name) => onCreate({ ...project, name }, "the MINA template")}/>
+        <NewAIProjectBuilder onClose={onClose} onCreate={onCreate}/>
       </div>
       <div className="home-build-panel" role="tabpanel" id="home-build-panel-jira" aria-labelledby="home-build-tab-jira" hidden={activeTab !== "jira"}>
-        <JiraStoryDialog embedded onClose={onClose} onApply={onJiraApply} onDownload={onDownload}/>
+        <JiraStoryDialog embedded onClose={onClose} onApply={onJiraApply} onDownload={onDownload}
+          renderProjectBuilder={(seed, back) => <NewAIProjectBuilder seed={seed} onClose={back}
+            onCreate={draft => onJiraApply({scope: "project", draft})}/>}/>
       </div>
     </div>
   </ModalLayer>;
 }
 
-function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply, createTemplate }: {
+function NewAIProjectBuilder({ seed, onClose, onCreate }: {
+  seed?: JiraProjectSeed;
+  onClose: () => void;
+  onCreate: (project: Project, source: string) => void;
+}) {
+  const [baseline] = useState<Project>(() => ({ ...initial, resources: [] }));
+  return <AIBuilderDialog currentTask={baseline.tasks[0]} project={baseline} packages={[]} onClose={onClose}
+    jiraSeed={seed} prepare={(proposal, mode, destination) => prepareAiDraft(baseline, baseline.tasks[0], proposal, mode, destination)}
+    onApply={draft => onCreate(draft.project, "AI Build")}
+    createTemplate={seed ? undefined : (project, name) => onCreate({ ...project, name }, "the MINA template")}/>;
+}
+
+function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply, createTemplate, jiraSeed, onReviewFlow }: {
   currentTask: Task;
   project: Project;
   packages: string[];
@@ -5691,13 +5732,15 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   prepare: (proposal: AIProposal, mode: AIProjectDraft["scope"], destination: string) => AIProjectDraft;
   onApply: (draft: AIProjectDraft) => void;
   createTemplate?: (project: Project, name: string) => void;
+  jiraSeed?: JiraProjectSeed;
+  onReviewFlow?: (requirement: string) => void;
 }) {
-  const newProject = !!createTemplate;
-  const [projectName, setProjectName] = useState("");
+  const newProject = !!createTemplate || !!jiraSeed;
+  const [projectName, setProjectName] = useState(jiraSeed?.name ?? "");
   const [buildMethod, setBuildMethod] = useState<"requirement" | "template">("requirement");
   const templateMode = buildMethod === "template";
   const name = studioObjectName(projectName);
-  const [requirement, setRequirement] = useState("");
+  const [requirement, setRequirement] = useState(jiraSeed?.story ?? "");
   const [scope, setScope] = useState<AIProjectDraft["scope"]>(newProject ? "project" : "append");
   const [destination, setDestination] = useState(packagePath(currentTask.package_path));
   const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
@@ -5794,9 +5837,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           expected_outcome: outcome, expected: !outcome && expected ?
             { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } : undefined };
       }));
-      const response = await fetch("/api/ai/generate", {
-        method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ requirement: requirement.trim(), scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
+      const inputs = { scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
           current_task: scope === "task" ? currentTask : undefined, samples,
           design_file_roles: sourceSchema || hasWorkbooks ? {
             source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
@@ -5804,10 +5845,15 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             mapping_workbooks: hasWorkbooks ? designFiles.filter(file => mappingWorkbooks.includes(file.name)).map(file => file.name) : undefined,
             mapping_worksheets: Object.fromEntries(Object.entries(mappingWorksheets)
               .filter(([name, sheet]) => sheet && mappingWorkbooks.includes(name))),
-          } : undefined }),
+          } : undefined };
+      const response = await fetch(jiraSeed ? "/api/ai/jira/design" : "/api/ai/generate", {
+        method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
+        body: JSON.stringify(jiraSeed ? { ...inputs, story: requirement.trim(), name, issue_key: jiraSeed.issueKey }
+          : { ...inputs, requirement: requirement.trim() }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "AI Build could not generate a design.");
+      if (!result.project?.tasks?.length) throw new Error(result.summary || "The requirements did not produce a design.");
       const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
       const draft = prepare(output, scope, destination);
       if (newProject) draft.project.name = name;
@@ -5883,7 +5929,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   };
   const issues = preview?.draft.issues ?? [];
   const legacyTest = preview?.proposal.sampleVerification;
-  const sampleResults = preview?.proposal.sampleResults ?? (legacyTest ? [{ name: "Sample input", ...legacyTest }] : []);
+  const automaticSample = preview?.proposal.automaticSampleResult;
+  const sampleResults = [...(preview?.proposal.sampleResults ?? (legacyTest ? [{ name: "Sample input", ...legacyTest }] : [])),
+    ...(automaticSample ? [{ ...automaticSample, name: `${automaticSample.name} (source example)` }] : [])];
   const sampleFailures = sampleResults.filter(result => result.status === "failed").length;
   const generatedTests = preview?.proposal.generatedRuleTests ?? [];
   const coverageGaps = preview?.proposal.ruleCoverageGaps ?? [];
@@ -5902,7 +5950,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               <input required value={projectName} disabled={busy} maxLength={160} placeholder="Order-Integration"
                 onChange={event => { setProjectName(event.target.value); setPreview(null); setError(""); }}/>
             </label>
-            <label>Create project from
+            {createTemplate && <label>Create project from
               <select value={buildMethod} disabled={busy} onChange={event => {
                 setBuildMethod(event.target.value as typeof buildMethod);
                 setError("");
@@ -5910,7 +5958,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                 <option value="requirement">Integration requirements</option>
                 <option value="template">MINA template</option>
               </select>
-            </label>
+            </label>}
           </div>}
           {templateMode ? <div className="home-build-template">
             <h3>Router–Main Integration Template</h3>
@@ -5921,6 +5969,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             {!newProject && <><button type="button" disabled={busy} aria-pressed={scope === "append"} onClick={() => changeScope("append")}><Package/> Add Tasks</button>
             <button type="button" disabled={busy || !!designFiles.length || !!sampleFiles.length} aria-pressed={scope === "task"} onClick={() => changeScope("task")}><Activity/> Replace Task</button>
             <button type="button" disabled={busy} aria-pressed={scope === "project"} onClick={() => changeScope("project")}><Package/> Replace Project</button></>}
+            {onReviewFlow && <button type="button" disabled={busy} onClick={() => onReviewFlow(requirement)}>Review or Extend Flow</button>}
             <small>{provider === "openai" ? ("Model-assisted" + (status?.model ? ` · ${status.model}` : "")) :
               provider === "local-blueprint" ? "Local blueprint · recognizes named activities and common flow patterns" :
               provider === "unavailable" ? "Builder status unavailable" : "Checking builder status…"}</small>
@@ -8696,8 +8745,9 @@ function StudioWorkspace() {
   const statuses = useRef(new Map<string, WorkspaceStatus>());
   const [, refreshStatus] = useState(0);
   const [dialog, setDialog] = useState<"saved" | "deployments" | null>(null);
-  const [pending, setPending] = useState<{ ids: string[]; exit: boolean } | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<{ ids: string[]; total: number; exit: boolean } | null>(null);
+  const [closeAction, setCloseAction] = useState<"save" | "discard" | "exit" | null>(null);
+  const closing = useRef(false);
   const [error, setError] = useState("");
   const { screenFont, setScreenFont, configFont, setConfigFont } = useFontPreferences();
   const [theme, setTheme] = useState(() => {
@@ -8768,19 +8818,21 @@ function StudioWorkspace() {
       setActiveId(current => current === id ? entriesRef.current[Math.min(index, entriesRef.current.length - 1)]?.project.id || null : current);
     },
     requestClose(id) {
+      if (closing.current || allowExit.current) return;
       const status = statuses.current.get(id);
       if (status?.active) return;
       if (status?.isDirty() ?? !entriesRef.current.find(entry => entry.project.id === id)?.saved) {
-        setError(""); setPending({ ids: [id], exit: false });
+        setPending(current => current ?? { ids: [id], total: 1, exit: false });
       } else workspace.close(id);
     },
     home: () => setActiveId(null),
     savedProjects: () => setDialog("saved"),
     deployments: () => setDialog("deployments"),
     exit() {
+      if (closing.current || allowExit.current) return;
       const ids = entriesRef.current.filter(entry => statuses.current.get(entry.project.id)?.isDirty() ?? !entry.saved).map(entry => entry.project.id);
       if (!ids.length) void finishExit().catch(error => console.error("MINA could not close Studio", error));
-      else { setError(""); setPending(value => value?.exit ? value : { ids, exit: true }); }
+      else setPending(current => current ?? { ids, total: ids.length, exit: true });
     },
     update(id, value) {
       if (!entriesRef.current.some(entry => entry.project.id === id)) return;
@@ -8802,23 +8854,44 @@ function StudioWorkspace() {
     if (!off) window.addEventListener("beforeunload", warn);
     return () => { off?.(); window.removeEventListener("beforeunload", warn); };
   }, [workspace]);
-  const resolveClose = async (save: boolean) => {
-    if (!pending) return;
-    setSaving(true); setError("");
+  const cancelClose = () => {
+    if (closing.current) return;
+    setPending(null);
+    setError("");
+  };
+  const currentCloseId = pending?.ids[0];
+  const currentCloseName = currentCloseId
+    ? statuses.current.get(currentCloseId)?.name ?? entries.find(entry => entry.project.id === currentCloseId)?.project.name
+    : undefined;
+  const resolveClose = async (action: "save" | "discard" | "exit") => {
+    if (!pending || closing.current) return;
+    const [id, ...remaining] = pending.ids;
+    if (action === "exit" ? id || !pending.exit : !id) return;
+    closing.current = true;
+    setCloseAction(action);
+    setError("");
     try {
-      for (const id of pending.ids) {
+      if (id && entriesRef.current.some(entry => entry.project.id === id)) {
         const status = statuses.current.get(id);
-        if (!save && !status) continue;
-        if (!status) throw new Error("Open the project tab and try saving again.");
-        if (save) {
-          if (!await status.save()) throw new Error("The project was not saved. Review the project log or cancel closing.");
-        } else await status.discard(pending.exit);
+        if (action === "save") {
+          if (!status || !await status.save()) throw new Error(`${currentCloseName || "The project"} was not saved. Try again or cancel closing.`);
+        } else {
+          await status?.discard(pending.exit);
+        }
+        workspace.close(id);
       }
-      if (pending.exit) await finishExit();
-      else pending.ids.forEach(workspace.close);
-      setPending(null);
+      if (remaining.length) setPending({ ...pending, ids: remaining });
+      else if (pending.exit) {
+        setPending({ ...pending, ids: [] });
+        setCloseAction("exit");
+        await finishExit();
+        setPending(null);
+      } else setPending(null);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not close Studio."); }
-    finally { setSaving(false); }
+    finally {
+      closing.current = false;
+      setCloseAction(null);
+    }
   };
   return <div className={`studio-workspace${entries.length ? " has-workspace-tabs" : ""}`}>
     {entries.length > 0 && <nav className="workspace-tabs" aria-label="Open projects">
@@ -8844,14 +8917,28 @@ function StudioWorkspace() {
     </React.Activity>)}
     {dialog === "saved" && <SavedProjects open={workspace.open} focusOpen={workspace.focusOpen} onClose={() => setDialog(null)}/>}
     {dialog === "deployments" && <DeploymentExplorer onClose={() => setDialog(null)}/>}
-    {pending && <ModalLayer><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Unsaved projects">
-      <header><b>{pending.exit ? "Save projects before exiting?" : "Save project before closing?"}</b>
-        <button type="button" aria-label="Cancel closing" disabled={saving} onClick={() => setPending(null)}>×</button></header>
-      <main><ul>{pending.ids.map(id => <li key={id}>{statuses.current.get(id)?.name || entries.find(entry => entry.project.id === id)?.project.name}</li>)}</ul>
-        {error && <p role="alert">{error}</p>}</main>
-      <footer><button type="button" disabled={saving} onClick={() => setPending(null)}>Cancel</button>
-        <button type="button" disabled={saving} onClick={() => void resolveClose(false)}>Discard changes</button>
-        <button type="button" className="primary" disabled={saving} onClick={() => void resolveClose(true)}>{saving ? "Saving…" : "Save and close"}</button></footer>
+    {pending && <ModalLayer key={currentCloseId ?? "finish-exit"}><div className="runtime-modal workspace-modal workspace-close-dialog"
+      role="dialog" aria-modal="true" aria-labelledby="workspace-close-title" onKeyDown={event => {
+        if (event.key === "Escape") { event.stopPropagation(); cancelClose(); }
+      }}>
+      <header><b id="workspace-close-title">{currentCloseId ? "Save changes before closing?" : "Exit Studio"}</b>
+        <button type="button" aria-label="Cancel closing" disabled={!!closeAction} onClick={cancelClose}>×</button></header>
+      <main>
+        {currentCloseId && <>
+          {pending.total > 1 && <p className="workspace-close-count">Project {pending.total - pending.ids.length + 1} of {pending.total}</p>}
+          <strong className="workspace-close-name">{currentCloseName || currentCloseId}</strong>
+          {pending.total > 1 && <p>Each decision closes this project. Cancel keeps the remaining projects open.</p>}
+        </>}
+        {error && <p role="alert">{error}</p>}
+      </main>
+      <footer><button type="button" disabled={!!closeAction} onClick={cancelClose}>Cancel</button>
+        {currentCloseId ? <>
+          <button type="button" disabled={!!closeAction} onClick={() => void resolveClose("discard")}>{closeAction === "discard" ? "Discarding…" : "Discard changes"}</button>
+          <button type="button" className="primary" disabled={!!closeAction} onClick={() => void resolveClose("save")}>{closeAction === "save" ? "Saving…" : "Save and close"}</button>
+        </> : <button type="button" className="primary" disabled={!!closeAction} onClick={() => void resolveClose("exit")}>
+          {closeAction === "exit" ? "Closing…" : "Exit Studio"}
+        </button>}
+      </footer>
     </div></ModalLayer>}
   </div>;
 }

@@ -135,7 +135,7 @@ class AIExceptionDataTests(unittest.TestCase):
             end = task['activities'][-1]
             self.assertEqual(parse['config']['inputMappings'], {'jsonString': '${' + read['id'] + '.textContent}'})
             self.assertEqual(render['config']['inputMappings'], {'value': '${' + parse['id'] + '}'})
-            self.assertEqual(write['config']['inputMappings'], {'textContent': '${' + render['id'] + '.content}'})
+            self.assertEqual(write['config']['inputMappings'], {'textContent': '${input.value}'})
             # Allow repeated runs against the same test file, then compare its actual content.
             write['config']['overwrite'] = True
             end['config']['inputMappings'] = {'rendered': '${' + render['id'] + '.content}'}

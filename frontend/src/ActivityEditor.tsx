@@ -1741,6 +1741,7 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     return { ...contract, output: [...contract.output.filter((field) => field.key !== "resultSet.Record"), ...columns] };
   }
   if (node.type === "start") {
+    if (node.config?.outputSchema) return { ...contract, input: [], output: schemaDataFields(node.config.outputSchema) };
     const fields = boundaryFields(task, "start", schemas);
     return fields.length ? { ...contract, input: [], output: fields } : contract;
   }
@@ -1753,9 +1754,14 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     const designTimeId = dynamic && !dynamic.startsWith("${") ? dynamic : node.config?.taskId;
     const called = resolveWorkspaceSubtask(tasks, designTimeId || "") ?? resolveWorkspaceSubtask(tasks, node.config?.taskId || "");
     const input = boundaryFields(called, "start", schemas), output = boundaryFields(called, "end", schemas);
+    const mapped = Object.keys(node.config?.inputMappings || {});
+    const inputs = new Set(input.map(field => field.key));
+    const legacyPayloadFields = mapped.some(path => path.startsWith("payload.") &&
+      !inputs.has(path) && inputs.has(path.slice("payload.".length)));
     return {
       ...contract,
-      input: input.length ? input : contract.input,
+      input: legacyPayloadFields ? [d("payload", "Payload", "object"), ...input.map(field => ({ ...field, key: `payload.${field.key}` }))]
+        : input.length ? input : contract.input,
       output: output.length ? output : contract.output,
     };
   }
@@ -2256,7 +2262,7 @@ export default function ActivityEditor({
       />
     );
   if (tab === "map_test" && isMapperActivity(node.type))
-    return <TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} node={node} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
+    return <TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} node={node} task={task} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "map_test" && node.type === "script_transform")
     return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
@@ -2847,7 +2853,7 @@ function useSourcePaneWidth(initial = 250) {
   }, []);
   return { width, begin: (event: React.PointerEvent) => { const box = event.currentTarget.parentElement!.getBoundingClientRect(); drag.current = box.left; event.preventDefault(); } };
 }
-type ActivitySource = { activity: any; distance: number; fields: DataField[]; scope?: string; reference?: string };
+type ActivitySource = { activity: any; distance: number; fields: DataField[]; inputFields?: DataField[]; scope?: string; reference?: string };
 function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas:any[] = [], resources:any[] = []) {
   const cache = useRef<{keys:any[]; sources:ActivitySource[]; variables:any[]} | null>(null);
   const keys = [node.id, task.id, task.transitions, task.groups, task.input_schema, task.output_schema, schemas, resources,
@@ -2884,6 +2890,7 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
       : resolvedActivityContract(activity, task, tasks, schemas, resources).output;
     const sourceReference = includeSource ? (pathDistance === 0 ? "last" : `activities.${activity.id}.output`) : undefined;
     return { activity, distance: pathDistance, fields, reference: sourceReference,
+      ...(activity.type === "start" ? { inputFields: boundaryFields(task, "start", schemas) } : {}),
       ...(pathDistance === 0 ? { scope: "Transition source output" } : {}) };
   }).filter(Boolean).sort((a: any, b: any) => a.distance - b.distance) as ActivitySource[];
 }
@@ -3009,10 +3016,15 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     setCreatingFunction(false);
   };
   const query = search.toLowerCase(), visibleSources = sources.map((source: ActivitySource) => ({ ...source, fields: source.fields.filter((field) => !query || field.label.toLowerCase().includes(query) || field.key.toLowerCase().includes(query) || source.activity.name.toLowerCase().includes(query)) })).filter((source: ActivitySource) => !query || source.activity.name.toLowerCase().includes(query) || source.fields.length);
+  const inputRows = dataTreeRows(sources.find((source: ActivitySource) => source.activity.type === "start")?.inputFields || []);
+  const inputParents = new Set(inputRows.filter(field => field.depth > 0).map(field => field.path.slice(0, field.path.lastIndexOf("."))));
   const propertyFields = properties.filter((property: any) => property.key.toLowerCase().includes(query)).map((property: any) => d(property.key, property.key.split(".").pop() || property.key, property.data_type));
   const renderData = () => <div className="source-list">
     <h4>EXECUTION PATH OUTPUTS · {visibleSources.length}</h4>
-    {!query && item("Initial task input", "${input}", "object", false)}
+    {!query && item("Initial task input", "${input}", "object", false, 0, !!inputRows.length, true, "input")}
+    {inputRows.filter(field => query ? field.path.toLowerCase().includes(query) || field.label.toLowerCase().includes(query)
+      : tree.visible(`input.${field.path}`)).map(field => item(field.label, "${input." + field.path + "}", field.type, false, field.depth + 1,
+        inputParents.has(field.path), true, `input.${field.path}`, field.repeating))}
     {Object.keys(coercions).length > 0 && !query && <h4>SOURCE VIEWS</h4>}
     {Object.entries(coercions).filter(([name]) => !query || name.toLowerCase().includes(query)).map(([name, value]: [string, any]) => {
       const fields = sourceCoercionFields(value);
@@ -3104,7 +3116,7 @@ export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[]
     const root = source.reference || activityReferenceName(source.activity.name);
     const fields = dataTreeRows(source.fields);
     return [root, ...fields.map(field => `${root}.${field.path}`), ...fields.map(field => `activities.${source.activity.id}.output.${field.path}`),
-      ...(source.activity.type === "start" ? fields.map(field => `input.${field.path}`) : []),
+      ...(source.activity.type === "start" ? dataTreeRows(source.inputFields ?? source.fields).map(field => `input.${field.path}`) : []),
       ...(source.distance === 1 ? fields.map(field => `last.${field.path}`) : [])];
   })];
   completionPathCache.set(sources, paths);
@@ -4150,7 +4162,7 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
 
 type MappingTestDiagnostic = { target?: string; source?: string; message: string; functions?: string[] };
 
-function TransformMapTestEditor({ node, config, schemas = [], customFunctions = [], setConfig }: any) {
+function TransformMapTestEditor({ node, task, config, schemas = [], customFunctions = [], setConfig }: any) {
   const selectedTarget = schemas.find((schema: any) => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
   const selectedSource = schemas.find((schema: any) => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
   const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content, config.targetSchemaText)
@@ -4166,11 +4178,16 @@ function TransformMapTestEditor({ node, config, schemas = [], customFunctions = 
   const preview = useRef<AbortController | null>(null);
   useEffect(() => () => preview.current?.abort(), []);
   const mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
-  const xmlSchemaDocuments = useMemo(() => hasXsdDependencies(targetSchemaText) || config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
+  const xmlSchemaDocuments = useMemo(() => hasXsdDependencies(targetSchemaText) || hasXsdDependencies(sourceSchemaText) || config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
     ? {...config.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)} : undefined,
-    [targetSchemaText, config.xmlStylesheet, config.generatedXmlBinding, config.sourceCoercions, config.nativeXmlOutput, config.xmlSchemaDocuments, schemas]);
+    [targetSchemaText, sourceSchemaText, config.xmlStylesheet, config.generatedXmlBinding, config.sourceCoercions, config.nativeXmlOutput, config.xmlSchemaDocuments, schemas]);
   const xmlTargetSchemaPath = selectedTarget?.source_path || selectedTarget?.name || config.xmlTargetSchemaPath;
+  const interfaceFields = task?.input_schema?.properties;
+  const stageInput = interfaceFields && typeof interfaceFields === "object" &&
+    ["request", "value", "original", "transactionId"].every(key => key in interfaceFields);
   const previewConfig = {...config, nativeOnly: node.type === "native_map", sourceSchemaText, xmlSchemaDocuments, xmlTargetSchemaPath,
+    sampleSource: stageInput ? { ...config.sampleSource, stageInput: true } : config.sampleSource,
+    xmlSourceSchemaPath: selectedSource?.source_path || selectedSource?.name || config.xmlSourceSchemaPath,
     targetSchema: targetSchemaText || config.targetSchema, targetSchemaText};
   const changeInput = (text: string) => {
     preview.current?.abort();

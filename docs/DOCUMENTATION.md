@@ -103,7 +103,11 @@ To start a new project from the welcome screen, select **AI Build or Jira Story*
 In the **AI Build** tab, enter a project name. Choose **Integration requirements**
 to generate and review a design, or choose **MINA template** to open an editable
 copy of the Router–Main Integration Template. Select **Create project** and save
-the draft from Studio. Use the **Jira** tab to start a project from a Jira story.
+the draft from Studio. In the **Jira** tab, paste a story or read a Jira Cloud
+issue, then choose **Continue to AI Build**. The same builder opens with the
+story and issue title filled in. The design records the Jira issue key when
+available. File roles, root elements, mapping worksheets, and sample tests are
+available for both sources.
 
 Open **AI → AI Build** in Studio. Include the trigger, route or input, the
 activities in execution order, and the required response. For example,
@@ -133,6 +137,12 @@ Generated project calls use fixed targets. MINA resolves subtask names to their
 generated IDs and checks for missing, ambiguous, or cyclic calls before preview.
 A named mapping worksheet must contain at least one field mapping.
 
+Use **Review or Extend Flow** in AI Build to compare requirements with an
+existing task or preview an insertion on a selected success transition.
+Jira's review and extension use the same checks. The local review compares
+activity types. It cannot verify that the existing settings or mappings meet
+the acceptance criteria.
+
 ### Generated integration stages
 
 AI Build **Add Tasks** and **Replace Project**, and Jira Story **New project**, create
@@ -141,6 +151,38 @@ parses the request, calls Main, and handles confirmation or the response at the
 transport boundary. Main calls **Filters → Validation → Enrichment →
 Transformation → Publication**. Each stage receives the original parsed request.
 Publication receives the transformed document as its working value.
+
+Describe the trigger and destination in plain English. For example, “Listen
+on Amazon SQS and publish to Amazon S3,” “Watch for incoming files and upload
+to SFTP,” or “Host a SOAP service and send to a JMS queue.” AI Build uses the
+Studio activity palette to choose the starter and publication activities.
+Name an exact activity when a connector has several variants, such as
+**EMS Topic Subscriber** or **RFC BAPI Listener**. To state the roles directly,
+use `Source transport: ...` and `Target transport: ...`.
+
+Router owns the receiving activity. Publication receives the Transformation
+return value and binds it to the outbound payload when the connector has a
+document input. Review **Activity eligibility and setup** for missing connection settings,
+paths, endpoints, or connector-specific inputs. For a Scheduler, supply
+`First run: 2030-01-15T09:00:00-07:00` or a quoted five-field
+`Cron expression: "0 9 * * 1-5"`. You can also describe a repeat interval,
+such as “Run every 5 minutes.”
+
+If the requested starter or publisher is unavailable, the preview lists the
+protocol under **Activity eligibility and setup**. Router remains a starter task with a
+**Configure-Source-Transport** placeholder, or Publication contains a
+**Configure-Target-Transport** placeholder. Add an event activity to Router
+to replace its placeholder. Use the target placeholder’s add-activity control
+to replace it in Publication, then map the transformed input. Studio can save
+the design while these placeholders remain. Run, Debug, and deployment export
+require the placeholders in the selected flow to be resolved.
+
+Open **Input** on Call Main or any stage call to see the request bindings.
+The **Initial task input** tree exposes the passed request. Transformation End
+shows the return mapping. In **DataCompose → Map & Test**, paste the original
+XML or JSON, including root arrays, to test the generated rules without
+starting the transport. When a request names a transformation without mapping
+rules or contracts, the local builder supplies an editable pass-through rule.
 
 Router sets the transaction ID in **Call Main → Input**. Add
 `Transaction ID: transactionId` to select an input field, or let AI Build use a
@@ -232,6 +274,22 @@ Connection authentication, partner agreements, schemas and provider-specific
 settings still need to be reviewed before running the flow.
 
 ### Generate from schemas and an Excel mapping workbook
+
+You can also describe field mappings directly. Attach or select source and
+target contracts and put one instruction per line, as in
+`Map field orderId to id using uppercase` and `Map field quantity to units`.
+AI Build compiles these with the same transformation rules as workbook rows.
+It reports conflicts if both inputs map the same target field.
+When both roles are clear from filenames such as `incoming.json` and
+`outgoing.json`, AI Build assigns them regardless of upload order. Explicit
+role selections take precedence.
+
+When the selected source contract comes from a JSON or XML example, AI Build
+automatically tests the mapping with that document. The test runs locally
+without opening a listener or publishing messages. A target example supplies
+the output structure. Upload a separate expected-output sample to compare
+business values. Explicit mapping samples take precedence over the automatic
+source example.
 
 Select **Add Tasks** or **Replace Project** and attach design files in **AI → AI Build**. You
 can select the uploaded **Source schema** and **Target schema** under **Design

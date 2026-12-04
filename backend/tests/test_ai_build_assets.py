@@ -46,6 +46,19 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_map_and_test_accepts_raw_request_or_complete_stage_envelope(self):
+        request = {'order': {'id': 'A1'}}
+        envelope = {'request': request, 'value': request, 'original': {'body': request}, 'transactionId': 'test'}
+        rules = [{'target': 'id', 'source': '${input.request.order.id}'},
+                 {'target': 'upstream', 'source': '${last.order.id}'}]
+        with TestClient(app) as client:
+            for value in (request, envelope):
+                result = client.post('/api/mapper/test', json={
+                    'input': value, 'mappings': rules, 'options': {'sampleSource': {'stageInput': True}},
+                })
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()['output'], {'id': 'A1', 'upstream': 'A1'})
+
     def test_mapping_workbook_only_requires_three_standard_columns(self):
         def mapping(headers, rows):
             book = Workbook()
@@ -161,6 +174,12 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual(generated.status_code, 200, generated.text)
         proposal = generated.json()
         self.assertTrue(all(result.get('expectedMatched') for result in proposal['sampleResults']), proposal['sampleResults'])
+        compose = next(activity for task in proposal['project']['tasks'] for activity in task['activities']
+                       if activity['type'] == 'native_map')
+        preview = TestClient(app).post('/api/mapper/test', json={'input': source, 'mappings': compose['config']['mappings'],
+                                                               'options': {**compose['config'], 'nativeOnly': True}})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()['output']['value'], target)
         exported = {'id': 'ai-root-array', **proposal['project'], 'active_task_id': 'main'}
         exported['tasks'][0]['id'] = 'main'
         expected = {'__httpResponse': True, 'statusCode': 200, 'headers': {'content-type': 'application/json'}, 'body': target}
@@ -310,7 +329,7 @@ class AIBuildAssetsTests(unittest.TestCase):
             child = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
             self.assertEqual([item['type'] for item in router['activities']], ['ems', 'json', 'call_task', 'confirm', 'end'])
             self.assertEqual([item['type'] for item in main['activities']], ['start', *['call_task'] * 5, 'end'])
-            self.assertEqual(main['activities'][4]['config']['inputMappings']['payload.value'], '${input.request}')
+            self.assertEqual(main['activities'][4]['config']['inputMappings']['value'], '${input.request}')
             self.assertEqual([item['type'] for item in child['activities']], ['start', 'native_map', 'end'])
             parsers = [(task['name'], activity) for task in draft['project']['tasks'] for activity in task['activities']
                        if activity['config'].get('operation') == 'parse']
@@ -357,8 +376,8 @@ class AIBuildAssetsTests(unittest.TestCase):
                 result = await runtime.run(starter, {}, resources=resources, project=project)
                 self.assertEqual(result.status, 'completed', result.logs)
                 self.assertTrue(result.output['confirmed'])
-                publication = result.activity_outputs['Publication']['input']['payload']
-                router_input = result.activity_outputs['Call-Main']['input']['payload']
+                publication = result.activity_outputs['Publication']['input']
+                router_input = result.activity_outputs['Call-Main']['input']
                 self.assertEqual(publication['request'], json.loads(event['body']))
                 self.assertEqual(publication['value']['document'], expected)
                 self.assertEqual(publication['transactionId'], router_input['transactionId'])
@@ -467,7 +486,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         transformation = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
         mapping = next(item for item in calls if item['config']['taskId'] == transformation['id'])
         self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
-        self.assertEqual(mapping['config']['inputMappings']['payload.value'], '${input.request}')
+        self.assertEqual(mapping['config']['inputMappings']['value'], '${input.request}')
         self.assertTrue(publisher['config']['waitForDelivery'])
         self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
         self.assertEqual(confirm['type'], 'confirm')
@@ -609,8 +628,8 @@ class AIBuildAssetsTests(unittest.TestCase):
         publication = next(item for item in proposal['project']['tasks'] if item['name'] == 'Publication')
         kafka, pubsub = (item for item in publication['activities'] if item['type'] in ('kafka', 'pubsub'))
         self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
-        self.assertEqual(kafka['config']['inputMappings']['message'], '${last.document}')
-        self.assertEqual(pubsub['config']['inputMappings']['data'], '${activities.Transformation.output.value.document}')
+        self.assertEqual(kafka['config']['inputMappings']['message'], '${input.value.document}')
+        self.assertEqual(pubsub['config']['inputMappings']['data'], '${input.value.document}')
 
     def test_schema_paths_and_workbook_are_validated(self):
         with TemporaryDirectory() as folder:
@@ -689,6 +708,11 @@ class AIBuildAssetsTests(unittest.TestCase):
         payload = {'body': '<Order><item> bolts </item></Order>'}
         parity = PythonMapperParityTests()
         output = '<Delivery><product>bolts</product></Delivery>'
+        compose = next(item for item in child['activities'] if item['type'] == 'native_map')
+        preview = TestClient(app).post('/api/mapper/test', json={'input': payload['body'],
+            'mappings': compose['config']['mappings'], 'options': {**compose['config'], 'nativeOnly': True}})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()['outputText'], output)
         expected = {'__httpResponse': True, 'headers': {'content-type': 'application/xml'}, 'statusCode': 200, 'body': output}
         parity.assert_studio(project, payload, expected)
         for compiler in (engine_python_files, raw_python_files):

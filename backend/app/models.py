@@ -103,6 +103,14 @@ CONTINUOUS_EVENT_OPERATIONS = {
 }
 
 
+def transport_placeholder_message(config: dict) -> str | None:
+    placeholder = config.get('aiTransportPlaceholder')
+    if not isinstance(placeholder, dict) or placeholder.get('role') not in ('source', 'target'):
+        return None
+    role = 'starter' if placeholder['role'] == 'source' else 'publication'
+    return f'Replace the {role} transport placeholder for {placeholder.get("protocol", "the requested protocol")} in Studio.'
+
+
 def is_event_activity(activity: Activity) -> bool:
     operation = activity.config.get('operation', '')
     return activity.type in ('start', 'timer', 'http_listener') or \
@@ -302,15 +310,18 @@ class AIBuildSample(BaseModel):
     expected: AIBuildExpectedOutput | None = None
     expected_outcome: Literal['accepted', 'filtered', 'validation-failed'] | None = None
 
-class AIBuildRequest(BaseModel):
-    requirement: str = Field(min_length=10, max_length=20000)
-    scope: Literal['task', 'project'] = 'task'
-    current_task: dict[str, Any] | None = None
-    project_id: str | None = Field(default=None, max_length=128)
+class AIBuildInputs(BaseModel):
     design_assets: list[AIBuildAsset] = Field(default_factory=list, max_length=12)
     design_file_roles: AIBuildFileRoles | None = None
     sample_input: str | None = Field(default=None, min_length=1, max_length=262144)
     samples: list[AIBuildSample] = Field(default_factory=list, max_length=5)
+
+
+class AIBuildRequest(AIBuildInputs):
+    requirement: str = Field(min_length=10, max_length=20000)
+    scope: Literal['task', 'project'] = 'task'
+    current_task: dict[str, Any] | None = None
+    project_id: str | None = Field(default=None, max_length=128)
 
 class DebugBreakpointRule(BaseModel):
     task_id: str = Field(min_length=1, max_length=256)

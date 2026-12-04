@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, Field, StrictInt, ValidationError
-from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask
+from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
 from .store import delete_project, get_project, list_projects, list_project_summaries, project_dir, save_project, safe_component
@@ -38,7 +38,8 @@ from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
 from .java_bridge import JavaBridgeError, terminate_execution_processes, test_jms
 from .google_pubsub import client_configuration as pubsub_client_configuration, create_client as create_pubsub_client, credential_summary as pubsub_credential_summary
-from .ai_builder import generate as generate_ai_design
+from .ai_build_service import build_design
+from .ai_flow_design import FlowDesignRequest, design_existing_flow
 from .jira_story import router as jira_story_router
 from .project_logging import append_project_logs, project_log_info, read_project_logs
 from .observability import telemetry_status, span
@@ -780,105 +781,7 @@ async def ai_inspect_design_assets(request: AIBuildAssetInspection):
 @app.post('/api/ai/generate')
 async def ai_generate(request: AIBuildRequest):
     try:
-        from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, prepare_assets, references, test_mapping_samples
-        from .ai_builder import _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested
-        from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, test_policy_samples
-        from .ai_rule_inference import generate_policy_samples
-        from .ai_activity_catalog import activity_review
-        from .models import AIBuildSample
-
-        requirement, declared_rules = inline_rules(request.requirement)
-        confirmed = confirmed_delivery_requested(requirement)
-        samples = request.samples
-        if request.sample_input is not None:
-            if samples:
-                raise ValueError('Submit sample_input or a list of named samples.')
-            samples = [AIBuildSample(name='Sample input', content=request.sample_input)]
-        if len({sample.name.casefold() for sample in samples}) != len(samples):
-            raise ValueError('Use distinct filenames for the mapping samples.')
-        for sample in samples:
-            if len(sample.content.encode('utf-8')) > 262144:
-                raise ValueError(f'{sample.name} exceeds the 256 KiB sample input limit.')
-            if sample.expected and len(sample.expected.content.encode('utf-8')) > 262144:
-                raise ValueError(f'The expected output for {sample.name} exceeds 256 KiB.')
-            if sample.expected and sample.expected_outcome:
-                raise ValueError(f'{sample.name}: choose either a mapping output comparison or an expected rule outcome.')
-        mapping_samples = [sample for sample in samples if not sample.expected_outcome]
-        policy_samples = [sample for sample in samples if sample.expected_outcome]
-        mentioned = references(requirement)
-        has_files = bool(request.design_assets or mentioned or request.design_file_roles)
-        if request.scope != 'project' and (has_files or declared_rules or samples):
-            raise ValueError('Select Add Tasks or Replace Project to use design files, rule declarations or sample tests.')
-        saved = await asyncio.to_thread(get_project, request.project_id) if has_files and request.project_id else None
-        assets = await asyncio.to_thread(prepare_assets, requirement, request.design_assets,
-                                         saved.schemas if saved else (), project_dir(saved.id) if saved else None,
-                                         declared_rules=declared_rules, file_roles=request.design_file_roles) if has_files or declared_rules else None
-        has_mapping = bool(assets and 'contracts' in assets)
-        if mapping_samples and not has_mapping:
-            raise ValueError('Add source and target design contracts to test a generated mapping.')
-        stage_rules = (assets or {}).get('stageRules', {})
-        has_rules = any(stage_rules.values())
-        if policy_samples and not has_rules:
-            raise ValueError('Add at least one filter or validation rule to check a rule outcome.')
-        graph_check = 'Verified that generated flows reach a terminal and have no cyclic transitions.'
-        sample_design = None
-        policy_tasks = []
-
-        def finalize(proposal):
-            nonlocal sample_design
-            if confirmed:
-                apply_confirmed_delivery(proposal, schema_mapping=has_mapping)
-            if has_mapping:
-                attach_mapping(proposal, assets)
-                if mapping_samples:
-                    # Sample verification runs the mapping in isolation, before
-                    # the stage compiler folds its activities into Transformation.
-                    project = proposal['project']
-                    task = next(item for item in project['tasks'] if item['id'] == MAPPING_TASK_ID)
-                    sample_design = {'project': {'tasks': [task], 'schemas': project['schemas']}}
-            if request.scope == 'project':
-                _review_proposal(proposal)
-                policy_tasks.clear()
-                apply_stages(proposal, requirement, assets, policy_tasks=policy_tasks if has_rules else None)
-            checked = _review_proposal(proposal)
-            if declared_rules:
-                checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
-            inferred = [{'stage': stage, 'condition': condition, 'description': reason, 'location': location}
-                        for stage, condition, reason, location in declared_rules if location.endswith('(inferred rule)')]
-            if inferred:
-                checked['inferredRules'] = inferred
-            checked.setdefault('planningDecisions', []).append(graph_check)
-            return checked
-
-        prompt = requirement
-        for name, _ in mentioned:
-            prompt = prompt.replace(name, 'design asset')
-        context = ('The Studio will compile attached contracts and workbook mappings locally. '
-                   'Place exactly one mapper activity at the business-document transformation point. '
-                   'Do not generate replacement schemas or field mappings. Use the required source and target protocols. '
-                   if has_mapping else '')
-        if request.scope == 'project':
-            context += STAGE_INSTRUCTIONS
-        if confirmed:
-            context += (' Studio adds confirmation locally. Keep the queue receiver, mapper and publishers on one linear '
-                        'success path to End. Omit separate acknowledgement and delivery subtasks.')
-        checked = await generate_ai_design(prompt, request.scope, request.current_task, design_context=context, finalize=finalize)
-        checked['activityReview'] = activity_review(checked['project'])
-        if has_rules:
-            generated, gaps = await asyncio.to_thread(generate_policy_samples, stage_rules)
-            tests = await test_policy_samples(policy_tasks, generated)
-            checked['generatedRuleTests'] = [{**result, 'fixture': sample.content} for result, sample in zip(tests, generated)]
-            checked['ruleCoverageGaps'] = gaps
-        if samples:
-            results = await test_mapping_samples(sample_design, mapping_samples, assets['target'][0]) if mapping_samples else []
-            if policy_samples:
-                results.extend(await test_policy_samples(policy_tasks, policy_samples))
-            if request.sample_input is not None:
-                checked['sampleVerification'] = {key: value for key, value in results[0].items() if key != 'name'}
-            else:
-                by_name = {result['name']: result for result in results}
-                checked['sampleResults'] = [by_name[sample.name] for sample in samples]
-        return checked
+        return await build_design(request)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f'AI provider rejected the design request (HTTP {exc.response.status_code}). Check the runtime AI configuration.') from None
     except httpx.RequestError:
@@ -889,6 +792,18 @@ async def ai_generate(request: AIBuildRequest):
         raise HTTPException(422, f'AI Build returned an invalid design at {location}. Review the requirement and try again.') from None
     except (TypeError, KeyError, AttributeError, json.JSONDecodeError):
         raise HTTPException(422, 'AI Build returned an unreadable design. Narrow the requirement and generate another preview.') from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post('/api/ai/flow')
+async def ai_review_flow(request: FlowDesignRequest):
+    try:
+        return await design_existing_flow(request)
+    except httpx.HTTPError:
+        raise HTTPException(502, 'The configured AI provider could not review the flow.') from None
+    except (ValidationError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        raise HTTPException(422, 'The generated flow change did not pass MINA validation.') from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -1068,6 +983,25 @@ def require_library_bindings(item: Project, environment: str, task_id: str | Non
     if item.libraries and (missing := libraries.unbound_settings(item, environment, task_id)):
         raise HTTPException(400, f'Configure Integration Library properties in {environment}: {", ".join(missing)}')
 
+
+def require_configured_transports(item: Project, task_id: str | None = None):
+    pending = [task for task in reversed(item.tasks) if task_id is None or task.id == task_id]
+    seen = set()
+    messages = []
+    while pending:
+        task = pending.pop()
+        if task.id in seen:
+            continue
+        seen.add(task.id)
+        for activity in task.activities:
+            if message := transport_placeholder_message(activity.config):
+                messages.append(f'{task.name} / {activity.name}: {message}')
+            reference = activity.config.get('taskId') if activity.type == 'call_task' else None
+            if isinstance(reference, str) and (child := find_subtask(item.tasks, reference, caller_id=task.id)):
+                pending.append(child)
+    if messages:
+        raise HTTPException(400, ' '.join(messages))
+
 class APIBlueprintRequest(BaseModel):
     document: str | dict
     operationIds: list[str] = Field(default_factory=list,max_length=512)
@@ -1184,6 +1118,7 @@ async def run(project_id: str, http_request: Request, request: SubtaskRunRequest
     item = await asyncio.to_thread(get_project, project_id)
     if not item: raise HTTPException(404, 'Project not found')
     require_library_bindings(item, request.environment, request.task_id or item.active_task_id)
+    require_configured_transports(item, request.task_id or item.active_task_id)
     resources = {resource.id: resource for resource in item.resources}
     selected = item.properties.get(request.environment, [])
     properties = {prop.key: prop.value for prop in selected}
@@ -1572,6 +1507,7 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
     if environment not in item.properties:
         raise HTTPException(400, f'Unknown environment: {environment}')
     require_library_bindings(item, environment)
+    require_configured_transports(item)
     allowed_artifacts = DEPLOYMENT_ARTIFACTS[target]
     selected_artifacts = set(artifacts) if artifacts is not None else set(allowed_artifacts)
     unknown_artifacts = selected_artifacts - allowed_artifacts
@@ -2810,6 +2746,7 @@ async def start_debug(project_id: str, http_request: Request, request: DebugRequ
     item = await asyncio.to_thread(get_project, project_id)
     if not item: raise HTTPException(404, 'Project not found')
     require_library_bindings(item, request.environment, request.task_id or item.active_task_id)
+    require_configured_transports(item, request.task_id or item.active_task_id)
     for session_id,state in list(debugger.sessions.items()):
         if state['project'].id == project_id and state.get('_executionKey', project_id) == key and state.get('httpHandler') and not state.get('stopRequested'):
             await _stop_debug_session(session_id)
@@ -2982,6 +2919,7 @@ async def launch_execution_batch(project_id: str, http_request: Request,
     sap_binds = {}
     for launch in request.tasks:
         task = tasks[launch.task_id]
+        require_configured_transports(item, task.id)
         if request.mode == 'run' and launch.test_subtask != (task.kind == 'subtask'):
             raise HTTPException(400, f'{task.name}: launch mode does not match the task type.')
         if launch.test_subtask or isinstance(launch, DebugRequest) and launch.test_mode:

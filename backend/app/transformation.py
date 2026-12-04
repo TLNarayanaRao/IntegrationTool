@@ -7,9 +7,48 @@ from itertools import islice
 from .mapper import execute, flatten_schema, validate_output
 
 
+def _sample_document(config, value):
+    source = config.get('sampleSource') or {}
+    input_value = value
+    if source.get('stageInput') and isinstance(value, dict) and {'request', 'value', 'original', 'transactionId'} <= value.keys():
+        value = value['request']
+    else:
+        if (isinstance(value, str) and value.lstrip('\ufeff \r\n\t').startswith('<') and
+                (source.get('format') == 'xml' or source.get('stageInput') or config.get('sourceSchema') or config.get('sourceSchemaText')) and
+                not (config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('sourceCoercions'))):
+            from .data_formats import DataFormats
+
+            formats = DataFormats()
+            schema = config.get('sourceSchemaText') or config.get('sourceSchema')
+            if isinstance(schema, str) and schema.lstrip().startswith('<'):
+                value = formats.parse_xml_activity({
+                    'xmlString': value, 'schemaText': schema, 'validateOutput': True, 'nilAsNull': True,
+                    '_formatSchemaPath': config.get('xmlSourceSchemaPath', ''),
+                    '_formatSchemaAssets': (config.get('xmlSchemaDocuments') or {}).items(),
+                }, {'last': value})
+            else:
+                from .mapper_xml import parse_xml
+
+                root = parse_xml(value)
+                name = root.tag.rsplit('}', 1)[-1]
+                shape = (schema.get('properties') or {}).get(name) if isinstance(schema, dict) else None
+                parsed = formats.xml_element_value(root, local_names=True, shape=shape, nil_as_null=True)
+                value = {name: parsed, 'value': parsed, 'xmlString': value, 'root': root.tag}
+        input_value = {'request': value, 'value': value, 'original': input_value} if source.get('stageInput') else value
+    shape = config.get('sourceSchema')
+    properties = shape.get('properties') if isinstance(shape, dict) else None
+    array_field = properties.get('value') if isinstance(properties, dict) else None
+    array_view = isinstance(array_field, dict) and array_field.get('type') == 'array'
+    working = {'value': value} if isinstance(value, list) and (source.get('rootArray') or array_view) else value
+    document = {**(working if isinstance(working, dict) else {}), 'input': input_value, 'last': working}
+    if working is not value:
+        document['vars'] = {'sourceRecords': value}
+    return document
+
+
 def test_mapping(config, value, *, executor=execute, collect_rule_errors=False):
     # Tests emulate the selected upstream output, without invoking connectors.
-    document = {**(value if isinstance(value, dict) else {}), 'input': value, 'last': value}
+    document = _sample_document(config, value)
     xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or
                        config.get('nativeOnly') and config.get('nativeXmlOutput'))
     diagnostics = {}

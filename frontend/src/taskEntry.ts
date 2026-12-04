@@ -1,7 +1,7 @@
 type EntryActivity = {
   type: string;
   operation?: string;
-  config?: { operation?: string };
+  config?: { operation?: string; aiTransportPlaceholder?: { role: "source" | "target"; protocol: string } };
 };
 
 export const isEventActivity = (item: EntryActivity) => {
@@ -38,6 +38,6 @@ export function taskEntryMode(task: {
 }): keyof typeof taskEntryLabels {
   if (task.kind === "subtask") return "subtask";
   const entries = taskEntryActivities(task.activities, task.transitions);
-  if (entries.some(activity => activity.type !== "start")) return "starter";
+  if (entries.some(activity => activity.type !== "start" || activity.config?.aiTransportPlaceholder?.role === "source")) return "starter";
   return entries.length ? "subtask" : "unconfigured";
 }

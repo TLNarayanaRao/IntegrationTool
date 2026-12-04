@@ -21,6 +21,187 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_both_project_builders_compile_inline_mappings_and_test_source_example(self):
+        files = [asset('incoming.json', b'{"orderId":"ord-3","quantity":2}').model_dump(),
+                 asset('outgoing.json', b'{"id":"SHAPE-EXAMPLE","units":1}').model_dump()]
+        requirement = 'Map field orderId to id using uppercase.\nMap field quantity to units.'
+        inputs = {'scope': 'project', 'design_assets': files[::-1], 'design_file_roles':
+                  {'source_schema': 'incoming.json', 'target_schema': 'outgoing.json'}}
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            ai = client.post('/api/ai/generate', json={**inputs, 'requirement': requirement})
+            inferred = client.post('/api/ai/generate', json={**inputs, 'requirement': requirement, 'design_file_roles': None})
+            jira = client.post('/api/ai/jira/design', json={**inputs, 'story': requirement, 'name': 'Orders', 'issue_key': 'INT-7'})
+            missing = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+            conflict = client.post('/api/ai/generate', json={**inputs, 'requirement': requirement + '\nMap field orderId to id.'})
+        for reply in (ai, jira, inferred):
+            self.assertEqual(reply.status_code, 200, reply.text)
+            result = reply.json()
+            sample = result['automaticSampleResult']
+            self.assertEqual(sample['status'], 'passed', sample)
+            self.assertEqual(sample['name'], 'incoming.json')
+            self.assertEqual(json.loads(sample['output']), {'id': 'ORD-3', 'units': 2})
+        self.assertEqual(ai.json()['planningDecisions'], jira.json()['planningDecisions'])
+        self.assertEqual(ai.json()['activityReview'], jira.json()['activityReview'])
+        self.assertIn('INT-7', jira.json()['project']['description'])
+        self.assertEqual(missing.status_code, 422)
+        self.assertIn('source and target contracts', missing.text)
+        self.assertEqual(conflict.status_code, 422)
+        self.assertIn('maps target id more than once', conflict.text)
+
+    def test_existing_flow_review_and_insertion_share_the_same_design(self):
+        flow = {'name': 'Orders', 'source': 'parse', 'target': 'end',
+                'activities': [{'id': 'parse', 'name': 'Parse JSON', 'type': 'json', 'operation': 'parse'},
+                               {'id': 'end', 'name': 'End', 'type': 'end'}],
+                'transitions': [['parse', 'end', 'success']]}
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            for scope in ('analyze', 'task'):
+                with self.subTest(scope=scope):
+                    requirement = 'Publish to Kafka after the selected step.' if scope == 'task' else 'Parse JSON and publish to Kafka.'
+                    options = {'scope': scope, 'flow': flow, 'name': 'Orders change'}
+                    ai = client.post('/api/ai/flow', json={**options, 'requirement': requirement})
+                    jira = client.post('/api/ai/jira/design', json={**options, 'story': requirement, 'issue_key': 'INT-7'})
+                    self.assertEqual(ai.status_code, 200, ai.text)
+                    self.assertEqual(jira.status_code, 200, jira.text)
+                    self.assertEqual(ai.json()['summary'], jira.json()['summary'])
+                    if scope == 'task':
+                        steps = ai.json()['project']['tasks'][0]['activities']
+                        self.assertEqual(steps, jira.json()['project']['tasks'][0]['activities'])
+                        self.assertEqual([step['type'] for step in steps], ['kafka'])
+                    else:
+                        self.assertIsNone(ai.json()['project'])
+
+    def test_every_catalog_starter_resolves_from_its_palette_label(self):
+        from app.ai_activity_catalog import PALETTE
+        from app.ai_build_transports import starter_operation, transport_intent
+
+        for row in PALETTE:
+            entry = row['type'], row['operation']
+            if starter_operation(entry):
+                with self.subTest(entry=entry):
+                    source, _, unresolved = transport_intent(f'Host a {row["label"]}.')
+                    self.assertEqual([step[:2] for step in source], [entry])
+                    self.assertFalse(unresolved)
+
+    def test_plain_english_selects_catalog_starter_and_publication_variants(self):
+        cases = [
+            ('Run every 5 minutes. Write to a file.', ('timer', 'schedule'), ('file', 'write')),
+            ('Watch for incoming files. Upload to SFTP.', ('file', 'poll'), ('sftp', 'put')),
+            ('Host an endpoint using SOAP. Invoke REST.', ('soap', 'service'), ('rest', 'invoke')),
+            ('Listen on Amazon SQS and publish to Amazon S3.', ('basic', 'sqs_receive'), ('basic', 's3_put')),
+            ('Trigger on S3 events. Send to RabbitMQ.', ('basic', 's3_event'), ('amqp', 'send')),
+            ('Listen on PostgreSQL CDC. Send to JMS.', ('basic', 'cdc_receive'), ('jms', 'send_message')),
+            ('Subscribe to an EMS topic and send to an EMS topic.', ('ems', 'topic_subscriber'), ('ems', 'publish')),
+            ('Host an SAP RFC/BAPI listener. Invoke SOAP.', ('sap', 'rfc_bapi_listener'), ('soap', 'request_reply')),
+        ]
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            for requirement, source, target in cases:
+                with self.subTest(requirement=requirement):
+                    response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    tasks = response.json()['project']['tasks']
+                    router = tasks[0]
+                    publication = next(task for task in tasks if task['name'] == 'Publication')
+                    self.assertEqual(router['kind'], 'starter')
+                    self.assertEqual((router['activities'][0]['type'], router['activities'][0]['config']['operation']), source)
+                    self.assertEqual((publication['activities'][1]['type'], publication['activities'][1]['config']['operation']), target)
+                    if source == ('timer', 'schedule'):
+                        self.assertEqual(router['activities'][0]['config']['interval'], 5)
+                    if target == ('soap', 'request_reply'):
+                        self.assertEqual(publication['activities'][1]['config']['inputMappings']['envelope'], '${input.value}')
+
+    def test_unknown_protocols_keep_editable_topology_and_block_runtime_exports(self):
+        from app.ai_build_transports import transport_intent
+
+        self.assertEqual(transport_intent('Receive events from acmebus; send the result to otherbridge.')[2],
+                         {'source': 'acmebus', 'target': 'otherbridge'})
+        specification = {'scope': 'project', 'requirement':
+                         'Listen on AcmeBus. Parse JSON and transform. Send the result to OtherBridge.'}
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json=specification)
+            self.assertEqual(response.status_code, 200, response.text)
+            preview = response.json()
+            project = Project.model_validate({'id': 'placeholder-test', **preview['project']})
+            router = project.tasks[0]
+            project.active_task_id = router.id
+            publication = next(task for task in project.tasks if task.name == 'Publication')
+            source, target = router.activities[0], publication.activities[1]
+            self.assertEqual(router.kind, 'starter')
+            self.assertEqual(source.config['aiTransportPlaceholder'], {'role': 'source', 'protocol': 'AcmeBus'})
+            self.assertEqual(target.config['aiTransportPlaceholder'], {'role': 'target', 'protocol': 'OtherBridge'})
+            self.assertEqual(preview['project']['resources'], [])
+            setup = {item['activity']: item['fields'][0] for item in preview['activityReview']['setup']}
+            self.assertIn('AcmeBus', setup[source.name])
+            self.assertIn('OtherBridge', setup[target.name])
+            with patch('app.main.get_project', return_value=project):
+                prefix = f'/api/projects/{project.id}'
+                for action in ('run', 'debug'):
+                    blocked = client.post(f'{prefix}/{action}', json={'task_id': router.id})
+                    self.assertEqual(blocked.status_code, 400, blocked.text)
+                    self.assertIn('AcmeBus', blocked.text)
+                for archive in ('mpkg', 'python-engine', 'python-direct'):
+                    blocked = client.get(f'{prefix}/package', params={'archive': archive})
+                    self.assertEqual(blocked.status_code, 400, blocked.text)
+                    self.assertIn('AcmeBus', blocked.text)
+                source.config.pop('aiTransportPlaceholder')
+                blocked = client.post(f'{prefix}/run', json={'task_id': router.id})
+                self.assertEqual(blocked.status_code, 400, blocked.text)
+                self.assertIn('OtherBridge', blocked.text)
+            ordinary = local_proposal('Read from a file. Parse JSON.', 'task')
+            self.assertEqual(ordinary['project']['tasks'][0]['kind'], 'subtask')
+
+    def test_request_reply_used_before_mapping_stays_in_transformation(self):
+        requirement = 'Host an HTTP Listener. SOAP Request Reply then transform.'
+        proposal = apply_stages(local_proposal(requirement, 'project'), requirement)
+        transform = next(task for task in proposal['project']['tasks'] if task['name'] == 'Transformation')
+        self.assertEqual([activity['type'] for activity in transform['activities']], ['start', 'soap', 'transform', 'end'])
+
+    def test_requested_transports_generate_a_starter_and_publish_the_working_value(self):
+        cases = [
+            ('Source transport: Apache Kafka\nTarget transport: GCP Pub/Sub',
+             ('kafka', 'receive'), ('pubsub', 'publish'), 'data'),
+            ('Subscribe to Google Cloud Pub/Sub. Send to an EMS queue.',
+             ('pubsub', 'subscribe'), ('ems', 'queue_sender'), 'message'),
+            ('Use REST API as the source and Kafka as the target.', ('rest', 'receiver'), ('kafka', 'publish'), 'message'),
+            ('Use an HTTP Listener for POST /orders. Call the REST API.',
+             ('http_listener', 'listen'), ('rest', 'invoke'), 'body'),
+            ('Receive messages from an EMS queue. Send the transformed request to HTTP.',
+             ('ems', 'queue_receiver'), ('http', 'request'), 'body'),
+        ]
+        document = {'id': 7, 'body': {'business': 'value'}}
+        text = json.dumps(document)
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            for requirement, source, target, field in cases:
+                with self.subTest(source=source, target=target):
+                    reply = client.post('/api/ai/generate', json={
+                        'scope': 'project', 'requirement': requirement + '\nParse JSON and transform.',
+                    })
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    project = Project.model_validate({'id': 'transport-flow', **reply.json()['project']})
+                    router = project.tasks[0]
+                    publisher = next(task for task in project.tasks if task.name == 'Publication').activities[1]
+                    self.assertEqual((router.kind, router.activities[0].type, router.activities[0].config['operation']), ('starter', *source))
+                    self.assertEqual((publisher.type, publisher.config['operation']), target)
+                    self.assertEqual(publisher.config['inputMappings'][field], '${input.value}')
+                    event = {'messages': [{'data': text}]} if source[0] == 'kafka' else (
+                        {'Data': text} if source[0] == 'pubsub' else {'body': text})
+                    runtime = WorkflowRuntime()
+                    execute = runtime.execute
+                    captured = []
+
+                    async def execute_with_connectors(activity, ctx):
+                        if activity.id == router.activities[0].id:
+                            return event
+                        if activity.id == publisher.id:
+                            captured.append((ctx['input']['request'], runtime.resolve_activity_config(activity, ctx)[field]))
+                            return {'receipt': True}
+                        return await execute(activity, ctx)
+
+                    with patch.object(runtime, 'execute', side_effect=execute_with_connectors):
+                        resources = {item.id: item for item in project.resources}
+                        result = asyncio.run(runtime.run(router, event, resources=resources, project=project))
+                    self.assertEqual(result.status, 'completed', result.logs)
+                    self.assertEqual(captured, [(document, document)])
+
     def test_installed_router_template_passes_parsed_and_transformed_payloads(self):
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
 

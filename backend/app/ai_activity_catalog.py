@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from pathlib import Path
 from .mapper import activity_occurrence_rules
-from .models import CONTINUOUS_EVENT_OPERATIONS
+from .models import CONTINUOUS_EVENT_OPERATIONS, transport_placeholder_message
 
 
 PALETTE = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
@@ -38,6 +38,12 @@ def review_activities(tasks, *, model_generated=False, resources=None):
     for task in tasks:
         for item in task.activities:
             operation = item.config.get('operation') or ''
+            if transport_placeholder_message(item.config):
+                role = item.config['aiTransportPlaceholder']['role']
+                if model_generated or (item.type, operation) != (
+                        ('start', 'start') if role == 'source' else ('basic', 'empty')):
+                    raise ValueError(f'{task.name} / {item.name}: invalid AI Build transport placeholder.')
+                continue
             row = definition(item.type, operation) if isinstance(operation, str) else None
             if not row and operation == '':
                 options = [row for row in PALETTE if row['type'] == item.type]
@@ -84,6 +90,7 @@ SOURCE_OUTPUTS = {
     ('kafka', 'receive'): 'messages.0.data', ('kafka', 'get'): 'messages.0.data',
     ('pubsub', 'subscribe'): 'Data', ('amqp', 'receive'): 'body', ('amqp', 'get'): 'body',
     ('basic', 'sqs_receive'): 'body',
+    ('basic', 's3_event'): 'body',
 }
 
 
@@ -102,6 +109,9 @@ EXTRA_REQUIREMENTS = {
     ('basic', 's3_put'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
     ('basic', 'sqs_send'): {'queueUrl': 'SQS queue URL'},
     ('basic', 'sqs_receive'): {'queueUrl': 'SQS queue URL'},
+    ('basic', 's3_event'): {'queueUrl': 'S3 notification queue URL'},
+    ('basic', 'cdc_receive'): {'channel': 'PostgreSQL change channel'},
+    ('sap', 'rfc_bapi_listener'): {'functionName': 'RFC / BAPI function name'},
 }
 
 
@@ -112,6 +122,9 @@ def activity_review(project):
     for task in project['tasks']:
         for item in task['activities']:
             cfg = item['config']
+            if message := transport_placeholder_message(cfg):
+                findings.append({'task': task['name'], 'activity': item['name'], 'fields': [message]})
+                continue
             row = definition(item['type'], cfg.get('operation', ''))
             if not row:
                 continue
@@ -119,6 +132,11 @@ def activity_review(project):
             required = {**row['required'], **EXTRA_REQUIREMENTS.get((kind, op), {})}
             if kind == 'jdbc' and op not in ('metadata', 'health_check', 'truncate'):
                 required['sql'] = 'SQL statement'
+            if kind == 'timer':
+                if cfg.get('scheduleMode') == 'cron':
+                    required['cronExpression'] = 'Schedule cron expression'
+                else:
+                    required['scheduledDateTime'] = 'First scheduled date/time for deployment'
             bindings = cfg.get('inputMappings')
             if not isinstance(bindings, dict):
                 bindings = {}

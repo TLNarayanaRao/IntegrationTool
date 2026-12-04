@@ -25,3 +25,8 @@ test("only a receiver at the task entry point makes it an event starter", () => 
 test("a callable task with Start is still a subtask", () => {
   assert.equal(taskEntryMode({ kind: "subtask", activities: [start, end], transitions: [{ target: "end" }] }), "subtask");
 });
+
+test("an AI Build draft starter keeps its starter tab and explorer identity", () => {
+  const placeholder = { ...start, config: { aiTransportPlaceholder: { role: "source", protocol: "AcmeBus" } } };
+  assert.equal(taskEntryMode({ kind: "starter", activities: [placeholder, end], transitions: [{ target: "end" }] }), "starter");
+});

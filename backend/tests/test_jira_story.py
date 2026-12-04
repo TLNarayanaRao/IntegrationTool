@@ -136,11 +136,11 @@ class JiraStories(unittest.TestCase):
         draft = new_project.json()['project']
         self.assertEqual(draft['name'], 'Order-import')
         self.assertIn('INT-42', draft['description'])
-        self.assertEqual([item['type'] for item in draft['tasks'][0]['activities']], ['start', *['call_task'] * 6, 'end'])
-        self.assertEqual([item['name'] for item in draft['tasks'][1:]],
-                         ['Router', 'Enrichment', 'Filters', 'Validations', 'Transformation', 'Publication'])
-        self.assertIn('json', [item['type'] for item in draft['tasks'][1]['activities']])
-        self.assertIn('kafka', [item['type'] for item in draft['tasks'][-1]['activities']])
+        tasks = {task['name']: task for task in draft['tasks']}
+        self.assertEqual(set(tasks), {'Router', 'Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication'})
+        self.assertEqual([item['type'] for item in tasks['Main']['activities']], ['start', *['call_task'] * 5, 'end'])
+        self.assertIn('json', [item['type'] for item in tasks['Router']['activities']])
+        self.assertIn('kafka', [item['type'] for item in tasks['Publication']['activities']])
         self.assertEqual(draft['resources'][0]['type'], 'kafka')
         self.assertIsNone(review.json()['project'])
         self.assertIn('found: Parse JSON', review.json()['summary'])
@@ -151,7 +151,7 @@ class JiraStories(unittest.TestCase):
     def test_generated_project_runs_with_mina_runtime(self):
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
             response = self.client.post('/api/ai/jira/design', json={
-                'name': 'Synthetic flow', 'scope': 'project', 'story': 'Log a status message for the incoming record.',
+                'name': 'Synthetic flow', 'scope': 'project', 'story': 'Log a status message for the incoming record.\nBusiness keys: id',
             })
         self.assertEqual(response.status_code, 200, response.text)
         draft = Project.model_validate(response.json()['project'])

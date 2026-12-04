@@ -149,10 +149,12 @@ def _ref(id_, path=''):
 
 
 def is_enrichment(item, requirement=''):
+    from .ai_build_transports import OUTBOUND_REQUESTS
+
     operation = (item['type'], item['config'].get('operation'))
     if operation == ('jdbc', 'query'):
         return True
-    if operation not in (('http', 'request'), ('rest', 'invoke')):
+    if operation not in OUTBOUND_REQUESTS:
         return False
     name = item['name'].replace('-', ' ').replace('_', ' ')
     if re.search(r'\b(?:enrich(?:ment)?|look ?up)\b', name, re.I):
@@ -230,6 +232,9 @@ def _success_path(task):
 
 def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     from .ai_build_assets import DESTINATIONS, MAPPING_TASK_ID, SOURCES, _wire_document
+    from .ai_builder import transport_operations
+    from .ai_activity_catalog import ALIASES
+    from .ai_build_transports import ADDITIONAL_PUBLICATION_REQUESTS
 
     project = proposal['project']
     original_tasks = list(project['tasks'])
@@ -242,6 +247,16 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     if assets and 'contracts' in assets and not any(node['type'] == 'call_task' and node['config'].get('taskId') == MAPPING_TASK_ID
                                                    for node in roots[0]['activities']):
         raise ValueError('Place the contract mapping in the entry flow so Router and Publication use the same document.')
+    sources, targets, _ = transport_operations(requirement)
+    named_publications = {choice[:2] for choice in targets}
+    if proposal.get('provider') != 'local-blueprint':
+        operations = {(item['type'], item['config'].get('operation')) for task in original_tasks for item in task['activities']}
+        entries = {(path[0]['type'], path[0]['config'].get('operation')) for task in roots for path, _, _ in [_success_path(task)]}
+        for choices, actual in ((sources, entries), (targets, operations)):
+            available = {ALIASES.get(pair, pair) for pair in actual}
+            for kind, operation, label in choices:
+                if ALIASES.get((kind, operation), (kind, operation)) not in available:
+                    raise ValueError(f'The proposed design omitted the requested {label}.')
     occupied = {task['id'].casefold() for task in original_tasks} | {node['id'].casefold() for task in original_tasks for node in task['activities']}
 
     def unique(id_):
@@ -296,7 +311,10 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         assignments = {}
         _preserve_variable_reads(entry, 'Entry', assignments)
         pending_stage = 'Router'
-        for item in path[1:-1]:
+        last_transform = max((index for index, item in enumerate(path)
+                              if item['type'] in ('mapper', 'native_map', 'transform', 'ai_transform', 'script_transform')
+                              or item['config'].get('taskId') == MAPPING_TASK_ID), default=-1)
+        for index, item in enumerate(path[1:-1], 1):
             kind, cfg = item['type'], item['config']
             operation = (kind, cfg.get('operation'))
             if kind == 'confirm':
@@ -305,7 +323,10 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                 continue
             if is_enrichment(item, requirement):
                 stage = 'Enrichment'
-            elif operation in DESTINATIONS or publication_operation(operation) or cfg.get('taskId') == 'ai-delivery':
+            elif operation in ADDITIONAL_PUBLICATION_REQUESTS and operation not in named_publications and index < last_transform:
+                stage = 'Transformation'
+            elif (operation in DESTINATIONS or publication_operation(operation) or cfg.get('taskId') == 'ai-delivery'
+                  or cfg.get('aiTransportPlaceholder', {}).get('role') == 'target'):
                 stage = 'Publication'
             elif kind in ('mapper', 'native_map', 'transform', 'ai_transform', 'script_transform') or cfg.get('taskId') == MAPPING_TASK_ID or cfg.get('operation') == 'render':
                 stage = 'Transformation'
@@ -357,6 +378,16 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)
         source_field = SOURCES.get((source['type'], source['config'].get('operation')))
         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
+        if parsed and source_field and parsed['type'] in ('json', 'xml') and router_steps.index(parsed) > (
+                router_steps.index(source) if source in router_steps else -1):
+            cfg = parsed['config']
+            field = 'jsonString' if parsed['type'] == 'json' else 'xmlString'
+            inputs = cfg.get('inputMappings') or {}
+            if inputs.get(field) in (None, '${last}') and not (set(inputs) - {field} or
+                    any(key in cfg for key in ('source', 'value', 'jsonString', 'xmlString', 'xmlBinary'))):
+                cfg['inputMappings'] = {field: _ref(source['id'], source_field)}
+            if parsed['type'] == 'json' and field in cfg.get('inputMappings', {}):
+                cfg.setdefault('unwrapDocumentEnvelope', False)
         request = _ref(parsed['id'], 'value' if parsed['type'] == 'avro' else '') if parsed else _ref(source['id'], source_field)
         mapping_steps = []
         if contract_call and mapping_task:
@@ -395,8 +426,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         )
         transaction = (f'string(coalesce({", ".join(request_path + path + "}" for path in transaction_paths)}, uuid()))'
                        if transaction_paths else 'uuid()')
-        main['config']['inputMappings'] = {'payload.request': request, 'payload.original': '${input}',
-                                           'payload.transactionId': transaction}
+        main['config']['inputMappings'] = {'request': request, 'original': '${input}', 'transactionId': transaction}
         business_keys = {key: request_path + key + '}' for key in keys}
         router_logs = []
         if keys or explicit_transactions:
@@ -404,20 +434,62 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             router_logs.append(node('Log-Request', 'log', {'operation': 'write', 'level': 'INFO',
                                     'inputMappings': {'message': message, **({'payload': business_keys} if keys else {})}}))
 
-        contract = {'request': {'description': 'Original parsed request from Router.'},
+        source_contract = {}
+        target_contract = {}
+        if assets and 'contracts' in assets:
+            source_contract = assets['sourceMapping'] if assets['source'][3] == 'xml' else assets['source'][0]
+            target_contract = {'type': 'string'} if assets['target'][3] == 'xml' else assets['target'][0]
+        contract = {'request': {**source_contract, 'description': 'Original parsed request from Router.'},
                     'original': {'description': 'Original Router input before parsing.'},
                     'transactionId': {'type': 'string'}}
+        def interface(properties):
+            return {'type': 'object', 'properties': properties}
+
+        producing = next((item for item in reversed(transform_nodes) if item['type'] != 'log'), None)
+        document_wrapper = bool(contract_call and producing is contract_call)
+        publication_path = '${input.value.document}' if document_wrapper else '${input.value}'
+        render_formats = {('json', 'render'): ('content', 'application/json'), ('xml', 'render'): ('content', 'application/xml'),
+                          ('flat', 'render'): ('content', 'text/plain'), ('avro', 'render'): ('avroBytes', 'application/avro')}
+        rendered = render_formats.get((producing['type'], producing['config'].get('operation'))) if producing else None
+        media = rendered[1] if rendered else ('application/xml' if assets and 'contracts' in assets and assets['target'][3] == 'xml' else None)
+        working_target = interface({'document': target_contract}) if document_wrapper else (
+            {'type': 'string'} if rendered else target_contract)
+        passthrough = producing and proposal.get('provider') == 'local-blueprint' and producing['type'] in (
+            'mapper', 'native_map', 'transform', 'ai_transform') and not producing['config'].get('mappings')
+        if passthrough:
+            producing['config'].update(mappings=[{'target': 'document', 'source': '${last}', 'nullPolicy': 'keep'}],
+                                       targetSchema=interface({'document': source_contract}))
+            working_target = source_contract
+            proposal.setdefault('planningDecisions', []).append('DataCompose passes the request through until field mapping rules are supplied.')
+        for item in stages['Publication']:
+            operation = (item['type'], item['config'].get('operation'))
+            if operation in DESTINATIONS and not (item['type'] in ('http', 'rest') and
+                    str(item['config'].get('method', 'POST')).upper() in ('GET', 'HEAD')):
+                _wire_document(item, publication_path, None if item['config'].get('contentType') else media)
+
         for name, call in zip(STAGES, calls):
-            start = node(f'{name}-Start', 'start', {'inputMappings': {'payload': '${input.value}'}})
+            working = working_target if name == 'Publication' else source_contract
+            start = node(f'{name}-Start', 'start', {'inputMappings': {'payload': '${input.value}'}, 'outputSchema': working})
+            output_contract = {'value': working}
             if name == 'Transformation' and mapping_call:
                 finish = mapping_task['activities'][-1]
-                outputs = {'value.' + key: expr for key, expr in finish['config']['inputMappings'].items()}
+                mapping_steps[-1]['config']['sampleSource'] = {**mapping_steps[-1]['config']['sampleSource'], 'stageInput': True}
+                outputs = {'value.' + key: _replace(expr, 'last', f'activities.{mapping_steps[-1]["id"]}.output')
+                           for key, expr in finish['config']['inputMappings'].items()}
                 steps = [start, *mapping_steps, node('Transformation-End', 'end', {'inputMappings': outputs})]
                 project['tasks'].remove(mapping_task)
+                output_contract['value'] = working_target
             else:
                 outputs = {'value': '${last}'}
                 if name == 'Enrichment' and stages[name]:
                     outputs = {'value': '${input.value}', 'data': '${last}'}
+                    output_contract['data'] = {}
+                if name == 'Transformation' and producing:
+                    if rendered or passthrough:
+                        outputs['value'] = _ref(producing['id'], rendered[0] if rendered else 'document')
+                    output_contract['value'] = working_target
+                if name == 'Publication' and stages[name]:
+                    output_contract['value'] = {}
                 steps = [start, *stages[name], node(f'{name}-End', 'end', {'inputMappings': outputs})]
             stage_edges = linear(steps)
             if rules := early_rules.get(name):
@@ -441,17 +513,18 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             position(steps)
             stage_task = {'id': call['config']['taskId'], 'name': labels.get(name, name), 'kind': 'subtask', 'package_path': package,
                           'activities': steps, 'transitions': stage_edges,
-                          'input_schema': {'type': 'object', 'properties': {**contract, 'value': {
-                              'description': 'Transformed data for publication.' if name == 'Publication' else 'Parsed working data.'}}}}
+                          'input_schema': interface({**contract, 'value': {
+                              **working, 'description': 'Transformed data for publication.' if name == 'Publication' else 'Parsed working data.'}}),
+                          'output_schema': interface(output_contract)}
             project['tasks'].append(stage_task)
             if early_rules.get(name) and policy_tasks is not None:
                 policy_tasks.append(stage_task)
             value = _ref(transformation['id'], 'value') if name == 'Publication' else '${input.request}'
-            call['config']['inputMappings'] = {'payload.value': value, 'payload.original': '${input.original}',
-                                               'payload.request': '${input.request}', 'payload.transactionId': '${input.transactionId}'}
+            call['config']['inputMappings'] = {'value': value, 'original': '${input.original}',
+                                               'request': '${input.request}', 'transactionId': '${input.transactionId}'}
             if name in ('Transformation', 'Publication') and stages['Enrichment']:
                 stage_task['input_schema']['properties']['enrichment'] = {'description': 'Result of the enrichment lookup.'}
-                call['config']['inputMappings']['payload.enrichment'] = _ref(enrichment['id'], 'data')
+                call['config']['inputMappings']['enrichment'] = _ref(enrichment['id'], 'data')
 
         if policy_tasks is not None:
             for name in STAGES:
@@ -461,7 +534,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                     policy_tasks.append({'id': unique('policy-' + name), 'name': name, 'kind': 'subtask',
                                          'activities': steps, 'transitions': links})
 
-        main_start = node('Main-Start', 'start', {'inputMappings': {'payload': '${input.request}'}})
+        main_start = node('Main-Start', 'start', {'inputMappings': {'payload': '${input.request}'}, 'outputSchema': source_contract})
         main_end = node('Main-End', 'end', {'inputMappings': {'value': '${last.value}', 'transactionId': '${input.transactionId}'}})
         main_steps = [main_start, *calls, main_end]
         main_edges = linear(main_steps)
@@ -479,7 +552,8 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         position(main_steps)
         project['tasks'].insert(project['tasks'].index(task) + 1, {'id': main['config']['taskId'], 'name': 'Main', 'kind': 'subtask',
                                'package_path': package, 'activities': main_steps, 'transitions': main_edges,
-                               'input_schema': {'type': 'object', 'properties': contract}})
+                               'input_schema': interface(contract),
+                               'output_schema': interface({'value': {}, 'transactionId': {'type': 'string'}})})
 
         # Keep the transport terminal on its owning task, where the request
         # socket or acknowledgement handle is available.

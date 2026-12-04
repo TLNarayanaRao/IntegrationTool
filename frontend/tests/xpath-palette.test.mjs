@@ -32,7 +32,7 @@ test('the shared Functions pane opens built-in and project help without changing
  const context=vm.createContext({
   React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
   useState:()=>{const index=stateIndex++;return [states[index],value=>{states[index]=value;}];},
-  useRef:()=>clickRef,useTreeCollapse:()=>({}),
+  useRef:()=>clickRef,useTreeCollapse:()=>({}),dataTreeRows:fields=>fields,
   mapperFunctionCatalog:[builtIn],mapperFunctionCategories:['String'],mapperFunctionSamples:{},
   functionExpression:(definition,source)=>definition.name+'('+source+')',
   XPathFunctionPalette:'xpath-functions',FunctionHelpDialog:'function-help',ProjectFunctionExample:'project-example',

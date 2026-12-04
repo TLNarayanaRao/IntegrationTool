@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Ticket } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import type { Project, Task } from "./main";
 import "./jira-story.css";
 
 type Preview = { project: Project | null; provider: string; summary: string };
+export type JiraProjectSeed = { story: string; name: string; issueKey: string };
 export type JiraStoryChange =
   | { scope: "project"; draft: Project }
   | { scope: "task"; draft: Project; baseline: Project; taskId: string; transitionId: string; connectionBindings: Record<string, string> };
@@ -16,8 +18,8 @@ export function jiraInsertionTransitions(task?: Task) {
     !grouped.has(edge.source) && !grouped.has(edge.target) && edge.source !== edge.target);
 }
 
-async function jiraRequest<T>(action: "read" | "design", payload: unknown, signal: AbortSignal): Promise<T> {
-  const response = await fetch(`/api/ai/jira/${action}`, {
+async function buildRequest<T>(path: string, payload: unknown, signal: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal,
   });
   const result = await response.json().catch(() => null);
@@ -27,21 +29,26 @@ async function jiraRequest<T>(action: "read" | "design", payload: unknown, signa
   return result;
 }
 
-export default function JiraStoryDialog({ project, preferredTransition, onClose, onApply, onDownload, embedded = false }: {
+export default function JiraStoryDialog({ project, preferredTransition, onClose, onApply, onDownload, embedded = false,
+  initialRequirement, renderProjectBuilder }: {
   project?: Project;
   preferredTransition?: string;
   onClose: () => void;
   onApply: (change: JiraStoryChange) => void;
   onDownload: (blob: Blob, filename: string) => void;
   embedded?: boolean;
+  initialRequirement?: string;
+  renderProjectBuilder?: (seed: JiraProjectSeed, back: () => void) => ReactNode;
 }) {
+  const requirementsOnly = initialRequirement !== undefined;
+  const title = requirementsOnly ? "Review or Extend Flow" : "Jira Story";
   const [source, setSource] = useState<"paste" | "jira">("paste");
-  const [scope, setScope] = useState<"project" | "task" | "analyze">("project");
+  const [scope, setScope] = useState<"project" | "task" | "analyze">(requirementsOnly ? "analyze" : "project");
   const [taskId, setTaskId] = useState(project?.active_task_id || "");
   const [transitionId, setTransitionId] = useState(preferredTransition || "");
   const [url, setUrl] = useState(""), [email, setEmail] = useState(""), [token, setToken] = useState("");
-  const [story, setStory] = useState(""), [name, setName] = useState("");
-  const [designFiles, setDesignFiles] = useState<File[]>([]);
+  const [story, setStory] = useState(initialRequirement ?? ""), [name, setName] = useState("");
+  const [projectSeed, setProjectSeed] = useState<JiraProjectSeed | null>(null);
   const [issueKey, setIssueKey] = useState("");
   const [acceptanceField, setAcceptanceField] = useState("");
   const [includeRelated, setIncludeRelated] = useState(false);
@@ -75,8 +82,8 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
     try {
       if (action === "read") {
         setIssueKey(""); setReadNotice("");
-        const result = await jiraRequest<{ key: string; title: string; story: string; notice?: string }>(
-          action, { url, email, token, acceptance_field: acceptanceField, include_related: includeRelated }, controller.signal,
+        const result = await buildRequest<{ key: string; title: string; story: string; notice?: string }>(
+          "/api/ai/jira/read", { url, email, token, acceptance_field: acceptanceField, include_related: includeRelated }, controller.signal,
         );
         setIssueKey(result.key); setName(result.title); setStory(result.story);
         setReadNotice(result.notice || "");
@@ -89,17 +96,12 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
           })),
           transitions: task.transitions.map(edge => [edge.source, edge.target, edge.type || "success"]),
         } : undefined;
-        const design_assets = scope === "project" ? await Promise.all(designFiles.map(file => new Promise<{name: string; content: string}>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve({name: file.name, content: String(reader.result).split(",", 2)[1]});
-          reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-          reader.readAsDataURL(file);
-        }))) : [];
-        const result = await jiraRequest<Preview>(action, { story, name, scope, flow, design_assets, issue_key: source === "jira" ? issueKey : "" }, controller.signal);
+        const result = await buildRequest<Preview>(requirementsOnly ? "/api/ai/flow" : "/api/ai/jira/design",
+          requirementsOnly ? { requirement: story, name, scope, flow } :
+            { story, name, scope, flow, issue_key: source === "jira" ? issueKey : "" }, controller.signal);
         setPreview(result);
         if (!result.project) return;
-        if (scope === "project") setChange({ scope, draft: result.project });
-        else if (scope === "task" && project && task && transition) {
+        if (scope === "task" && project && task && transition) {
           setChange({ scope, draft: result.project, baseline: project, taskId: task.id, transitionId: transition.id, connectionBindings: {} });
         }
       }
@@ -111,7 +113,7 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
     }
   };
   const canPreview = !busy && story.trim().length >= 10 &&
-    (scope === "analyze" ? task : name.trim() && (scope === "project" || transition));
+    (scope === "analyze" ? task : scope === "project" ? renderProjectBuilder : transition && (requirementsOnly || name.trim()));
   const stale = change?.scope === "task" && project !== change.baseline;
   const downloadReview = () => {
     if (!preview) return;
@@ -127,21 +129,23 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
         reuse: change?.scope === "task" ? project?.resources.find(existing => existing.id === change.connectionBindings[item.id])?.name : undefined,
       })),
     };
-    onDownload(new Blob([JSON.stringify(review, null, 2)], { type: "application/json" }), "MINA-Jira-review.json");
+    onDownload(new Blob([JSON.stringify(review, null, 2)], { type: "application/json" }), "MINA-flow-review.json");
   };
+
+  if (projectSeed && renderProjectBuilder) return renderProjectBuilder(projectSeed, () => setProjectSeed(null));
 
   const content = <div className="runtime-modal jira-story-dialog" role={embedded ? undefined : "dialog"}
     aria-modal={embedded ? undefined : true} aria-labelledby={embedded ? undefined : "jira-story-title"}
     onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
-    {!embedded && <header><span><Ticket aria-hidden="true"/><b id="jira-story-title">Jira Story</b></span><button type="button" aria-label="Close Jira Story" onClick={onClose}>×</button></header>}
+    {!embedded && <header><span><Ticket aria-hidden="true"/><b id="jira-story-title">{title}</b></span><button type="button" aria-label={`Close ${title}`} onClick={onClose}>×</button></header>}
     <main>
       <div className="jira-story-selectors">
-        <label>Story source<select autoFocus={!embedded} value={source} disabled={!!busy} onChange={event => {
+        {!requirementsOnly && <label>Story source<select autoFocus={!embedded} value={source} disabled={!!busy} onChange={event => {
           setSource(event.target.value as typeof source); setToken(""); invalidate();
-        }}><option value="paste">Paste story</option><option value="jira">Read Jira Cloud issue</option></select></label>
+        }}><option value="paste">Paste story</option><option value="jira">Read Jira Cloud issue</option></select></label>}
         {!embedded && <label>Integration target<select value={scope} disabled={!!busy} onChange={event => {
           setScope(event.target.value as typeof scope); invalidate();
-        }}><option value="project">New project</option><option value="analyze" disabled={!tasks.length}>Review existing flow</option><option value="task" disabled={!tasks.length}>Extend existing flow</option></select></label>}
+        }}>{!requirementsOnly && <option value="project">New project</option>}<option value="analyze" disabled={!tasks.length}>Review existing flow</option><option value="task" disabled={!tasks.length}>Extend existing flow</option></select></label>}
       </div>
       {source === "jira" && <fieldset disabled={!!busy}>
         <legend>Jira Cloud</legend>
@@ -176,12 +180,10 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
         </div>
         {scope === "task" && <p>Choose a success transition outside groups. Review the downstream mappings, especially expressions that use <code>{"${last}"}</code>.</p>}
       </fieldset>}
-      {scope !== "analyze" && <label>{scope === "project" ? "Project name" : "Change name"}<input value={name} maxLength={160} disabled={!!busy} onChange={event => { setName(event.target.value); invalidate(); }}/></label>}
-      <label>Story and acceptance criteria<textarea value={story} maxLength={20000} disabled={!!busy}
+      {!requirementsOnly && scope === "task" && <label>Change name<input value={name} maxLength={160} disabled={!!busy} onChange={event => { setName(event.target.value); invalidate(); }}/></label>}
+      <label>{requirementsOnly ? "Requirements" : "Story and acceptance criteria"}<textarea value={story} maxLength={20000} disabled={!!busy}
         placeholder="Describe the trigger, data contract, destinations, and acceptance criteria."
         onChange={event => { setStory(event.target.value); invalidate(); }}/></label>
-      {scope === "project" && <label>Design files (JSON/XML examples, schemas and workbooks)<input type="file" accept=".xsd,.xml,.json,.schema,.xlsx" multiple disabled={!!busy}
-        onChange={event => { invalidate(); setDesignFiles(Array.from(event.target.files ?? [])); }}/></label>}
       {provider === "openai" && <p>Generating a preview sends the story and selected flow metadata to the configured OpenAI model.</p>}
       {provider === "local-blueprint" && <p>Local blueprint mode matches supported activity keywords. Review story coverage and complete the connections and mappings in Studio.</p>}
       {error && <p role="alert" className="jira-story-error">{error}</p>}
@@ -217,11 +219,14 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
     </main>
     <footer>
       <button type="button" onClick={onClose}>Cancel</button>
-      <button type="button" disabled={!canPreview} onClick={() => void makeRequest("design")}>{busy === "design" ? "Analyzing story…" : scope === "analyze" ? "Review flow" : "Generate preview"}</button>
-      {scope !== "analyze" && <button type="button" className="primary" disabled={!!busy || !change || !preview?.project?.tasks.length || stale} onClick={() => {
+      <button type="button" disabled={!canPreview} onClick={() => scope === "project" ?
+        setProjectSeed({ story, name, issueKey: source === "jira" ? issueKey : "" }) : void makeRequest("design")}>
+        {busy === "design" ? "Analyzing requirements…" : scope === "analyze" ? "Review flow" : scope === "project" ? "Continue to AI Build" : "Generate preview"}
+      </button>
+      {scope === "task" && <button type="button" className="primary" disabled={!!busy || !change || !preview?.project?.tasks.length || stale} onClick={() => {
         if (!change) return;
         try { onApply(change); } catch (failure) { setError(failure instanceof Error ? failure.message : "Unable to apply the design."); }
-      }}>{scope === "project" ? "Create project" : "Insert activities"}</button>}
+      }}>Insert activities</button>}
     </footer>
   </div>;
   return embedded ? content : <ModalLayer>{content}</ModalLayer>;

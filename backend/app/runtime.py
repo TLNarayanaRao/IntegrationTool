@@ -7,7 +7,7 @@ from weakref import WeakValueDictionary
 import httpx
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
-from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, find_subtask
+from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
 from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, apply_function, evaluate_condition, get_path, has_linked_xsd, validate_output, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
@@ -1043,6 +1043,8 @@ class WorkflowRuntime(DataFormats):
         return cfg
 
     async def execute(self, activity: Activity, ctx: dict):
+        if message := transport_placeholder_message(activity.config):
+            raise ValueError(message)
         cfg = self.resolve_activity_config(activity, ctx)
         if activity.type == 'start':
             mapped = cfg['_mappedInput']
