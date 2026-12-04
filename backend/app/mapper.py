@@ -1788,8 +1788,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         maximum_kb = int(options.get('maxOutputSizeKb') or 0)
         if maximum_kb and len(xml.encode('utf-8')) > maximum_kb * 1024:
             raise ValueError(f'Mapped output exceeds {maximum_kb} KB limit')
-        return {name: element_value(root, local_names=True, shape=shape),
-                'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': element_value(root, shape=shape)}
+        output = {name: element_value(root, local_names=True, shape=shape),
+                  'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': element_value(root, shape=shape)}
+        if options.get('includeStructuredDocument'):
+            output['structuredDocument'] = result
+        return output
     validation_errors = validate_output(result, schema, tick, xsd_options=options) if options.get('validateOutput', True) else []
     if validation_errors: raise ValueError('Target schema validation failed: ' + '; '.join(validation_errors))
     maximum_kb = int(options.get('maxOutputSizeKb') or 0)

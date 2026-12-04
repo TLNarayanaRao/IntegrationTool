@@ -821,6 +821,10 @@ public final class MinaJavaBridge {
                             } finally { close(producer); }
                         } else if (decision.startsWith("commit\t")) invoke(message, "acknowledge");
                         else invoke(session, "recover");
+                        if (bool(p, "reportSettlement", false)) {
+                            System.out.println(json(map("event", "settled", "deliveryId", deliveryId, "ok", true)));
+                            System.out.flush();
+                        }
                     }
                 } finally { close(consumer); }
             }

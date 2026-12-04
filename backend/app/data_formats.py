@@ -33,7 +33,7 @@ def xsd_shape(schema, name='', bundle=()):
     path, assets = bundle or ('', ())
     try:
         graph = SchemaGraph(schema, path, assets, DataFormats.safe_xml)
-        projection = XsdProjection(graph.root, graph).describe()
+        projection = XsdProjection(graph.root, graph, max_depth=64).describe()
     except (ValueError, etree.Error) as error:
         raise MinaFault('XSD dependency resolution failed: ' + str(error), fault_type='ValidationException') from error
     if not projection:
@@ -450,10 +450,13 @@ class DataFormats:
             except LookupError as error: raise MinaFault(str(error), fault_type='UnsupportedEncodingException') from error
         schema = self.configured_schema(cfg, ctx)
         bundle = self.schema_bundle(cfg, ctx, schema)
+        include_document = self.as_bool(cfg.get('includeStructuredDocument'))
+        document = None
         if self.as_bool(cfg.get('validateOutput', False)):
             if not schema: raise MinaFault('Validate Output requires a project or inline XSD in Output Editor', fault_type='ValidationException')
-            self.validate_xml_document(source,schema,bundle)
-        result = self.parse_xml(source, schema=schema, bundle=bundle, nil_as_null=self.as_bool(cfg.get('nilAsNull')))
+            document = self.validate_xml_document(source,schema,bundle)
+        result = self.parse_xml(source, schema=schema, bundle=bundle, nil_as_null=self.as_bool(cfg.get('nilAsNull')),
+                                include_document=include_document, validated_document=document)
         if cfg.get('rootElement') and result['root'] != cfg['rootElement']:
             raise MinaFault(f'Expected XML root {cfg["rootElement"]}; found {result["root"]}', fault_type='ValidationException')
         return result
@@ -472,7 +475,9 @@ class DataFormats:
         bundle = self.schema_bundle(cfg, ctx, schema)
         root_name = cfg.get('rootElement') or self.schema_root_name(schema, bundle) or 'root'
         source = cfg.get(root_name, cfg.get('value', cfg.get('source', ctx['last'])))
-        if isinstance(source, dict) and root_name in source and not ('root' in source and 'value' in source): source = source[root_name]
+        root_field = root_name if isinstance(source, dict) and root_name in source else root_name.rsplit('}', 1)[-1]
+        if isinstance(source, dict) and root_field in source and not ('root' in source and 'value' in source):
+            source = source[root_field]
         if self.as_bool(cfg.get('validateInput', False)):
             if not schema: raise MinaFault('Validate Input requires a project or inline XSD in Input Editor', fault_type='ValidationException')
         style = str(cfg.get('outputStyle', 'Text')).lower()
@@ -554,13 +559,19 @@ class DataFormats:
             return result
         return convert(root, shape)
 
-    def parse_xml(self, source, *, schema=None, bundle=(), nil_as_null=False):
+    def parse_xml(self, source, *, schema=None, bundle=(), nil_as_null=False, include_document=False, validated_document=None):
         from xml.etree import ElementTree
         if isinstance(source, dict): source = source.get('content') or source.get('body') or ''
-        root = ElementTree.fromstring(self.safe_xml(source))
+        if include_document:
+            from lxml import etree
+
+            root = validated_document if validated_document is not None else xml_document(source)
+            xml = etree.tostring(root, encoding='unicode')
+        else:
+            root = ElementTree.fromstring(self.safe_xml(source))
+            xml = ElementTree.tostring(root, encoding='unicode')
         shape = xsd_shape(schema, root.tag, bundle) if schema else None
         value = self.xml_element_value(root, shape=shape, nil_as_null=nil_as_null)
-        xml = ElementTree.tostring(root, encoding='unicode')
         result = {
             'mediaType': 'application/xml',
             'xml': xml,
@@ -571,6 +582,8 @@ class DataFormats:
         alias = root.tag.rsplit('}', 1)[-1]
         if alias not in result:
             result[alias] = self.xml_element_value(root, local_names=True, shape=shape, nil_as_null=nil_as_null) if schema else value
+        if include_document:
+            result['structuredDocument'] = {alias: json_from_xml(root, shape, tree_input=True)}
         return result
 
     def render_xml(self, source, root_name='root', encoding='unicode', pretty=False):
@@ -706,17 +719,20 @@ class DataFormats:
             value = null_empty(value, shape)
         validate = bool(schema) and self.as_bool(cfg.get('validateOutput'), True)
         badger = self.as_bool(cfg.get('badgerfish'))
-        root = xml_from_value(root_name, value, shape, badger=badger, generic=not schema,
+        tree_output = bool(schema) and self.as_bool(cfg.get('xsdTreeOutput'))
+        root = xml_from_value(root_name, value, shape, badger=badger, generic=not schema, tree_input=tree_output,
                               ignore=validate and self.as_bool(cfg.get('ignoreAdditionalJsonFields')))
         xml = etree.tostring(root, encoding='unicode')
         if validate: self.validate_xml_document(xml, schema, bundle)
         if mode == 'generic':
             return {'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': value}
-        tree = json_from_xml(root, shape)
+        tree = json_from_xml(root, shape, tree_input=tree_output)
         result = self.parse_xml(xml)
         result['value'] = tree
         alias = etree.QName(root).localname
         if alias not in {'mediaType', 'xml', 'xmlString', 'root', 'value'}: result[alias] = tree
+        if self.as_bool(cfg.get('includeStructuredDocument')):
+            result['structuredDocument'] = {alias: tree}
         return result
 
     def render_bw_json(self, source, cfg, ctx, mode):

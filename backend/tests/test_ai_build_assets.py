@@ -46,6 +46,174 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_generated_mapping_preserves_required_nillable_xsd_fields(self):
+        source = schema('Article', 'label').replace(b'type="xs:string"', b'type="xs:string" nillable="true"')
+        target = schema('Product', 'name').replace(b'type="xs:string"', b'type="xs:string" nillable="true"')
+        files = [asset('source.xsd', source), asset('target.xsd', target)]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            generated = client.post('/api/ai/generate', json={'scope': 'project',
+                'requirement': 'Transform the source document.\nMap field Article.label to Product.name.',
+                'design_assets': [item.model_dump() for item in files]})
+            self.assertEqual(generated.status_code, 200, generated.text)
+            config = next(item['config'] for task in generated.json()['project']['tasks'] for item in task['activities']
+                          if item['type'] == 'native_map')
+            response = client.post('/api/mapper/test', json={'inputJson': '{"label": null}',
+                'mappings': config['mappings'], 'options': {**config, 'nativeOnly': True}})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()['valid'], response.text)
+            output = etree.fromstring(response.json()['outputText'].encode())
+            self.assertEqual(output.find('name').get('{http://www.w3.org/2001/XMLSchema-instance}nil'), 'true')
+
+    def test_generated_preview_handles_scalar_documents_and_wide_deep_documents(self):
+        wide = {f'field{index}': index for index in range(160)}
+        contract = {'type': 'object', 'properties': {name: {'type': 'integer'} for name in wide},
+                    'required': list(wide)}
+        for level in range(14):
+            name = f'level{level}'
+            wide = {name: wide}
+            contract = {'type': 'object', 'properties': {name: contract}, 'required': [name]}
+        cases = [
+            ('Transform the source data.', contract, wide, wide, 160),
+            ('Transform the source data.\nMap field value to value.', {'type': 'integer'},
+             37, {'value': 37}, 1),
+        ]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            for prompt, schema, value, expected, count in cases:
+                files = [asset(name, json.dumps(schema).encode()) for name in ('source.schema.json', 'target.schema.json')]
+                generated = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': prompt,
+                    'design_assets': [item.model_dump() for item in files]})
+                self.assertEqual(generated.status_code, 200, generated.text)
+                config = next(item['config'] for task in generated.json()['project']['tasks'] for item in task['activities']
+                              if item['type'] == 'native_map')
+                preview = client.post('/api/mapper/test', json={'inputJson': json.dumps(value),
+                    'mappings': config['mappings'], 'options': config})
+                self.assertEqual(preview.status_code, 200, preview.text)
+                self.assertTrue(preview.json()['valid'], preview.text)
+                self.assertEqual(preview.json()['output'], expected)
+                self.assertEqual(preview.json()['mappingCount'], count)
+
+    def test_nested_xsd_previews_preserve_repeats_attributes_and_simple_content(self):
+        source = b'''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Batch"><xs:complexType><xs:sequence>
+            <xs:element name="section" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+              <xs:element name="line" maxOccurs="unbounded"><xs:complexType><xs:simpleContent>
+                <xs:extension base="xs:string"><xs:attribute name="code" type="xs:string" use="required"/></xs:extension>
+              </xs:simpleContent></xs:complexType></xs:element>
+            </xs:sequence></xs:complexType></xs:element>
+          </xs:sequence></xs:complexType></xs:element>
+          <xs:element name="Other" type="xs:string"/>
+        </xs:schema>'''
+        target = {'type': 'object', 'properties': {'groups': {'type': 'array', 'items': {
+            'type': 'object', 'properties': {'items': {'type': 'array', 'items': {
+                'type': 'object', 'properties': {'id': {'type': 'string'}, 'label': {'type': 'string'}}}}}}}}}
+        request = ('Transform the source document.\nMap field Batch.section.line.@code to groups.items.id.\n'
+                   'Map field Batch.section.line.#text to groups.items.label using uppercase.')
+        payload = {'section': [{'line': [{'@code': 'a', '#text': 'one'}, {'@code': 'b', '#text': 'two'}]},
+                               {'line': [{'@code': 'c', '#text': 'three'}]}]}
+        expected = {'groups': [{'items': [{'id': 'a', 'label': 'ONE'}, {'id': 'b', 'label': 'TWO'}]},
+                               {'items': [{'id': 'c', 'label': 'THREE'}]}]}
+        files = [asset('source.xsd', source), asset('target.schema.json', json.dumps(target).encode())]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            for parse in ('', 'Parse JSON.\n'):
+                generated = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': parse + request,
+                    'design_assets': [item.model_dump() for item in files],
+                    'design_file_roles': {'source_schema': 'source.xsd', 'source_root': 'Batch',
+                                          'target_schema': 'target.schema.json'}})
+                self.assertEqual(generated.status_code, 200, generated.text)
+                config = next(item['config'] for task in generated.json()['project']['tasks'] for item in task['activities']
+                              if item['type'] == 'native_map')
+                samples = [{'inputJson': json.dumps(payload)}]
+                if not parse:
+                    samples.extend([{'inputJson': json.dumps({'Batch': payload})},
+                                    {'input': '<Batch><section><line code="a">one</line><line code="b">two</line></section>'
+                                              '<section><line code="c">three</line></section></Batch>'}])
+                for sample in samples:
+                    reply = client.post('/api/mapper/test', json={**sample, 'mappings': config['mappings'], 'options': config})
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    self.assertTrue(reply.json()['valid'], reply.text)
+                    self.assertEqual(reply.json()['output'], expected)
+                if parse:
+                    from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+                    from app.data_formats import DataFormats
+
+                    project = {'id': 'nested-xsd-mapping-parity', **generated.json()['project'], 'active_task_id': 'main'}
+                    project['tasks'][0]['id'] = 'main'
+                    parity = PythonMapperParityTests()
+                    parity.assert_studio(project, json.dumps(payload), expected)
+                    parity.assert_exports(project, json.dumps(payload), expected, test_zip=True)
+                    xsd_number = schema('Measure', 'count').decode().replace('xs:string', 'xs:integer')
+                    parsed = DataFormats().json_activity({'schemaText': xsd_number, 'schemaType': 'XSD',
+                        'xsdTreeOutput': True, 'jsonString': {'count': 4}}, {'last': {}})
+                    self.assertIs(type(parsed['Measure']['count']), int)
+
+    def test_generated_json_contracts_keep_nested_refs_and_validate_source_before_mapping(self):
+        from app.schema_validation import schema_errors
+
+        shape = {'$ref': '#/$defs/Batch', '$defs': {
+            'Batch': {'type': 'array', 'items': {'$ref': '#/$defs/Row'}},
+            'Row': {'allOf': [{'type': 'object', 'properties': {'id': {'type': 'integer'}}, 'required': ['id']},
+                              {'type': 'object', 'properties': {'labels': {'type': 'array', 'items': {'type': 'string'}}},
+                               'required': ['labels']}]}}}
+        files = [asset(name, json.dumps(shape).encode()) for name in ('source.schema.json', 'target.schema.json')]
+        request = ('Transform the source data.\nMap field value.id to value.id.\n'
+                   'Map field value.labels to value.labels.')
+        value = [{'id': 1, 'labels': ['alpha', 'beta']}, {'id': 2, 'labels': ['gamma']}]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            generated = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': request,
+                'design_assets': [item.model_dump() for item in files]})
+            self.assertEqual(generated.status_code, 200, generated.text)
+            tasks = {task['name']: task for task in generated.json()['project']['tasks']}
+            self.assertEqual(schema_errors({'request': value, 'value': {'document': value}}, tasks['Publication']['input_schema']), [])
+            config = next(item['config'] for item in tasks['Transformation']['activities'] if item['type'] == 'native_map')
+            options = {'mappings': config['mappings'], 'options': config}
+            preview = client.post('/api/mapper/test', json={**options, 'inputJson': json.dumps(value)})
+            invalid = client.post('/api/mapper/test', json={**options, 'inputJson': '[{"id":"wrong","labels":[]}]'})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertTrue(preview.json()['valid'], preview.text)
+            self.assertEqual(preview.json()['output'], {'value': value})
+            self.assertEqual(invalid.status_code, 400, invalid.text)
+            self.assertIn('source JSON Schema', invalid.json()['detail'])
+            self.assertIn('0.id', invalid.json()['detail'])
+            from app.raw_python import engine_python_files, raw_python_files
+            from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+
+            project = {'id': 'composed-json-mapping-parity', **generated.json()['project'], 'active_task_id': 'main'}
+            project['tasks'][0]['id'] = 'main'
+            parity = PythonMapperParityTests()
+            expected = {'result': value}
+            parity.assert_studio(project, json.dumps(value), expected, debug_output=value)
+            # The runtime archive emits the task return envelope, and the generated
+            # Python archive emits the document. The mapped array must match in both.
+            self.assertEqual(parity.exported_result(raw_python_files, project, json.dumps(value), test_zip=True), value)
+            self.assertEqual(parity.exported_result(engine_python_files, project, json.dumps(value), test_zip=True), expected)
+
+    def test_map_and_test_normalizes_json_samples_for_an_xsd_generated_flow(self):
+        files = [asset('order.xsd', schema('Order', 'item')),
+                 asset('delivery.xsd', schema('Delivery', 'product')),
+                 asset('mapping.xlsx', workbook(transform='Uppercase'))]
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            generated = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': REQUIREMENT,
+                'design_assets': [item.model_dump() for item in files]})
+            self.assertEqual(generated.status_code, 200, generated.text)
+            project = generated.json()['project']
+            self.assertTrue(any(item['type'] == 'xml' and item['config'].get('operation') == 'parse'
+                                for item in project['tasks'][0]['activities']))
+            config = next(item['config'] for task in project['tasks'] for item in task['activities']
+                          if item['type'] == 'native_map')
+            options = {'mappings': config['mappings'], 'options': {**config, 'nativeOnly': True}}
+            for sample in ({'inputJson': '{"item":"blue"}'}, {'inputJson': '{"Order":{"item":"blue"}}'},
+                           {'input': '<Order><item>blue</item></Order>'}):
+                with self.subTest(sample=sample):
+                    reply = client.post('/api/mapper/test', json={**options, **sample})
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    result = reply.json()
+                    self.assertTrue(result['valid'])
+                    self.assertEqual(etree.fromstring(result['outputText'].encode()).findtext('product'), 'BLUE')
+            invalid = client.post('/api/mapper/test', json={**options, 'inputJson': '{}'})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertIn('Test input does not match the source XSD', invalid.json()['detail'])
+            self.assertNotIn('mappingErrors', invalid.json())
+
     def test_map_and_test_accepts_raw_request_or_complete_stage_envelope(self):
         request = {'order': {'id': 'A1'}}
         envelope = {'request': request, 'value': request, 'original': {'body': request}, 'transactionId': 'test'}
@@ -627,9 +795,12 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertNotIn('DiscountTotalCents', json.dumps(requests))
         publication = next(item for item in proposal['project']['tasks'] if item['name'] == 'Publication')
         kafka, pubsub = (item for item in publication['activities'] if item['type'] in ('kafka', 'pubsub'))
+        renderer = next(item for item in publication['activities'] if item['type'] == 'xml')
         self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
-        self.assertEqual(kafka['config']['inputMappings']['message'], '${input.value.document}')
-        self.assertEqual(pubsub['config']['inputMappings']['data'], '${input.value.document}')
+        self.assertEqual(renderer['config']['inputMappings']['value'], '${input.value.document}')
+        wire = '${activities.' + renderer['id'] + '.output.content}'
+        self.assertEqual(kafka['config']['inputMappings']['message'], wire)
+        self.assertEqual(pubsub['config']['inputMappings']['data'], wire)
 
     def test_schema_paths_and_workbook_are_validated(self):
         with TemporaryDirectory() as folder:
@@ -714,6 +885,33 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertEqual(preview.json()['outputText'], output)
         expected = {'__httpResponse': True, 'headers': {'content-type': 'application/xml'}, 'statusCode': 200, 'body': output}
+        publication = next(task for task in project['tasks'] if task['name'] == 'Publication')
+        self.assertEqual([step['type'] for step in publication['activities']], ['start', 'xml', 'end'])
+        self.assertEqual(publication['input_schema']['properties']['value']['properties']['document']
+                         ['properties']['Delivery']['properties']['product']['type'], 'string')
+        self.assertEqual(sum(step['config'].get('operation') == 'parse'
+                             for task in project['tasks'] for step in task['activities']), 1)
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        async def check_task_boundaries():
+            model = Project.model_validate(project)
+            runtime = WorkflowRuntime()
+            resources = {resource.id: resource for resource in model.resources}
+            result = await runtime.run(model.tasks[0], payload, resources=resources, project=model)
+            self.assertEqual(result.status, 'completed', result.logs)
+            requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication')
+            for name in requests:
+                actual = result.activity_outputs[name]['input']['request']
+                self.assertEqual(actual, {'Order': {'item': ' bolts '}}, name)
+            self.assertEqual(result.activity_outputs['Publication']['input']['value'],
+                             {'document': {'Delivery': {'product': 'bolts'}}})
+            source_id = next(item.id for item in model.schemas if item.name == 'order.xsd')
+            target_id = next(item.id for item in model.schemas if item.name == 'delivery.xsd')
+            self.assertEqual([task.activities[0].config['outputSchemaId'] for task in model.tasks[1:]],
+                             [target_id if task.name == 'Publication' else source_id for task in model.tasks[1:]])
+
+        asyncio.run(check_task_boundaries())
         parity.assert_studio(project, payload, expected)
         for compiler in (engine_python_files, raw_python_files):
             with self.subTest(archive=compiler.__name__):

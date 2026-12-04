@@ -65,12 +65,13 @@ class PythonMapperParityTests(unittest.TestCase):
             with self.subTest(archive=compiler.__name__):
                 self.assertEqual(self.exported_result(compiler, project, payload, test_zip=test_zip), expected)
 
-    def assert_studio(self, project, payload, expected, starter_event=False):
+    def assert_studio(self, project, payload, expected, starter_event=False, *, debug_output=...):
         from app.debugger import DebugManager
         from app.models import Project
         from app.runtime import WorkflowRuntime
 
         async def run():
+            expected_debug = expected if debug_output is ... else debug_output
             studio_project = Project.model_validate(project)
             resources = {resource.id: resource for resource in studio_project.resources}
             runtime = WorkflowRuntime()
@@ -81,10 +82,10 @@ class PythonMapperParityTests(unittest.TestCase):
             if starter_event:
                 entry = studio_project.tasks[0].activities[0].id
                 view = await debugger.trigger_event(session, result.activity_outputs[entry]['output'])
-                self.assertEqual((view['status'], view['output']), ('listening', expected))
+                self.assertEqual((view['status'], view['output']), ('listening', expected_debug))
             else:
                 view = await debugger.action(session, 'continue')
-                self.assertEqual((view['status'], view['output']), ('completed', expected))
+                self.assertEqual((view['status'], view['output']), ('completed', expected_debug))
 
         asyncio.run(run())
 

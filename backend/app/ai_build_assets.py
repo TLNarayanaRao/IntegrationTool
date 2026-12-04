@@ -20,7 +20,7 @@ from .ai_builder import QUEUE_RECEIVERS
 from .ai_workbook_rules import pipeline_expression, recalculate_expression, transformation_pipeline
 from .data_formats import DataFormats
 from .faults import MinaFault
-from .mapper import rewrite_references, validate_mapping_rules
+from .mapper import local_schema_target, rewrite_references, validate_mapping_rules
 from .mapper_assistant import fields, plan
 from .schema_import import XSD_TAG, import_schema_document
 from .xsd_catalog import SELECTION, SchemaGraph, asset_path
@@ -129,7 +129,7 @@ def _xsd_roots(asset, catalog):
     try:
         graph = SchemaGraph(asset['content'], asset['source_path'], bundle, DataFormats.safe_xml)
         graph.compile()
-        projection = XsdProjection(graph.root, graph)
+        projection = XsdProjection(graph.root, graph, max_depth=64)
     except (MinaFault, etree.Error, ValueError) as exc:
         raise ValueError(f'{asset["name"]} is not a valid XSD or has unavailable imports: {exc}') from exc
     roots = {}
@@ -147,8 +147,8 @@ def _contract(asset, root_name, catalog):
             shape = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError(f'{asset["name"]} is invalid JSON at line {exc.lineno}, column {exc.colno}.') from exc
-        if not isinstance(shape, dict) or not ('properties' in shape or '$ref' in shape or shape.get('type') in ('object', 'array')):
-            raise ValueError(f'{asset["name"]} must describe a JSON object or array.')
+        if not isinstance(shape, dict):
+            raise ValueError(f'{asset["name"]} must describe a JSON document with a declared structure.')
         pending = [shape]
         while pending:
             node = pending.pop()
@@ -169,6 +169,16 @@ def _contract(asset, root_name, catalog):
     qualified = matches[0]
     name, namespace, node = roots[qualified]
     shape, _ = projection.element(node, global_element=True, example=False)
+    if projection.expansion_limited:
+        raise ValueError(f'{asset["name"]}: the selected XSD root exceeds the mapping analysis limit. Select a smaller root or split the contract.')
+    pending = [shape]
+    while pending:
+        field = pending.pop()
+        if 'x-mina-textSchema' in field:
+            field['properties']['#text'] = field['x-mina-textSchema']
+        pending.extend(field.get('properties', {}).values())
+        if 'items' in field:
+            pending.append(field['items'])
     document = etree.fromstring(DataFormats.safe_xml(text), etree.XMLParser(resolve_entities=False, no_network=True))
     document.set(SELECTION + 'structure', 'element|' + qualified)
     document.set(SELECTION + 'element', qualified)
@@ -400,17 +410,78 @@ def _field(path, known, row, role):
     raise ValueError(f'Workbook row {row} has an unknown or ambiguous {role} field: {path}.')
 
 
+def _json_root_kinds(shape):
+    def kinds(node, active=()):
+        if not isinstance(node, dict):
+            return set()
+        if len(active) >= 64:
+            raise ValueError('JSON Schema root reference chain exceeds 64 levels.')
+        ref = node.get('$ref')
+        if isinstance(ref, str) and ref not in active:
+            try:
+                return kinds(local_schema_target(shape, ref), (*active, ref))
+            except (KeyError, IndexError, TypeError, ValueError):
+                raise ValueError(f'Unresolved JSON Schema root reference {ref}.') from None
+        declared = node.get('type')
+        if declared:
+            return set(declared if isinstance(declared, list) else [declared])
+        if 'properties' in node:
+            return {'object'}
+        if 'items' in node or 'prefixItems' in node:
+            return {'array'}
+        return set().union(*(kinds(branch, active) for key in ('allOf', 'anyOf', 'oneOf') for branch in node.get(key, [])))
+
+    return kinds(shape)
+
+
+def task_object_contract(properties):
+    """Embed standalone contracts while keeping their local JSON pointers valid."""
+    def embed(node, location, scope):
+        if not isinstance(node, dict):
+            return node
+        local = location if '$id' in node else scope
+        result = {key: value for key, value in node.items() if key != '$id'}
+        for key in ('$ref', '$dynamicRef', '$recursiveRef'):
+            ref = result.get(key)
+            if isinstance(ref, str) and (ref == '#' or ref.startswith('#/')):
+                result[key] = '#' + local + ref[1:]
+        for key in ('properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies'):
+            if isinstance(node.get(key), dict):
+                result[key] = {name: embed(child, f'{location}/{key}/{escape(name)}', local)
+                               for name, child in node[key].items()}
+        for key in ('allOf', 'oneOf', 'anyOf', 'prefixItems', 'items'):
+            if isinstance(node.get(key), list):
+                result[key] = [embed(child, f'{location}/{key}/{index}', local) for index, child in enumerate(node[key])]
+        for key in ('items', 'additionalItems', 'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems',
+                    'contains', 'propertyNames', 'not', 'if', 'then', 'else'):
+            if isinstance(node.get(key), dict):
+                result[key] = embed(node[key], f'{location}/{key}', local)
+        return result
+
+    def escape(name):
+        return name.replace('~', '~0').replace('/', '~1')
+
+    return {'type': 'object', 'properties': {
+        name: embed(schema, location := '/properties/' + escape(name), location) for name, schema in properties.items()
+    }}
+
+
 def _mapping_shape(shape):
-    if shape.get('type') != 'array':
+    kinds = _json_root_kinds(shape)
+    if not kinds:
+        raise ValueError('Declare the JSON document root type or a resolvable root reference.')
+    if 'object' in kinds:
+        if kinds - {'object', 'null'}:
+            raise ValueError('A root that mixes objects and other JSON values needs a separate mapping for each shape.')
         return shape
-    return {**{key: shape[key] for key in ('$schema', '$defs', 'definitions') if key in shape},
-            'type': 'object', 'properties': {'value': shape}, 'required': ['value']}
+    return {**({'$schema': shape['$schema']} if '$schema' in shape else {}),
+            **task_object_contract({'value': shape}), 'required': ['value']}
 
 
 def inline_field_mappings(requirement):
     """Extract explicit field instructions without handing compiled rules to the model."""
     prompt, rows = [], []
-    path = r'[\w][\w.\[\]/@:-]*'
+    path = r'[\w@#][\w.\[\]/@#:-]*'
     prefix = r'\s*(?:(?:[-*]|\d+[.)])\s+)?map\s+field\s+'
     pattern = re.compile(rf'{prefix}[`"]?({path})[`"]?\s+to\s+[`"]?({path})[`"]?(?:\s+using\s+(.+?))?\s*', re.I)
     for index, line in enumerate(requirement.splitlines(), 1):
@@ -663,6 +734,10 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 if transform['functions'] and all(function in ('trim', 'upperCase', 'lowerCase') for function in transform['functions']) and rule.get('targetType') != 'string':
                     raise ValueError(f'{origins[rule["target"]]}: Transformation for {rule["target"]} requires a scalar string field.')
                 rule.update(transform)
+    required_nullable = {field['path'] for field in fields(target_mapping) if field['required'] and field.get('nullable')}
+    for rule in rules:
+        if rule['target'] in required_nullable and rule.get('operator') not in ('for-each', 'for-each-group'):
+            rule.setdefault('nullPolicy', 'preserve')
     if not rules:
         raise ValueError('No unambiguous field mappings were found. Supply a mapping workbook with explicit paths.')
     errors = validate_mapping_rules(rules, target_mapping)
@@ -673,8 +748,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     decisions = [f'Use {schema_paths[primary[0]]} as the source and {schema_paths[primary[1]]} as the target.']
     decisions.extend(f'Infer the {role} contract from {schema_paths[name]}. Review fields, optionality, and repeats against representative data.'
                      for role, name in zip(('source', 'target'), primary) if named_schemas[name][1])
-    if source[0].get('type') == 'array' or target[0].get('type') == 'array':
-        decisions.append('Display root array items under value in the mapping editor and preserve arrays on the source or target boundary.')
+    if source_mapping is not source[0] or target_mapping is not target[0]:
+        decisions.append('Display root arrays and primitive values under value in the mapping editor and preserve their original document shape at the boundaries.')
     decisions.extend(f'Use worksheet {worksheet} from {schema_paths[book]}.' for book, worksheet in chosen_sheets.items())
     if explicit:
         origins_list = [schema_paths[book] for book in books] + (['field instructions'] if inline_mappings else [])
@@ -883,7 +958,7 @@ def attach_mapping(proposal, assets, requirement=''):
     if source_xsd:
         parse_config.update(schemaText=source_xsd, rootElement=source_root, nilAsNull=True)
         if json_on_xsd:
-            parse_config.update(schemaType='XSD', unwrapDocumentEnvelope=False)
+            parse_config.update(schemaType='XSD', unwrapDocumentEnvelope=False, xsdTreeOutput=True)
             decisions.append('Parse the JSON source against the selected XSD and forward its structured output from Router.')
             if prior_parser and prior_parser['config'].get('jsonStyle'):
                 parse_config['jsonStyle'] = prior_parser['config']['jsonStyle']
@@ -891,22 +966,24 @@ def attach_mapping(proposal, assets, requirement=''):
         parse_config['unwrapDocumentEnvelope'] = False
     map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True,
                   'sampleSource': {'format': parser_kind, 'rootArray': source_shape.get('type') == 'array'}}
+    if source_kind == 'json' and assets['sourceMapping'] is not source_shape:
+        map_config['sampleSource']['rootDocument'] = True
     if json_on_xsd:
-        map_config['sampleSource'].update(xsdJson=True, rootElement=source_root,
+        map_config['sampleSource'].update(xsdJson=True, xsdTreeOutput=True, rootElement=source_root,
                                           jsonStyle=parse_config.get('jsonStyle') or 'None')
     if source_xsd:
         map_config.update(sourceSchemaId=source_schema['id'], sourceSchemaText=source_xsd,
                           xmlSourceSchemaPath=source_schema.get('source_path') or source_schema['name'])
     child = [_step('Start', 'start', {}, 0), _step('Parse-Source', parser_kind, parse_config, 1)]
-    if source_kind == 'json' and source_shape.get('type') == 'array':
-        child.append(_step('Prepare-Source-Records', 'basic', {
+    if map_config['sampleSource'].get('rootDocument'):
+        child.append(_step('Prepare-Source-Records' if 'array' in _json_root_kinds(source_shape) else 'Prepare-Source-Value', 'basic', {
             'operation': 'assign', 'variable': 'sourceRecords', 'inputMappings': {'value': '${last}'},
         }, len(child)))
     document = '${last}'
     if target_xsd:
         map_config.update(targetSchemaId=target_schema['id'], targetSchemaText=target_xsd, nativeXmlOutput=True)
         document = '${last.xmlString}'
-    elif target_shape.get('type') == 'array':
+    elif assets['targetMapping'] is not target_shape:
         map_config['targetSchema'] = assets['targetMapping']
         document = '${last.value}'
     else:

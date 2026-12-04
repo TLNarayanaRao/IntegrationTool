@@ -33,7 +33,7 @@ def describe_xsd(source):
 
 
 class XsdProjection:
-    def __init__(self, document, graph=None):
+    def __init__(self, document, graph=None, *, max_depth=32):
         from .xsd_catalog import SELECTION
         selected=document.get(SELECTION+'element')
         self.scopes = {}
@@ -53,6 +53,8 @@ class XsdProjection:
             self.roots=[node for node in self.roots if '{'+(self.scopes[node.getroottree().getroot()] or '')+'}'+node.get('name')==selected]
         self.nodes_left = 16000
         self.examples_left = 512
+        self.max_depth = max_depth
+        self.expansion_limited = False
 
     def describe(self):
         roots = self.roots
@@ -124,7 +126,10 @@ class XsdProjection:
         return self.primitive(named if named is not None else derivation, base.split(':')[-1], (*active, content))
 
     def members(self, container, active=(), required=True, example=True):
-        if container in active or len(active) >= 32 or self.nodes_left <= 0:
+        if len(active) >= self.max_depth or self.nodes_left <= 0:
+            self.expansion_limited = True
+            return
+        if container in active:
             return
         self.nodes_left -= 1
         active = (*active, container)
@@ -164,7 +169,8 @@ class XsdProjection:
             xml['namespace'] = namespace
         if kind == 'attribute':
             xml['attribute'] = True
-        if self.nodes_left <= 0 or len(active) >= 32:
+        if self.nodes_left <= 0 or len(active) >= self.max_depth:
+            self.expansion_limited = True
             return {'xml': xml, 'description': 'Nested XML type exceeds the documentation expansion limit.'}, None
         self.nodes_left -= 1
         content = declaration.find(XS + 'complexType')
@@ -225,4 +231,6 @@ class XsdProjection:
             if node is not None:
                 node.text = declaration.get('fixed', declaration.get('default', value))
         schema['xml'] = xml
+        if declaration.get('nillable') in ('true', '1'):
+            schema['x-mina-nillable'] = True
         return schema, node

@@ -64,7 +64,7 @@ def _finish_python_archive(files, project, kind, checks, external_files):
 
 
 SUPPORTED = {
-    ('start', ''), ('end', ''), ('log', ''), ('mapper', ''), ('confirm', 'acknowledge'),
+    ('start', ''), ('end', ''), ('log', ''), ('mapper', ''), ('confirm', ''), ('confirm', 'acknowledge'),
     ('call_task', ''), ('catch', ''), ('throw', ''), ('rethrow', ''),
     ('basic', 'empty'), ('basic', 'assign'), ('basic', 'sleep'), ('basic', 'checkpoint'),
     *((('basic', operation) for operation in ('deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'))),

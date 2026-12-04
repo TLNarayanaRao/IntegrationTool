@@ -18,7 +18,18 @@ from .qualification import qualify
 async def run_task(task_id: str, payload=None, environment_name: str = DEFAULT_ENVIRONMENT):
     properties, resources = environment(environment_name)
     context = Context(payload if payload is not None else {}, properties, resources, environment_name=environment_name)
-    return await TASKS[task_id](context)
+    try:
+        return await TASKS[task_id](context)
+    finally:
+        await _release_broker_delivery(context)
+
+
+async def _release_broker_delivery(context):
+    if pending := context.transport.pop('brokerDelivery', None):
+        try:
+            await pending[1](False)
+        except Exception:
+            logging.exception('Could not release an unconfirmed broker delivery')
 
 
 async def _run_starter_jobs(jobs):
@@ -110,17 +121,21 @@ async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
                 elif kind == 'file':
                     await asyncio.sleep(max(.1, float(file_options.get('pollInterval') or 1)))
             except asyncio.CancelledError:
+                await _release_broker_delivery(context)
                 if delivery_id and listener_key and not context.transport.get('completed'):
                     try: await acknowledge_delivery(technology, context.transport, False)
                     except Exception: logging.exception('%s delivery rejection failed', technology)
                 raise
             except Exception:
+                await _release_broker_delivery(context)
                 if delivery_id and listener_key and not context.transport.get('completed'):
                     try: await acknowledge_delivery(technology, context.transport, False)
                     except Exception: logging.exception('%s delivery rejection failed', technology)
                 logging.exception('Starter %s failed; retrying in %s seconds', task_id, delay)
                 await asyncio.sleep(delay)
                 delay = min(30.0, delay * 2)
+            finally:
+                await _release_broker_delivery(context)
 
     async def run_starter(task_id: str):
         if task_id not in EVENT_STARTERS:

@@ -155,6 +155,7 @@ async def _stop_debug_session(session_id: str) -> dict:
             try: sap_adapter.acknowledge_idoc(pending['listenerKey'], pending['deliveryId'], False)
             except Exception: pass
         view = await debugger.stop(session_id)
+        await asyncio.to_thread(runtime.close_jms_delivery_listeners, project.id, session_id)
         await _persist_debug_logs(state)
         return view
 
@@ -2563,7 +2564,8 @@ def mapper_test(payload: dict):
                 raise ValueError(f'Invalid JSON sample at line {exc.lineno}, column {exc.colno}: {exc.msg}') from exc
         else:
             test_input = payload.get('input', {})
-        mapped = test_mapping(options, test_input, executor=execute_mapping, collect_rule_errors=True)
+        mapped = test_mapping(options, test_input, executor=execute_mapping, collect_rule_errors=True,
+                              sample_format='json' if 'inputJson' in payload else None)
         output = mapped['output']
         schema = options.get('targetSchema') or options.get('targetSchemaText')
         xml_binding = bool(options.get('xmlStylesheet') or options.get('generatedXmlBinding') or

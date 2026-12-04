@@ -155,7 +155,14 @@ AI Build **Add Tasks** and **Replace Project**, and Jira Story **New project**, 
 parses the request, calls Main, and handles confirmation or the response at the
 transport boundary. Main calls **Filters → Validation → Enrichment →
 Transformation → Publication**. Each stage receives the original parsed request.
-Publication receives the transformed document as its working value.
+With source and target schemas attached, **Start → Configuration → Payload
+schema** shows the linked project schema and the fields exposed to mappings.
+Main, Filters, Validation, Enrichment, and Transformation receive the source
+structure. Publication receives the transformed target structure as its
+working value. XML fields, attributes, and repeating elements remain
+structured across task calls. For an XSD target, Publication renders XML
+before a generated publisher sends it or Router returns it in an HTTP
+response. JSON publishers receive the mapped JSON value directly.
 
 Describe the trigger and destination in plain English. For example, “Listen
 on Amazon SQS and publish to Amazon S3,” “Watch for incoming files and upload
@@ -196,6 +203,24 @@ When the source message is JSON and the selected contract is an XSD, specify
 JSON once against that XSD. Transformation End shows the return mapping.
 In **DataCompose → Map & Test**, paste the original XML or JSON, including
 root arrays, to test the generated rules without starting the transport.
+For an XML flow generated from an XSD, Map & Test also accepts a matching
+JSON object with or without the XSD root wrapper. It validates and prepares
+the sample before running the formulas. **Copy errors** copies the error
+summary and the reported field diagnostics.
+AI Build uses the selected contract to discover nested fields and repeats.
+XSD attributes use `@name` and simple content uses `#text`. XML and JSON
+samples for an XSD-generated mapping use the same field names for these
+values. Generated rules preserve null values for required nillable XML
+elements and serialize them as `xsi:nil`. For JSON Schema, the mapper uses local JSON Pointer references and
+exposes fields from `allOf`, `anyOf`, and `oneOf` in the field tree. The
+declared schema still validates the complete document. Root arrays and
+primitive JSON documents appear under `value` for mapping and retain their
+original shape at the task boundary.
+
+The planner supports up to 5,000 mapping rules per design and bounds schema
+analysis to 64 levels. Recursive definitions are shown to their recursive
+reference boundary. Split a contract into smaller mapping stages when a
+shape exceeds those bounds.
 When a request names a transformation without mapping
 rules or contracts, the local builder supplies an editable pass-through rule.
 
@@ -401,11 +426,22 @@ Transformation, and Publication through their subtask inputs. When the flow alre
 specifies a parser for that format, Router uses its input binding and format
 options with the selected contract.
 
-Add `Delivery policy: confirmed` on a separate line to generate client
-acknowledgement on an EMS/JMS queue receiver, broker confirmation on Kafka
-or Pub/Sub publishers, and a **Confirm Message** step after delivery. This
-policy supports a linear success path. Connection settings and credentials
-are configured separately.
+Generated EMS, JMS, Kafka, Pub/Sub, and AMQP starters receive one message
+at a time with manual acknowledgement. Router runs **Confirm Message**
+after Main completes, including publication. Generated Kafka and Pub/Sub
+publishers in these flows wait for broker confirmation. Kafka commits the
+source offset at Confirm. An unhandled processing failure leaves the message
+unconfirmed for redelivery. A message deliberately handled by a generated
+filter or validation rejection is acknowledged.
+
+SQS and S3 notification starters use **SQS Acknowledge Message**, and
+PostgreSQL CDC starters use **Acknowledge Change**, with the receipt from
+the source. SAP continues to settle the provider transaction through its
+listener lifecycle. HTTP, file, and timer starters use their own completion
+mechanisms. EMS and JMS require the Java bridge built from this version
+because **Confirm Message** waits for the provider's settlement result.
+Apply a new generated draft to adopt this acknowledgement policy in an
+existing project.
 
 The draft keeps the transport flow separate from its schema mapping subtask.
 A linear local flow with multiple delivery steps can get a delivery subtask.

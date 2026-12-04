@@ -22,6 +22,7 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
+  ClipboardCopy,
   Database,
   FlaskConical,
   Plus,
@@ -1588,7 +1589,7 @@ function schemaDataFields(value: any, schemaPath?: string, schemaDocuments?: any
 }
 
 export function formatSchemaOutputFields(node: any, fields: DataField[]): DataField[] {
-  if (node.type !== "json" || node.config?.operation !== "parse" || node.config?.schemaType !== "XSD") return fields;
+  if (node.type !== "json" || node.config?.operation !== "parse" || node.config?.schemaType !== "XSD" || node.config?.xsdTreeOutput) return fields;
   // Parse JSON's schema-tree aliases use JSON attribute keys and '$' text;
   // XML parsing and render inputs use '@attribute' and '#text'.
   return fields.map(field => ({...field,
@@ -1707,14 +1708,20 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     if (node.type === "json" && node.config?.schemaType === "Generic") return contract;
     const asset = activitySchemaAsset(node, schemas);
     const schemaFields = formatSchemaOutputFields(node, schemaDataFields(activitySchemaText(node, schemas), asset?.source_path || asset?.name, schemas));
-    if (!schemaFields.length) return contract;
     const parsing = node.config?.operation === "parse";
+    const documentFields = parsing && node.config?.includeStructuredDocument
+      ? [d("structuredDocument", "Structured document", "object"),
+        ...schemaFields.map(field => ({...field, key: `structuredDocument.${field.key}`}))] : [];
+    if (!schemaFields.length) return documentFields.length ? {...contract, output: [...contract.output, ...documentFields]} : contract;
     const flatLeaves = schemaFields.filter((field) => !schemaFields.some((candidate) => candidate.key.startsWith(`${field.key}.`)));
     const repeatRoot = schemaFields.find(field=>field.repeating || field.type==="array")?.key || schemaFields[0]?.key;
     const fields = node.type === "flat"
       ? [d("records", "Records", "array", !parsing), ...(node.config?.nestedRecords ? schemaFields.filter(field=>field.key.startsWith(repeatRoot+".")).map(field=>({...field,key:"records."+field.key.slice(repeatRoot.length+1)})) : flatLeaves.map((field) => ({ ...field, key: `records.${field.label}` })))]
       : schemaFields;
-    return parsing ? { ...contract, output: [...contract.output.filter(field => !fields.some(candidate => candidate.key === field.key)), ...fields] } : { ...contract, input: [...contract.input.filter(field => !fields.some(candidate => candidate.key === field.key)), ...fields] };
+    const mappedFields = parsing ? [...fields, ...documentFields] : fields;
+    const mappedKeys = new Set(mappedFields.map(field => field.key));
+    return parsing ? { ...contract, output: [...contract.output.filter(field => !mappedKeys.has(field.key)), ...mappedFields] }
+      : { ...contract, input: [...contract.input.filter(field => !mappedKeys.has(field.key)), ...mappedFields] };
   }
   if (node.type === "avro") {
     const parsing = node.config.operation === "parse";
@@ -2619,7 +2626,10 @@ function TaskBoundarySchemaEditor({ node, task, config, schemas, setConfig }: an
   const selected = config.interfaceSchemaId || (config.interfaceSchemaText ? "inline" : ""), start = node.type === "start";
   const taskSchema = start ? task?.input_schema : task?.output_schema;
   const hasTaskSchema = taskSchema && Object.keys(taskSchema).length > 0;
+  const payloadSchema = start && config.outputSchemaId
+    ? schemas.find((schema: any) => schema.id === config.outputSchemaId) : undefined;
   return <div className="transform-schema-editor task-interface-editor"><div className="transform-schema-heading"><Braces/><span><b>{start ? "TASK INPUT INTERFACE" : "TASK RETURN INTERFACE"}</b></span></div><div className="transform-schema-columns single"><section><header><span><b>{start ? "Input schema" : "Output schema"}</b></span><select aria-label={start ? "Task input schema" : "Task output schema"} value={selected} onChange={(event) => choose(event.target.value)}><option value="">{hasTaskSchema ? "Task contract" : "Generic object"}</option><option value="inline">Inline schema…</option>{schemas.filter((schema: any) => !isAvroSchemaAsset(schema)).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select></header><XsdStructurePicker label={start ? "Task input structure" : "Task output structure"} text={schemas.find((schema:any)=>schema.id===selected)?.content ? selectedSchemaText(schemas.find((schema:any)=>schema.id===selected).content,config.interfaceSchemaText) : config.interfaceSchemaText || ""} onChange={interfaceSchemaText=>setConfig({interfaceSchemaText})}/>{selected === "inline" && <><details><summary>Edit inline schema</summary><textarea aria-label={start ? "Task input inline schema" : "Task output inline schema"} value={config.interfaceSchemaText || ""} onChange={(event) => setConfig({ interfaceSchemaId: "", interfaceSchemaText: event.target.value })} placeholder="Paste JSON Schema or XSD here…" spellCheck={false}/></details><SchemaHierarchyPreview text={config.interfaceSchemaText || ""}/></>}
+    {payloadSchema && <details><summary>Payload schema · {payloadSchema.source_path || payloadSchema.name}</summary><SchemaHierarchyPreview text={JSON.stringify(config.outputSchema)}/></details>}
     {!selected && hasTaskSchema && <details><summary>View task schema structure</summary><SchemaHierarchyPreview text={JSON.stringify(taskSchema)}/></details>}
   </section></div></div>;
 }
@@ -3499,7 +3509,8 @@ type SchemaTreeField = { path: string; name: string; type: string; depth: number
 function transformSchemaFields(config: any): SchemaTreeField[] {
   const text = config.targetSchemaText || JSON.stringify(config.targetSchema || {});
   try {
-    const schema = mappingSchemaDefinition(JSON.parse(text)), fields: SchemaTreeField[] = [];
+    const schema = mappingSchemaDefinition(JSON.parse(text)), fields = new Map<string, SchemaTreeField>();
+    let remaining = 20000;
     const resolve = (node: any) => {
       const visited = new Set<string>();
       while (typeof node?.$ref === "string" && node.$ref.startsWith("#") && !visited.has(node.$ref) && visited.size < 32) {
@@ -3524,18 +3535,28 @@ function transformSchemaFields(config: any): SchemaTreeField[] {
       }
       return node;
     };
-    const walk = (raw: any, prefix = "", depth = 0, active: string[] = []) => {
-      if (depth > 32 || raw?.$ref && active.includes(raw.$ref)) return;
+    const hasComposition = (node: any) => ["allOf", "oneOf", "anyOf"].some(key => Array.isArray(node?.[key]) && node[key].length);
+    const walk = (raw: any, prefix = "", depth = 0, active: string[] = [], optional = false, layers = 0) => {
+      if (layers > 64 || remaining-- <= 0 || raw?.$ref && active.includes(raw.$ref)) return;
       const node = resolve(raw), nextActive = raw?.$ref ? [...active, raw.$ref] : active;
-      Object.entries(node?.properties || (node?.type || node?.$defs || node?.definitions || node?.$ref ? {} : node || {})).forEach(([name, rawChild]: any) => {
+      Object.entries(node?.properties || (node?.type || node?.$defs || node?.definitions || node?.$ref || hasComposition(node) ? {} : node || {})).forEach(([name, rawChild]: any) => {
+        if (remaining-- <= 0) return;
         const child = resolve(rawChild), path = prefix ? `${prefix}.${name}` : name, repeating = child?.type === "array" || Array.isArray(child), rawItem = repeating ? child?.items || child?.[0] || {} : rawChild, item = resolve(rawItem);
-        const scalarType = (value: any) => Array.isArray(value?.type) ? value.type.join("|") : value?.type || (value?.properties ? "object" : value !== null && typeof value !== "object" ? typeof value : "any");
-        const required = Array.isArray(node?.required) && node.required.includes(name);
-        fields.push({path, name, type: repeating ? `${scalarType(item)}[]` : scalarType(child), depth, repeating, required, minOccurs: repeating ? String(child?.minItems ?? 0) : required ? "1" : "0", maxOccurs: child?.maxItems != null ? String(child.maxItems) : repeating ? "unbounded" : undefined});
-        if (item?.properties) walk(rawItem, path, depth + 1, nextActive);
+        const scalarType = (value: any) => Array.isArray(value?.type) ? value.type.join("|") : value?.type || (value?.properties || hasComposition(value) ? "object" : value !== null && typeof value !== "object" ? typeof value : "any");
+        const previous = fields.get(path);
+        const required = previous?.required || !optional && Array.isArray(node?.required) && node.required.includes(name);
+        const candidateType = repeating ? `${scalarType(item)}[]` : scalarType(child);
+        const type = previous && previous.type !== candidateType ? "any" : candidateType;
+        fields.set(path, {path, name, type, depth, repeating: repeating || !!previous?.repeating, required, minOccurs: repeating ? String(child?.minItems ?? 0) : required ? "1" : "0", maxOccurs: child?.maxItems != null ? String(child.maxItems) : repeating ? "unbounded" : undefined});
+        if (item?.properties || hasComposition(item)) walk(rawItem, path, depth + 1, nextActive, optional, layers + 1);
       });
+      for (const keyword of ["allOf", "oneOf", "anyOf"]) {
+        if (Array.isArray(node?.[keyword])) {
+          for (const branch of node[keyword]) walk(branch, prefix, depth, nextActive, optional || keyword !== "allOf", layers + 1);
+        }
+      }
     };
-    walk(schema); return fields;
+    walk(schema); return [...fields.values()];
   } catch {
     try {
       const document = new DOMParser().parseFromString(text, "application/xml");
@@ -4200,8 +4221,16 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
   const [status, setStatus] = useState<"idle" | "running" | "valid" | "error">("idle");
   const [message, setMessage] = useState("Enter representative input data, then execute the mappings saved in the Input tab.");
   const [diagnostics, setDiagnostics] = useState<MappingTestDiagnostic[]>([]);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "manual" | null>(null);
+  const errorText = useRef<HTMLTextAreaElement>(null);
   const preview = useRef<AbortController | null>(null);
   useEffect(() => () => preview.current?.abort(), []);
+  useEffect(() => {
+    if (copyStatus === "manual") {
+      errorText.current?.focus();
+      errorText.current?.select();
+    }
+  }, [copyStatus]);
   const mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
   const xmlSchemaDocuments = useMemo(() => hasXsdDependencies(targetSchemaText) || hasXsdDependencies(sourceSchemaText) || config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
     ? {...config.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)} : undefined,
@@ -4217,6 +4246,7 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
   const changeInput = (text: string) => {
     preview.current?.abort();
     setDiagnostics([]);
+    setCopyStatus(null);
     setInputText(text); setOutputText(""); setStatus("idle"); setMessage("Run the mapping test for this input.");
   };
   const run = async () => {
@@ -4224,6 +4254,7 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
     const controller = new AbortController();
     preview.current = controller;
     setDiagnostics([]);
+    setCopyStatus(null);
     setOutputText("");
     setStatus("running"); setMessage("Executing mapping rules and formulas…");
     try {
@@ -4253,6 +4284,19 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
       setStatus("error"); setMessage(error.message || "Mapping test failed"); setOutputText("");
     } finally { if (preview.current === controller) preview.current = null; }
   };
+  const report = [message, ...diagnostics.map(({ target, source, message, functions }, index) => [
+    `${index + 1}. ${target ? `${target}: ` : ""}${message}`,
+    source && `   Source: ${source}`,
+    functions?.length && `   Functions: ${functions.join(" → ")}`,
+  ].filter(Boolean).join("\n"))].join("\n\n");
+  const copyErrors = async () => {
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
+    }
+  };
   return <div className="activity-tab transform-map-test">
     <header><FlaskConical/><span><b>{node.type === "native_map" ? "Native Mapping" : "DataCompose"} · Map &amp; Test</b></span><i>{mappings.length} RULE{mappings.length === 1 ? "" : "S"}</i></header>
     <main>
@@ -4260,14 +4304,18 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
       <section className="map-test-rules"><header><span><b>APPLIED MAPPINGS &amp; FORMULAS</b></span></header><div>{mappings.map((rule: any, index: number) => <article key={`${rule.target}-${index}`} className={rule.enabled === false ? "disabled" : ""}><em>{index + 1}</em><span><code>{rule.source ?? ("constant" in rule ? JSON.stringify(rule.constant) : "No source")}</code><ArrowRight/><b>{rule.target || "result"}</b><small>{[rule.operator, ...(rule.functions || []).map((fn: any) => typeof fn === "string" ? fn : fn.name)].filter(Boolean).join(" → ") || "Direct mapping"}</small></span></article>)}{!mappings.length && <p>No mappings are saved. Configure target mappings in the Input tab first.</p>}</div></section>
       <section className="map-test-output"><header><span><b>GENERATED OUTPUT</b></span></header><textarea aria-label="Generated mapping output" readOnly spellCheck={false} value={outputText} placeholder="Run the mapping test to generate output."/></section>
     </main>
-    {diagnostics.length > 0 && <section className="mapping-test-diagnostics" aria-label="Mapping test errors" role="alert">
-      <b>{message}</b>
-      <ol>{diagnostics.map(({ target, source, message, functions }, index) => <li key={index}>
+    {(status === "error" || diagnostics.length > 0) && <section className="mapping-test-diagnostics" aria-label="Mapping test errors">
+      <header><b role="alert">{message}</b><button type="button" onClick={() => void copyErrors()}><ClipboardCopy/> Copy errors</button></header>
+      {copyStatus === "copied" && <small role="status">Errors copied.</small>}
+      {copyStatus === "manual" && <label>Copy the selected error report with Ctrl+C or Command+C.
+        <textarea ref={errorText} aria-label="Mapping error report" readOnly value={report}/>
+      </label>}
+      {diagnostics.length > 0 && <ol>{diagnostics.map(({ target, source, message, functions }, index) => <li key={index}>
         {target && <strong><code>{target}</code></strong>}
         <span>{message}</span>
         {source && <small>Source <code>{source}</code></small>}
         {!!functions?.length && <small>Functions <code>{functions.join(" → ")}</code></small>}
-      </li>)}</ol>
+      </li>)}</ol>}
     </section>}
     <TransformationTools config={previewConfig} sampleInputText={inputText} setConfig={setConfig} customFunctions={customFunctions}/>
     <footer className={status}><span>{status === "valid" ? <CheckCircle2/> : status === "error" ? <AlertTriangle/> : <FlaskConical/>}<b>{message}</b></span><button type="button" className="run-map-test" disabled={status === "running" || (!mappings.length && !config.xmlStylesheet)} onClick={run}><FlaskConical/>{status === "running" ? "Running…" : "Run mapping test"}</button></footer>

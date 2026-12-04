@@ -387,6 +387,13 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY confirm START
     if kind == 'confirm':
         delivery = ctx.transport
+        if pending := delivery.get('brokerDelivery'):
+            ack_id, settle = pending
+            if str(cfg.get('ackId') or '') != str(ack_id):
+                raise RuntimeError('Confirm Message acknowledgement handle does not match the active delivery')
+            delivery.pop('brokerDelivery')
+            await settle(True)
+            return {'confirmed': True, 'count': 1, 'ackIds': [ack_id]}
         delivery_id, listener_key = delivery.get('deliveryId'), delivery.get('listenerKey')
         if not delivery_id or not listener_key:
             if cfg.get('failIfMissing', True): raise RuntimeError('Confirm Message requires an active acknowledgement handle')
@@ -579,7 +586,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         resource = ctx.resources.get(resource_id)
         if not resource: raise ValueError(f'{name} requires a shared {kind} connection')
         connection = resolve(resource.config, ctx)
-        return await connectors.kafka(operation, connection, cfg, ctx.last)
+        return await connectors.kafka(operation, connection, cfg, ctx.last,
+                                      **({'ctx': ctx} if cfg.get('confirmOnSuccess') else {}))
     # CAPABILITY kafka END
     # CAPABILITY pubsub START
     if kind == 'pubsub':
@@ -587,7 +595,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         resource_id = str(cfg.get('resourceId') or '')
         resource = ctx.resources.get(resource_id)
         if not resource: raise ValueError(f'{name} requires a shared Pub/Sub connection')
-        return await connectors.pubsub(operation, resolve(resource.config, ctx), cfg, ctx.last)
+        return await connectors.pubsub(operation, resolve(resource.config, ctx), cfg, ctx.last,
+                                       **({'ctx': ctx} if cfg.get('confirmOnSuccess') else {}))
     # CAPABILITY pubsub END
     # CAPABILITY sap START
     if kind == 'sap':
@@ -651,6 +660,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         resource_id = str(cfg.get('resourceId') or '')
         resource = ctx.resources.get(resource_id)
         if not resource or resource.type != 'amqp': raise ValueError(f'{name} requires a shared AMQP connection')
-        return await connectors.amqp(operation, resolve(resource.config, ctx), cfg, ctx.last)
+        return await connectors.amqp(operation, resolve(resource.config, ctx), cfg, ctx.last,
+                                     **({'ctx': ctx} if cfg.get('confirmOnSuccess') else {}))
     # CAPABILITY amqp END
     raise NotImplementedError(f'Raw Python operation is not implemented: {kind}/{operation}')

@@ -683,6 +683,7 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
     values = {**jms_values(config), "destination": destination,
               "topic": str(bool(options.get("topic"))).lower(),
               "jndiDestination": str(bool(options.get("jndiDestination"))).lower(),
+              "reportSettlement": str(bool(options.get("confirmOnSuccess"))).lower(),
               "selector": options.get("messageSelector")}
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
     with descriptor:
@@ -695,4 +696,16 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
         return SapJcoListener(process, Path(descriptor.name), 2)
     except Exception:
         Path(descriptor.name).unlink(missing_ok=True)
+        raise
+
+
+async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool) -> None:
+    """Wait for the JMS provider to finish the acknowledgement or recovery."""
+    try:
+        await asyncio.to_thread(listener.acknowledge, delivery_id, success)
+        result = await listener.next_event(timeout=30)
+        if result.get('event') != 'settled' or result.get('deliveryId') != delivery_id:
+            raise JavaBridgeError('JMS bridge did not confirm the expected delivery. Rebuild the Java bridge.')
+    except BaseException:
+        listener.close()
         raise

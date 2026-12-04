@@ -6,7 +6,7 @@ import asyncio
 from .ai_activity_catalog import activity_review
 from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, inline_field_mappings, prepare_assets, references, test_mapping_samples
 from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, test_policy_samples
-from .ai_builder import NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
+from .ai_builder import QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
 from .ai_rule_inference import generate_policy_samples
 from .models import AIBuildRequest, AIBuildSample
 from .store import get_project, project_dir
@@ -57,7 +57,10 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
 
     def finalize(proposal):
         nonlocal sample_design
-        if confirmed:
+        # Keep the established EMS/JMS confirmed-delivery recipe. Other
+        # generated starters use the same source-specific settlement as normal builds.
+        if confirmed and any((activity['type'], activity['config'].get('operation')) in QUEUE_RECEIVERS
+                             for task in proposal['project']['tasks'] for activity in task['activities']):
             apply_confirmed_delivery(proposal, schema_mapping=has_mapping)
         if has_mapping:
             attach_mapping(proposal, assets, requirement)
@@ -91,7 +94,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     if request.scope == 'project':
         context += STAGE_INSTRUCTIONS
     if confirmed:
-        context += (' Studio adds confirmation locally. Keep the queue receiver, mapper and publishers on one linear '
+        context += (' Studio adds confirmation locally. Keep the receiver, mapper and publishers on one linear '
                     'success path to End. Omit separate acknowledgement and delivery subtasks.')
     try:
         checked = await generate(prompt, request.scope, request.current_task, design_context=context, finalize=finalize)

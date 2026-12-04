@@ -6,8 +6,8 @@ export function isXsdSchema(text: string) {
   return text.trimStart().startsWith('<') && /<(?:[\w.-]+:)?schema\b/.test(text) && text.includes("http://www.w3.org/2001/XMLSchema");
 }
 
-export function hasXsdDependencies(text: string) {
-  return isXsdSchema(text) && /<(?:[\w.-]+:)?(?:import|include|redefine|override)\b/.test(text);
+export function hasXsdDependencies(text: unknown) {
+  return typeof text === "string" && isXsdSchema(text) && /<(?:[\w.-]+:)?(?:import|include|redefine|override)\b/.test(text);
 }
 
 export function projectSchemaContract(asset: {name: string; content: string; source_path?: string; sample?: boolean}, xml = false, signal?: AbortSignal): string | Promise<string> {

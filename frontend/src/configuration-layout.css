@@ -240,6 +240,21 @@ textarea.mapping-expression-multiline {
   border-radius: 7px;
   overflow-wrap: anywhere;
 }
+.mapping-test-diagnostics > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+.mapping-test-diagnostics button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mapping-test-diagnostics button svg { width: 15px; height: 15px; }
+.mapping-test-diagnostics textarea { display: block; width: 100%; min-height: 96px; margin-block: 6px; }
+.mapping-test-diagnostics ol { user-select: text; }
 .mapping-test-diagnostics ol { margin: 6px 0 0; padding-inline-start: 22px; }
 .mapping-test-diagnostics li + li { margin-top: 8px; }
 .mapping-test-diagnostics li > :is(strong, small) { display: block; }

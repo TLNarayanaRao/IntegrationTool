@@ -16,7 +16,7 @@ from .sap import sap_adapter
 from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
-from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders
+from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery
 from .mapping_literals import parse_literal
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings
 from .http_transport import request as http_request, merged as merge_http_config
@@ -47,6 +47,7 @@ class WorkflowRuntime(DataFormats):
         self._pubsub_executor = None
         self._jms_executor = None
         self._jms_receivers_used = False
+        self._jms_delivery_listeners = {}
         self._jms_scope_id = uuid.uuid4().hex
         self._active_activity: dict[str, dict] = {}
         self._active_execution: dict[str, dict] = {}
@@ -74,6 +75,13 @@ class WorkflowRuntime(DataFormats):
         close_clients(project_id)
         if self._jms_executor is not None or self._jms_receivers_used:
             close_jms_senders(self.jms_application_scope(project_id), force=True)
+        self.close_jms_delivery_listeners(project_id)
+
+    def close_jms_delivery_listeners(self, project_id, debug_session_id=None):
+        for key in [key for key in tuple(self._jms_delivery_listeners) if key[0] == project_id and
+                    (debug_session_id is None or key[1] == debug_session_id)]:
+            if listener := self._jms_delivery_listeners.pop(key, None):
+                listener.close()
 
     @staticmethod
     def _publisher_key(kind: str, config: dict) -> str:
@@ -102,6 +110,9 @@ class WorkflowRuntime(DataFormats):
             return key, self._publisher_operation_locks.setdefault(stripe, threading.Lock())
 
     def close_publishers(self):
+        for listener in self._jms_delivery_listeners.values():
+            listener.close()
+        self._jms_delivery_listeners.clear()
         # Capability-pruned exports without JMS must not import its native bridge.
         if self._jms_executor is not None or self._jms_receivers_used:
             try: close_jms_senders(force=True)
@@ -168,10 +179,25 @@ class WorkflowRuntime(DataFormats):
             future = self._jms_executor.submit(publish)
         return await asyncio.wrap_future(future)
 
-    def register_acknowledgement(self, technology: str, message_id: str, callback=None) -> str:
+    def register_acknowledgement(self, technology: str, message_id: str, callback=None, release=None) -> str:
         ack_id = f'{technology}:{message_id}:{uuid.uuid4()}'
-        self.acknowledgements[ack_id] = {'technology': technology, 'messageId': message_id, 'callback': callback, 'created': log_timestamp()}
+        self.acknowledgements[ack_id] = {'technology': technology, 'messageId': message_id, 'callback': callback,
+                                        'release': release, 'created': log_timestamp()}
         return ack_id
+
+    async def release_unconfirmed(self, delivery):
+        if not isinstance(delivery, dict):
+            return
+        handles = delivery.get('ackIds') or ([delivery['ackId']] if delivery.get('ackId') else [])
+        for handle in handles:
+            pending = self.acknowledgements.pop(str(handle), None)
+            if pending and pending.get('release'):
+                try:
+                    result = pending['release']()
+                    if asyncio.iscoroutine(result):
+                        await result
+                except Exception:
+                    logging.getLogger(__name__).exception('Could not release an unconfirmed delivery')
 
     async def confirm_messages(self, handles) -> dict:
         handles = handles if isinstance(handles, list) else [handles]
@@ -694,6 +720,8 @@ class WorkflowRuntime(DataFormats):
                         self.log(logs, 'INFO', f'Event delivered: {process.name} / {current.name}', kind='event', taskId=process.id, runtimeActivityId=current.id, activityName=current.name, activityType=current.type, operation=operation)
                     else:
                         context['last'] = await self.execute_with_policy(current, context)
+                    if current is starts[0] and current.config.get('confirmOnSuccess'):
+                        context['_managedDelivery'] = context['last']
                     self.record_activity_output(current, context['last'], context, activity_input)
                 except Exception as exc: error = exc
                 finally: self._active_activity.pop(run_id, None)
@@ -796,6 +824,9 @@ class WorkflowRuntime(DataFormats):
             self.log(logs, 'ERROR', str(exc), current.id)
             task_state['error'] = {'message': str(exc), 'activityId': current.id}
             return finish('failed', {})
+        finally:
+            if branch_context is None and context.get('_managedDelivery') is not None:
+                await self.release_unconfirmed(context['_managedDelivery'])
 
     def eligible_success_transitions(self, outgoing, context: dict):
         """Return every success edge eligible after an activity completes.
@@ -1232,7 +1263,9 @@ class WorkflowRuntime(DataFormats):
                 transport['earlyConfirmed'] = True
                 return {'confirmed': True, 'count': 1, 'ackIds': [str(sap_delivery_id)], 'technologies': ['SAP'], 'early': True}
             previous = ctx['last'] if isinstance(ctx['last'], dict) else {}
-            handles = cfg.get('ackIds') or cfg.get('ackId') or previous.get('ackIds') or previous.get('ackId') or previous.get('AckID')
+            handles = cfg.get('ackIds') or cfg.get('ackId')
+            if not handles and not ({'ackId', 'ackIds'} & (activity.config.get('inputMappings') or {}).keys()):
+                handles = previous.get('ackIds') or previous.get('ackId') or previous.get('AckID')
             if not handles:
                 if self.as_bool(cfg.get('failIfMissing', True)):
                     raise RuntimeError('Confirm Message requires an acknowledgement handle from a client/manual receiver')
@@ -1352,6 +1385,8 @@ class WorkflowRuntime(DataFormats):
             try: return await asyncio.to_thread(snowflake_adapter.execute, self.resolve(resource.config, ctx), cfg, ctx.get('last'))
             except Exception as exc: raise MinaFault(str(exc), fault_type='SNOWFLAKE_DATABASE_JDBC', code=str(getattr(exc, 'code', '') or '500009')) from exc
         if activity.type == 'amqp':
+            if cfg.get('confirmOnSuccess'):
+                cfg = {**cfg, 'acknowledgeMode': 'Client'}
             resource = ctx['resources'].get(cfg.get('resourceId'))
             if not resource or resource.type != 'amqp': raise MinaFault('AMQP activity requires a valid AMQP shared connection', fault_type='AMQPConnectionException')
             rcfg, operation = self.resolve(resource.config, ctx), str(cfg.get('operation') or 'get')
@@ -1366,7 +1401,10 @@ class WorkflowRuntime(DataFormats):
                     items = self.messages.setdefault(key, []); message = items.pop(0) if items else None
                     if not message: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
                     if str(cfg.get('acknowledgeMode') or 'Auto') != 'Auto':
-                        token = self.register_acknowledgement('amqp', message['messageId']); self.acknowledgements[token]['message'] = message; self.acknowledgements[token]['destination'] = key
+                        def release():
+                            items.insert(0, {name: value for name, value in message.items() if name not in ('ackId', 'settlementToken')})
+                        token = self.register_acknowledgement('amqp', message['messageId'], release=release)
+                        self.acknowledgements[token].update(message=message, destination=key)
                         message['settlementToken'] = token; message['ackId'] = token
                     return {'received': True, **message}
                 if operation == 'dead_letter':
@@ -1380,13 +1418,18 @@ class WorkflowRuntime(DataFormats):
                     message, callback = await asyncio.to_thread(amqp_adapter.get, rcfg, cfg)
                     if not message: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
                     if callback:
-                        token = self.register_acknowledgement('amqp', message.get('messageId', ''), callback); message['settlementToken'] = token; message['ackId'] = token
+                        release = getattr(callback, 'release', None)
+                        token = self.register_acknowledgement('amqp', message.get('messageId', ''),
+                            lambda: asyncio.to_thread(callback), (lambda: asyncio.to_thread(release)) if release else None)
+                        # Dead Letter uses the provider's separate reject operation.
+                        self.acknowledgements[token]['deadLetter'] = callback
+                        message['settlementToken'] = token; message['ackId'] = token
                     return {'received': True, **message}
                 if operation == 'dead_letter':
                     token = str(cfg.get('settlementToken') or ''); pending = self.acknowledgements.pop(token, None)
                     if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
-                    result = pending.get('callback')(True) if pending.get('callback') else None
-                    if asyncio.iscoroutine(result): await result
+                    if callback := pending.get('deadLetter'):
+                        await asyncio.to_thread(callback, True)
                     return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
             except MinaFault: raise
             except Exception as exc: raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
@@ -1446,6 +1489,9 @@ class WorkflowRuntime(DataFormats):
         raise RuntimeError(f'Unsupported activity type {activity.type}')
 
     async def messaging(self, technology: str, cfg: dict, ctx: dict):
+        if cfg.get('confirmOnSuccess'):
+            # Generated mappings consume only one record per workflow job.
+            cfg = {**cfg, 'acknowledgeMode': 'Client', 'maxMessages': 1}
         resource = ctx['resources'].get(cfg.get('resourceId'))
         if not resource or resource.type != technology:
             raise RuntimeError(f'{technology.upper()} activity requires a shared {technology.upper()} connection')
@@ -1499,7 +1545,10 @@ class WorkflowRuntime(DataFormats):
                 maximum = int(cfg.get('maxMessages', 1))
                 received, queue[:] = queue[:maximum], queue[maximum:]
                 for item in received:
-                    if client_ack: item['ackId'] = self.register_acknowledgement(technology, item['id'])
+                    if client_ack:
+                        def release(message=item):
+                            queue.insert(0, {key: value for key, value in message.items() if key != 'ackId'})
+                        item['ackId'] = self.register_acknowledgement(technology, item['id'], release=release)
                 if technology in ('ems', 'jms'):
                     first = received[0] if received else {}
                     return {'body': first.get('data'), 'headers': {'JMSMessageID': first.get('id'), 'JMSTimestamp': first.get('timestamp'), 'JMSCorrelationID': first.get('correlationId'), 'JMSReplyTo': first.get('replyTo'), 'JMSType': first.get('type'), 'JMSPriority': first.get('priority'), 'JMSDeliveryMode': first.get('deliveryMode'), 'JMSExpiration': first.get('expiration'), 'JMSRedelivered': False}, 'properties': first.get('attributes', {}), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
@@ -1523,7 +1572,9 @@ class WorkflowRuntime(DataFormats):
                 required = {'JMS connection URL':rcfg.get('serverUrl')}
             missing = [name for name, value in required.items() if not str(value or '').strip()]
             if missing: raise MinaFault(f"Required connection values are missing: {', '.join(missing)}", fault_type='JMSConnectionException')
-            options = {**cfg, 'topic': 'topic' in operation or operation in ('publish', 'topic_subscriber'), 'clientAcknowledge': client_ack, 'properties': attributes}
+            options = {**cfg, 'topic': 'topic' in operation or operation == 'publish' or
+                       str(cfg.get('messagingStyle') or '').lower() == 'topic',
+                       'clientAcknowledge': client_ack, 'properties': attributes}
             try:
                 if operation == 'request_reply':
                     output = await asyncio.to_thread(execute_jms, rcfg, 'request', str(destination), payload, options)
@@ -1533,6 +1584,29 @@ class WorkflowRuntime(DataFormats):
                     return {**output, 'body': body, 'count': 1 if output.get('received') else 0, 'destination': destination}
                 if operation in receive_ops:
                     self._jms_receivers_used = True
+                    if cfg.get('confirmOnSuccess'):
+                        project_id = getattr(ctx.get('project'), 'id', '') or 'standalone'
+                        key = (project_id, ctx.get('context', {}).get('debugSessionId'), ctx.get('context', {}).get('taskId'),
+                               ctx.get('context', {}).get('activityId'),
+                               self._publisher_key('jms-listener', [rcfg, destination, options]))
+                        listener = self._jms_delivery_listeners.get(key)
+                        if listener is None or listener.process.poll() is not None:
+                            if listener is not None:
+                                listener.close()
+                            listener = start_jms_listener(rcfg, str(destination), options)
+                            self._jms_delivery_listeners[key] = listener
+                        output = await listener.next_event()
+                        if output.get('event') == 'listening':
+                            return {'received': False, 'messages': [], 'count': 0}
+                        delivery_id = output.pop('deliveryId')
+                        ack_id = self.register_acknowledgement(technology, delivery_id,
+                            lambda: settle_jms_delivery(listener, delivery_id, True),
+                            lambda: settle_jms_delivery(listener, delivery_id, False))
+                        body = output.get('body')
+                        try: body = json.loads(body) if isinstance(body, str) else body
+                        except ValueError: pass
+                        return {**output, 'body': body, 'ackId': ack_id, 'ackIds': [ack_id],
+                                'messages': [{'data': body, 'ackId': ack_id}], 'count': 1}
                     output = await asyncio.to_thread(execute_jms, rcfg, 'receive', str(destination), None, options)
                     if not output.get('received'):
                         return {'body': None, 'headers': {}, 'properties': {}, 'ackId': None, 'messages': [], 'count': 0}
@@ -1571,6 +1645,8 @@ class WorkflowRuntime(DataFormats):
                 # This producer-only setting otherwise logs a native warning
                 # for every newly opened consumer during polling workloads.
                 consumer_cfg.pop('request.timeout.ms', None)
+                if cfg.get('confirmOnSuccess'):
+                    consumer_cfg.update({'enable.auto.commit': False, 'enable.auto.offset.store': False})
                 def receive_kafka():
                     consumer = Consumer(consumer_cfg); topics = [item.strip() for item in str(destination).split(';') if item.strip()]
                     handed_off = False
@@ -1604,12 +1680,19 @@ class WorkflowRuntime(DataFormats):
                                 messages.append(item); native_messages.append(message)
                         if client_ack:
                             pending = {'count': len(native_messages)}
-                            def kafka_confirm(native_message):
-                                consumer.commit(message=native_message, asynchronous=False)
-                                pending['count'] -= 1
-                                if pending['count'] <= 0: consumer.close()
+                            def kafka_settle(native_message, confirm):
+                                try:
+                                    if confirm:
+                                        partitions = consumer.commit(message=native_message, asynchronous=False)
+                                        if any(partition.error for partition in partitions or ()):
+                                            raise RuntimeError('Kafka offset commit was rejected by the broker')
+                                finally:
+                                    pending['count'] -= 1
+                                    if pending['count'] <= 0: consumer.close()
                             for item, native_message in zip(messages, native_messages):
-                                item['ackId'] = self.register_acknowledgement('kafka', item['id'], lambda m=native_message: kafka_confirm(m))
+                                item['ackId'] = self.register_acknowledgement('kafka', item['id'],
+                                    lambda m=native_message: asyncio.to_thread(kafka_settle, m, True),
+                                    lambda m=native_message: asyncio.to_thread(kafka_settle, m, False))
                             handed_off = bool(native_messages)
                         return {'messages': messages, 'count': len(messages), 'ackId': messages[0].get('ackId') if messages else None, 'ackIds':[item['ackId'] for item in messages if item.get('ackId')]}
                     finally:
@@ -1618,6 +1701,8 @@ class WorkflowRuntime(DataFormats):
             raw = kafka_bytes(payload, cfg.get('valueSerializer', 'String'))
             key = kafka_bytes(cfg.get('key'), cfg.get('keySerializer', 'String'))
             producer_cfg = {**common, 'acks': str(cfg.get('acks','all')), 'compression.type': cfg.get('compressionType','none'), 'retries': int(cfg.get('retries',3) or 0), 'batch.size': int(cfg.get('batchSize',16384) or 16384), 'linger.ms': int(cfg.get('lingerMs',0) or 0), 'queue.buffering.max.kbytes': max(1, int(cfg.get('bufferMemory',33554432) or 33554432) // 1024), 'message.max.bytes': int(cfg.get('maxRequestSize',1048576) or 1048576), 'enable.idempotence': bool(cfg.get('enableIdempotence',False)), 'socket.keepalive.enable': True, **mapping(cfg.get('additionalProperties'))}
+            if cfg.get('requireBrokerAcknowledgement'):
+                producer_cfg['acks'] = 'all'
             if cfg.get('transactionalId'): producer_cfg['transactional.id'] = cfg['transactionalId']
 
             def publish_kafka():
@@ -1726,12 +1811,18 @@ class WorkflowRuntime(DataFormats):
                             messages.append(record); native_ack_ids.append(item.ack_id)
                         if client_ack:
                             pending = {'count': len(native_ack_ids)}
-                            def pubsub_confirm(native_ack_id):
-                                subscriber.acknowledge(request={'subscription':path,'ack_ids':[native_ack_id]})
-                                pending['count'] -= 1
-                                if pending['count'] <= 0: subscriber.close()
+                            def pubsub_settle(native_ack_id, confirm):
+                                try:
+                                    request = {'subscription': path, 'ack_ids': [native_ack_id]}
+                                    if confirm: subscriber.acknowledge(request=request)
+                                    else: subscriber.modify_ack_deadline(request={**request, 'ack_deadline_seconds': 0})
+                                finally:
+                                    pending['count'] -= 1
+                                    if pending['count'] <= 0: subscriber.close()
                             for record, native_ack_id in zip(messages, native_ack_ids):
-                                record['ackId'] = self.register_acknowledgement('pubsub', record['id'], lambda ack=native_ack_id: pubsub_confirm(ack))
+                                record['ackId'] = self.register_acknowledgement('pubsub', record['id'],
+                                    lambda ack=native_ack_id: asyncio.to_thread(pubsub_settle, ack, True),
+                                    lambda ack=native_ack_id: asyncio.to_thread(pubsub_settle, ack, False))
                             handed_off = bool(native_ack_ids)
                         else:
                             if response.received_messages: subscriber.acknowledge(request={'subscription':path,'ack_ids':[item.ack_id for item in response.received_messages]})

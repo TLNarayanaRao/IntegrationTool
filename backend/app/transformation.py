@@ -7,33 +7,57 @@ from itertools import islice
 from .mapper import execute, flatten_schema, validate_output
 
 
-def _sample_document(config, value):
+def _sample_document(config, value, sample_format=None):
     source = config.get('sampleSource') or {}
+    source_schema = config.get('sourceSchemaText') or config.get('sourceSchema')
+    xsd = isinstance(source_schema, str) and source_schema.lstrip().startswith('<')
     input_value = value
     if source.get('stageInput') and isinstance(value, dict) and {'request', 'value', 'original', 'transactionId'} <= value.keys():
         value = value['request']
     else:
-        if source.get('xsdJson') and not (
-                isinstance(value, dict) and {'xmlString', 'root', 'value'} <= value.keys()):
+        generated_xml = xsd and source.get('format') == 'xml'
+        parsed_xml = isinstance(value, dict) and {'xmlString', 'root', 'value'} <= value.keys()
+        xml_text = sample_format != 'json' and isinstance(value, str) and value.lstrip('\ufeff \r\n\t').startswith('<')
+        if not parsed_xml and not xml_text and (source.get('xsdJson') or generated_xml):
             from .data_formats import DataFormats
+            from .faults import MinaFault
+            from .xsd_catalog import schema_selection
 
-            value = DataFormats().json_activity({
-                'jsonString': value, 'schemaText': config.get('sourceSchemaText'), 'schemaType': 'XSD',
-                'rootElement': source.get('rootElement'), 'jsonStyle': source.get('jsonStyle') or 'None',
+            formats = DataFormats()
+            parser = {
+                'jsonString': value, 'schemaText': source_schema, 'schemaType': 'XSD',
+                'rootElement': (source.get('rootElement') or schema_selection(source_schema)[1]).removeprefix('{}'),
+                'jsonStyle': source.get('jsonStyle') or 'None',
+                'xsdTreeOutput': generated_xml or source.get('xsdTreeOutput', False),
+                'includeStructuredDocument': source.get('includeStructuredDocument', False),
                 'validateOutput': True, 'unwrapDocumentEnvelope': False,
                 '_formatSchemaPath': config.get('xmlSourceSchemaPath', ''),
                 '_formatSchemaAssets': (config.get('xmlSchemaDocuments') or {}).items(),
-            }, {'last': value})
-        elif (isinstance(value, str) and value.lstrip('\ufeff \r\n\t').startswith('<') and
+            }
+            try:
+                value = formats.json_activity(parser, {'last': value})
+            except (ValueError, TypeError, MinaFault) as error:
+                bundle = formats.schema_bundle(parser, {}, source_schema)
+                root = parser['rootElement'] or formats.schema_root_name(source_schema, bundle)
+                if not generated_xml or not isinstance(value, dict) or set(value) != {root.rsplit('}', 1)[-1]}:
+                    raise ValueError(f'Test input does not match the source XSD: {error}') from error
+                try:
+                    value = formats.json_activity({**parser, 'jsonStyle': 'With root'}, {'last': value})
+                except (ValueError, TypeError, MinaFault) as wrapped_error:
+                    raise ValueError(f'Test input does not match the source XSD: {wrapped_error}') from wrapped_error
+            if generated_xml and not source.get('includeStructuredDocument'):
+                value = formats.parse_xml(value['xmlString'], schema=source_schema, nil_as_null=True,
+                                          bundle=formats.schema_bundle(parser, {}, source_schema))
+        elif (xml_text and
                 (source.get('format') == 'xml' or source.get('stageInput') or config.get('sourceSchema') or config.get('sourceSchemaText')) and
                 not (config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('sourceCoercions'))):
             from .data_formats import DataFormats
 
             formats = DataFormats()
-            schema = config.get('sourceSchemaText') or config.get('sourceSchema')
-            if isinstance(schema, str) and schema.lstrip().startswith('<'):
+            if xsd:
                 value = formats.parse_xml_activity({
-                    'xmlString': value, 'schemaText': schema, 'validateOutput': True, 'nilAsNull': True,
+                    'xmlString': value, 'schemaText': source_schema, 'validateOutput': True, 'nilAsNull': True,
+                    'includeStructuredDocument': source.get('includeStructuredDocument', False),
                     '_formatSchemaPath': config.get('xmlSourceSchemaPath', ''),
                     '_formatSchemaAssets': (config.get('xmlSchemaDocuments') or {}).items(),
                 }, {'last': value})
@@ -42,24 +66,32 @@ def _sample_document(config, value):
 
                 root = parse_xml(value)
                 name = root.tag.rsplit('}', 1)[-1]
-                shape = (schema.get('properties') or {}).get(name) if isinstance(schema, dict) else None
+                shape = (source_schema.get('properties') or {}).get(name) if isinstance(source_schema, dict) else None
                 parsed = formats.xml_element_value(root, local_names=True, shape=shape, nil_as_null=True)
                 value = {name: parsed, 'value': parsed, 'xmlString': value, 'root': root.tag}
+        if source.get('includeStructuredDocument') and isinstance(value, dict) and {'root', 'xmlString'} <= value.keys():
+            value = value.get('structuredDocument', value)
         input_value = {'request': value, 'value': value, 'original': input_value} if source.get('stageInput') else value
     shape = config.get('sourceSchema')
     properties = shape.get('properties') if isinstance(shape, dict) else None
     array_field = properties.get('value') if isinstance(properties, dict) else None
     array_view = isinstance(array_field, dict) and array_field.get('type') == 'array'
-    working = {'value': value} if isinstance(value, list) and (source.get('rootArray') or array_view) else value
+    wrap = source.get('rootDocument') or isinstance(value, list) and (source.get('rootArray') or array_view)
+    working = {'value': value} if wrap else value
+    if source.get('format') == 'json' and not xsd and shape:
+        from .schema_validation import schema_errors
+
+        if errors := schema_errors(working, shape):
+            raise ValueError('Test input does not match the source JSON Schema: ' + '; '.join(errors))
     document = {**(working if isinstance(working, dict) else {}), 'input': input_value, 'last': working}
     if working is not value:
         document['vars'] = {'sourceRecords': value}
     return document
 
 
-def test_mapping(config, value, *, executor=execute, collect_rule_errors=False):
+def test_mapping(config, value, *, executor=execute, collect_rule_errors=False, sample_format=None):
     # Tests emulate the selected upstream output, without invoking connectors.
-    document = _sample_document(config, value)
+    document = _sample_document(config, value, sample_format)
     xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or
                        config.get('nativeOnly') and config.get('nativeXmlOutput'))
     diagnostics = {}

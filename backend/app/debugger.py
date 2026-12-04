@@ -277,6 +277,8 @@ class DebugManager:
         frame = state['frames'][-1]
         task = next(item for item in state['project'].tasks if item.id == frame['taskId'])
         activity = next(item for item in task.activities if item.id == frame['activityId'])
+        if activity.config.get('confirmOnSuccess'):
+            state['managedDelivery'] = output
         intake_started = perf_counter()
         ctx = frame['context']; ctx['input'] = output; ctx['last'] = output; ctx['context']['activityId'] = activity.id
         state['_brokerTraceCarrier'] = messaging_carrier(output)
@@ -303,6 +305,7 @@ class DebugManager:
         outgoing = [edge for edge in task.transitions if edge.source == activity.id]
         chosen_edges = self.runtime.select_group_transitions(self.runtime.eligible_success_transitions(outgoing, ctx), ctx, state.get('groupPlans', {}).get(task.id, {}))
         if not chosen_edges:
+            await self.runtime.release_unconfirmed(state.pop('managedDelivery', None))
             if activity.type == 'sap' and ctx.get('transport') is not None:
                 ctx['transport']['eventFailed'] = True
             message = f'{activity.name} has no matching outgoing transition'
@@ -543,6 +546,7 @@ class DebugManager:
                 state.pop('pauseRequested', None)
             trace.suspend()
             if state['status'] in ('completed', 'failed'):
+                await self.runtime.release_unconfirmed(state.pop('managedDelivery', None))
                 trace.finish_job(state['status'])
             if state.get('listenerMode') and state['status'] == 'completed':
                 self.rearm_listener(state)
@@ -562,6 +566,7 @@ class DebugManager:
             driver.cancel()
         if drivers:
             await asyncio.wait(drivers, timeout=3)
+        await self.runtime.release_unconfirmed(state.pop('managedDelivery', None))
         for frame in reversed(state.get('frames', [])):
             plans = state.get('groupPlans', {}).get(frame['taskId'], {})
             while frame['context'].get('groupStack'):

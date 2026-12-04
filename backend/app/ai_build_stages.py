@@ -230,8 +230,37 @@ def _success_path(task):
     return path, handlers, handler_edges
 
 
+BROKER_ACKNOWLEDGEMENTS = {
+    ('ems', 'queue_receiver'), ('ems', 'topic_subscriber'), ('jms', 'receive_message'),
+    ('kafka', 'receive'), ('kafka', 'get'), ('pubsub', 'subscribe'), ('amqp', 'receive'),
+}
+
+
+def _generated_acknowledgement(entry):
+    kind, cfg = entry['type'], entry['config']
+    operation = (kind, cfg.get('operation'))
+    if operation in BROKER_ACKNOWLEDGEMENTS:
+        managed = {'acknowledgeMode': 'Client', 'maxMessages': 1, 'confirmOnSuccess': True}
+        if kind == 'kafka':
+            managed.update(enableAutoCommit=False, maxPollRecords=1)
+        inputs = cfg.get('inputMappings') or {}
+        if set(managed) & inputs.keys():
+            raise ValueError('Set acknowledgement and batch settings on the generated receiver, outside Input mappings.')
+        cfg.update(managed)
+        return 'confirm', {'inputMappings': {'ackId': _ref(entry['id'], 'ackId')}, 'failIfMissing': True}
+    if operation in {('basic', 'sqs_receive'), ('basic', 's3_event'), ('basic', 'cdc_receive')}:
+        cdc = operation[1] == 'cdc_receive'
+        connection_fields = ('channel',) if cdc else ('resourceId', 'queueUrl', 'region', 'endpoint')
+        receipt_fields = ('changeId', 'leaseToken') if cdc else ('receiptHandle',)
+        settings = {key: cfg[key] for key in connection_fields if key in cfg}
+        inputs = {key: value for key, value in (cfg.get('inputMappings') or {}).items() if key in connection_fields}
+        inputs.update({key: _ref(entry['id'], key) for key in receipt_fields})
+        return 'basic', {**settings, 'operation': 'cdc_ack' if cdc else 'sqs_ack', 'inputMappings': inputs}
+    return None
+
+
 def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
-    from .ai_build_assets import DESTINATIONS, MAPPING_TASK_ID, SOURCES, _wire_document
+    from .ai_build_assets import DESTINATIONS, MAPPING_TASK_ID, SOURCES, _wire_document, task_object_contract
     from .ai_builder import transport_operations
     from .ai_activity_catalog import ALIASES
     from .ai_build_transports import ADDITIONAL_PUBLICATION_REQUESTS
@@ -317,7 +346,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         for index, item in enumerate(path[1:-1], 1):
             kind, cfg = item['type'], item['config']
             operation = (kind, cfg.get('operation'))
-            if kind == 'confirm':
+            if kind == 'confirm' or operation in {('basic', 'sqs_ack'), ('basic', 'cdc_ack')}:
                 _preserve_variable_reads(item, 'Entry', assignments)
                 confirms.append(item)
                 continue
@@ -342,6 +371,18 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             item['config'] = _replace(cfg, 'input', 'input' if stage == 'Router' else 'input.original')
             _preserve_variable_reads(item, stage, assignments)
             stages[stage].append(item)
+        automatic_ack = False
+        if acknowledgement := _generated_acknowledgement(entry):
+            ack_kind, ack_config = acknowledgement
+            existing = next((item for item in confirms if item['type'] == ack_kind and
+                             item['config'].get('operation') == ack_config.get('operation')), None)
+            if existing:
+                existing['config'].update(ack_config)
+            else:
+                confirms.append(node('Confirm-Source-Message', ack_kind, ack_config))
+                automatic_ack = True
+            proposal.setdefault('planningDecisions', []).append(
+                f'{entry["name"]}: acknowledge the source after the downstream stages complete successfully.')
         _preserve_variable_reads(terminal, 'Entry', assignments)
         # Studio canonicalizes activity IDs to their names, including when the
         # generated project is applied. Preserve references crossing stage tasks.
@@ -373,6 +414,15 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             for item in stages['Publication']:
                 item['config'] = _replace(item['config'], 'input', 'input.value')
             project['tasks'].remove(delivery_task)
+        if acknowledgement:
+            for item in stages['Publication']:
+                if (item['type'], item['config'].get('operation')) in {('kafka', 'publish'), ('kafka', 'send'), ('pubsub', 'publish')}:
+                    options = {'waitForDelivery': True}
+                    if item['type'] == 'kafka':
+                        options.update(acks='all', requireBrokerAcknowledgement=True)
+                    if options.keys() & (item['config'].get('inputMappings') or {}).keys():
+                        raise ValueError('Set Wait for delivery on publishers before confirming the source message.')
+                    item['config'].update(options)
         router_steps = stages['Router']
         source = next((item for item in reversed([entry, *router_steps])
                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)
@@ -417,11 +467,16 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                 project['tasks'][project['tasks'].index(mapping_task)] = {
                     **mapping_task, 'activities': steps, 'transitions': linear(steps),
                     'input_schema': shape,
-                    'output_schema': {'type': 'object', 'properties': {'document': (
-                        {'type': 'string'} if assets['target'][3] == 'xml' else assets['target'][0])}},
+                    'output_schema': task_object_contract({'document': assets['target'][0]}),
                 }
                 contract_call['config']['inputMappings']['payload'] = '${input.request}'
             proposal['planningDecisions'].append('The input is parsed once and validated in Router. Downstream stages reuse the parsed request.')
+        if parsed and (parsed['type'] == 'xml' or parsed['type'] == 'json' and
+                       str(parsed['config'].get('schemaType', '')).lower() == 'xsd'):
+            parsed['config']['includeStructuredDocument'] = True
+            request = _ref(parsed['id'], 'structuredDocument')
+            if mapping_steps:
+                mapping_steps[-1]['config']['sampleSource']['includeStructuredDocument'] = True
         if not parsed and 'request' in rule_context and source_field:
             raise ValueError(f'{task["name"]}: rules need structured request fields. Add Parse JSON or Parse XML before checking the request, or attach the source and target contracts.')
         request_path = request[:-1] + '.'
@@ -441,14 +496,17 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
 
         source_contract = {}
         target_contract = {}
+        source_asset = (parsed or {}).get('config', {}).get('schemaId')
+        target_asset = None
+        target_xsd = ''
         if assets and 'contracts' in assets:
             source_contract = assets['sourceMapping'] if assets['source'][3] == 'xml' else assets['source'][0]
-            target_contract = {'type': 'string'} if assets['target'][3] == 'xml' else assets['target'][0]
+            target_contract, target_xsd, target_root, _, _ = assets['target']
+            target_asset = assets['contracts'][1]['id']
         contract = {'request': {**source_contract, 'description': 'Original parsed request from Router.'},
                     'original': {'description': 'Original Router input before parsing.'},
                     'transactionId': {'type': 'string'}}
-        def interface(properties):
-            return {'type': 'object', 'properties': properties}
+        interface = task_object_contract
 
         producing = next((item for item in reversed(transform_nodes) if item['type'] != 'log'), None)
         document_wrapper = bool(contract_call and producing is contract_call)
@@ -458,7 +516,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         rendered = render_formats.get((producing['type'], producing['config'].get('operation'))) if producing else None
         media = rendered[1] if rendered else ('application/xml' if assets and 'contracts' in assets and assets['target'][3] == 'xml' else None)
         working_target = interface({'document': target_contract}) if document_wrapper else (
-            {'type': 'string'} if rendered else target_contract)
+            {'type': 'string'} if rendered else target_contract if producing else source_contract)
         passthrough = producing and proposal.get('provider') == 'local-blueprint' and producing['type'] in (
             'mapper', 'native_map', 'transform', 'ai_transform') and not producing['config'].get('mappings')
         if passthrough:
@@ -466,15 +524,40 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                                        targetSchema=interface({'document': source_contract}))
             working_target = source_contract
             proposal.setdefault('planningDecisions', []).append('DataCompose passes the request through until field mapping rules are supplied.')
+        if target_xsd and contract_call:
+            xml_mapping = mapping_steps[-1]
+            xml_mapping['config']['includeStructuredDocument'] = True
+            mapping_task['activities'][-1]['config']['inputMappings']['document'] = '${last.structuredDocument}'
+        automatic_response = terminal['type'] == 'http_response' and (
+            terminal['config'].get('inputMappings', {}).get('body') in (None, '${last.document}') and 'body' not in terminal['config'])
+        xml_renderer = None
+        destinations = []
         for item in stages['Publication']:
             operation = (item['type'], item['config'].get('operation'))
             if operation in DESTINATIONS and not (item['type'] in ('http', 'rest') and
                     str(item['config'].get('method', 'POST')).upper() in ('GET', 'HEAD')):
-                _wire_document(item, publication_path, None if item['config'].get('contentType') else media)
+                destinations.append(item)
+        if target_xsd and contract_call and (destinations or automatic_response):
+            xml_renderer = node('Render-Target-XML', 'xml', {
+                'operation': 'render', 'schemaId': target_asset, 'schemaText': target_xsd, 'rootElement': target_root,
+                'validateInput': True, 'suppressXmlDeclaration': True, 'formatUsingDefaultNamespacePrefix': True,
+                'inputMappings': {'value': publication_path},
+            })
+            stages['Publication'].insert(0, xml_renderer)
+        for item in destinations:
+            payload = _ref(xml_renderer['id'], 'content') if xml_renderer else publication_path
+            _wire_document(item, payload, None if item['config'].get('contentType') else media)
+
+        def start_config(working, expression, asset_id):
+            return {'inputMappings': {'payload': expression}, 'outputSchema': working,
+                    **({'outputSchemaId': asset_id} if asset_id else {})}
 
         for name, call in zip(STAGES, calls):
             working = working_target if name == 'Publication' else source_contract
-            start = node(f'{name}-Start', 'start', {'inputMappings': {'payload': '${input.value}'}, 'outputSchema': working})
+            schema_id = source_asset
+            if name == 'Publication' and not passthrough and producing:
+                schema_id = target_asset if document_wrapper else None
+            start = node(f'{name}-Start', 'start', start_config(working, '${input.value}', schema_id))
             output_contract = {'value': working}
             if name == 'Transformation' and mapping_call:
                 finish = mapping_task['activities'][-1]
@@ -494,7 +577,16 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                         outputs['value'] = _ref(producing['id'], rendered[0] if rendered else 'document')
                     output_contract['value'] = working_target
                 if name == 'Publication' and stages[name]:
-                    output_contract['value'] = {}
+                    if xml_renderer:
+                        if automatic_response:
+                            outputs['wireBody'] = _ref(xml_renderer['id'], 'content')
+                            output_contract['wireBody'] = {'type': 'string'}
+                        if not destinations:
+                            outputs['value'] = '${input.value}'
+                        else:
+                            output_contract['value'] = {}
+                    else:
+                        output_contract['value'] = {}
                 steps = [start, *stages[name], node(f'{name}-End', 'end', {'inputMappings': outputs})]
             stage_edges = linear(steps)
             if rules := early_rules.get(name):
@@ -539,8 +631,13 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                     policy_tasks.append({'id': unique('policy-' + name), 'name': name, 'kind': 'subtask',
                                          'activities': steps, 'transitions': links})
 
-        main_start = node('Main-Start', 'start', {'inputMappings': {'payload': '${input.request}'}, 'outputSchema': source_contract})
-        main_end = node('Main-End', 'end', {'inputMappings': {'value': '${last.value}', 'transactionId': '${input.transactionId}'}})
+        main_start = node('Main-Start', 'start', start_config(source_contract, '${input.request}', source_asset))
+        main_outputs = {'value': '${last.value}', 'transactionId': '${input.transactionId}'}
+        main_contract = {'value': {}, 'transactionId': {'type': 'string'}}
+        if xml_renderer and automatic_response:
+            main_outputs['wireBody'] = '${last.wireBody}'
+            main_contract['wireBody'] = {'type': 'string'}
+        main_end = node('Main-End', 'end', {'inputMappings': main_outputs})
         main_steps = [main_start, *calls, main_end]
         main_edges = linear(main_steps)
         for name, gate, enabled in (('Filters', filters, early_rules.get('Filters')),
@@ -558,7 +655,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         project['tasks'].insert(project['tasks'].index(task) + 1, {'id': main['config']['taskId'], 'name': 'Main', 'kind': 'subtask',
                                'package_path': package, 'activities': main_steps, 'transitions': main_edges,
                                'input_schema': interface(contract),
-                               'output_schema': interface({'value': {}, 'transactionId': {'type': 'string'}})})
+                               'output_schema': interface(main_contract)})
 
         # Keep the transport terminal on its owning task, where the request
         # socket or acknowledgement handle is available.
@@ -566,12 +663,14 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         result = '${' + main_value + '}'
         if terminal['type'] == 'http_response':
             terminal['config'] = _replace(terminal['config'], 'last', main_value)
-            if 'body' not in terminal['config'] and 'body' not in terminal['config'].get('inputMappings', {}):
+            if xml_renderer and automatic_response:
+                _wire_document(terminal, _ref(main['id'], 'wireBody'), terminal['config'].get('contentType') or 'application/xml')
+            elif 'body' not in terminal['config'] and 'body' not in terminal['config'].get('inputMappings', {}):
                 media = 'application/xml' if assets and assets.get('target', ({}, '', '', 'json'))[3] == 'xml' else 'application/json'
                 body = 'document' if assets and 'contracts' in assets else ''
                 _wire_document(terminal, _ref(transformation['id'], 'value' + ('.' + body if body else '')),
                                terminal['config'].get('contentType') or media)
-        elif not confirms:
+        elif not confirms or automatic_ack:
             terminal['config'] = _replace(terminal['config'], 'last', main_value)
             terminal['config'].setdefault('inputMappings', {'result': result})
         router_flow = [entry, *router_steps, main, *router_logs, *confirms, terminal]

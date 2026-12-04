@@ -3,9 +3,11 @@ from copy import deepcopy
 import json
 from io import BytesIO
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -21,6 +23,187 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_acknowledgement_matches_source_protocol_in_generated_router(self):
+        cases = [
+            ('EMS topic subscriber', 'confirm', None),
+            ('JMS queue receiver', 'confirm', None),
+            ('Kafka receiver', 'confirm', None),
+            ('GCP Pub/Sub subscriber', 'confirm', None),
+            ('AMQP receive message', 'confirm', None),
+            ('SQS receive message', 'basic', 'sqs_ack'),
+            ('S3 bucket notification', 'basic', 'sqs_ack'),
+            ('PostgreSQL CDC', 'basic', 'cdc_ack'),
+        ]
+        for source, kind, operation in cases:
+            requirement = f'Source transport: {source}\nTarget transport: Kafka'
+            with self.subTest(source=source):
+                draft = apply_stages(local_proposal(requirement, 'project'), requirement)
+                router = draft['project']['tasks'][0]
+                entry, *_, ack, terminal = router['activities']
+                self.assertEqual((ack['type'], ack['config'].get('operation'), terminal['type']), (kind, operation, 'end'))
+                self.assertEqual(sum(step['id'] == ack['id'] for step in router['activities']), 1)
+                for expression in ack['config']['inputMappings'].values():
+                    self.assertIn(f'activities.{entry["id"]}.output.', expression)
+                if entry['type'] == 'kafka':
+                    self.assertFalse(entry['config']['enableAutoCommit'])
+                publication = next(task for task in draft['project']['tasks'] if task['name'] == 'Publication')
+                self.assertTrue(next(step['config']['waitForDelivery'] for step in publication['activities'] if step['type'] == 'kafka'))
+
+    def test_generated_kafka_flow_releases_failed_delivery_for_retry(self):
+        from app.debugger import DebugManager
+
+        requirement = 'Receive the data from a Kafka topic. Parse JSON. Publish to Kafka.\nSource topic: source\nTarget topic: target'
+        proposal = apply_stages(local_proposal(requirement, 'project'), requirement)
+        project = Project.model_validate({'id': 'kafka-confirmation', **proposal['project']})
+        router = project.tasks[0]
+        receiver = router.activities[0]
+        resources = {item.id: item for item in project.resources}
+        for resource in resources.values():
+            resource.config['mode'] = 'memory'
+
+        async def exercise():
+            runtime = WorkflowRuntime()
+            context = {'resources': resources, 'last': {}, 'properties': {}, 'context': {}}
+            await runtime.messaging('kafka', {**receiver.config, 'operation': 'publish', 'message': '{"id":7}'}, context)
+            messaging = runtime.messaging
+
+            async def unavailable(technology, config, context):
+                if config['operation'] == 'publish':
+                    self.assertTrue(config['waitForDelivery'])
+                    self.assertEqual(len(runtime.acknowledgements), 1)
+                    raise RuntimeError('broker rejected publish')
+                return await messaging(technology, config, context)
+
+            with patch.object(runtime, 'messaging', side_effect=unavailable):
+                result = await runtime.run(router, {}, resources, project=project)
+            self.assertEqual(result.status, 'failed')
+            self.assertNotIn(router.activities[-2].id, result.activity_outputs)
+            self.assertFalse(runtime.acknowledgements)
+            event = await runtime.messaging('kafka', receiver.config, context)
+            self.assertEqual(event['messages'][0]['data'], '{"id":7}')
+            debugger = DebugManager(runtime)
+            confirmation = router.activities[-2].id
+            session = debugger.start(project, router.id, {}, resources, {}, [confirmation])['sessionId']
+            view = await debugger.trigger_event(session, event)
+            self.assertEqual((view['status'], view['currentActivityId']), ('paused', confirmation))
+            self.assertEqual(len(runtime.acknowledgements), 1)
+            view = await debugger.action(session, 'continue')
+            self.assertEqual(view['status'], 'listening', view.get('logs'))
+            self.assertFalse(runtime.acknowledgements)
+            published = [message['data'] for key, messages in runtime.messages.items() if key.endswith(':target') for message in messages]
+            self.assertEqual(published, [{'id': 7}])
+            await debugger.stop(session)
+
+        asyncio.run(exercise())
+
+    def test_generated_sqs_acknowledges_the_receipt_after_publication(self):
+        requirement = 'Listen on Amazon SQS and publish to Amazon S3.\nParse JSON.'
+        proposal = apply_stages(local_proposal(requirement, 'project'), requirement)
+        project = Project.model_validate({'id': 'sqs-confirmation', **proposal['project']})
+        router = project.tasks[0]
+        router.activities[0].config['queueUrl'] = 'test-inbox'
+        router.activities[-2].config['queueUrl'] = 'test-inbox'
+        for success in (True, False):
+            with self.subTest(published=success):
+                calls = []
+
+                def backend(operation, cfg, payload):
+                    calls.append(operation)
+                    if operation == 'sqs_receive':
+                        return {'received': True, 'body': '{"id":7}', 'receiptHandle': 'test-receipt'}
+                    if operation == 's3_put':
+                        if not success:
+                            raise RuntimeError('synthetic upload failure')
+                        self.assertEqual(payload, {'id': 7})
+                        return {'etag': 'test'}
+                    self.assertEqual(cfg['receiptHandle'], 'test-receipt')
+                    self.assertEqual(cfg['queueUrl'], 'test-inbox')
+                    return {'acknowledged': True}
+
+                with patch('app.platform_connectors.execute', side_effect=backend):
+                    result = asyncio.run(WorkflowRuntime().run(router, {}, project=project))
+                self.assertEqual(result.status, 'completed' if success else 'failed')
+                self.assertEqual(calls, ['sqs_receive', 's3_put', *(['sqs_ack'] if success else [])])
+
+    def test_generated_ems_waits_for_jms_settlement_and_recovers_on_failure(self):
+        requirement = 'Receive from an EMS queue. Parse JSON. Publish to Kafka.'
+        design = apply_stages(local_proposal(requirement, 'project'), requirement)['project']
+        project = Project.model_validate({'id': 'ems-confirmation', **design})
+        router = project.tasks[0]
+        resources = {item.id: item for item in project.resources}
+        resources[router.activities[0].config['resourceId']].config['serverUrl'] = 'tcp://broker.invalid:7222'
+        for success in (True, False):
+            with self.subTest(published=success):
+                listener = Mock()
+                listener.next_event = AsyncMock(side_effect=[
+                    {'event': 'message', 'body': '{"id":1}', 'deliveryId': 'test-delivery'},
+                    {'event': 'settled', 'deliveryId': 'test-delivery'},
+                ])
+                runtime = WorkflowRuntime()
+                messaging = runtime.messaging
+
+                async def publish(technology, cfg, ctx):
+                    if technology == 'kafka':
+                        listener.acknowledge.assert_not_called()
+                        if not success:
+                            raise RuntimeError('synthetic publish failure')
+                        return {'published': True}
+                    return await messaging(technology, cfg, ctx)
+
+                with patch('app.runtime.start_jms_listener', return_value=listener) as start, patch.object(runtime, 'messaging', side_effect=publish):
+                    result = asyncio.run(runtime.run(router, {}, resources, project=project))
+                self.assertTrue(start.call_args.args[2]['confirmOnSuccess'])
+                self.assertEqual(result.status, 'completed' if success else 'failed')
+                listener.acknowledge.assert_called_once_with('test-delivery', success)
+                self.assertEqual(listener.next_event.await_count, 2)
+                self.assertFalse(runtime.acknowledgements)
+
+    def test_generated_kafka_confirmation_runs_in_both_python_archives(self):
+        from app.raw_python import engine_python_files, raw_python_files
+
+        requirement = 'Receive from Kafka. Parse JSON. Publish to Kafka.\nSource topic: source\nTarget topic: target'
+        design = {'id': 'generated-kafka-ack', **apply_stages(local_proposal(requirement, 'project'), requirement)['project']}
+        for resource in design['resources']:
+            resource['config']['mode'] = 'memory'
+        router = design['tasks'][0]
+        task_id = router['id']
+        receiver = router['activities'][0]['config']
+        receiver.update(maxMessages=3, acknowledgeMode='Auto', enableAutoCommit=True)
+        for compiler in (raw_python_files, engine_python_files):
+            with self.subTest(format=compiler.__name__), TemporaryDirectory() as directory:
+                for name, contents in compiler(design, {'local': []}).items():
+                    path = Path(directory) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(contents)
+                common = f"""
+import asyncio
+from application.main import run_task
+"""
+                seed = (f"""
+from application import connectors
+async def main():
+    await connectors.kafka('publish', {{'mode': 'memory'}}, {{'topic': 'source'}}, '{{"id":7}}')
+    await connectors.kafka('publish', {{'mode': 'memory'}}, {{'topic': 'source'}}, '{{"id":8}}')
+    await run_task({task_id!r})
+    assert connectors._MEMORY_KAFKA['source'].get_nowait() == '{{"id":8}}'
+    assert connectors._MEMORY_KAFKA['target'].get_nowait() == {{'id': 7}}
+""" if compiler is raw_python_files else f"""
+from application.main import RUNTIME, prepare
+async def main():
+    project = prepare('local')
+    resources = {{item.id: item for item in project.resources}}
+    config = {{**{receiver!r}, 'operation': 'publish', 'message': '{{"id":7}}'}}
+    await RUNTIME.messaging('kafka', config, {{'resources': resources, 'last': {{}}, 'context': {{}}}})
+    await RUNTIME.messaging('kafka', {{**config, 'message': '{{"id":8}}'}}, {{'resources': resources, 'last': {{}}, 'context': {{}}}})
+    await run_task({task_id!r})
+    assert not RUNTIME.acknowledgements
+    assert [message['data'] for key, messages in RUNTIME.messages.items() if key.endswith(':source') for message in messages] == ['{{"id":8}}']
+    assert [message['data'] for key, messages in RUNTIME.messages.items() if key.endswith(':target') for message in messages] == [{{'id': 7}}]
+""")
+                check = subprocess.run([sys.executable, '-c', common + seed + '\nasyncio.run(main())'],
+                                       cwd=directory, capture_output=True, text=True, timeout=30)
+                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
     def test_kafka_json_with_xsd_reaches_every_start_and_pubsub_in_run_and_debug(self):
         from app.debugger import DebugManager
         from app.transformation import test_mapping
@@ -44,16 +227,22 @@ class AIBuildStagesTests(unittest.TestCase):
         sample = {'orderId': 'ord-9'}
         mapper = next(step for task in project.tasks for step in task.activities if step.type == 'native_map')
         self.assertEqual(test_mapping(mapper.config, sample)['output'], {'id': 'ORD-9'})
-        event = {'messages': [{'data': json.dumps(sample)}]}
+        message = {'messages': [{'data': json.dumps(sample)}]}
         output = {'document': {'id': 'ORD-9'}}
 
         async def verify():
             runtime = WorkflowRuntime()
             execute = runtime.execute
-            starts, published = {}, []
+            starts, published, attempts = {}, [], []
+            def delivery():
+                return {**message, 'ackId': runtime.register_acknowledgement(
+                    'kafka', 'sample', lambda: attempts.append('confirmed'), lambda: attempts.append('released'))}
+            event = delivery()
 
             async def with_publisher(step, ctx):
                 if step.type == 'pubsub':
+                    self.assertFalse(attempts)
+                    self.assertTrue(step.config['waitForDelivery'])
                     published.append(runtime.resolve_activity_config(step, ctx)['data'])
                     return {'published': True}
                 value = await execute(step, ctx)
@@ -66,11 +255,15 @@ class AIBuildStagesTests(unittest.TestCase):
                 for task in project.tasks[1:]:
                     entry = task.activities[0]
                     stage_input, emitted = starts[entry.id]
-                    self.assertEqual(stage_input['request']['Order'], sample, task.name)
+                    self.assertEqual(stage_input['request'], {'Order': sample}, task.name)
                     self.assertEqual(stage_input['original'], event, task.name)
                     self.assertEqual(emitted if task.name == 'Publication' else emitted['Order'],
                                      output if task.name == 'Publication' else sample, task.name)
+                    schema_id = entry.config['outputSchemaId']
+                    linked = next(item for item in project.schemas if item.id == schema_id)
+                    self.assertEqual(linked.name, 'target.json' if task.name == 'Publication' else 'source.xsd')
                 self.assertEqual(published, [output['document']])
+                self.assertEqual(attempts, ['confirmed'])
 
             with patch.object(runtime, 'execute', side_effect=with_publisher):
                 result = await runtime.run(router, event, resources=resources, project=project,
@@ -79,6 +272,8 @@ class AIBuildStagesTests(unittest.TestCase):
                 assert_starts()
                 starts.clear()
                 published.clear()
+                attempts.clear()
+                event = delivery()
                 debugger = DebugManager(runtime)
                 session = debugger.start(project, router.id, {}, resources, {}, [])['sessionId']
                 try:
@@ -280,6 +475,9 @@ class AIBuildStagesTests(unittest.TestCase):
                     event = {'messages': [{'data': text}]} if source[0] == 'kafka' else (
                         {'Data': text} if source[0] == 'pubsub' else {'body': text})
                     runtime = WorkflowRuntime()
+                    if router.activities[0].config.get('confirmOnSuccess'):
+                        event['ackId'] = runtime.register_acknowledgement(source[0], 'fixture')
+                        self.assertEqual(router.activities[-2].type, 'confirm')
                     execute = runtime.execute
                     captured = []
 

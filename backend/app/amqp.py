@@ -201,6 +201,7 @@ def _settlement(resources, acknowledge):
             return acknowledge(dead)
         finally:
             owned.close()
+    settle.release = owned.close
     return settle
 
 
@@ -228,6 +229,7 @@ def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
                 output = {"UserProperties": dict(message.application_properties or {}), "MessageProperties": {"deliveryMode": True, "messageID": str(message.message_id or ""), "expiration": message.expires_at_utc.isoformat() if message.expires_at_utc else None, "contentType": message.content_type, "correlationID": str(message.correlation_id or ""), "type": message.subject, "sessionId": message.session_id}, "body": str(message), "messageId": str(message.message_id or uuid.uuid4()), "deliveryCount": message.delivery_count, "lockToken": str(message.lock_token or "")}
                 if client_ack:
                     owned = resources.pop_all()
+                    settle.release = owned.close
                 return output, settle if client_ack else None
             except AmqpAdapterError:
                 raise

@@ -25,6 +25,12 @@ _MEMORY_ACKS: dict[str, tuple[asyncio.Queue, Any]] = {}
 _AMQP_SETTLEMENTS: dict[str, Any] = {}
 
 
+def _track_delivery(ctx, ack_id, settle):
+    if ctx is None or ctx.transport.get('brokerDelivery'):
+        raise RuntimeError('A generated receiver requires its own delivery context')
+    ctx.transport['brokerDelivery'] = (ack_id, settle)
+
+
 async def close_kafka() -> None:
     """Flush and stop cached async producers on their owning event loop."""
     producers = list(_KAFKA_PRODUCERS.values())
@@ -59,7 +65,7 @@ async def jms(kind: str, operation: str, connection: dict, cfg: dict, payload: A
     transport = ctx.transport if ctx is not None else {}
     destination = str(cfg.get('destination') or cfg.get('queue') or cfg.get('topic') or (transport.get('replyTo') if send else '') or '')
     if not destination: raise ValueError(f'{kind.upper()} destination is required')
-    client_ack = str(cfg.get('acknowledgeMode') or 'Auto').strip().lower() not in {'auto', 'automatic'}
+    client_ack = cfg.get('confirmOnSuccess') or str(cfg.get('acknowledgeMode') or 'Auto').strip().lower() not in {'auto', 'automatic'}
     if connection.get('mode') == 'memory':
         queue = _MEMORY_JMS.setdefault((kind, destination), asyncio.Queue())
         if send:
@@ -92,9 +98,15 @@ async def jms(kind: str, operation: str, connection: dict, cfg: dict, payload: A
             from uuid import uuid4
             delivery_id = str(uuid4())
             _MEMORY_ACKS[delivery_id] = (queue, value)
-            output.update({'ackId': delivery_id, '_jmsDeliveryId': delivery_id, '_jmsListenerKey': 'memory'})
+            output['ackId'] = delivery_id
+            if cfg.get('confirmOnSuccess'):
+                async def settle(success):
+                    acknowledge_jms('memory', delivery_id, success)
+                _track_delivery(ctx, delivery_id, settle)
+            else:
+                output.update(_jmsDeliveryId=delivery_id, _jmsListenerKey='memory')
         return output
-    from .native.java_bridge import execute_jms, start_jms_listener
+    from .native.java_bridge import execute_jms, start_jms_listener, settle_jms_delivery
     options = dict(cfg)
     options['topic'] = operation in {'publish', 'topic_subscriber'} or str(cfg.get('messagingStyle') or '').lower() == 'topic'
     if receive and (client_ack or operation == 'wait_request'):
@@ -112,10 +124,17 @@ async def jms(kind: str, operation: str, connection: dict, cfg: dict, payload: A
         except ValueError: pass
         delivery_id = str(output.get('deliveryId') or '')
         if not delivery_id: raise RuntimeError('JMS bridge did not return a delivery identifier')
+        if cfg.get('confirmOnSuccess'):
+            async def settle(success):
+                await settle_jms_delivery(listener, delivery_id, success)
+            _track_delivery(ctx, delivery_id, settle)
+            output.pop('deliveryId', None)
+        else:
+            output.update(_jmsDeliveryId=delivery_id, _jmsListenerKey=key)
         return {**output, 'body': body, 'count': 1, 'messages': [{'data': body}],
                 'replyTo': (output.get('headers') or {}).get('JMSReplyTo'),
                 'correlationId': (output.get('headers') or {}).get('JMSCorrelationID'),
-                'ackId': delivery_id, '_jmsDeliveryId': delivery_id, '_jmsListenerKey': key}
+                'ackId': delivery_id}
     if send and operation in {'reply', 'reply_message'} and transport.get('listenerKey') and transport.get('deliveryId'):
         listener = _JMS_LISTENERS.get(str(transport['listenerKey']))
         if listener is None: raise RuntimeError('Persistent JMS request session is no longer available')
@@ -177,8 +196,10 @@ async def snowflake(operation: str, connection: dict, cfg: dict, payload: Any) -
     return await asyncio.to_thread(snowflake_adapter.execute, connection, {**cfg, 'operation': operation}, payload)
 
 
-async def amqp(operation: str, connection: dict, cfg: dict, payload: Any) -> dict:
+async def amqp(operation: str, connection: dict, cfg: dict, payload: Any, ctx=None) -> dict:
     from .native.amqp import amqp_adapter
+    if cfg.get('confirmOnSuccess'):
+        cfg = {**cfg, 'acknowledgeMode': 'Client'}
     destination = str(cfg.get('queueName') or cfg.get('topicName') or cfg.get('entityName') or connection.get('entityName') or 'default')
     if connection.get('mode') == 'memory':
         queue = _MEMORY_JMS.setdefault(('amqp', destination), asyncio.Queue())
@@ -188,7 +209,15 @@ async def amqp(operation: str, connection: dict, cfg: dict, payload: Any) -> dic
         if operation in {'get', 'receive'}:
             try: body = await asyncio.wait_for(queue.get(), timeout=max(.001, float(cfg.get('receiveTimeout') or 30000) / 1000))
             except asyncio.TimeoutError: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
-            return {'received': True, 'body': body, 'destination': destination, 'UserProperties': {}, 'MessageProperties': {}}
+            output = {'received': True, 'body': body, 'destination': destination, 'UserProperties': {}, 'MessageProperties': {}}
+            if cfg.get('confirmOnSuccess'):
+                from uuid import uuid4
+                token = str(uuid4())
+                async def settle(success):
+                    if not success: queue.put_nowait(body)
+                _track_delivery(ctx, token, settle)
+                output['ackId'] = token
+            return output
     if operation == 'send':
         activity = {**cfg, 'body': cfg.get('body', cfg.get('message', payload))}
         return await asyncio.to_thread(amqp_adapter.send, connection, activity)
@@ -197,7 +226,13 @@ async def amqp(operation: str, connection: dict, cfg: dict, payload: Any) -> dic
         if not message: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
         if callback:
             from uuid import uuid4
-            token = str(uuid4()); _AMQP_SETTLEMENTS[token] = callback
+            token = str(uuid4())
+            if cfg.get('confirmOnSuccess'):
+                async def settle(success):
+                    await asyncio.to_thread(callback if success else callback.release)
+                _track_delivery(ctx, token, settle)
+            else:
+                _AMQP_SETTLEMENTS[token] = callback
             message['settlementToken'] = token; message['ackId'] = token
         return {'received': True, **message}
     if operation == 'dead_letter':
@@ -266,8 +301,10 @@ def close_sap() -> None:
         _SAP_ADAPTER.close_all()
 
 
-async def kafka(operation: str, connection: dict, cfg: dict, payload: Any) -> dict:
+async def kafka(operation: str, connection: dict, cfg: dict, payload: Any, ctx=None) -> dict:
     operation = {'send': 'publish', 'get': 'receive'}.get(operation, operation)
+    if cfg.get('confirmOnSuccess'):
+        cfg = {**cfg, 'maxMessages': 1}
     topic = str(cfg.get('topic') or connection.get('topic') or '')
     if not topic: raise ValueError('Kafka topic is required')
     if connection.get('mode') == 'memory':
@@ -282,6 +319,14 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any) -> di
             for _ in range(count - 1):
                 if queue.empty(): break
                 values.append(queue.get_nowait())
+            if cfg.get('confirmOnSuccess'):
+                from uuid import uuid4
+                token = str(uuid4())
+                async def settle(success):
+                    if not success:
+                        for value in values: queue.put_nowait(value)
+                _track_delivery(ctx, token, settle)
+                return {'topic': topic, 'count': len(values), 'messages': [{'data': value} for value in values], 'ackId': token}
             return {'topic': topic, 'count': len(values), 'messages': values}
     try:
         from aiokafka import AIOKafkaProducer, AIOKafkaConsumer
@@ -360,10 +405,17 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any) -> di
     if operation == 'receive':
         custom = cfg.get('assignCustomPartition', False)
         custom = custom if isinstance(custom, bool) else str(custom).lower() in ('true', '1', 'yes', 'on')
+        managed = bool(cfg.get('confirmOnSuccess'))
+        group_id = cfg.get('groupId') or connection.get('groupId') or 'mina'
+        security = {name: connection[key] for name, key in (
+            ('security_protocol', 'securityProtocol'), ('sasl_mechanism', 'saslMechanism'),
+            ('sasl_plain_username', 'username'), ('sasl_plain_password', 'password')) if connection.get(key)}
         consumer = AIOKafkaConsumer(*([] if custom else [topic]), bootstrap_servers=servers,
-                                   group_id=cfg.get('groupId') or connection.get('groupId'),
+                                   group_id=group_id,
                                    auto_offset_reset=cfg.get('autoOffsetReset', cfg.get('offsetReset', 'earliest')),
-                                   enable_auto_commit=bool(cfg.get('enableAutoCommit', cfg.get('autoCommit', True))))
+                                   enable_auto_commit=False if managed else bool(cfg.get('enableAutoCommit', cfg.get('autoCommit', True))),
+                                   **security)
+        handed_off = False
         try:
             await consumer.start()
             if custom:
@@ -379,8 +431,22 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any) -> di
             batch = await consumer.getmany(timeout_ms=int(cfg.get('timeoutMs') or 30000),
                                            max_records=max(1, int(cfg.get('maxMessages') or 1)))
             records = [record for partition in batch.values() for record in partition]
-            values = [record.value.decode(errors='replace') for record in records]
+            values = [record.value.decode(errors='replace') if record.value is not None else None for record in records]
             result = {'topic': topic, 'count': len(values), 'messages': values}
+            if managed and records:
+                from aiokafka import TopicPartition
+                from uuid import uuid4
+                token = str(uuid4())
+                async def settle(success):
+                    try:
+                        if success:
+                            await consumer.commit({TopicPartition(record.topic, record.partition): record.offset + 1 for record in records})
+                    finally:
+                        await consumer.stop()
+                _track_delivery(ctx, token, settle)
+                handed_off = True
+                result.update(ackId=token, messages=[{'data': value, 'topic': record.topic, 'partition': record.partition,
+                    'offset': record.offset, 'headers': dict(record.headers or ())} for value, record in zip(values, records)])
             if len(records) == 1:
                 from .observability import messaging_carrier
                 carrier = messaging_carrier({'headers': dict(getattr(records[0], 'headers', ()) or ())})
@@ -388,13 +454,16 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any) -> di
                     result['headers'] = carrier
             return result
         finally:
-            await consumer.stop()
+            if not handed_off:
+                await consumer.stop()
     raise ValueError(f'Unsupported Kafka operation: {operation}')
 
 
-async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any) -> dict:
+async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any, ctx=None) -> dict:
     global _PUBSUB_EXECUTOR
     operation = 'pull' if operation == 'subscribe' else operation
+    if cfg.get('confirmOnSuccess'):
+        cfg = {**cfg, 'acknowledgeMode': 'Client', 'maxMessages': 1}
     try:
         from google.cloud import pubsub_v1
         from google.oauth2 import service_account
@@ -445,8 +514,8 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any) -> d
             if not one_shot: _PUBSUB_PUBLISHERS[fingerprint] = client
         try:
             path = topic if topic.startswith('projects/') else client.topic_path(project_id, topic)
-            value = cfg.get('message', payload)
-            data = value if isinstance(value, bytes) else json.dumps(value, default=str).encode()
+            value = cfg.get('data', cfg.get('message', payload))
+            data = value if isinstance(value, bytes) else value.encode() if isinstance(value, str) else json.dumps(value, default=str).encode()
             attributes = {str(key): str(value) for key, value in (cfg.get('attributes') or {}).items()}
             inject_messaging(attributes)
             if _PUBSUB_EXECUTOR is None:
@@ -483,6 +552,7 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any) -> d
         subscriber_options = {'credentials': credentials}
         if connection.get('endpoint'): subscriber_options['client_options'] = {'api_endpoint':str(connection['endpoint'])}
         client = pubsub_v1.SubscriberClient(**subscriber_options)
+        handed_off = False
         try:
             path = subscription if subscription.startswith('projects/') else client.subscription_path(project_id, subscription)
             response = await asyncio.to_thread(client.pull, request={'subscription': path, 'max_messages': max(1, min(1000,int(cfg.get('maxMessages') or 1)))}, timeout=float(cfg.get('receiveTimeout') or cfg.get('timeoutSeconds') or cfg.get('timeout') or 30))
@@ -500,6 +570,19 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any) -> d
                 await asyncio.to_thread(client.acknowledge, request={'subscription':path,
                     'ack_ids':[item.ack_id for item in response.received_messages]})
             first = values[0] if values else {}
+            if first and cfg.get('confirmOnSuccess'):
+                ack_ids = [item.ack_id for item in response.received_messages]
+                async def settle(success):
+                    try:
+                        request = {'subscription': path, 'ack_ids': ack_ids}
+                        if success:
+                            await asyncio.to_thread(client.acknowledge, request=request)
+                        else:
+                            await asyncio.to_thread(client.modify_ack_deadline, request={**request, 'ack_deadline_seconds': 0})
+                    finally:
+                        await asyncio.to_thread(client.transport.close)
+                _track_delivery(ctx, first['ackId'], settle)
+                handed_off = True
             result = {'subscription': path, 'count': len(values), 'messages': values,
                       'MessageID': first.get('messageId'), 'PublishTime': first.get('publishTime'),
                       'Data': first.get('data'), 'Attributes': first.get('attributes', {}),
@@ -511,5 +594,6 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any) -> d
                     result['attributes'] = carrier
             return result
         finally:
-            await asyncio.to_thread(client.transport.close)
+            if not handed_off:
+                await asyncio.to_thread(client.transport.close)
     raise ValueError(f'Unsupported Pub/Sub operation: {operation}')

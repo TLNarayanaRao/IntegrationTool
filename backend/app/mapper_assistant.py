@@ -59,9 +59,21 @@ def _sample(value, depth=0, budget=None):
 
 def fields(schema):
     schema = _schema(schema)
-    if not isinstance(schema, dict) or not ('properties' in schema or schema.get('type') in ('object','array') or '$ref' in schema):
+    if not isinstance(schema, dict) or not ('properties' in schema or schema.get('type') in ('object','array') or
+                                           schema.keys() & {'$ref', 'allOf', 'anyOf', 'oneOf'}):
         schema = _sample(schema)
     root = schema; result = []; visited = 0
+    def merge(rows, required):
+        row = dict(rows[0], required=required)
+        if not all(item.get('nullable') for item in rows):
+            row.pop('nullable', None)
+        kinds = {item['type'] for item in rows}
+        if len(kinds) > 1:
+            row['type'] = 'number' if kinds <= {'integer', 'number'} else 'any'
+        if any(item['repeats'] != row['repeats'] for item in rows):
+            row['type'] = 'any'
+        return row
+
     def walk(node, path='', repeats=(), required=False, refs=(), depth=0):
         nonlocal visited
         visited += 1
@@ -75,7 +87,29 @@ def fields(schema):
             except (KeyError, IndexError, TypeError, ValueError): return
             if not isinstance(resolved, dict): return
             walk({**resolved, **{k:v for k,v in node.items() if k != '$ref'}},path,repeats,required,(*refs,ref),depth+1); return
+        compositions = [key for key in ('allOf', 'anyOf', 'oneOf') if node.get(key)]
+        if compositions:
+            base = {key: value for key, value in node.items() if key not in compositions}
+            if 'properties' in base or 'items' in base:
+                walk(base, path, repeats, required, refs, depth + 1)
+            for key in compositions:
+                groups = defaultdict(list)
+                for branch in node[key]:
+                    start = len(result)
+                    walk(branch, path, repeats, required, refs, depth + 1)
+                    # Count a field once per branch even if it is declared by
+                    # several nested composition keywords.
+                    by_path = {item['path']: item for item in result[start:]}
+                    del result[start:]
+                    for field, item in by_path.items():
+                        groups[field].append(item)
+                for rows in groups.values():
+                    mandatory = (any(row['required'] for row in rows) if key == 'allOf' else
+                                 len(rows) == len(node[key]) and all(row['required'] for row in rows))
+                    result.append(merge(rows, mandatory))
+            return
         kind = node.get('type', 'object' if 'properties' in node else 'any')
+        nullable = node.get('x-mina-nillable') or isinstance(kind, list) and 'null' in kind
         if isinstance(kind,list): kind = next((k for k in kind if k != 'null'),'any') if len([k for k in kind if k != 'null']) == 1 else 'any'
         if kind == 'array':
             if not path: raise ValueError('Wrap a root array in a named schema field before automatic mapping')
@@ -90,9 +124,13 @@ def fields(schema):
                 walk(child, (path+'.'+name).strip('.'),repeats,name in node.get('required',[]),refs,depth+1)
         elif path:
             result.append({'path':path,'name':path.rsplit('.',1)[-1], 'type':kind,
-                           'repeats':list(repeats), 'required':required})
+                           'repeats':list(repeats), 'required':required,
+                           **({'nullable': True} if nullable else {})})
     walk(schema)
-    return result
+    grouped = defaultdict(list)
+    for row in result:
+        grouped[row['path']].append(row)
+    return [merge(rows, any(row['required'] for row in rows)) for rows in grouped.values()]
 
 
 def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='general', aliases=None,
@@ -151,7 +189,8 @@ def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='
     protected = {r['target'] for r in existing if any(r.get(k) is not None and r.get(k)!='' for k in ('source','select'))
                  or 'constant' in r or r.get('operator') or r.get('functions') or r.get('occurrenceId') or r.get('condition') or r.get('whens')}
     structures = [r['target'] for r in existing if (r.get('operator') in LOOPS or r.get('duplicateOf')) and r['target'] not in reusable]
-    by_name = defaultdict(list); by_alias = defaultdict(list); by_word = defaultdict(set); by_path = {r['path']:r for r in source}
+    by_name = defaultdict(list); by_alias = defaultdict(list); by_word = defaultdict(set)
+    source_indices = {row['path']: index for index, row in enumerate(source)}
     for i,row in enumerate(source):
         by_name[_normal(row['name'])].append(i)
         by_alias[canonical.get(_normal(row['name']),_normal(row['name']))].append(i)
@@ -176,7 +215,7 @@ def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='
         explicit = choices.get(path)
         remembered = (learned or {}).get(path)
         for chosen in (explicit,remembered):
-            if chosen in by_path: indices.add(source.index(by_path[chosen]))
+            if chosen in source_indices: indices.add(source_indices[chosen])
         if len(indices)>1000: raise ValueError('More than 1000 candidate sources for one field; select a narrower matching branch')
         candidates = []
         for index in sorted(indices):
