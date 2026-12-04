@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="urn:example:commerce:order:v1"
+           xmlns:src="urn:example:commerce:order:v1"
+           elementFormDefault="qualified">
+  <xs:annotation>
+    <xs:documentation>Sample ecommerce order source schema with 40 ordered fields.</xs:documentation>
+  </xs:annotation>
+  <xs:element name="Order">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="order_id" type="xs:string"/>
+        <xs:element name="order_date" type="xs:dateTime"/>
+        <xs:element name="order_status" type="xs:string"/>
+        <xs:element name="currency_code" type="xs:string"/>
+        <xs:element name="customer_id" type="xs:string"/>
+        <xs:element name="customer_first_name" type="xs:string"/>
+        <xs:element name="customer_last_name" type="xs:string"/>
+        <xs:element name="customer_email" type="xs:string"/>
+        <xs:element name="customer_phone" type="xs:string"/>
+        <xs:element name="customer_type" type="xs:string"/>
+        <xs:element name="company_name" type="xs:string"/>
+        <xs:element name="billing_address_line1" type="xs:string"/>
+        <xs:element name="billing_address_line2" type="xs:string"/>
+        <xs:element name="billing_city" type="xs:string"/>
+        <xs:element name="billing_region" type="xs:string"/>
+        <xs:element name="billing_postal_code" type="xs:string"/>
+        <xs:element name="billing_country" type="xs:string"/>
+        <xs:element name="shipping_name" type="xs:string"/>
+        <xs:element name="shipping_address_line1" type="xs:string"/>
+        <xs:element name="shipping_address_line2" type="xs:string" nillable="true"/>
+        <xs:element name="shipping_city" type="xs:string"/>
+        <xs:element name="shipping_region" type="xs:string"/>
+        <xs:element name="shipping_postal_code" type="xs:string"/>
+        <xs:element name="shipping_country" type="xs:string"/>
+        <xs:element name="shipping_method" type="xs:string"/>
+        <xs:element name="requested_delivery_date" type="xs:date"/>
+        <xs:element name="warehouse_code" type="xs:string"/>
+        <xs:element name="sales_channel" type="xs:string"/>
+        <xs:element name="sales_rep_id" type="xs:string" nillable="true"/>
+        <xs:element name="payment_method" type="xs:string"/>
+        <xs:element name="payment_reference" type="xs:string"/>
+        <xs:element name="subtotal_amount" type="xs:decimal"/>
+        <xs:element name="discount_amount" type="xs:decimal"/>
+        <xs:element name="tax_amount" type="xs:decimal"/>
+        <xs:element name="shipping_amount" type="xs:decimal"/>
+        <xs:element name="total_amount" type="xs:decimal"/>
+        <xs:element name="item_count" type="xs:nonNegativeInteger"/>
+        <xs:element name="gift_wrap" type="xs:boolean"/>
+        <xs:element name="customer_note" type="xs:string"/>
+        <xs:element name="locale" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

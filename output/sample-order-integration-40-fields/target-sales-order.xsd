@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="urn:example:erp:sales-order:v1"
+           xmlns:tgt="urn:example:erp:sales-order:v1"
+           elementFormDefault="qualified">
+  <xs:annotation>
+    <xs:documentation>Sample ERP sales order target schema with 40 ordered fields.</xs:documentation>
+  </xs:annotation>
+  <xs:element name="SalesOrder">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="salesOrderKey" type="xs:string"/>
+        <xs:element name="createdAtUtc" type="xs:dateTime"/>
+        <xs:element name="lifecycleCode" type="xs:string"/>
+        <xs:element name="transactionCurrency" type="xs:string"/>
+        <xs:element name="accountKey" type="xs:string"/>
+        <xs:element name="contactGivenName" type="xs:string"/>
+        <xs:element name="contactFamilyName" type="xs:string"/>
+        <xs:element name="contactEmail" type="xs:string"/>
+        <xs:element name="contactPhoneE164" type="xs:string"/>
+        <xs:element name="accountSegment" type="xs:string"/>
+        <xs:element name="legalEntityName" type="xs:string"/>
+        <xs:element name="billToStreet" type="xs:string"/>
+        <xs:element name="billToUnit" type="xs:string"/>
+        <xs:element name="billToLocality" type="xs:string"/>
+        <xs:element name="billToStateCode" type="xs:string"/>
+        <xs:element name="billToZip" type="xs:string"/>
+        <xs:element name="billToCountryIso2" type="xs:string"/>
+        <xs:element name="shipToAttention" type="xs:string"/>
+        <xs:element name="shipToStreet" type="xs:string"/>
+        <xs:element name="shipToUnit" type="xs:string" nillable="true"/>
+        <xs:element name="shipToLocality" type="xs:string"/>
+        <xs:element name="shipToStateCode" type="xs:string"/>
+        <xs:element name="shipToZip" type="xs:string"/>
+        <xs:element name="shipToCountryIso2" type="xs:string"/>
+        <xs:element name="deliveryServiceCode" type="xs:string"/>
+        <xs:element name="promisedDeliveryDate" type="xs:date"/>
+        <xs:element name="fulfillmentSite" type="xs:string"/>
+        <xs:element name="originChannelCode" type="xs:string"/>
+        <xs:element name="ownerEmployeeKey" type="xs:string" nillable="true"/>
+        <xs:element name="tenderTypeCode" type="xs:string"/>
+        <xs:element name="tenderAuthorizationId" type="xs:string"/>
+        <xs:element name="merchandiseGross" type="xs:decimal"/>
+        <xs:element name="promoReduction" type="xs:decimal"/>
+        <xs:element name="salesTaxTotal" type="xs:decimal"/>
+        <xs:element name="freightCharge" type="xs:decimal"/>
+        <xs:element name="amountDue" type="xs:decimal"/>
+        <xs:element name="lineQuantityTotal" type="xs:nonNegativeInteger"/>
+        <xs:element name="giftPackagingRequested" type="xs:boolean"/>
+        <xs:element name="processingComment" type="xs:string" nillable="true"/>
+        <xs:element name="languageTag" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
