@@ -48,6 +48,18 @@ test('legacy mapper types keep Mapper artwork; unknown activities never borrow S
   assert.equal(icons.activityIconAsset({type:'future_activity'},catalog),'activity.svg');
 });
 
+test('Configuration uses palette labels for exact operations and imported aliases',()=>{
+  for(const entry of entries) {
+    assert.equal(icons.builtInActivityLabel({type:entry.type,config:{operation:entry.operation}},catalog),entry.label);
+  }
+  assert.equal(icons.builtInActivityLabel({type:'transform',config:{operation:'map'}},catalog),
+    entries.find(item=>item.type==='mapper').label);
+  assert.equal(icons.builtInActivityLabel({type:'kafka',config:{operation:'publish'}},catalog),
+    entries.find(item=>item.type==='kafka'&&item.operation==='send').label);
+  assert.equal(icons.builtInActivityLabel({type:'basic',config:{operation:'empty'}},catalog),'Empty');
+  assert.equal(icons.builtInActivityLabel({type:'future_activity'},catalog),'Future Activity');
+});
+
 test('connection menu and explorer share existing icons, including bundled JMS and Snowflake artwork',()=>{
   for(const type of ['http','http_client','http_server','ftp','sftp','ems','jms','kafka','pubsub','jdbc','snowflake','amqp','sap','sap_tid']) {
     const url=icons.connectionIconUrl(type);

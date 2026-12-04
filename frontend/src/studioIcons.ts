@@ -1,14 +1,30 @@
 import { activityIconUrl } from "./activityIconUrl";
 
 type ActivityIconDefinition = { type: string; operation?: string; asset: string };
-type IconActivity = { type: string; operation?: string; config?: { operation?: string } };
+type CatalogActivity = { type: string; operation?: string; config?: { operation?: string } };
+type ActivityLabelDefinition = ActivityIconDefinition & { label: string };
+const operationAliases: Record<string, string> = { "kafka.publish": "send", "ems.queue_sender": "send" };
 
-// Imported legacy mapper types have the same meaning and artwork as Mapper.
-export function activityIconAsset(activity: IconActivity, catalog: ReadonlyMap<string, readonly ActivityIconDefinition[]>): string {
+function activityDefinitions<T extends ActivityIconDefinition>(activity: CatalogActivity, catalog: ReadonlyMap<string, readonly T[]>) {
   const type = ["transform", "ai_transform"].includes(activity.type) ? "mapper" : activity.type;
-  const definitions = catalog.get(type);
   const operation = activity.operation || activity.config?.operation;
-  return (definitions?.find(item => item.operation === operation) || definitions?.[0])?.asset || "activity.svg";
+  const alias = operationAliases[`${type}.${operation}`];
+  const definitions = catalog.get(type) ?? [];
+  const matching = definitions.find(item => item.operation === operation) ||
+    (alias ? definitions.find(item => item.operation === alias) : undefined);
+  return { type, operation, matching, definitions };
+}
+
+export function activityIconAsset(activity: CatalogActivity, catalog: ReadonlyMap<string, readonly ActivityIconDefinition[]>): string {
+  const { matching, definitions } = activityDefinitions(activity, catalog);
+  return (matching || definitions[0])?.asset || "activity.svg";
+}
+
+export function builtInActivityLabel(activity: CatalogActivity, catalog: ReadonlyMap<string, readonly ActivityLabelDefinition[]>): string {
+  const { type, operation, matching, definitions } = activityDefinitions(activity, catalog);
+  const label = matching?.label || ((!operation || definitions.length === 1) ? definitions[0]?.label : undefined);
+  const name = type === "basic" && operation ? operation : [type, operation].filter(Boolean).join(" ");
+  return label || name.replace(/[_-]+/g, " ").replace(/\b[a-z]/g, letter => letter.toUpperCase()) || "Activity";
 }
 
 const connectionIcons: Record<string, string> = {

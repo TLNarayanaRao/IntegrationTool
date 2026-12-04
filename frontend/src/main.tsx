@@ -24,7 +24,7 @@ import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
-import { activityIconAsset, connectionIconUrl } from "./studioIcons";
+import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
 import { newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
 import { ArrowLeft, ArrowRight, Focus, Maximize, Server } from "lucide-react";
@@ -4792,6 +4792,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             <ActivityEditor
               projectId={project.id}
               node={node}
+              builtInName={builtInActivityLabel(node, canvasDefinitions)}
+              iconAsset={activityIconAsset(node, canvasDefinitions)}
               task={task}
               inputTargetRequest={inputTarget?.projectId === project.id && inputTarget.taskId === task.id && inputTarget.activityId === node.id ? inputTarget : undefined}
               removedInputTargets={currentSampleWarnings?.issues.flatMap(issue => issue.taskId === task.id && issue.activityId === node.id && issue.target?.kind === "input" && issue.target.field?.removed ? [issue.target.field] : [])}

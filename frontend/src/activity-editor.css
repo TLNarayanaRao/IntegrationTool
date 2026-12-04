@@ -59,6 +59,25 @@
 .contract-heading span small {
   display: block;
 }
+.activity-configuration-heading .studio-activity-icon {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+.activity-configuration-heading span,
+.activity-display-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.activity-display-name small,
+.activity-display-name strong {
+  display: block;
+}
+.activity-display-name small {
+  color: var(--muted);
+  margin-bottom: 5px;
+}
 .contract-heading span small {
   color: var(--muted);
   font-size: 10px;

@@ -46,6 +46,7 @@ import { activityCircuitDefaults, activityCircuitErrors, supportsActivityCircuit
 import { mappingTreeRows, MappingTreeRow } from "./mappingTree";
 import { validateMapping } from "./mappingValidation";
 import DataNodeIcon from "./DataNodeIcon";
+import ActivityIcon from "./ActivityIcon";
 import { newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
 const Braces = DataNodeIcon;
@@ -2055,6 +2056,8 @@ export function mappingImpactFields(node: any, task: any, tasks: any[], schemas:
 export default function ActivityEditor({
   projectId,
   node,
+  builtInName,
+  iconAsset,
   task,
   resources,
   tasks,
@@ -2120,14 +2123,11 @@ export default function ActivityEditor({
   if (tab === "configuration")
     return (
       <div className="activity-tab contract-config">
-        <div className="contract-heading">
-          <SettingsTitle
-            title="Activity configuration"
-
-          />
+        <div className="contract-heading activity-configuration-heading">
+          <SettingsTitle title={builtInName} iconAsset={iconAsset}/>
         </div>
         <div className="contract-grid">
-          {isParseRender(node) ? <span className="contract-label">{node.name}</span> : nameField}
+          {isParseRender(node) ? <div className="activity-display-name"><small>Display name</small><strong>{node.name}</strong></div> : nameField}
           {node.type !== "timer" && contract.configuration.filter((field) => !(node.type === "call_task" && field.key === "dynamicTaskId") && (!field.when || field.when(derivedConfiguration))).map((field) => field.type === "dataFormat" ? (
             <label key={field.key}>{field.label}
               <select value={cfg.dataFormatId || ""} onChange={event => {
@@ -2600,7 +2600,7 @@ function ActivityNameField({node,task,update}: any) {
     setDraft(candidate);
     if (candidate !== node.name) update({name:candidate});
   };
-  return <label>Display name<b>*</b><input value={draft} aria-invalid={!!error}
+  return <label>Display name<b>*</b><input value={draft} title={node.name} aria-invalid={!!error}
     onChange={event => setDraft(event.target.value)} onBlur={commit}
     onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setDraft(node.name); }}/>
     {error && <small className="endpoint-setup-error" role="alert">{error}</small>}</label>;
@@ -4540,11 +4540,11 @@ function ErrorEditor({ errors, policy, set }: any) {
     </div>
   );
 }
-function SettingsTitle({ title }: any) {
+function SettingsTitle({ title, iconAsset }: { title: string; iconAsset?: string }) {
   return (
     <>
       <div>
-        <Database />
+        {iconAsset ? <ActivityIcon asset={iconAsset}/> : <Database />}
         <span>
           <b>{title}</b>
         </span>

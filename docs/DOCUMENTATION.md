@@ -8,6 +8,11 @@ The documentation includes a searchable, expandable index and deep links to indi
 
 Activity Configuration, Input, Output, Advanced and Errors sections are generated from Studio's base contracts and documentation definitions. Tasks, groups, mapping, functions, shared connections, deployment, debugging, administration and security guides are included. Project-selected schemas, provider modes and JDBC parameters can change the fields shown in Studio: the reference does not substitute for those project-specific schemas. Provider prerequisites and production qualification still apply.
 
+Select an activity on the orchestration canvas to open **Configuration**.
+The heading uses the activity's built-in palette name, such as **Parse JSON**
+or **HTTP Request**. **Display name** shows the name assigned to that activity
+in the flow.
+
 Only explicitly selected product source files and guides are read. The generator does not inspect project data, environment credentials or user payloads. Existing implementation limitations are documented, not claimed as implemented.
 
 ## Project Explorer and task canvas
