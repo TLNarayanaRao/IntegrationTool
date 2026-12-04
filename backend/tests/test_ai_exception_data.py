@@ -127,7 +127,7 @@ class AIExceptionDataTests(unittest.TestCase):
             project = {'id': 'ai-file-regression', **response.json()['project']}
             task = project['tasks'][0]
             task['id'] = 'main'
-            stages = {item['name']: item for item in project['tasks'][1:]}
+            stages = {item['name']: item for item in project['tasks']}
             read = next(item for item in stages['Router']['activities'] if item['type'] == 'file')
             parse = next(item for item in stages['Router']['activities'] if item['type'] == 'json')
             render = next(item for item in stages['Transformation']['activities'] if item['type'] == 'json')

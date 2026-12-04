@@ -231,9 +231,18 @@ textarea.mapping-expression-multiline {
 }
 
 /* A short panel must scroll the test workspace instead of shrinking its cards. */
-.transform-map-test > :is(header, main, .transformation-tools, footer) {
+.transform-map-test > :is(header, main, .transformation-tools, .mapping-test-diagnostics, footer) {
   flex: 0 0 auto;
 }
+.mapping-test-diagnostics {
+  padding: 10px 12px;
+  border: 1px solid var(--danger, #e87982);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.mapping-test-diagnostics ol { margin: 6px 0 0; padding-inline-start: 22px; }
+.mapping-test-diagnostics li + li { margin-top: 8px; }
+.mapping-test-diagnostics li > :is(strong, small) { display: block; }
 .transform-map-test > main > section {
   min-height: 260px;
 }

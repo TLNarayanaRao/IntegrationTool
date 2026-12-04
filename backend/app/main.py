@@ -2608,6 +2608,7 @@ def mapper_xpath_functions(version: str = '1.0'):
 
 @app.post('/api/mapper/test')
 def mapper_test(payload: dict):
+    from .mapper import MappingRuleFailures
     from .transformation import test_mapping
     try:
         mappings = payload.get('mappings', []) or []
@@ -2615,13 +2616,18 @@ def mapper_test(payload: dict):
         if payload.get('targetSchema'): options = {**options, 'targetSchema': payload.get('targetSchema')}
         if payload.get('targetSchemaText'): options = {**options, 'targetSchemaText': payload.get('targetSchemaText')}
         if 'inputJson' in payload:
+            from .data_formats import DataFormats
+
             sample_json = payload['inputJson']
             if not isinstance(sample_json, str):
                 raise ValueError('JSON sample input must be text.')
-            test_input = json.loads(sample_json)
+            try:
+                test_input = DataFormats().json_activity({}, {'last': sample_json.removeprefix('\ufeff')})
+            except json.JSONDecodeError as exc:
+                raise ValueError(f'Invalid JSON sample at line {exc.lineno}, column {exc.colno}: {exc.msg}') from exc
         else:
             test_input = payload.get('input', {})
-        mapped = test_mapping(options, test_input, executor=execute_mapping)
+        mapped = test_mapping(options, test_input, executor=execute_mapping, collect_rule_errors=True)
         output = mapped['output']
         schema = options.get('targetSchema') or options.get('targetSchemaText')
         xml_binding = bool(options.get('xmlStylesheet') or options.get('generatedXmlBinding') or
@@ -2631,13 +2637,13 @@ def mapper_test(payload: dict):
         mapped_targets = sorted({str(rule.get('target')) for rule in active if rule.get('target')})
         # Preserve the runtime value and return a separate readable preview.
         output_format = 'json'
-        output_text = json.dumps(output, indent=2, ensure_ascii=False)
+        output_text = json.dumps(output, indent=2, ensure_ascii=False, allow_nan=False)
         if xml_binding:
             output_text, output_format = output['xmlString'], 'xml'
         elif isinstance(output, str):
             output_text = output
             output_format = 'xml' if output.lstrip().startswith('<') else 'text'
-        elif isinstance(schema, str) and schema.lstrip().startswith('<'):
+        elif mapped['valid'] and isinstance(schema, str) and schema.lstrip().startswith('<'):
             from .data_formats import DataFormats, render_xsd_value, xsd_shape
             bundle = DataFormats.schema_bundle({
                 '_formatSchemaPath': options.get('xmlTargetSchemaPath', ''),
@@ -2649,6 +2655,9 @@ def mapper_test(payload: dict):
             output_text = render_xsd_value(shape, value, pretty=True, default_namespace=True)
             output_format = 'xml'
         return {**mapped, 'outputText': output_text, 'outputFormat': output_format, 'mappingCount': len(active), 'mappedTargets': mapped_targets, 'diagnostics': {'mappedTargetCount': len(mapped_targets), 'loopCount': len([rule for rule in active if rule.get('operator') in ('for-each', 'for-each-group')]), 'conditionalCount': len([rule for rule in active if rule.get('operator') in ('if', 'when-otherwise', 'choose')])}}
+    except MappingRuleFailures as exc:
+        return JSONResponse({'detail': f'Mapping failed: {exc}', 'mappingErrors': exc.errors,
+                             'mappingErrorsTruncated': exc.truncated}, status_code=400)
     except Exception as exc: raise HTTPException(400, f'Mapping failed: {exc}')
 
 @app.post('/api/mapper/suite')

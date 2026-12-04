@@ -7,17 +7,18 @@ from itertools import islice
 from .mapper import execute, flatten_schema, validate_output
 
 
-def test_mapping(config, value, *, executor=execute):
+def test_mapping(config, value, *, executor=execute, collect_rule_errors=False):
     # Tests emulate the selected upstream output, without invoking connectors.
     document = {**(value if isinstance(value, dict) else {}), 'input': value, 'last': value}
     xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or
                        config.get('nativeOnly') and config.get('nativeXmlOutput'))
-    options = {**config, '_mapperSample': True}
+    diagnostics = {}
+    options = {**config, '_mapperSample': True, '_mappingDiagnostics': diagnostics if collect_rule_errors else None}
     if not xml_binding: options['validateOutput'] = False
     result = executor(document, config.get('mappings', []), options)
     schema = config.get('targetSchema') or config.get('targetSchemaText')
     errors = validate_output(result, schema, xsd_options=config) if not xml_binding and config.get('validateOutput', True) else []
-    return {'output': result, 'valid': not errors, 'validationErrors': errors}
+    return {'output': result, 'valid': not errors, 'validationErrors': errors, **diagnostics}
 
 
 def case_json(case, field):

@@ -1405,7 +1405,7 @@ class WorkflowRuntime(DataFormats):
             task_id = str(dynamic_value).strip() if dynamic_value not in (None, '') else str(cfg.get('taskId') or '').strip()
             task = find_subtask(project.tasks, task_id, caller_id=str(ctx.get('context', {}).get('taskId') or ''))
             if not task or task.kind != 'subtask': raise RuntimeError(f'Sub Task {task_id!r} was not found')
-            mapped_values = self.map_input_values(activity.config.get('inputMappings', {}), ctx)
+            mapped_values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
             mapped = self.unwrap_boundary(mapped_values, 'payload', ctx['last'] if isinstance(ctx['last'], dict) else {'value':ctx['last']})
             caller_origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
             protected_call = bool(task.library_origin and caller_origin.get('alias') != task.library_origin.get('alias'))

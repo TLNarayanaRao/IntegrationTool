@@ -788,7 +788,7 @@ def attach_mapping(proposal, assets):
         edges.append({'id': 'ai-mapping-output', 'source': marker['id'], 'target': target_node['id'], 'type': 'success'})
     collapsed = _collapse_schema_parser(main, marker, source_kind)
     if collapsed:
-        decisions.append(f'Combine {collapsed[0]} with schema validation in the mapping task so the input is parsed once.')
+        decisions.append(f'Combine {collapsed[0]} with the selected source schema.')
     predecessors = {edge['source'] for edge in edges if edge['target'] == marker['id']}
     if len(predecessors) != 1:
         raise ValueError('The mapping step needs one upstream document.')

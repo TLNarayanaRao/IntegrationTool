@@ -641,7 +641,7 @@ class DebugManager:
                     starter = next((item for item in target.activities if item.type == 'start'), None)
                     if starter is None:
                         starter = next(item for item in target.activities if item.id not in incoming)
-                    values = self.runtime.map_input_values(activity.config.get('inputMappings', {}), ctx)
+                    values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
                     mapped = self.runtime.unwrap_boundary(values, 'payload', ctx['last'])
                     child_context = {**ctx, 'input': mapped, 'last': mapped, 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], 'jdbcTransactions': {}, 'formatCursors': {}}
                     ctx['tasks'].setdefault(target.id, {'name': target.name, 'activities': {}})

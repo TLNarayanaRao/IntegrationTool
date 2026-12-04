@@ -8,10 +8,13 @@ from .ai_activity_catalog import publication_operation
 from .mapper import rewrite_references
 
 
-STAGES = ('Router', 'Enrichment', 'Filters', 'Validations', 'Transformation', 'Publication')
+STAGES = ('Filters', 'Validations', 'Enrichment', 'Transformation', 'Publication')
+ACTIVITY_ORDER = ('Router', 'Enrichment', 'Transformation', 'Publication')
 STAGE_INSTRUCTIONS = ('Return the ordered success path in the entry task. Include source processing, lookups, transformation and publication in that order. '
+                      'Parse the incoming request at most once. Reuse its parsed output in later steps. Use separate parsers only for distinct documents. '
                       'Use activity names and matching IDs with letters, digits, hyphens or underscores. '
-                      'Studio generates the six stage calls, workbook gates and transport settlement locally.')
+                      'Studio generates the Router and Main tasks, the five stage calls, workbook gates and transport settlement locally. '
+                      'Studio binds the transaction ID on Call Main. Omit any automatic transaction ID assignment from the proposed activities.')
 PATH = r'[A-Za-z_@][\w@-]*(?:\.(?:[\w@-]+))*'
 RULE_REF = rf'\$\{{(?:request|enrichment)(?:\.{PATH})?\}}'
 RULE_TOKEN = re.compile(rf'''{RULE_REF}|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|>=|<=|!=|==|[=<>()]|\b(?:and|or|not|true|false|null)\b''', re.I)
@@ -164,8 +167,15 @@ def _replace(value, root, replacement):
     if isinstance(value, list):
         return [_replace(item, root, replacement) for item in value]
     if isinstance(value, str) and root in value:
-        return rewrite_references(value, lambda item: '${' + replacement + item[2 + len(root):]
-                                  if item[2:] == root + '}' or item[2:].startswith(root + '.') else item)
+        def rewrite(item):
+            path = item[2:-1]
+            if path != root and not path.startswith((root + '.', root + '[')):
+                return item
+            # Subtask bindings use the runtime's zero-based dotted list offsets.
+            suffix = re.sub(r'\[(0*[1-9]\d*)\]', lambda index: '.' + str(int(index[1]) - 1), path[len(root):])
+            return '${' + replacement + suffix + '}'
+
+        return rewrite_references(value, rewrite)
     return value
 
 
@@ -268,15 +278,20 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         if not keys:
             keys = [path for path in paths if field_name(path) in {'orderid', 'customerid', 'accountid', 'itemid', 'businesskey'}][:12]
         schema_transactions = [path for path in paths if field_name(path) in ('transactionid', 'correlationid')]
-    transactions = explicit_transactions or schema_transactions or ['transactionId', 'transaction_id', 'correlationId']
+    transactions = explicit_transactions or schema_transactions
     stage_rules = (assets or {}).get('stageRules', {})
     rule_context = _rule_context(stage_rules)
+    early_rules, deferred_rules = {}, {}
+    for name, rules in stage_rules.items():
+        for rule in rules:
+            destination = deferred_rules if 'enrichment' in _rule_context({name: [rule]}) else early_rules
+            destination.setdefault(name, []).append(rule)
     for index, task in enumerate(roots, 1):
         path, handlers, handler_edges = _success_path(task)
         entry, terminal = path[0], path[-1]
         if any(not re.fullmatch(r'[A-Za-z0-9_-]+', item['id']) for item in path):
             raise ValueError(f'{task["name"]}: use activity identifiers with letters, digits, hyphens or underscores.')
-        stages = {name: [] for name in STAGES}
+        stages = {name: [] for name in ('Router', *STAGES)}
         confirms = []
         assignments = {}
         _preserve_variable_reads(entry, 'Entry', assignments)
@@ -300,10 +315,10 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                 stage = 'Router'
             else:
                 stage = pending_stage if pending_stage != 'Router' else 'Transformation'
-            if STAGES.index(stage) < STAGES.index(pending_stage):
+            if ACTIVITY_ORDER.index(stage) < ACTIVITY_ORDER.index(pending_stage):
                 raise ValueError(f'{task["name"]}: {item["name"]} is out of order for the {stage} stage. Describe source, enrichment, transformation and publication in that order.')
             pending_stage = stage
-            item['config'] = _replace(cfg, 'input', 'input.original')
+            item['config'] = _replace(cfg, 'input', 'input' if stage == 'Router' else 'input.original')
             _preserve_variable_reads(item, stage, assignments)
             stages[stage].append(item)
         _preserve_variable_reads(terminal, 'Entry', assignments)
@@ -315,13 +330,16 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             raise ValueError(f'{task["name"]}: a rule reads enrichment fields. Add the lookup to Enrichment or update the rule.')
 
         package = 'AI-Build' if len(roots) == 1 else f'AI-Build/Flow-{index}'
-        calls = [node(name, 'call_task', {'taskId': unique(f'{task["id"]}-{name.lower()}')}) for name in STAGES]
-        router, enrichment, filters, validations, transformation, publication = calls
+        main = node('Call-Main', 'call_task', {'taskId': unique(f'{task["id"]}-main')})
+        labels = {'Validations': 'Validation'}
+        calls = [node(labels.get(name, name), 'call_task', {'taskId': unique(f'{task["id"]}-{name.lower()}')}) for name in STAGES]
+        filters, validations, enrichment, transformation, publication = calls
         mapping_task = next((child for child in original_tasks if child['id'] == MAPPING_TASK_ID), None)
         delivery_task = next((child for child in original_tasks if child['id'] == 'ai-delivery'), None)
         transform_nodes = stages['Transformation']
-        mapping_call = transform_nodes[0] if mapping_task and len(roots) == 1 and len(transform_nodes) == 1 and (
-            transform_nodes[0]['config'].get('taskId') == MAPPING_TASK_ID) else None
+        contract_call = next((item for item in transform_nodes if item['type'] == 'call_task' and
+                              item['config'].get('taskId') == MAPPING_TASK_ID), None)
+        mapping_call = contract_call if mapping_task and len(roots) == 1 and len(transform_nodes) == 1 else None
         if mapping_call:
             transformation['config']['taskId'] = MAPPING_TASK_ID
             value = f'activities.{transformation["id"]}.output.value'
@@ -340,40 +358,61 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         source_field = SOURCES.get((source['type'], source['config'].get('operation')))
         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
         request = _ref(parsed['id'], 'value' if parsed['type'] == 'avro' else '') if parsed else _ref(source['id'], source_field)
-        return_value = _ref(router_steps[-1]['id']) if router_steps else '${input.value}'
-        # If the workbook checks body fields, decode early, but keep the raw input
-        # on the original data path for processors that explicitly consume it.
-        inspect_body = bool(keys or any(stage_rules.values()) or explicit_transactions or schema_transactions)
-        if not parsed and assets and 'contracts' in assets and inspect_body:
-            if mapping_task:
-                parser = next(item for item in mapping_task['activities'] if item['type'] in ('json', 'xml'))
-                parsed = node('Read-Request-Fields', parser['type'], {**parser['config'], 'validateOutput': False,
-                              'inputMappings': {'xmlString' if parser['type'] == 'xml' else 'jsonString': request}})
+        mapping_steps = []
+        if contract_call and mapping_task:
+            parser = mapping_task['activities'][1]
+            parse_options = parser['config']
+            if parsed and parsed['type'] == parser['type']:
+                # Preserve the parser's input binding and format options while
+                # applying the selected source contract at the same boundary.
+                parsed['config'] = {**parsed['config'], **parse_options}
+            else:
+                field = 'xmlString' if parser['type'] == 'xml' else 'jsonString'
+                # A collapsed explicit parser may have selected a nested field
+                # of the inbound activity. Bind that field before any stage runs.
+                bound = contract_call['config']['inputMappings']['payload']
+                if bound == '${last}' or parsed:
+                    bound = request
+                else:
+                    bound = _replace(_replace(bound, 'input.original', 'input'), 'last', f'activities.{source["id"]}.output')
+                parsed = node(parser['id'], parser['type'], {**parse_options, 'inputMappings': {field: bound}})
                 router_steps.append(parsed)
-                request = _ref(parsed['id'])
-                proposal['planningDecisions'] = [item for item in proposal.get('planningDecisions', []) if 'parsed once' not in item]
-                proposal['planningDecisions'].append('Inspect request fields in Router before evaluating workbook rules or logging selected business keys.')
+            request = _ref(parsed['id'])
+            mapping_steps = mapping_task['activities'][2:-1]
+            if not mapping_call:
+                steps = [mapping_task['activities'][0], *mapping_steps, mapping_task['activities'][-1]]
+                project['tasks'][project['tasks'].index(mapping_task)] = {
+                    **mapping_task, 'activities': steps, 'transitions': linear(steps),
+                }
+                contract_call['config']['inputMappings']['payload'] = '${input.request}'
+            proposal['planningDecisions'].append('The input is parsed once and validated in Router. Downstream stages reuse the parsed request.')
         if not parsed and 'request' in rule_context and source_field:
             raise ValueError(f'{task["name"]}: rules need structured request fields. Add Parse JSON or Parse XML before checking the request, or attach the source and target contracts.')
         request_path = request[:-1] + '.'
-        transaction = 'coalesce(' + ', '.join([*(request_path + path + '}' for path in transactions),
-                                               _ref(source['id'], 'correlationId'), _ref(source['id'], 'headers.JMSCorrelationID'),
-                                               _ref(source['id'], 'headers.x-correlation-id'), 'uuid()']) + ')'
-        assign = node('Set-Transaction-ID', 'basic', {'operation': 'assign', 'variable': 'transactionId', 'inputMappings': {'value': transaction}})
+        transaction_paths = transactions or (
+            ['transactionId'] if not (assets and 'contracts' in assets) and
+            (parsed and parsed['type'] == 'json' or source['type'] in ('http_listener', 'rest')) else []
+        )
+        transaction = (f'string(coalesce({", ".join(request_path + path + "}" for path in transaction_paths)}, uuid()))'
+                       if transaction_paths else 'uuid()')
+        main['config']['inputMappings'] = {'payload.request': request, 'payload.original': '${input}',
+                                           'payload.transactionId': transaction}
         business_keys = {key: request_path + key + '}' for key in keys}
-        message = 'concat("Received request. transactionId=", ${vars.transactionId})'
-        router_log = node('Log-Request', 'log', {'operation': 'write', 'level': 'INFO',
-                          'inputMappings': {'message': message, **({'payload': business_keys} if keys else {})}})
+        router_logs = []
+        if keys or explicit_transactions:
+            message = f'concat("Received request. transactionId=", {_ref(main["id"], "transactionId")})'
+            router_logs.append(node('Log-Request', 'log', {'operation': 'write', 'level': 'INFO',
+                                    'inputMappings': {'message': message, **({'payload': business_keys} if keys else {})}}))
 
-        for i, (name, call) in enumerate(zip(STAGES, calls)):
+        contract = {'request': {'description': 'Original parsed request from Router.'},
+                    'original': {'description': 'Original Router input before parsing.'},
+                    'transactionId': {'type': 'string'}}
+        for name, call in zip(STAGES, calls):
             start = node(f'{name}-Start', 'start', {'inputMappings': {'payload': '${input.value}'}})
-            if i == 0:
-                value = {'value': return_value, 'request': request, 'transactionId': '${vars.transactionId}'}
-                steps = [start, *router_steps, assign, router_log, node('Router-End', 'end', {'inputMappings': value})]
-            elif name == 'Transformation' and mapping_call:
+            if name == 'Transformation' and mapping_call:
                 finish = mapping_task['activities'][-1]
                 outputs = {'value.' + key: expr for key, expr in finish['config']['inputMappings'].items()}
-                steps = [start, *mapping_task['activities'][1:-1], node('Transformation-End', 'end', {'inputMappings': outputs})]
+                steps = [start, *mapping_steps, node('Transformation-End', 'end', {'inputMappings': outputs})]
                 project['tasks'].remove(mapping_task)
             else:
                 outputs = {'value': '${last}'}
@@ -381,57 +420,104 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                     outputs = {'value': '${input.value}', 'data': '${last}'}
                 steps = [start, *stages[name], node(f'{name}-End', 'end', {'inputMappings': outputs})]
             stage_edges = linear(steps)
-            if rules := stage_rules.get(name):
+            if rules := early_rules.get(name):
                 steps, stage_edges = _rule_steps(name, start, steps[-1], rules, node, edge)
+            if name == 'Enrichment' and deferred_rules:
+                lookup, finish = steps[-2:]
+                stage_edges.pop()
+                steps.pop()
+                lookup_output = f'activities.{lookup["id"]}.output'
+                # Keep the lookup output stable even when a policy evaluates several conditions.
+                finish['config']['inputMappings']['data'] = _ref(lookup['id'])
+                pending = [(stage, deferred_rules[stage]) for stage in STAGES if stage in deferred_rules]
+                check = lookup
+                for rule_index, (stage, rules) in enumerate(pending):
+                    following = finish if rule_index == len(pending) - 1 else node(f'After-Enrichment-{stage}', 'basic', {'operation': 'empty'})
+                    bound = [(_replace(condition, 'input.enrichment', lookup_output), reason) for condition, reason in rules]
+                    checks, links = _rule_steps(stage, check, following, bound, node, edge)
+                    steps.extend(checks[1:])
+                    stage_edges.extend(links)
+                    check = following
             position(steps)
-            stage_task = {'id': call['config']['taskId'], 'name': name, 'kind': 'subtask', 'package_path': package,
-                          'activities': steps, 'transitions': stage_edges}
+            stage_task = {'id': call['config']['taskId'], 'name': labels.get(name, name), 'kind': 'subtask', 'package_path': package,
+                          'activities': steps, 'transitions': stage_edges,
+                          'input_schema': {'type': 'object', 'properties': {**contract, 'value': {
+                              'description': 'Transformed data for publication.' if name == 'Publication' else 'Parsed working data.'}}}}
             project['tasks'].append(stage_task)
-            if rules and policy_tasks is not None:
+            if early_rules.get(name) and policy_tasks is not None:
                 policy_tasks.append(stage_task)
-            call['config']['inputMappings'] = {'value': '${last}' if i == 0 else '${last.value}', 'original': '${input}'}
-            if name == 'Transformation' and mapping_call:
-                bound = mapping_call['config']['inputMappings']['payload']
-                call['config']['inputMappings']['value'] = _replace(_replace(bound, 'last', 'last.value'), 'input.original', 'input')
-            if i:
-                call['config']['inputMappings'].update(request=_ref(router['id'], 'request'), transactionId=_ref(router['id'], 'transactionId'))
-            if i > 1 and stages['Enrichment']:
-                call['config']['inputMappings']['enrichment'] = _ref(enrichment['id'], 'data')
+            value = _ref(transformation['id'], 'value') if name == 'Publication' else '${input.request}'
+            call['config']['inputMappings'] = {'payload.value': value, 'payload.original': '${input.original}',
+                                               'payload.request': '${input.request}', 'payload.transactionId': '${input.transactionId}'}
+            if name in ('Transformation', 'Publication') and stages['Enrichment']:
+                stage_task['input_schema']['properties']['enrichment'] = {'description': 'Result of the enrichment lookup.'}
+                call['config']['inputMappings']['payload.enrichment'] = _ref(enrichment['id'], 'data')
+
+        if policy_tasks is not None:
+            for name in STAGES:
+                if rules := deferred_rules.get(name):
+                    start, finish = node('Policy-Start', 'start'), node('Policy-End', 'end')
+                    steps, links = _rule_steps(name, start, finish, rules, node, edge)
+                    policy_tasks.append({'id': unique('policy-' + name), 'name': name, 'kind': 'subtask',
+                                         'activities': steps, 'transitions': links})
+
+        main_start = node('Main-Start', 'start', {'inputMappings': {'payload': '${input.request}'}})
+        main_end = node('Main-End', 'end', {'inputMappings': {'value': '${last.value}', 'transactionId': '${input.transactionId}'}})
+        main_steps = [main_start, *calls, main_end]
+        main_edges = linear(main_steps)
+        for name, gate, enabled in (('Filters', filters, early_rules.get('Filters')),
+                                    ('Validation', validations, early_rules.get('Validations')),
+                                    ('Enrichment', enrichment, deferred_rules)):
+            if not enabled:
+                continue
+            continuation = next(item for item in main_edges if item['source'] == gate['id'])
+            continuation['type'] = 'success_no_match'
+            rejected = node(f'Main-End-{name}', 'end', {'inputMappings': {'result': '${last}'}})
+            rejected['position']['y'] = 270
+            main_steps.append(rejected)
+            main_edges.append(edge(gate, rejected, 'success_condition', '${last.rejected} = true'))
+        position(main_steps)
+        project['tasks'].insert(project['tasks'].index(task) + 1, {'id': main['config']['taskId'], 'name': 'Main', 'kind': 'subtask',
+                               'package_path': package, 'activities': main_steps, 'transitions': main_edges,
+                               'input_schema': {'type': 'object', 'properties': contract}})
 
         # Keep the transport terminal on its owning task, where the request
         # socket or acknowledgement handle is available.
-        result = '${last.value}'
+        main_value = f'activities.{main["id"]}.output.value'
+        result = '${' + main_value + '}'
         if terminal['type'] == 'http_response':
-            terminal['config'] = _replace(terminal['config'], 'last', 'last.value')
+            terminal['config'] = _replace(terminal['config'], 'last', main_value)
             if 'body' not in terminal['config'] and 'body' not in terminal['config'].get('inputMappings', {}):
                 media = 'application/xml' if assets and assets.get('target', ({}, '', '', 'json'))[3] == 'xml' else 'application/json'
                 body = 'document' if assets and 'contracts' in assets else ''
                 _wire_document(terminal, _ref(transformation['id'], 'value' + ('.' + body if body else '')),
                                terminal['config'].get('contentType') or media)
         elif not confirms:
-            terminal['config'] = _replace(terminal['config'], 'last', 'last.value')
+            terminal['config'] = _replace(terminal['config'], 'last', main_value)
             terminal['config'].setdefault('inputMappings', {'result': result})
-        main_steps = [entry, *calls, *confirms, terminal]
-        main_edges = linear(main_steps)
-        for gate, status, next_call in ((filters, 'filtered', validations), (validations, 'validation-failed', transformation)):
-            if not stage_rules.get('Filters' if status == 'filtered' else 'Validations'):
-                continue
-            main_edges.remove(next(item for item in main_edges if item['source'] == gate['id']))
-            rejected = node(status, 'http_response', {'operation': 'response', 'statusCode': 204 if status == 'filtered' else 422,
-                                'inputMappings': {'body': '""' if status == 'filtered' else _ref(gate['id'])}}) if terminal['type'] == 'http_response' else node(
-                         status, 'end', {'inputMappings': {'result': _ref(gate['id'])}})
-            reject_steps = [node(f'{status}-Confirm', 'confirm', dict(item['config'])) for item in confirms] + [rejected]
-            for step in reject_steps:
-                step['position']['y'] = 270 if status == 'filtered' else 400
-            main_steps.extend(reject_steps)
-            main_edges.extend([edge(gate, reject_steps[0], 'success_condition', '${last.rejected} = true'),
-                               edge(gate, next_call, 'success_no_match'), *linear(reject_steps)])
-        position(main_steps)
-        task.update(activities=[*main_steps, *handlers], transitions=[*main_edges, *handler_edges])
+        router_flow = [entry, *router_steps, main, *router_logs, *confirms, terminal]
+        router_edges = linear(router_flow)
+        if stage_rules and any(stage_rules.values()):
+            junction = router_flow[-2]
+            router_edges[-1]['type'] = 'success_no_match'
+            for name, status, code in (('Filters', 'filtered', 204), ('Validations', 'validation-failed', 422)):
+                if not stage_rules.get(name):
+                    continue
+                rejected = node(status, 'http_response', {'operation': 'response', 'statusCode': code,
+                                'inputMappings': {'body': '""' if code == 204 else _ref(main['id'])}}) if terminal['type'] == 'http_response' else node(
+                                    status, 'end', {'inputMappings': {'result': _ref(main['id'])}})
+                rejected['position']['y'] = 270 if code == 204 else 400
+                router_flow.append(rejected)
+                router_edges.append(edge(junction, rejected, 'success_condition', f'{_ref(main["id"], "status")} = {json.dumps(status)}'))
+        position(router_flow)
+        task.update(name='Router' if len(roots) == 1 else f'Router-{index}',
+                    activities=[*router_flow, *handlers], transitions=[*router_edges, *handler_edges])
     root_ids = {task['id'] for task in roots}
     project['tasks'] = [*roots, *(task for task in project['tasks'] if task['id'] not in root_ids)]
-    proposal['planningDecisions'] = [*proposal.get('planningDecisions', []), 'Generate Router, Enrichment, Filters, Validations, Transformation and Publication in that order.']
-    proposal['summary'] += ' Generated the six standard integration stages.'
+    proposal['planningDecisions'] = [*proposal.get('planningDecisions', []),
+        'Router calls Main. Main runs Filters, Validation, Enrichment, Transformation and Publication in that order.',
+        *(['Enrichment-dependent rules run immediately after the lookup because their data is unavailable to the earlier stages.'] if deferred_rules else [])]
+    proposal['summary'] += ' Generated Router and Main with five integration stages.'
     return proposal
 
 

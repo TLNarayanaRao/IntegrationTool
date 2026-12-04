@@ -386,7 +386,6 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY timer END
     # CAPABILITY confirm START
     if kind == 'confirm':
-        from . import connectors
         delivery = ctx.transport
         delivery_id, listener_key = delivery.get('deliveryId'), delivery.get('listenerKey')
         if not delivery_id or not listener_key:
@@ -395,6 +394,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         if str(cfg.get('ackId') or cfg.get('acknowledgementHandle') or delivery_id) != str(delivery_id):
             raise RuntimeError('Confirm Message acknowledgement handle does not match the active delivery')
         if delivery.get('completed'): raise RuntimeError('Delivery was already confirmed')
+        from . import connectors
         if delivery.get('technology') == 'sap':
             await connectors.settle_sap_delivery(delivery, True)
         else:

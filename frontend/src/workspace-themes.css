@@ -10,7 +10,13 @@
 .runtime-status-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .runtime-status-button .runtime-status-text { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .runtime-status-button progress { width: clamp(25px, 6vw, 72px); height: 7px; flex-shrink: 0; accent-color: var(--accent); }
-.welcome-runtime-status { position: fixed; bottom: 10px; right: 10px; z-index: 25; font-size: .85rem; }
+.welcome-runtime-status {
+  display: flex;
+  min-width: 0;
+  font-size: .85rem;
+  letter-spacing: normal;
+}
+.welcome-runtime-status .runtime-status-button { max-width: min(380px, 100%); }
 .runtime-status-modal > main { display: block; }
 .runtime-status-modal > main :is(p,li) { overflow-wrap: anywhere; color: var(--text); }
 .runtime-status-modal > main ul { padding-inline-start: 1.3rem; }

@@ -20,6 +20,15 @@ class MappingExecutionLimit(ValueError):
     """An execution-wide guard that field recovery must not suppress."""
 
 
+class MappingRuleFailures(ValueError):
+    """Field-level diagnostics collected while testing a visual mapping."""
+
+    def __init__(self, errors, truncated):
+        self.errors = list(errors)
+        self.truncated = truncated
+        super().__init__('; '.join(f'{item["target"]}: {item["message"]}' for item in self.errors))
+
+
 def pattern_matches(pattern, value, full=False):
     """Bound untrusted pattern matching; never fall back to unbounded re."""
     try: import regex
@@ -1419,6 +1428,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     custom_functions = {item['name']: item for item in options.get('customFunctions', []) if item.get('name')}
     lookup_tables = options.get('lookupTables', {})
     error_behavior = str(options.get('onMappingError') or 'fail').lower()
+    diagnostics = options.get('_mappingDiagnostics')
+    collect_errors = options.get('_mapperSample') is True and isinstance(diagnostics, dict)
+    field_errors = {}
+    truncated = False
+    unrecovered = False
     result: dict[str, Any] = {}
     raw_rules = [{'target': key, 'source': value} for key, value in mappings.items()] if isinstance(mappings, dict) else mappings or []
     rules = active_mapping_rules(raw_rules)
@@ -1557,12 +1571,39 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             return resolve_value({'source': rule.get('otherwise')}, scope, scope_source), True
         return resolve_value(rule, scope, scope_source), True
 
-    def recover_field(error):
-        if isinstance(error, MappingExecutionLimit) or error_behavior not in ('skip-field', 'use-null'):
+    def recover_field(error, rule, target=None, source=None, *, recoverable=True):
+        nonlocal truncated, unrecovered
+        if isinstance(error, MappingExecutionLimit):
             raise error
-        return _OMIT if error_behavior == 'skip-field' else None
+        if collect_errors:
+            unrecovered |= not recoverable or error_behavior not in ('skip-field', 'use-null')
+            target = target or str(rule['target'])
+            source = str(source or rule.get('select') or rule.get('source') or '')[:512]
+            functions = [item if isinstance(item, str) else item.get('name')
+                         for item in rule.get('functions') or [] if isinstance(item, (str, dict))]
+            message = str(error)
+            if isinstance(error, TypeError) and message.startswith(('float()', 'int()')) and 'NoneType' in message:
+                message = 'Expected a number, but a source value is missing or null.'
+            message = message[:512] or 'The mapping rule could not be evaluated.'
+            key = (target, source, message)
+            if len(field_errors) < 100:
+                field_errors.setdefault(key, {'target': target, 'source': source, 'message': message,
+                                              'functions': [name for name in functions if isinstance(name, str)]})
+            elif key not in field_errors:
+                truncated = True
+        elif not recoverable or error_behavior not in ('skip-field', 'use-null'):
+            raise error
+        return None if error_behavior == 'use-null' else _OMIT
 
-    def mapped_value(rule: dict, value: Any, *, collection_item=False):
+    def check_preview_numbers(value):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
+        if isinstance(value, (dict, list, tuple)):
+            for child in value.values() if isinstance(value, dict) else value:
+                tick()
+                check_preview_numbers(child)
+
+    def mapped_value(rule: dict, value: Any, *, collection_item=False, target=None):
         try:
             value = transform_value(value, rule.get('functions', []), lookup_tables)
             if options.get('inputMappingSemantics') and rule.get('operator') == 'copy-of' and not rule.get('duplicateOf') and not isinstance(value, list):
@@ -1577,28 +1618,47 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             target_type = rule.get('targetType') or ''
             if collection_item:
                 target_type = target_type.removesuffix('[]')
-            return _coerce(value, target_type, str(options.get('typeCoercion') or 'safe').lower(), tick)
+            value = _coerce(value, target_type, str(options.get('typeCoercion') or 'safe').lower(), tick)
+            if collect_errors:
+                check_preview_numbers(value)
+            return value
         except Exception as error:
-            return recover_field(error)
+            return recover_field(error, rule, target)
 
-    def map_field(rule, scope=_OMIT, scope_source=''):
+    def map_field(rule, scope=_OMIT, scope_source='', target=None):
         try:
             value, present = conditional_value(rule, scope, scope_source)
         except Exception as error:
-            return recover_field(error)
-        return mapped_value(rule, value) if present else _OMIT
+            return recover_field(error, rule, target)
+        return mapped_value(rule, value, target=target) if present else _OMIT
 
-    def render_loop(loop: dict, scope: Any = _OMIT, scope_source: str = '') -> list[Any]:
+    def write_field(output, path, value, rule, target=None):
+        if value is _OMIT: return
+        if not collect_errors:
+            set_path(output, path, value)
+            return
+        try:
+            set_path(output, path, value)
+        except ValueError as error:
+            recover_field(error, rule, target, recoverable=False)
+
+    def render_loop(loop: dict, scope: Any = _OMIT, scope_source: str = '', diagnostic_path=None) -> list[Any]:
         loop_source = _clean_path(loop.get('select') or loop.get('source', ''))
-        value = resolve_value(loop, scope, scope_source)
+        try:
+            value = resolve_value(loop, scope, scope_source)
+        except Exception as error:
+            if not collect_errors: raise
+            recover_field(error, loop, diagnostic_path, recoverable=False)
+            return []
         if loop_source == 'current-group()': loop_source = scope_source
         values = value if isinstance(value, list) else ([] if value in (None, '') else [value])
         operator = str(loop.get('operator', '')).lower()
         if operator == 'copy-of':
             copied = []
-            for item in values:
+            for index, item in enumerate(values, start=1):
                 tick()
-                value = mapped_value(loop, item, collection_item=True)
+                target = f'{diagnostic_path}[{index}]' if collect_errors else None
+                value = mapped_value(loop, item, collection_item=True, target=target)
                 if value is not _OMIT: copied.append(value)
             return copied
         iterations = [(item, None, _OMIT) for item in values]
@@ -1606,11 +1666,15 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             grouped = {}
             group_by = str(loop.get('groupBy') or '').strip()
             inherited_group, inherited_key = loop_contexts[-1][1:] if loop_contexts else (None, _OMIT)
-            for item in values:
+            for index, item in enumerate(values, start=1):
                 if group_by:
                     loop_contexts.append((item, inherited_group, inherited_key))
                     try:
                         key = resolve_value({'source': group_by}, item, loop_source, grouping_key=True)
+                    except Exception as error:
+                        if not collect_errors: raise
+                        recover_field(error, loop, f'{diagnostic_path}[{index}]', group_by, recoverable=False)
+                        continue
                     finally:
                         loop_contexts.pop()
                 else:
@@ -1643,10 +1707,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if operator == 'for-each-group':
                 return [{'key': str(key), 'items': group} for _, group, key in iterations]
             return values
-        for current, current_group, key in iterations:
+        for index, (current, current_group, key) in enumerate(iterations, start=1):
             tick()
+            item_path = f'{diagnostic_path}[{index}]' if collect_errors else None
             if child_free and (loop.get('duplicateOf') or operator == 'for-each' and scalar_array):
-                item = mapped_value(loop, current, collection_item=True)
+                item = mapped_value(loop, current, collection_item=True, target=item_path)
                 if item is not _OMIT: output.append(item)
                 continue
             if current_group is None and loop_contexts:
@@ -1656,20 +1721,35 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             for child in direct:
                 relative_target = _relative_path(str(child['target']), target)
                 if relative_target is None or not relative_target: continue
-                child_value = map_field(child, current, loop_source)
-                if child_value is not _OMIT: set_path(item_result, relative_target, child_value)
+                child_path = f'{item_path}.{relative_target}' if collect_errors else None
+                child_value = map_field(child, current, loop_source, child_path)
+                write_field(item_result, relative_target, child_value, child, child_path)
             for nested in nested_loops:
                 relative_target = _relative_path(str(nested['target']), target)
                 if relative_target:
                     nested_scope = current_group if _clean_path(nested.get('source')) == 'current-group()' else current
-                    merge_loop(item_result, relative_target, render_loop(nested, nested_scope, loop_source), nested)
+                    nested_path = f'{item_path}.{relative_target}' if collect_errors else None
+                    write_loop(item_result, relative_target, nested, nested_scope, loop_source, nested_path)
             loop_contexts.pop()
             try:
                 item = transform_value(item_result, loop.get('functions', []), lookup_tables)
+                if collect_errors and loop.get('functions'):
+                    check_preview_numbers(item)
             except Exception as error:
-                item = recover_field(error)
+                item = recover_field(error, loop, item_path)
             if item is not _OMIT: output.append(item)
         return output
+
+    def write_loop(output, target, loop, scope=_OMIT, scope_source='', diagnostic_path=None):
+        path = diagnostic_path or target
+        generated = render_loop(loop, scope, scope_source, path)
+        if not collect_errors:
+            merge_loop(output, target, generated, loop)
+            return
+        try:
+            merge_loop(output, target, generated, loop)
+        except ValueError as error:
+            recover_field(error, loop, path, recoverable=False)
 
     top_loops = child_loops.get(None, [])
     loop_targets = [str(loop['target']).strip('.') for loop in top_loops if not loop.get('duplicateOf')]
@@ -1677,11 +1757,15 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         target = str(rule['target']).strip('.')
         if id(rule) in loop_ids or rule.get('occurrenceId') or any(under(target, loop_target) for loop_target in loop_targets): continue
         value = map_field(rule)
-        if value is not _OMIT: set_path(result, target, value)
+        write_field(result, target, value, rule)
     for loop in top_loops:
         target = str(loop['target'])
-        merge_loop(result, target, render_loop(loop), loop)
+        write_loop(result, target, loop)
     tick()
+    if unrecovered:
+        raise MappingRuleFailures(field_errors.values(), truncated)
+    if field_errors:
+        diagnostics.update(mappingErrors=list(field_errors.values()), mappingErrorsTruncated=truncated)
     if options.get('removeEmptyStructures'): result = _clean_empty(result)
     schema = options.get('targetSchema') or options.get('targetSchemaText')
     if options.get('nativeOnly') and options.get('nativeXmlOutput'):

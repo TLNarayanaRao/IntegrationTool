@@ -10,6 +10,47 @@ from app.java_bridge import SapJcoWorker
 class SapMapperTests(unittest.TestCase):
     def setUp(self): self.client = TestClient(app)
 
+    def test_map_and_test_reports_independent_failures_and_repeating_paths(self):
+        payload = {
+            'input': {'lines': [{'amount': 'bad'}, {'amount': None}]},
+            'mappings': [
+                {'target': 'total', 'source': 'number(${input.total})'},
+                {'target': 'items', 'source': '${input.lines}', 'operator': 'for-each'},
+                {'target': 'items.amount', 'source': '${input.lines.amount}', 'functions': ['number']},
+                {'target': 'ignored', 'source': 'number(${input.ignored})', 'enabled': False},
+            ],
+        }
+        response = self.client.post('/api/mapper/test', json=payload)
+        self.assertEqual(response.status_code, 400, response.text)
+        errors = response.json()['mappingErrors']
+        self.assertEqual([error['target'] for error in errors], ['total', 'items[1].amount', 'items[2].amount'])
+        self.assertIn('missing or null', errors[0]['message'])
+        self.assertEqual(errors[0]['source'], 'number(${input.total})')
+        self.assertEqual(errors[1]['functions'], ['number'])
+        self.assertFalse(response.json()['mappingErrorsTruncated'])
+        recovery = self.client.post('/api/mapper/test', json={**payload, 'options': {'onMappingError': 'use-null'}})
+        self.assertEqual(recovery.status_code, 200, recovery.text)
+        self.assertEqual(recovery.json()['mappingErrors'], errors)
+        self.assertEqual(recovery.json()['output'], {'total': None, 'items': [{'amount': None}, {'amount': None}]})
+
+    def test_map_and_test_rejects_invalid_json_and_reports_non_finite_calculations(self):
+        response = self.client.post('/api/mapper/test', json={'inputJson': '{\n  "amount":\n}'})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn('Invalid JSON sample at line 3, column 1', response.json()['detail'])
+        for unsafe in ('NaN', '1e400'):
+            response = self.client.post('/api/mapper/test', json={'inputJson': '{"amount":' + unsafe + '}'})
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertIn('Non-finite JSON numbers', response.json()['detail'])
+        response = self.client.post('/api/mapper/test', json={
+            'inputJson': '\ufeff{"amount":"NaN"}',
+            'mappings': [{'target': 'order.amount', 'source': 'number(${input.amount})'},
+                         {'target': 'order.rate', 'source': 'number("Infinity")'}],
+        })
+        self.assertEqual(response.status_code, 400, response.text)
+        errors = response.json()['mappingErrors']
+        self.assertEqual([error['target'] for error in errors], ['order.amount', 'order.rate'])
+        self.assertTrue(all('non-finite number' in error['message'] for error in errors))
+
     def test_mapper_recommends_nested_fields_and_executes_functions(self):
         suggested = self.client.post('/api/mapper/suggest', json={
             'sourceSchema': {'customer': {'id':'C1','firstName':'Ada','postalCode':'85001'}},

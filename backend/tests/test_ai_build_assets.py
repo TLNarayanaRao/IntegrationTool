@@ -287,7 +287,7 @@ class AIBuildAssetsTests(unittest.TestCase):
                     'required': ['id', 'total']}
         requirement = ('Use an EMS receiver, parse JSON, transform, then publish to Pub/Sub. '
                        'Source schema "source.schema.json"; target schema "target.schema.json". '
-                       'Use workbook "identifiers.xlsx".')
+                       'Use workbook "identifiers.xlsx".\nDelivery policy: confirmed')
         designs = [asset('source.schema.json', json.dumps(document).encode()),
                    asset('target.schema.json', json.dumps(document).encode()),
                    asset('identifiers.xlsx', workbook('id', 'id', 'Uppercase')),
@@ -306,11 +306,16 @@ class AIBuildAssetsTests(unittest.TestCase):
             result = client.post('/api/ai/generate', json=request)
             self.assertEqual(result.status_code, 200, result.text)
             draft = result.json()
-            main = draft['project']['tasks'][0]
+            router, main = draft['project']['tasks'][:2]
             child = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
-            self.assertEqual([item['type'] for item in main['activities']], ['ems', *['call_task'] * 6, 'end'])
-            self.assertEqual(main['activities'][5]['config']['inputMappings']['value'], '${EMS-Queue-Receiver.body}')
-            self.assertEqual([item['type'] for item in child['activities']], ['start', 'json', 'native_map', 'end'])
+            self.assertEqual([item['type'] for item in router['activities']], ['ems', 'json', 'call_task', 'confirm', 'end'])
+            self.assertEqual([item['type'] for item in main['activities']], ['start', *['call_task'] * 5, 'end'])
+            self.assertEqual(main['activities'][4]['config']['inputMappings']['payload.value'], '${input.request}')
+            self.assertEqual([item['type'] for item in child['activities']], ['start', 'native_map', 'end'])
+            parsers = [(task['name'], activity) for task in draft['project']['tasks'] for activity in task['activities']
+                       if activity['config'].get('operation') == 'parse']
+            self.assertEqual([task for task, _ in parsers], ['Router'])
+            self.assertTrue(parsers[0][1]['config']['validateOutput'])
             decisions = ' '.join(draft['planningDecisions'])
             self.assertIn('identifiers.xlsx, totals.xlsx', decisions)
             self.assertIn('input is parsed once', decisions)
@@ -347,9 +352,17 @@ class AIBuildAssetsTests(unittest.TestCase):
                 received = await runtime.messaging('ems', receiver.config, context)
                 view = await debugger.trigger_event(session, received)
                 self.assertEqual(view['status'], 'listening', view.get('logs'))
+                self.assertTrue(view['output']['confirmed'])
             else:
                 result = await runtime.run(starter, {}, resources=resources, project=project)
                 self.assertEqual(result.status, 'completed', result.logs)
+                self.assertTrue(result.output['confirmed'])
+                publication = result.activity_outputs['Publication']['input']['payload']
+                router_input = result.activity_outputs['Call-Main']['input']['payload']
+                self.assertEqual(publication['request'], json.loads(event['body']))
+                self.assertEqual(publication['value']['document'], expected)
+                self.assertEqual(publication['transactionId'], router_input['transactionId'])
+            self.assertFalse(runtime.acknowledgements)
             self.assertEqual([message['data'] for queue in runtime.messages.values() for message in queue], [expected])
 
         for debugging in (False, True):
@@ -444,20 +457,25 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual(rejected_input.json()['sampleVerification']['status'], 'failed')
         self.assertTrue(draft['deliveryChecks'])
         generated_starter = draft['project']['tasks'][0]
-        receiver, *calls, confirm, end = generated_starter['activities']
+        receiver, parser, call_main, *after_main, end = generated_starter['activities']
+        confirm = after_main[-1]
+        self.assertEqual([parser['type'], call_main['type']], ['json', 'call_task'])
+        main = next(item for item in draft['project']['tasks'] if item['id'] == call_main['config']['taskId'])
+        calls = [item for item in main['activities'] if item['type'] == 'call_task']
         publication = next(item for item in draft['project']['tasks'] if item['name'] == 'Publication')
         publisher = next(item for item in publication['activities'] if item['type'] == 'pubsub')
         transformation = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
         mapping = next(item for item in calls if item['config']['taskId'] == transformation['id'])
         self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
-        self.assertEqual(mapping['config']['inputMappings']['value'], '${last.value.body}')
+        self.assertEqual(mapping['config']['inputMappings']['payload.value'], '${input.request}')
         self.assertTrue(publisher['config']['waitForDelivery'])
         self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
-        self.assertIn((calls[-1]['id'], confirm['id']), [(edge['source'], edge['target']) for edge in generated_starter['transitions']])
+        self.assertEqual(confirm['type'], 'confirm')
+        self.assertIn((confirm['id'], end['id']), [(edge['source'], edge['target']) for edge in generated_starter['transitions']])
         self.assertEqual(end['type'], 'end')
         project = Project.model_validate_json((folder / 'project.json').read_text(encoding='utf-8'))
         starter, mapper_task = project.tasks
-        generated_rules = transformation['activities'][2]['config']['mappings']
+        generated_rules = next(item['config']['mappings'] for item in transformation['activities'] if item['type'] == 'native_map')
         self.assertEqual(mapper_task.activities[2].config['mappings'], generated_rules)
         self.assertEqual(len(generated_rules), 30)
         self.assertEqual(starter.activities[1].config['inputMappings'], {'payload': '${last.body}'})
@@ -662,11 +680,11 @@ class AIBuildAssetsTests(unittest.TestCase):
                 'requirement': REQUIREMENT, 'scope': 'project', 'design_assets': [item.model_dump() for item in assets]})
         self.assertEqual(reply.status_code, 200, reply.text)
         project = {'id': 'schema-driven-builder', **reply.json()['project']}
-        main = project['tasks'][0]
+        router, main = project['tasks'][:2]
         child = next(item for item in project['tasks'] if item['name'] == 'Transformation')
-        main['id'] = 'main'
-        self.assertEqual([main['kind'], child['kind']], ['starter', 'subtask'])
-        self.assertEqual(main['activities'][5]['config']['taskId'], child['id'])
+        router['id'] = 'main'
+        self.assertEqual([router['kind'], main['kind'], child['kind']], ['starter', 'subtask', 'subtask'])
+        self.assertEqual(main['activities'][4]['config']['taskId'], child['id'])
         self.assertEqual(len(project['schemas']), 2)
         payload = {'body': '<Order><item> bolts </item></Order>'}
         parity = PythonMapperParityTests()

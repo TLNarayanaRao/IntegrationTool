@@ -27,12 +27,13 @@ async function jiraRequest<T>(action: "read" | "design", payload: unknown, signa
   return result;
 }
 
-export default function JiraStoryDialog({ project, preferredTransition, onClose, onApply, onDownload }: {
+export default function JiraStoryDialog({ project, preferredTransition, onClose, onApply, onDownload, embedded = false }: {
   project?: Project;
   preferredTransition?: string;
   onClose: () => void;
   onApply: (change: JiraStoryChange) => void;
   onDownload: (blob: Blob, filename: string) => void;
+  embedded?: boolean;
 }) {
   const [source, setSource] = useState<"paste" | "jira">("paste");
   const [scope, setScope] = useState<"project" | "task" | "analyze">("project");
@@ -129,17 +130,18 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
     onDownload(new Blob([JSON.stringify(review, null, 2)], { type: "application/json" }), "MINA-Jira-review.json");
   };
 
-  return <ModalLayer><div className="runtime-modal jira-story-dialog" role="dialog" aria-modal="true" aria-labelledby="jira-story-title"
+  const content = <div className="runtime-modal jira-story-dialog" role={embedded ? undefined : "dialog"}
+    aria-modal={embedded ? undefined : true} aria-labelledby={embedded ? undefined : "jira-story-title"}
     onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
-    <header><span><Ticket aria-hidden="true"/><b id="jira-story-title">Jira Story</b></span><button type="button" aria-label="Close Jira Story" onClick={onClose}>×</button></header>
+    {!embedded && <header><span><Ticket aria-hidden="true"/><b id="jira-story-title">Jira Story</b></span><button type="button" aria-label="Close Jira Story" onClick={onClose}>×</button></header>}
     <main>
       <div className="jira-story-selectors">
-        <label>Story source<select autoFocus value={source} disabled={!!busy} onChange={event => {
+        <label>Story source<select autoFocus={!embedded} value={source} disabled={!!busy} onChange={event => {
           setSource(event.target.value as typeof source); setToken(""); invalidate();
         }}><option value="paste">Paste story</option><option value="jira">Read Jira Cloud issue</option></select></label>
-        <label>Integration target<select value={scope} disabled={!!busy} onChange={event => {
+        {!embedded && <label>Integration target<select value={scope} disabled={!!busy} onChange={event => {
           setScope(event.target.value as typeof scope); invalidate();
-        }}><option value="project">New project</option><option value="analyze" disabled={!tasks.length}>Review existing flow</option><option value="task" disabled={!tasks.length}>Extend existing flow</option></select></label>
+        }}><option value="project">New project</option><option value="analyze" disabled={!tasks.length}>Review existing flow</option><option value="task" disabled={!tasks.length}>Extend existing flow</option></select></label>}
       </div>
       {source === "jira" && <fieldset disabled={!!busy}>
         <legend>Jira Cloud</legend>
@@ -221,5 +223,6 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
         try { onApply(change); } catch (failure) { setError(failure instanceof Error ? failure.message : "Unable to apply the design."); }
       }}>{scope === "project" ? "Create project" : "Insert activities"}</button>}
     </footer>
-  </div></ModalLayer>;
+  </div>;
+  return embedded ? content : <ModalLayer>{content}</ModalLayer>;
 }

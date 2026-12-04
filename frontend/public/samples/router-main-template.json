@@ -1,7 +1,7 @@
 {
   "id": "router-main-template",
   "name": "Router-Main-Template",
-  "description": "Connector-neutral integration template. Test Router with a payload, or call Router from your starter.",
+  "description": "Connector-neutral template that parses a request in Router and passes it to Main. Publication receives the transformed payload.",
   "resources": [],
   "packaging": {
     "artifact_name": "router-main-template",
@@ -193,8 +193,8 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
@@ -203,8 +203,8 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 320.0,
-            "y": 150.0
+            "x": 320,
+            "y": 150
           },
           "config": {
             "inputMappings": {
@@ -237,6 +237,9 @@
           },
           "transactionId": {
             "type": "string"
+          },
+          "request": {
+            "description": "Original parsed request carried from Router."
           }
         },
         "required": [
@@ -257,8 +260,8 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
@@ -267,8 +270,8 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 320.0,
-            "y": 150.0
+            "x": 320,
+            "y": 150
           },
           "config": {
             "inputMappings": {
@@ -302,6 +305,9 @@
           "filterOut": {
             "type": "boolean",
             "default": false
+          },
+          "request": {
+            "description": "Original parsed request carried from Router."
           }
         },
         "required": [
@@ -330,8 +336,8 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
@@ -340,15 +346,16 @@
           "type": "call_task",
           "name": "Call-Filters",
           "position": {
-            "x": 280.0,
-            "y": 150.0
+            "x": 280,
+            "y": 150
           },
           "config": {
             "operation": "call",
             "taskId": "filters",
             "inputMappings": {
-              "payload.payload": "${input.payload}",
-              "payload.filterOut": "${input.filterOut}"
+              "payload.payload": "${input.request}",
+              "payload.filterOut": "${input.filterOut}",
+              "payload.request": "${input.request}"
             }
           }
         },
@@ -357,15 +364,16 @@
           "type": "call_task",
           "name": "Call-Validation",
           "position": {
-            "x": 470.0,
-            "y": 150.0
+            "x": 470,
+            "y": 150
           },
           "config": {
             "operation": "call",
             "taskId": "validation",
             "inputMappings": {
-              "payload.payload": "${input.payload}",
-              "payload.validationPassed": "${input.validationPassed}"
+              "payload.payload": "${input.request}",
+              "payload.validationPassed": "${input.validationPassed}",
+              "payload.request": "${input.request}"
             }
           }
         },
@@ -374,15 +382,16 @@
           "type": "call_task",
           "name": "Call-Enrichment",
           "position": {
-            "x": 660.0,
-            "y": 150.0
+            "x": 660,
+            "y": 150
           },
           "config": {
             "operation": "call",
             "taskId": "enrichment",
             "inputMappings": {
-              "payload.payload": "${input.payload}",
-              "payload.transactionId": "${input.transactionId}"
+              "payload.payload": "${input.request}",
+              "payload.transactionId": "${input.transactionId}",
+              "payload.request": "${input.request}"
             }
           }
         },
@@ -391,15 +400,16 @@
           "type": "call_task",
           "name": "Call-Transformation",
           "position": {
-            "x": 850.0,
-            "y": 150.0
+            "x": 850,
+            "y": 150
           },
           "config": {
             "operation": "call",
             "taskId": "transformation",
             "inputMappings": {
-              "payload.payload": "${last}",
-              "payload.transactionId": "${input.transactionId}"
+              "payload.payload": "${input.request}",
+              "payload.transactionId": "${input.transactionId}",
+              "payload.request": "${input.request}"
             }
           }
         },
@@ -408,15 +418,16 @@
           "type": "call_task",
           "name": "Call-Publication",
           "position": {
-            "x": 1040.0,
-            "y": 150.0
+            "x": 1040,
+            "y": 150
           },
           "config": {
             "operation": "call",
             "taskId": "publication",
             "inputMappings": {
-              "payload.payload": "${last}",
-              "payload.transactionId": "${input.transactionId}"
+              "payload.payload": "${activities.Call-Transformation.output}",
+              "payload.transactionId": "${input.transactionId}",
+              "payload.request": "${input.request}"
             }
           }
         },
@@ -425,8 +436,8 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 1230.0,
-            "y": 150.0
+            "x": 1230,
+            "y": 150
           },
           "config": {
             "inputMappings": {
@@ -439,8 +450,8 @@
           "type": "end",
           "name": "End-Filtered",
           "position": {
-            "x": 470.0,
-            "y": 330.0
+            "x": 470,
+            "y": 330
           },
           "config": {
             "inputMappings": {
@@ -456,8 +467,8 @@
           "type": "end",
           "name": "End-Rejected",
           "position": {
-            "x": 660.0,
-            "y": 330.0
+            "x": 660,
+            "y": 330
           },
           "config": {
             "inputMappings": {
@@ -571,6 +582,9 @@
           "validationPassed": {
             "type": "boolean",
             "default": true
+          },
+          "request": {
+            "description": "Original parsed request carried from Router."
           }
         },
         "required": [
@@ -616,8 +630,8 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
@@ -626,8 +640,8 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 320.0,
-            "y": 150.0
+            "x": 320,
+            "y": 150
           },
           "config": {
             "inputMappings": {
@@ -662,6 +676,9 @@
           },
           "transactionId": {
             "type": "string"
+          },
+          "request": {
+            "description": "Original parsed request carried from Router."
           }
         },
         "required": [
@@ -707,41 +724,24 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
         {
-          "id": "Set-Transaction-ID",
-          "type": "basic",
-          "name": "Set-Transaction-ID",
+          "id": "Parse-Request",
+          "type": "json",
+          "name": "Parse-Request",
           "position": {
-            "x": 280.0,
-            "y": 150.0
+            "x": 280,
+            "y": 150
           },
           "config": {
-            "operation": "assign",
-            "variable": "transactionId",
+            "operation": "parse",
+            "unwrapDocumentEnvelope": false,
             "inputMappings": {
-              "value": "coalesce(${input.transactionId}, uuid())"
-            }
-          }
-        },
-        {
-          "id": "Log-Request",
-          "type": "log",
-          "name": "Log-Request",
-          "position": {
-            "x": 470.0,
-            "y": 150.0
-          },
-          "config": {
-            "operation": "write",
-            "level": "INFO",
-            "includePayload": false,
-            "inputMappings": {
-              "message": "concat(\"Router transactionId=\", ${vars.transactionId}, \" businessKey=\", coalesce(${input.businessKey}, \"(unspecified)\"))"
+              "jsonString": "${input.payload}"
             }
           }
         },
@@ -750,18 +750,32 @@
           "type": "call_task",
           "name": "Call-Main",
           "position": {
-            "x": 660.0,
-            "y": 150.0
+            "x": 470,
+            "y": 150
           },
           "config": {
             "operation": "call",
             "taskId": "main",
             "inputMappings": {
-              "payload.payload": "${input.payload}",
-              "payload.transactionId": "${vars.transactionId}",
+              "payload.request": "${activities.Parse-Request.output}",
+              "payload.payload": "${activities.Parse-Request.output}",
+              "payload.transactionId": "coalesce(${input.transactionId}, uuid())",
               "payload.filterOut": "coalesce(${input.filterOut}, false)",
               "payload.validationPassed": "coalesce(${input.validationPassed}, true)"
             }
+          }
+        },
+        {
+          "id": "Confirm-Message",
+          "type": "confirm",
+          "name": "Confirm-Message",
+          "position": {
+            "x": 660,
+            "y": 150
+          },
+          "config": {
+            "failIfMissing": false,
+            "operation": "acknowledge"
           }
         },
         {
@@ -769,53 +783,53 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 850.0,
-            "y": 150.0
+            "x": 850,
+            "y": 150
           },
           "config": {
             "inputMappings": {
-              "result": "${last}"
+              "result": "${activities.Call-Main.output}"
             }
           }
         }
       ],
       "transitions": [
         {
-          "id": "Start-Set-Transaction-ID",
+          "id": "Start-Parse-Request",
           "source": "Start",
-          "target": "Set-Transaction-ID",
-          "label": "",
+          "target": "Parse-Request",
           "type": "success",
+          "label": "",
           "condition": "",
           "bw_xpath": null,
           "color": ""
         },
         {
-          "id": "Set-Transaction-ID-Log-Request",
-          "source": "Set-Transaction-ID",
-          "target": "Log-Request",
-          "label": "",
-          "type": "success",
-          "condition": "",
-          "bw_xpath": null,
-          "color": ""
-        },
-        {
-          "id": "Log-Request-Call-Main",
-          "source": "Log-Request",
+          "id": "Parse-Request-Call-Main",
+          "source": "Parse-Request",
           "target": "Call-Main",
-          "label": "",
           "type": "success",
+          "label": "",
           "condition": "",
           "bw_xpath": null,
           "color": ""
         },
         {
-          "id": "Call-Main-End",
+          "id": "Call-Main-Confirm-Message",
           "source": "Call-Main",
-          "target": "End",
-          "label": "",
+          "target": "Confirm-Message",
           "type": "success",
+          "label": "",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Confirm-Message-End",
+          "source": "Confirm-Message",
+          "target": "End",
+          "type": "success",
+          "label": "",
           "condition": "",
           "bw_xpath": null,
           "color": ""
@@ -823,18 +837,15 @@
       ],
       "groups": [],
       "kind": "subtask",
-      "description": "Accept the request, reuse or generate the transaction ID, log the business key, then call Main.",
+      "description": "Parse the request once, call Main, and confirm only when an acknowledgement is available.",
       "package_path": "Template",
       "input_schema": {
         "type": "object",
         "properties": {
           "payload": {
-            "type": "object"
+            "description": "JSON text or an already parsed JSON object."
           },
           "transactionId": {
-            "type": "string"
-          },
-          "businessKey": {
             "type": "string"
           },
           "filterOut": {
@@ -888,8 +899,8 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
@@ -898,8 +909,8 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 320.0,
-            "y": 150.0
+            "x": 320,
+            "y": 150
           },
           "config": {
             "inputMappings": {
@@ -932,6 +943,9 @@
           },
           "transactionId": {
             "type": "string"
+          },
+          "request": {
+            "description": "Original parsed request carried from Router."
           }
         },
         "required": [
@@ -952,8 +966,8 @@
           "type": "start",
           "name": "Start",
           "position": {
-            "x": 90.0,
-            "y": 150.0
+            "x": 90,
+            "y": 150
           },
           "config": {}
         },
@@ -962,8 +976,8 @@
           "type": "end",
           "name": "End",
           "position": {
-            "x": 320.0,
-            "y": 150.0
+            "x": 320,
+            "y": 150
           },
           "config": {
             "inputMappings": {
@@ -997,6 +1011,9 @@
           "validationPassed": {
             "type": "boolean",
             "default": true
+          },
+          "request": {
+            "description": "Original parsed request carried from Router."
           }
         },
         "required": [
@@ -1027,41 +1044,24 @@
         "type": "start",
         "name": "Start",
         "position": {
-          "x": 90.0,
-          "y": 150.0
+          "x": 90,
+          "y": 150
         },
         "config": {}
       },
       {
-        "id": "Set-Transaction-ID",
-        "type": "basic",
-        "name": "Set-Transaction-ID",
+        "id": "Parse-Request",
+        "type": "json",
+        "name": "Parse-Request",
         "position": {
-          "x": 280.0,
-          "y": 150.0
+          "x": 280,
+          "y": 150
         },
         "config": {
-          "operation": "assign",
-          "variable": "transactionId",
+          "operation": "parse",
+          "unwrapDocumentEnvelope": false,
           "inputMappings": {
-            "value": "coalesce(${input.transactionId}, uuid())"
-          }
-        }
-      },
-      {
-        "id": "Log-Request",
-        "type": "log",
-        "name": "Log-Request",
-        "position": {
-          "x": 470.0,
-          "y": 150.0
-        },
-        "config": {
-          "operation": "write",
-          "level": "INFO",
-          "includePayload": false,
-          "inputMappings": {
-            "message": "concat(\"Router transactionId=\", ${vars.transactionId}, \" businessKey=\", coalesce(${input.businessKey}, \"(unspecified)\"))"
+            "jsonString": "${input.payload}"
           }
         }
       },
@@ -1070,18 +1070,32 @@
         "type": "call_task",
         "name": "Call-Main",
         "position": {
-          "x": 660.0,
-          "y": 150.0
+          "x": 470,
+          "y": 150
         },
         "config": {
           "operation": "call",
           "taskId": "main",
           "inputMappings": {
-            "payload.payload": "${input.payload}",
-            "payload.transactionId": "${vars.transactionId}",
+            "payload.request": "${activities.Parse-Request.output}",
+            "payload.payload": "${activities.Parse-Request.output}",
+            "payload.transactionId": "coalesce(${input.transactionId}, uuid())",
             "payload.filterOut": "coalesce(${input.filterOut}, false)",
             "payload.validationPassed": "coalesce(${input.validationPassed}, true)"
           }
+        }
+      },
+      {
+        "id": "Confirm-Message",
+        "type": "confirm",
+        "name": "Confirm-Message",
+        "position": {
+          "x": 660,
+          "y": 150
+        },
+        "config": {
+          "failIfMissing": false,
+          "operation": "acknowledge"
         }
       },
       {
@@ -1089,58 +1103,111 @@
         "type": "end",
         "name": "End",
         "position": {
-          "x": 850.0,
-          "y": 150.0
+          "x": 850,
+          "y": 150
         },
         "config": {
           "inputMappings": {
-            "result": "${last}"
+            "result": "${activities.Call-Main.output}"
           }
         }
       }
     ],
     "transitions": [
       {
-        "id": "Start-Set-Transaction-ID",
+        "id": "Start-Parse-Request",
         "source": "Start",
-        "target": "Set-Transaction-ID",
-        "label": "",
+        "target": "Parse-Request",
         "type": "success",
+        "label": "",
         "condition": "",
         "bw_xpath": null,
         "color": ""
       },
       {
-        "id": "Set-Transaction-ID-Log-Request",
-        "source": "Set-Transaction-ID",
-        "target": "Log-Request",
-        "label": "",
-        "type": "success",
-        "condition": "",
-        "bw_xpath": null,
-        "color": ""
-      },
-      {
-        "id": "Log-Request-Call-Main",
-        "source": "Log-Request",
+        "id": "Parse-Request-Call-Main",
+        "source": "Parse-Request",
         "target": "Call-Main",
-        "label": "",
         "type": "success",
+        "label": "",
         "condition": "",
         "bw_xpath": null,
         "color": ""
       },
       {
-        "id": "Call-Main-End",
+        "id": "Call-Main-Confirm-Message",
         "source": "Call-Main",
-        "target": "End",
-        "label": "",
+        "target": "Confirm-Message",
         "type": "success",
+        "label": "",
+        "condition": "",
+        "bw_xpath": null,
+        "color": ""
+      },
+      {
+        "id": "Confirm-Message-End",
+        "source": "Confirm-Message",
+        "target": "End",
+        "type": "success",
+        "label": "",
         "condition": "",
         "bw_xpath": null,
         "color": ""
       }
     ],
-    "groups": []
+    "groups": [],
+    "kind": "subtask",
+    "description": "Parse the request once, call Main, and confirm only when an acknowledgement is available.",
+    "package_path": "Template",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "payload": {
+          "description": "JSON text or an already parsed JSON object."
+        },
+        "transactionId": {
+          "type": "string"
+        },
+        "filterOut": {
+          "type": "boolean",
+          "default": false
+        },
+        "validationPassed": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "payload"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "payload": {
+          "type": "object"
+        },
+        "transactionId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "filtered",
+            "rejected"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "transactionId",
+        "payload"
+      ]
+    },
+    "library_origin": null
   }
 }

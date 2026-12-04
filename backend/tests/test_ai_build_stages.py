@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from app.ai_build_assets import attach_mapping, prepare_assets
-from app.ai_build_stages import STAGES, apply_stages, compile_condition, inline_rules
+from app.ai_build_stages import apply_stages, compile_condition, inline_rules
 from app.ai_builder import _review_proposal, local_proposal
 from app.main import app
 from app.models import Project, SchemaAsset
@@ -21,6 +21,37 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_installed_router_template_passes_parsed_and_transformed_payloads(self):
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+
+        template = Path(__file__).resolve().parents[2] / 'frontend/public/samples/router-main-template.json'
+        draft = json.loads(template.read_text(encoding='utf-8'))
+        router = next(task for task in draft['tasks'] if task['id'] == 'router')
+        main = next(task for task in draft['tasks'] if task['id'] == 'main')
+        transform = next(task for task in draft['tasks'] if task['id'] == 'transformation')
+        self.assertEqual([activity['type'] for activity in router['activities']], ['start', 'json', 'call_task', 'confirm', 'end'])
+        self.assertEqual([activity['config']['taskId'] for activity in main['activities'] if activity['type'] == 'call_task'],
+                         ['filters', 'validation', 'enrichment', 'transformation', 'publication'])
+        transform['activities'][-1]['config']['inputMappings'] = {'result.transformed': '${input.request.order}'}
+        # The archive helper enters task "main", so free that ID for Router.
+        main['id'] = router['activities'][2]['config']['taskId'] = 'business-pipeline'
+        router['id'] = draft['active_task_id'] = 'main'
+        draft['tasks'] = [router, *(task for task in draft['tasks'] if task is not router)]
+        draft.pop('process', None)
+        source = {'order': 42}
+        input_ = {'payload': json.dumps(source), 'transactionId': 'order-42'}
+        expected = {'status': 'accepted', 'payload': {'transformed': 42}, 'transactionId': 'order-42'}
+        project = Project.model_validate(draft)
+        result = asyncio.run(WorkflowRuntime().run(project.tasks[0], input_, project=project))
+        self.assertEqual(result.status, 'completed', result.logs)
+        for name in ('Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication'):
+            self.assertEqual(result.activity_outputs[f'Call-{name}']['input']['payload']['request'], source)
+        self.assertEqual(result.activity_outputs['Call-Publication']['input']['payload']['payload'], {'transformed': 42})
+        self.assertFalse(result.activity_outputs['Confirm-Message']['output']['confirmed'])
+        parity = PythonMapperParityTests()
+        parity.assert_studio(draft, input_, expected)
+        parity.assert_exports(draft, input_, expected, test_zip=True)
+
     def test_activity_eligibility_matches_palette_and_drafts_each_applicable_operation(self):
         from app.ai_activity_catalog import ACTIVITIES, PALETTE, definition, eligibility
         from app.ai_builder import story_operations
@@ -201,6 +232,30 @@ class AIBuildStagesTests(unittest.TestCase):
         self.assertIn('Supply enrichment', first['message'])
         self.assertEqual((second['status'], second['reason']), ('passed', 'Account blocked'))
 
+    def test_lookup_dependent_validation_runs_after_enrichment(self):
+        requirement = ('Parse JSON, then File write.\nEnrichment URL: "https://example.test/customers"\n'
+                       'Reject when: ${enrichment.active} = false => Account blocked')
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+        self.assertEqual(response.status_code, 200, response.text)
+        project = Project.model_validate({'id': 'lookup-dependent', **response.json()['project']})
+        runtime = WorkflowRuntime()
+        execute = runtime.execute
+        lookups = []
+
+        async def lookup(activity, ctx):
+            if activity.type == 'http':
+                lookups.append(ctx['input']['request'])
+                return {'active': False}
+            self.assertNotEqual(activity.type, 'file')
+            return await execute(activity, ctx)
+
+        with patch.object(runtime, 'execute', side_effect=lookup):
+            result = asyncio.run(runtime.run(project.tasks[0], '{"id":"x"}', project=project))
+        self.assertEqual(result.status, 'completed', result.logs)
+        self.assertEqual(lookups, [{'id': 'x'}])
+        self.assertEqual((result.output['status'], result.output['reason']), ('validation-failed', 'Account blocked'))
+
     def test_inline_rules_precede_workbook_rules_and_check_closed_schema_fields(self):
         schema = json.dumps({'type': 'object', 'additionalProperties': False,
                              'properties': {'id': {'type': 'string'}}}).encode()
@@ -362,6 +417,32 @@ class AIBuildStagesTests(unittest.TestCase):
             result = parity.exported_result(compiler, exported, data, test_zip=True)
             self.assertEqual(result['body'], 'a7')
 
+    def test_bracket_indexed_references_survive_router_boundaries(self):
+        from app.raw_python import engine_python_files, raw_python_files
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+
+        requirement = 'Parse JSON, then log.'
+        proposal = local_proposal(requirement, 'project')
+        _, parser, log, terminal = proposal['project']['tasks'][0]['activities']
+        parser['config']['inputMappings'] = {'jsonString': '${input[1]}'}
+        parser['config']['outputName'] = 'orders'
+        log['config']['inputMappings'] = {'message': '${vars.orders[1].id}'}
+        terminal['config']['inputMappings'] = {'selected': '${last[1].id}', 'other': '${last[2].id}'}
+        draft = apply_stages(proposal, requirement)
+        exported = {'id': 'indexed-router', **draft['project'], 'active_task_id': 'main'}
+        exported['tasks'][0]['id'] = 'main'
+        data = ['[{"id":"first"},{"id":"second"}]']
+        project = Project.model_validate(exported)
+        result = asyncio.run(WorkflowRuntime().run(project.tasks[0], data, project=project))
+        self.assertEqual(result.status, 'completed', result.logs)
+        expected = {'selected': 'first', 'other': 'second'}
+        self.assertEqual(result.output, expected)
+        self.assertTrue(any(item['message'] == 'first' for item in result.logs))
+        parity = PythonMapperParityTests()
+        parity.assert_studio(exported, data, expected)
+        for compiler in (engine_python_files, raw_python_files):
+            self.assertEqual(parity.exported_result(compiler, exported, data, test_zip=True), expected)
+
     def test_model_retries_when_staging_rejects_a_connected_design(self):
         requirement = 'Parse JSON, then transform.'
         design = local_proposal(requirement, 'project')
@@ -380,7 +461,8 @@ class AIBuildStagesTests(unittest.TestCase):
             response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(requests), 2)
-        self.assertEqual([task['name'] for task in response.json()['project']['tasks'][1:]], list(STAGES))
+        self.assertEqual([task['name'] for task in response.json()['project']['tasks']],
+                         ['Router', 'Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication'])
 
     def test_rules_require_parsed_transport_data_and_existing_enrichment(self):
         cases = [
@@ -472,7 +554,11 @@ class AIBuildStagesTests(unittest.TestCase):
                  'Use workbook "rules.xlsx".\nBusiness keys: orderId\nTransaction ID: transactionId')
 
         async def run(project, payload):
-            return await WorkflowRuntime().run(project.tasks[0], json.dumps(payload), project=project)
+            result = await WorkflowRuntime().run(project.tasks[0], json.dumps(payload), project=project)
+            parses = [entry for entry in result.logs if entry.get('activityType') == 'json' and
+                      entry.get('operation') == 'parse' and 'durationMs' in entry]
+            self.assertEqual(len(parses), 1, result.logs)
+            return result
 
         with TemporaryDirectory() as output_dir, patch.dict('os.environ', {'OPENAI_API_KEY': ''}):
             path = Path(output_dir) / 'orders.json'
@@ -485,9 +571,15 @@ class AIBuildStagesTests(unittest.TestCase):
                     draft = Project.model_validate({**response.json()['project'], 'id': 'stages-test'})
                     self.assertEqual(len(draft.tasks), 7)
                     tasks = {task.id: task for task in draft.tasks}
-                    stages = [tasks[item.config['taskId']] for item in draft.tasks[0].activities if item.type == 'call_task']
-                    self.assertEqual([task.name for task in stages], list(STAGES))
-                    self.assertEqual([item.type for item in stages[1].activities], ['start', 'end'])
+                    router = draft.tasks[0]
+                    main_call, = [item for item in router.activities if item.type == 'call_task']
+                    main = tasks[main_call.config['taskId']]
+                    self.assertEqual((router.name, main.name), ('Router', 'Main'))
+                    stages = [tasks[item.config['taskId']] for item in main.activities if item.type == 'call_task']
+                    self.assertEqual([task.name for task in stages], ['Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication'])
+                    self.assertEqual([stage.name for stage in [router, *stages] for item in stage.activities
+                                      if item.type == 'json' and item.config.get('operation') == 'parse'], ['Router'])
+                    self.assertEqual([item.type for item in stages[2].activities], ['start', 'end'])
                     self.assertIn('file', [item.type for item in stages[-1].activities])
                     data = {'orderId': 'ord-7', 'transactionId': 'tx-1', 'status': 'DUPLICATE', 'amount': 10}
                     for changes, expected, reason in [({}, 'filtered', 'Duplicate order'),

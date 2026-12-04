@@ -1659,6 +1659,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [collapsedPackages, setCollapsedPackages] = useState<Record<string, boolean>>({}),
     [aiBuilderOpen, setAiBuilderOpen] = useState(false),
     [jiraStoryOpen, setJiraStoryOpen] = useState(false),
+    [homeBuildOpen, setHomeBuildOpen] = useState(false),
     [apiBlueprintOpen, setApiBlueprintOpen] = useState(false),
     [catchAIOpen, setCatchAIOpen] = useState<string | null>(null),
     [packageOpen, setPackageOpen] = useState(false),
@@ -4100,7 +4101,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return (
       <><ProjectWelcome
         createProject={newProject}
-        jiraStory={() => setJiraStoryOpen(true)}
+        buildProject={() => setHomeBuildOpen(true)}
         importProject={importProject}
         importFromFileSystem={importFromFileSystem}
         importProjectFolder={importProjectFolder}
@@ -4110,8 +4111,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         setTheme={setTheme}
         plainMode={plainMode}
         setPlainMode={setPlainMode}
-      /><div className="welcome-runtime-status"><RuntimeStatus work={workStatus}/></div>
-      {jiraStoryOpen && <JiraStoryDialog onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}/>}</>
+        runtimeWork={workStatus}
+      />
+      {homeBuildOpen && <HomeProjectBuildDialog onClose={() => setHomeBuildOpen(false)} onDownload={browserDownload}
+        onJiraApply={change => { applyJiraStory(change); setHomeBuildOpen(false); }}
+        onCreate={(draft, source) => {
+          const name = studioObjectName(draft.name);
+          const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
+          const next = seedAddedProtocols(undefined, normalizeProject({
+            ...draft, name, id: `${base}-${newStudioId()}`,
+            packaging: { ...draft.packaging, artifact_name: base },
+          }));
+          workspace.open({ project: next, saved: false, message: `Created ${name} from ${source}.` });
+          setHomeBuildOpen(false);
+        }}/>}</>
     );
   return (
     <div className="app monitor-hidden" style={{ "--explorer-width": `${explorerWidth}px` } as React.CSSProperties} onClick={() => setMenu(null)}>
@@ -5626,16 +5639,66 @@ function readAIDesignFiles(files: File[]) {
   })));
 }
 
-function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply }: {
+function HomeProjectBuildDialog({ onClose, onJiraApply, onCreate, onDownload }: {
+  onClose: () => void;
+  onJiraApply: (change: JiraStoryChange) => void;
+  onCreate: (project: Project, source: string) => void;
+  onDownload: (blob: Blob, filename: string) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<"ai" | "jira">("ai");
+  const [baseline] = useState<Project>(() => ({ ...initial, resources: [] }));
+  const tabs = [
+    { id: "ai", label: "AI Build", Icon: WandSparkles },
+    { id: "jira", label: "Jira", Icon: Ticket },
+  ] as const;
+  return <ModalLayer>
+    <div className="runtime-modal home-project-build" role="dialog" aria-modal="true" aria-labelledby="home-build-title"
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
+      <header>
+        <b id="home-build-title">Build integration project</b>
+        <button type="button" aria-label="Close project builder" onClick={onClose}>×</button>
+      </header>
+      <div className="home-build-tabs" role="tablist" aria-label="Build workflow" onKeyDown={event => {
+        const next = event.key === "Home" ? "ai" : event.key === "End" ? "jira" :
+          event.key === "ArrowLeft" || event.key === "ArrowRight" ? (activeTab === "ai" ? "jira" : "ai") : null;
+        if (!next) return;
+        event.preventDefault();
+        setActiveTab(next);
+        event.currentTarget.querySelector<HTMLButtonElement>(`#home-build-tab-${next}`)?.focus();
+      }}>
+        {tabs.map(({ id, label, Icon }) => <button key={id} type="button" role="tab" id={`home-build-tab-${id}`}
+          aria-selected={activeTab === id} aria-controls={`home-build-panel-${id}`}
+          tabIndex={activeTab === id ? 0 : -1} onClick={() => setActiveTab(id)}><Icon aria-hidden="true"/>{label}</button>)}
+      </div>
+      <div className="home-build-panel" role="tabpanel" id="home-build-panel-ai" aria-labelledby="home-build-tab-ai" hidden={activeTab !== "ai"}>
+        <AIBuilderDialog currentTask={baseline.tasks[0]} project={baseline} packages={[]} onClose={onClose}
+          prepare={(proposal, mode, destination) => prepareAiDraft(baseline, baseline.tasks[0], proposal, mode, destination)}
+          onApply={draft => onCreate(draft.project, "AI Build")}
+          createTemplate={(project, name) => onCreate({ ...project, name }, "the MINA template")}/>
+      </div>
+      <div className="home-build-panel" role="tabpanel" id="home-build-panel-jira" aria-labelledby="home-build-tab-jira" hidden={activeTab !== "jira"}>
+        <JiraStoryDialog embedded onClose={onClose} onApply={onJiraApply} onDownload={onDownload}/>
+      </div>
+    </div>
+  </ModalLayer>;
+}
+
+function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply, createTemplate }: {
   currentTask: Task;
   project: Project;
   packages: string[];
   onClose: () => void;
   prepare: (proposal: AIProposal, mode: AIProjectDraft["scope"], destination: string) => AIProjectDraft;
   onApply: (draft: AIProjectDraft) => void;
+  createTemplate?: (project: Project, name: string) => void;
 }) {
+  const newProject = !!createTemplate;
+  const [projectName, setProjectName] = useState("");
+  const [buildMethod, setBuildMethod] = useState<"requirement" | "template">("requirement");
+  const templateMode = buildMethod === "template";
+  const name = studioObjectName(projectName);
   const [requirement, setRequirement] = useState("");
-  const [scope, setScope] = useState<AIProjectDraft["scope"]>("append");
+  const [scope, setScope] = useState<AIProjectDraft["scope"]>(newProject ? "project" : "append");
   const [destination, setDestination] = useState(packagePath(currentTask.package_path));
   const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
   const preview = generated?.base === project ? generated : null;
@@ -5670,6 +5733,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const hasWorkbooks = designFiles.some(isWorkbook);
   const needsInspection = designFiles.length > 0;
   const fileOptions = inspection?.files === designFiles && inspection.projectId === project.id ? inspection : undefined;
+  const contextProjectId = newProject ? undefined : project.id;
   useEffect(() => {
     if (!needsInspection) return;
     const controller = new AbortController();
@@ -5679,7 +5743,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         if (controller.signal.aborted) return;
         const response = await fetch("/api/ai/design-assets/inspect", {
           method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
-          body: JSON.stringify({ project_id: project.id, design_assets: designAssets }),
+          body: JSON.stringify({ project_id: contextProjectId, design_assets: designAssets }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not inspect design files.");
@@ -5691,8 +5755,27 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
     };
     void inspect();
     return () => controller.abort();
-  }, [designFiles, needsInspection, project.id]);
+  }, [designFiles, needsInspection, project.id, contextProjectId]);
+  const loadTemplate = async () => {
+    if (!createTemplate || !name || busy) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/samples/router-main-template.json", { signal: controller.signal, cache: "no-store" });
+      if (!response.ok) throw new Error("The installed MINA template could not be loaded.");
+      const template: Project = await response.json();
+      if (!Array.isArray(template.tasks) || !template.tasks.length) throw new Error("The installed MINA template contains no tasks.");
+      if (!controller.signal.aborted) createTemplate(template, name);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The MINA template could not be opened.");
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
   const generate = async () => {
+    if (newProject && !name) return;
     if (!!sourceSchema !== !!targetSchema) {
       setError("Select both the source schema and target schema in Design file roles.");
       return;
@@ -5713,7 +5796,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       }));
       const response = await fetch("/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ requirement: requirement.trim(), scope: scope === "task" ? "task" : "project", project_id: project.id, design_assets: designAssets,
+        body: JSON.stringify({ requirement: requirement.trim(), scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
           current_task: scope === "task" ? currentTask : undefined, samples,
           design_file_roles: sourceSchema || hasWorkbooks ? {
             source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
@@ -5723,9 +5806,12 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               .filter(([name, sheet]) => sheet && mappingWorkbooks.includes(name))),
           } : undefined }),
       });
-      const output = await response.json();
-      if (!response.ok) throw new Error(typeof output.detail === "string" ? output.detail : "AI Build could not generate a design.");
-      setPreview({ proposal: output, draft: prepare(output, scope, destination), base: project });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "AI Build could not generate a design.");
+      const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
+      const draft = prepare(output, scope, destination);
+      if (newProject) draft.project.name = name;
+      setPreview({ proposal: output, draft, base: project });
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "AI Build could not generate a design.");
     } finally {
@@ -5803,18 +5889,38 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const coverageGaps = preview?.proposal.ruleCoverageGaps ?? [];
   const generatedFailures = generatedTests.some(result => result.status === "failed");
   const provider = preview?.proposal.provider ?? status?.provider;
-  return <ModalLayer className="modal-backdrop">
-    <div className="runtime-modal ai-builder-dialog" role="dialog" aria-modal="true" aria-labelledby="ai-builder-title">
-      <header>
+  const content = <div className={`runtime-modal ai-builder-dialog${templateMode ? " ai-builder-template" : ""}`}
+    role={newProject ? undefined : "dialog"} aria-modal={newProject ? undefined : true} aria-labelledby={newProject ? undefined : "ai-builder-title"}>
+      {!newProject && <header>
         <span><WandSparkles/><b id="ai-builder-title">AI Build</b></span>
         <button onClick={onClose} aria-label="Close AI builder">×</button>
-      </header>
+      </header>}
       <main>
         <section className="ai-requirement">
+          {newProject && <div className="home-build-fields">
+            <label>Project name
+              <input required value={projectName} disabled={busy} maxLength={160} placeholder="Order-Integration"
+                onChange={event => { setProjectName(event.target.value); setPreview(null); setError(""); }}/>
+            </label>
+            <label>Create project from
+              <select value={buildMethod} disabled={busy} onChange={event => {
+                setBuildMethod(event.target.value as typeof buildMethod);
+                setError("");
+              }}>
+                <option value="requirement">Integration requirements</option>
+                <option value="template">MINA template</option>
+              </select>
+            </label>
+          </div>}
+          {templateMode ? <div className="home-build-template">
+            <h3>Router–Main Integration Template</h3>
+            <p>Router parses JSON, calls Main, and confirms when a delivery handle is available. Main runs Filters, Validation, Enrichment, Transformation, and Publication.</p>
+            {error && <p className="ai-builder-error" role="alert">{error}</p>}
+          </div> : <>
           <div className="ai-scope">
-            <button type="button" disabled={busy} aria-pressed={scope === "append"} onClick={() => changeScope("append")}><Package/> Add Tasks</button>
+            {!newProject && <><button type="button" disabled={busy} aria-pressed={scope === "append"} onClick={() => changeScope("append")}><Package/> Add Tasks</button>
             <button type="button" disabled={busy || !!designFiles.length || !!sampleFiles.length} aria-pressed={scope === "task"} onClick={() => changeScope("task")}><Activity/> Replace Task</button>
-            <button type="button" disabled={busy} aria-pressed={scope === "project"} onClick={() => changeScope("project")}><Package/> Replace Project</button>
+            <button type="button" disabled={busy} aria-pressed={scope === "project"} onClick={() => changeScope("project")}><Package/> Replace Project</button></>}
             <small>{provider === "openai" ? ("Model-assisted" + (status?.model ? ` · ${status.model}` : "")) :
               provider === "local-blueprint" ? "Local blueprint · recognizes named activities and common flow patterns" :
               provider === "unavailable" ? "Builder status unavailable" : "Checking builder status…"}</small>
@@ -5825,7 +5931,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             </select>
           </label>}
           <label>Describe the integration requirement
-            <textarea autoFocus disabled={busy} maxLength={20000} value={requirement}
+            <textarea autoFocus={!newProject} disabled={busy} maxLength={20000} value={requirement}
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
@@ -5945,14 +6051,14 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               </li>)}
             </ul>}
           </div>}
-          <button className="generate-ai-design" disabled={busy || requirement.trim().length < 10} onClick={generate}>
+          <button className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={generate}>
             <WandSparkles/> {busy ? "Generating…" : "Generate design preview"}
           </button>
           {(error || generated && !preview) && <p className="ai-builder-error" role="alert">
             {error || "The project changed after generation. Generate a new preview before applying."}
-          </p>}
+          </p>}</>}
         </section>
-        <section className="ai-preview" aria-live="polite">
+        {!templateMode && <section className="ai-preview" aria-live="polite">
           {preview ? <>
             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
             {preview.proposal.activityReview && <details open={preview.proposal.activityReview.setup.length > 0}>
@@ -6022,16 +6128,19 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <details><summary>Review generated task JSON</summary><pre>{JSON.stringify(preview.draft.tasks, null, 2)}</pre></details>
             <details><summary>Review generated project JSON</summary><pre>{JSON.stringify(preview.proposal.project, null, 2)}</pre></details>
           </> : <div className="ai-preview-empty"><WandSparkles/><b>{busy ? "Generating the design…" : "Your design preview appears here"}</b></div>}
-        </section>
+        </section>}
       </main>
       <footer>
-        {preview && <span>{scope === "append" ? `Adds ${preview.draft.tasks.length} ${preview.draft.tasks.length === 1 ? "task" : "tasks"} to ${destination}.` :
+        {!newProject && preview && <span>{scope === "append" ? `Adds ${preview.draft.tasks.length} ${preview.draft.tasks.length === 1 ? "task" : "tasks"} to ${destination}.` :
           scope === "task" ? "Applying replaces the current task’s flow." : "Applying replaces the current project design."}</span>}
         <button onClick={onClose}>Cancel</button>
-        <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures} onClick={() => preview && onApply(preview.draft)}>Apply draft</button>
+        {templateMode
+          ? <button className="primary" disabled={!name || busy} onClick={() => void loadTemplate()}>{busy ? "Loading template…" : "Create project"}</button>
+          : <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures}
+              onClick={() => preview && onApply(preview.draft)}>{newProject ? "Create project" : "Apply draft"}</button>}
       </footer>
-    </div>
-  </ModalLayer>;
+    </div>;
+  return newProject ? content : <ModalLayer className="modal-backdrop">{content}</ModalLayer>;
 }
 const deploymentArtifactChoices: Record<string, { key: string; label: string; detail: string }[]> = {
   cloud: [
@@ -6781,7 +6890,7 @@ function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
     </svg>
   </div>;
 }
-function ProjectWelcome({ createProject, jiraStory, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, theme, setTheme, plainMode, setPlainMode }: any) {
+function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, theme, setTheme, plainMode, setPlainMode, runtimeWork }: any) {
   const input = useRef<HTMLInputElement>(null), [createOpen, setCreateOpen] = useState(false), [samplesOpen, setSamplesOpen] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [name, setName] = useState("New Integration Application"), [importing, setImporting] = useState(false);
   const beginImport = async () => {
     if (!window.minaDesktop && !(window as any).showOpenFilePicker) { input.current?.click(); return; }
@@ -6825,14 +6934,20 @@ function ProjectWelcome({ createProject, jiraStory, importProject, importFromFil
         <div className="launch-buttons">
           <button className="create-project" onClick={() => setCreateOpen(true)}><span><IntegrationApplicationIcon/></span><b>Create new project<small>Start with the standard project structure</small></b><ChevronRight/></button>
           <button className="import-project" onClick={beginImport} disabled={importing}><span><Download/></span><b>{importing ? "Opening project…" : "Import existing project"}<small>Choose .mpackage, .mpkg, ZIP, JSON, or a legacy MINA package</small></b><ChevronRight/></button>
-          <button onClick={jiraStory}><span><Ticket/></span><b>Build from Jira story<small>Review a draft integration before creating the project</small></b><ChevronRight/></button>
+          <button className="build-project" onClick={buildProject}><span><WandSparkles/></span><b>AI Build or Jira Story<small>Build from requirements, a Jira story, or a MINA template</small></b><ChevronRight/></button>
           <button className="sample-projects" onClick={() => setSamplesOpen(true)}><span><BookOpen/></span><b>Explore sample projects<small>Editable, installed examples for mapping, APIs, data, JDBC, and messaging</small></b><ChevronRight/></button>
           <button className="installed-guide" onClick={() => window.open("/help/index.html", "_blank", "noopener")}><span><BookOpen/></span><b>Open MINA documentation<small>Searchable tree, activity reference, guides and PDF manual</small></b><ChevronRight/></button>
         </div>
         {sourceOpen && <OpenProjectSourceDialog onClose={() => setSourceOpen(false)} onFile={(type: any) => { setSourceOpen(false); setImporting(true); void importFromFileSystem(type).finally(() => setImporting(false)); }} onFolder={() => { setSourceOpen(false); setImporting(true); void importProjectFolder().finally(() => setImporting(false)); }}/>}
       </section>
     </main>
-    <footer><span><ShieldCheck/> Enterprise integration development</span><span>DESIGN TIME <i/> RUNTIME <i/> DEPLOYMENT</span></footer>
+    <footer>
+      <span><ShieldCheck/> Enterprise integration development</span>
+      <div className="home-footer-status">
+        <span className="home-footer-mode">DESIGN TIME <i/> RUNTIME <i/> DEPLOYMENT</span>
+        <div className="welcome-runtime-status"><RuntimeStatus work={runtimeWork}/></div>
+      </div>
+    </footer>
     <input ref={input} hidden type="file" accept=".mpackage,.mpkg,.ifproject,.ifpackage,.ifpkg,.zip,.json,.bwp" onChange={(event) => void importFile(event.target.files?.[0])}/>
     {samplesOpen && <SampleGallery
       onClose={() => setSamplesOpen(false)}

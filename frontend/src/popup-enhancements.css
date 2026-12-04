@@ -216,6 +216,62 @@
 .ai-builder-dialog .ai-preview > header > span { white-space: normal; overflow-wrap: anywhere; }
 .ai-builder-dialog .ai-preview li { margin-bottom: 6px; overflow-wrap: anywhere; }
 .ai-builder-dialog > footer { flex-wrap: wrap; }
+.runtime-modal.home-project-build {
+  width: min(1080px, calc(100vw - 24px));
+  height: min(820px, calc(100dvh - 24px));
+}
+.home-project-build > header { height: auto; min-height: 44px; }
+.home-build-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.home-build-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--surface);
+}
+.home-build-tabs > button[aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+.home-build-tabs > button > svg { width: 16px; height: 16px; }
+.home-build-panel { flex: 1 0 0; min-height: 0; }
+.home-build-panel[hidden] { display: none; }
+.home-build-panel > .runtime-modal {
+  width: 100%;
+  height: 100%;
+  max-height: none !important;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.home-build-panel > .runtime-modal > footer { justify-content: flex-end; }
+.home-build-fields {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.home-build-fields input, .home-build-fields select { width: 100%; }
+.runtime-modal.ai-builder-template > main { grid-template-columns: minmax(0, 1fr); }
+.ai-builder-template .ai-requirement { border: 0; }
+.home-build-template > h3 { margin: 0 0 6px; }
+.home-build-template > p { color: var(--muted); }
+@media (max-width: 900px) {
+  .home-build-panel .ai-requirement, .home-build-panel .ai-preview { overflow: visible; }
+}
+@media (max-height: 280px) {
+  .home-build-panel { flex-basis: 135px; }
+}
 @media (max-width: 780px) {
   .runtime-modal.ai-builder-dialog > main { grid-template-columns: minmax(0, 1fr); }
   .ai-builder-dialog .ai-requirement textarea { min-height: 130px; }

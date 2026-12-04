@@ -2256,7 +2256,7 @@ export default function ActivityEditor({
       />
     );
   if (tab === "map_test" && isMapperActivity(node.type))
-    return <TransformMapTestEditor node={node} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
+    return <TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} node={node} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "map_test" && node.type === "script_transform")
     return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
@@ -4148,6 +4148,8 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
   return Object.fromEntries(schemas.map(asset => [asset.source_path || asset.name, asset.content]).filter(([path]) => /\.xsd$/i.test(path)));
 }
 
+type MappingTestDiagnostic = { target?: string; source?: string; message: string; functions?: string[] };
+
 function TransformMapTestEditor({ node, config, schemas = [], customFunctions = [], setConfig }: any) {
   const selectedTarget = schemas.find((schema: any) => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
   const selectedSource = schemas.find((schema: any) => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
@@ -4160,6 +4162,7 @@ function TransformMapTestEditor({ node, config, schemas = [], customFunctions = 
   const [outputText, setOutputText] = useState(() => config.lastTestOutputText ?? (config.lastTestOutput !== undefined ? JSON.stringify(config.lastTestOutput, null, 2) : ""));
   const [status, setStatus] = useState<"idle" | "running" | "valid" | "error">("idle");
   const [message, setMessage] = useState("Enter representative input data, then execute the mappings saved in the Input tab.");
+  const [diagnostics, setDiagnostics] = useState<MappingTestDiagnostic[]>([]);
   const preview = useRef<AbortController | null>(null);
   useEffect(() => () => preview.current?.abort(), []);
   const mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
@@ -4171,25 +4174,38 @@ function TransformMapTestEditor({ node, config, schemas = [], customFunctions = 
     targetSchema: targetSchemaText || config.targetSchema, targetSchemaText};
   const changeInput = (text: string) => {
     preview.current?.abort();
+    setDiagnostics([]);
     setInputText(text); setOutputText(""); setStatus("idle"); setMessage("Run the mapping test for this input.");
   };
   const run = async () => {
     preview.current?.abort();
     const controller = new AbortController();
     preview.current = controller;
+    setDiagnostics([]);
+    setOutputText("");
     setStatus("running"); setMessage("Executing mapping rules and formulas…");
     try {
       const xml = inputText.trimStart().startsWith("<");
-      const input = xml ? inputText : JSON.parse(inputText);
-      const sample = xml ? {input} : {inputJson: inputText};
+      const sample = xml ? {input: inputText} : {inputJson: inputText};
       const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...sample, mappings, options: {...previewConfig, customFunctions} }) });
       const result = await response.json();
       if (controller.signal.aborted) return;
+      if (!response.ok && result.mappingErrors?.length) {
+        const errors: MappingTestDiagnostic[] = result.mappingErrors;
+        setDiagnostics(errors);
+        setStatus("error");
+        setMessage(result.mappingErrorsTruncated ? `Mapping failed. Showing the first ${errors.length} errors.` :
+          `Mapping failed with ${errors.length} ${errors.length === 1 ? "error" : "errors"}.`);
+        return;
+      }
       if (!response.ok) throw new Error(result.detail || result.message || "Mapping test failed");
       setOutputText(result.outputText ?? (typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? {}, null, 2)));
       setStatus(result.valid === false ? "error" : "valid");
-      setMessage(result.valid === false ? (result.validationErrors || []).join(" · ") || "Output validation failed." : config.xmlStylesheet ? "XSLT binding executed successfully." : `${result.mappingCount ?? mappings.length} mapping rule${(result.mappingCount ?? mappings.length) === 1 ? "" : "s"} executed successfully.`);
-      setConfig({ sampleInput: input, sampleInputText: inputText, lastTestOutput: result.output ?? {}, lastTestOutputText: result.outputText });
+      const recovered = result.mappingErrors || [];
+      setDiagnostics([...recovered, ...(result.validationErrors || []).map((message: string) => ({ message }))]);
+      const recoveryMessage = recovered.length ? ` The mapping error policy handled ${result.mappingErrorsTruncated ? "at least " : ""}${recovered.length} field ${recovered.length === 1 ? "error" : "errors"}.` : "";
+      setMessage((result.valid === false ? "Output validation failed." : config.xmlStylesheet ? "XSLT binding executed successfully." : `${result.mappingCount ?? mappings.length} mapping rule${(result.mappingCount ?? mappings.length) === 1 ? "" : "s"} executed.`) + recoveryMessage);
+      setConfig({ sampleInput: xml ? inputText : JSON.parse(inputText.replace(/^\uFEFF/, "")), sampleInputText: inputText, lastTestOutput: result.output ?? {}, lastTestOutputText: result.outputText });
     } catch (error: any) {
       if (controller.signal.aborted) return;
       setStatus("error"); setMessage(error.message || "Mapping test failed"); setOutputText("");
@@ -4202,6 +4218,15 @@ function TransformMapTestEditor({ node, config, schemas = [], customFunctions = 
       <section className="map-test-rules"><header><span><b>APPLIED MAPPINGS &amp; FORMULAS</b></span></header><div>{mappings.map((rule: any, index: number) => <article key={`${rule.target}-${index}`} className={rule.enabled === false ? "disabled" : ""}><em>{index + 1}</em><span><code>{rule.source ?? ("constant" in rule ? JSON.stringify(rule.constant) : "No source")}</code><ArrowRight/><b>{rule.target || "result"}</b><small>{[rule.operator, ...(rule.functions || []).map((fn: any) => typeof fn === "string" ? fn : fn.name)].filter(Boolean).join(" → ") || "Direct mapping"}</small></span></article>)}{!mappings.length && <p>No mappings are saved. Configure target mappings in the Input tab first.</p>}</div></section>
       <section className="map-test-output"><header><span><b>GENERATED OUTPUT</b></span></header><textarea aria-label="Generated mapping output" readOnly spellCheck={false} value={outputText} placeholder="Run the mapping test to generate output."/></section>
     </main>
+    {diagnostics.length > 0 && <section className="mapping-test-diagnostics" aria-label="Mapping test errors" role="alert">
+      <b>{message}</b>
+      <ol>{diagnostics.map(({ target, source, message, functions }, index) => <li key={index}>
+        {target && <strong><code>{target}</code></strong>}
+        <span>{message}</span>
+        {source && <small>Source <code>{source}</code></small>}
+        {!!functions?.length && <small>Functions <code>{functions.join(" → ")}</code></small>}
+      </li>)}</ol>
+    </section>}
     <TransformationTools config={previewConfig} sampleInputText={inputText} setConfig={setConfig} customFunctions={customFunctions}/>
     <footer className={status}><span>{status === "valid" ? <CheckCircle2/> : status === "error" ? <AlertTriangle/> : <FlaskConical/>}<b>{message}</b></span><button type="button" className="run-map-test" disabled={status === "running" || (!mappings.length && !config.xmlStylesheet)} onClick={run}><FlaskConical/>{status === "running" ? "Running…" : "Run mapping test"}</button></footer>
   </div>;

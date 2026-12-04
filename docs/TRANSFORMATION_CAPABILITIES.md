@@ -69,6 +69,15 @@ To add another source for a repeating target, right-click the row and choose **D
 Right-click a complex element and choose **Delete mapping** to clear its binding and all mappings below it, even when only its children are mapped. Nested repeating occurrences within that branch are cleared too. The schema structure stays available for remapping. This works in DataCompose and other activity Input editors, including HTTP responses, Call Sub Task and End. Deleting a duplicate occurrence keeps the original and sibling occurrences unchanged.
 
 Use **Map & Test** to check the generated result before running or exporting the flow.
+For visual mapping rules, one test run lists up to 100 individual rule errors
+with the target path, source expression, and any configured functions. A path
+such as `items[1].amount` points to the first item in a repeating structure.
+A missing or null value passed to a numeric function appears beside the
+affected target. Fix the source expression or supply a fallback, then run the
+test again. If the configured mapping error policy skips a field or uses null,
+the test shows the diagnostic alongside the recovered output. Malformed JSON
+reports the input line and column. Non-finite calculated numbers, such as
+`NaN` or infinity, appear as errors on their target fields.
 
 ### XML expressions and bindings
 
