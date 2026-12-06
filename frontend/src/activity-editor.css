@@ -602,6 +602,13 @@ details:not([open])>summary>.tree-disclosure:after {
 
 .mapper-target-search{display:flex;gap:6px;align-items:center;padding:6px;flex-wrap:wrap}.mapper-target-search input:not([type="checkbox"]){flex:1;min-width:100px}.mapper-target-search label{display:inline-flex;gap:4px;align-items:center}
 .input-target-count { color: var(--muted, #a9bdca); }
+.complex-mapping-notice { margin: .45rem .7rem; padding: .5rem .65rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); }
+.complex-mapping-notice > div { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.complex-mapping-notice > div button { display: inline-flex; padding: .2rem; }
+.complex-mapping-notice > div svg { width: 1em; height: 1em; }
+.complex-mapping-notice ul { margin: .35rem 0 0; padding-inline-start: 1.2rem; max-height: 11rem; overflow: auto; }
+.complex-mapping-notice li > button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.complex-mapping-notice li > small { margin-inline-start: .45rem; color: var(--muted); }
 [data-input-jump] { outline: 2px solid var(--accent, #54d7fa); outline-offset: -2px; scroll-margin-block: .5rem; }
 .mapper-xpath-builder{margin:6px;padding:8px;border:1px solid #315a70;border-radius:6px}.mapper-xpath-builder textarea,.transform-policy-grid textarea{min-width:0;min-height:65px;resize:vertical}
 .mapper-xpath-builder summary{cursor:pointer}

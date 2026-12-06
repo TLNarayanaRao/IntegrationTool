@@ -13,6 +13,60 @@ XSD='''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="
 class FormatTests(unittest.TestCase):
     def run_format(self,kind,operation,config,payload=None):return execute_format(kind,operation,config,payload)
 
+    def test_interleaved_xml_composite_choices_round_trip_through_json(self):
+        from app.data_formats import DataFormats, json_from_xml, render_xsd_value, xsd_shape
+
+        schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="batch"><xs:complexType><xs:sequence><xs:element name="head" type="xs:string"/>
+            <xs:choice maxOccurs="unbounded">
+              <xs:sequence><xs:element name="name" type="xs:string"/><xs:element name="score" type="xs:int"/></xs:sequence>
+              <xs:element name="skipped" type="xs:string"/>
+            </xs:choice><xs:element name="tail" type="xs:string"/>
+          </xs:sequence></xs:complexType></xs:element></xs:schema>"""
+        xml = '<batch><head>H</head><name>A</name><score>1</score><skipped>B</skipped><name>C</name><score>3</score><tail>T</tail></batch>'
+        shapes = xsd_shape(schema)
+        document = DataFormats.validate_xml_document(xml, schema)
+        record = json_from_xml(document, shapes, tree_input=True)
+        self.assertEqual(record['name'], ['A', 'C'])
+        self.assertEqual(record['score'], [1, 3])
+        self.assertEqual(record['skipped'], ['B'])
+        wanted_order = ['head', 'name', 'score', 'skipped', 'name', 'score', 'tail']
+        self.assertEqual(record['#xmlOrder'], wanted_order)
+        json_result = self.run_format('json', 'render', {'value': {'batch': record}})
+        parsed = self.run_format('json', 'parse', {'jsonString': json_result['jsonString']})['batch']
+        parsed['score'][1] = 13
+        rendered = render_xsd_value(shapes, parsed)
+        expected = xml.replace('>3<', '>13<')
+        self.assertEqual(rendered, expected)
+        self.assertEqual(DataFormats.validate_xml_document(rendered, schema).tag, 'batch')
+        parsed['#xmlOrder'].append('notMapped')
+        self.assertEqual(render_xsd_value(shapes, parsed), expected)
+
+    def test_mixed_xml_has_xml_order_and_renders_qualified_ordered_content(self):
+        from app.data_formats import DataFormats, json_from_xml, render_xsd_value, xsd_shape
+
+        schema = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example"
+          elementFormDefault="qualified"><xs:element name="root"><xs:complexType mixed="true">
+            <xs:choice maxOccurs="unbounded"><xs:element name="a" type="xs:string"/><xs:element name="b" type="xs:string"/></xs:choice>
+          </xs:complexType></xs:element></xs:schema>"""
+        xml = '<root xmlns="urn:example">before<a>A</a>between<b>B</b><a>C</a>after</root>'
+        shape = xsd_shape(schema)
+        parsed = json_from_xml(DataFormats.validate_xml_document(xml, schema), shape, tree_input=True)
+        self.assertEqual(parsed['#xmlOrder'], ['a', 'b', 'a'])
+        rendered = DataFormats.validate_xml_document(render_xsd_value(shape, parsed), schema)
+        self.assertEqual([(el.tag, el.text, el.tail) for el in rendered],
+                         [('{urn:example}a', 'A', 'between'), ('{urn:example}b', 'B', None), ('{urn:example}a', 'C', 'after')])
+        self.assertEqual(rendered.text, 'before')
+        self.assertEqual(''.join(rendered.itertext()), 'beforeAbetweenBCafter')
+
+    def test_schemaless_xml_preserves_interleaved_children(self):
+        from app.data_formats import DataFormats
+        xml = '<batch><inner><a>one</a><b>two</b><a>three</a></inner></batch>'
+        formats = DataFormats()
+        parsed = formats.parse_xml(xml)
+        self.assertEqual(parsed['value']['inner']['#xmlOrder'], ['a', 'b', 'a'])
+        self.assertEqual(formats.render_xml(parsed), xml)
+
     def test_project_import_isolates_bad_process_namespaces_and_malformed_assets(self):
         from app.bw_process import BPEL, process_extension
         from app.mapper_xml import parse_xml

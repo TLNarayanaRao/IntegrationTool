@@ -70,7 +70,7 @@ export function sampleMappingImpact(before: Project, tasks: Task[], schemas: Pro
 
     for (const activity of task.activities) {
       const config = activity.config;
-      const rules = ['mapper', 'native_map', 'transform', 'ai_transform'].includes(activity.type)
+      const rules = ['mapper', 'transform', 'ai_transform'].includes(activity.type)
         ? (Array.isArray(config.mappings) ? config.mappings : []) : activityMappingRules(config.inputMappings || {});
       if (!rules.length) continue;
       const own = changes.get(activity.id);

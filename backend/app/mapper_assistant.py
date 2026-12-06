@@ -57,7 +57,7 @@ def _sample(value, depth=0, budget=None):
     return {'type': 'null' if value is None else 'boolean' if isinstance(value,bool) else 'integer' if isinstance(value,int) else 'number' if isinstance(value,float) else 'string'}
 
 
-def fields(schema):
+def fields(schema, *, include_structures=False):
     schema = _schema(schema)
     if not isinstance(schema, dict) or not ('properties' in schema or schema.get('type') in ('object','array') or
                                            schema.keys() & {'$ref', 'allOf', 'anyOf', 'oneOf'}):
@@ -115,6 +115,9 @@ def fields(schema):
             if not path: raise ValueError('Wrap a root array in a named schema field before automatic mapping')
             walk(node.get('items',{}),path,(*repeats,path),required,refs,depth+1); return
         if kind == 'object' or 'properties' in node:
+            if include_structures and path:
+                result.append({'path':path, 'name':path.rsplit('.',1)[-1], 'type':'object',
+                               'repeats':list(repeats), 'required':required, 'xmlGroups':node.get('x-mina-orderedGroups', ())})
             for name, child in node.get('properties',{}).items():
                 # Runtime dot paths cannot distinguish literal dots/brackets in names.
                 if not isinstance(name,str) or not name: continue

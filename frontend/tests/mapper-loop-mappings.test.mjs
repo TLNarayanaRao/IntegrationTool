@@ -3,9 +3,136 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 const source=await readFile(new URL('../src/mapperLoopMappings.ts',import.meta.url),'utf8');
-const {activityMappingRules,activityMappingsFromRules,autoMapLoopChildren,emptyRepeatOccurrence,mapActivityRepeatingDrop,mapRepeatingDrop,relativeLoopExpression,expandLoopExpression,removeRepeatOccurrence,removeMappingSubtree}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
+const {activityMappingRules,activityMappingsFromRules,autoMapLoopChildren,emptyRepeatOccurrence,mapActivityRepeatingDrop,mapComplexSubtree,mapRepeatingDrop,remainingComplexFields,relativeLoopExpression,expandLoopExpression,removeRepeatOccurrence,removeMappingSubtree}=await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
 const fields=[{path:'Record',type:'object[]',repeating:true},{path:'Record.Name',type:'string'},{path:'Record.Address',type:'object'},{path:'Record.Address.City',type:'string'},{path:'Record.Marks',type:'number'}];
 const sources=[{activity:{id:'s',type:'start',name:'Read'},reference:'Read',distance:1,fields:[{key:'rows.name'},{key:'rows.address.city'},{key:'rows.MARKS'}]}];
+
+test('complex drops map deeply nested siblings, preserve manual rules and report unmatched required fields', () => {
+  const folder = Array.from({length:75}, (_, i) => 'part' + i).join('.');
+  const manual = {target:'Target.manual',constant:'keep'};
+  const blank = {target:'Target.blank',source:''};
+  const target = [{path:`Target.${folder}.amount`,type:'number'}, {path:'Target.manual',type:'string'},
+    {path:'Target.blank',type:'string'}, {path:'Target.ambiguous',type:'string'},
+    {path:`Target.${folder}.missing`,type:'integer',required:true}, {path:'Target.conflict',type:'boolean'}];
+  const result = mapComplexSubtree(target,[manual,blank],'Target','${input.Order}',[{prefix:'input',fields:[
+    {key:`Order.${folder}.Amount`,type:'int'}, {key:'Order.blank',type:'string'}, {key:'Order.manual',type:'string'},
+    {key:'Order.Ambiguous',type:'string'}, {key:'Order.AMBIGUOUS',type:'string'}, {key:'Order.conflict',type:'string'},
+  ]}]);
+  assert.equal(result.rules[0],manual);
+  assert.equal(result.rules.length,3);
+  assert.equal(result.rules.find(rule=>rule.target.endsWith('.amount')).source,`\${input.Order.${folder}.Amount}`);
+  assert.equal(result.rules.find(rule=>rule.target==='Target.blank').source,'${input.Order.blank}');
+  assert.deepEqual(new Set(result.report.unmatched.map(field=>field.path)), new Set([
+    'Target.ambiguous',`Target.${folder}.missing`,'Target.conflict',
+  ]));
+  assert.equal(result.report.unmatched.find(field=>field.path.endsWith('.missing')).required,true);
+});
+
+test('complex drops create nested loops and keep incompatible cardinalities unmapped', () => {
+  const fields = [
+    {path:'Target.groups',type:'object',repeating:true}, {path:'Target.groups.groupId',type:'string'},
+    {path:'Target.groups.items',type:'object',repeating:true}, {path:'Target.groups.items.id',type:'string'},
+    {path:'Target.groups.items.notes',type:'string',repeating:true}, {path:'Target.groups.items.region',type:'string'},
+  ];
+  const upstream = [{prefix:'Read',fields:[
+    {key:'source.groups',type:'array'}, {key:'source.groups.groupId',type:'string'},
+    {key:'source.groups.items',type:'array'}, {key:'source.groups.items.id',type:'string'},
+    {key:'source.groups.items.notes',type:'string[]'}, {key:'source.groups.items.region',type:'string[]'},
+  ]}];
+  const {rules,report} = mapComplexSubtree(fields,[],'Target','${Read.source}',upstream);
+  const activity = activityMappingsFromRules(rules);
+  assert.equal(activity['Target.groups'].$rule,'for-each');
+  assert.equal(activity['Target.groups.items'].select,'${Read.source.groups.items}');
+  assert.equal(activity['Target.groups.items.id'].source,'${Read.source.groups.items.id}');
+  assert.equal(rules.find(rule=>rule.target.endsWith('.notes')).targetType,'string[]');
+  assert.equal(report.mapped,3);
+  assert.deepEqual(report.unmatched.map(field=>field.path),['Target.groups.items.region']);
+  const materialized = {target:'Parent',source:'${input.Parent}'};
+  const protectedDrop = mapComplexSubtree(fields.map(field=>({...field,path:'Parent.'+field.path})),[materialized],
+    'Parent.Target','${Read.source}',upstream);
+  assert.deepEqual(protectedDrop.rules,[materialized]);
+  assert.equal(protectedDrop.report.blocked,true);
+});
+
+test('complex drops reserve exact matches and report case-only collisions', () => {
+  const target = ['sku', 'SKU', 'Meta.zip', 'Meta.state'].map(path => ({path:'Order.'+path, type:'string'}));
+  const sources = [{prefix:'input', fields:[{key:'Source.sku',type:'string'}]}];
+  const {rules,report} = mapComplexSubtree(target,[],'Order','${input.Source}',sources);
+  assert.deepEqual(rules.map(rule=>rule.target),['Order.sku']);
+  assert.deepEqual(report.unmatched.map(field=>field.path),['Order.SKU','Order.Meta.zip','Order.Meta.state']);
+  const wholeMeta = {target:'Order.Meta',source:'${input.meta}',operator:'copy-of'};
+  assert.deepEqual(remainingComplexFields(report,[...rules,wholeMeta]).map(field=>field.path),['Order.SKU']);
+  assert.equal(remainingComplexFields(report,[{...wholeMeta,occurrenceId:'duplicate'}]).length,3);
+});
+
+test('QNames retain their namespace when only one side has a local-name collision', () => {
+  const target = [
+    {path:'target.Q~urn%3Aa~detail',xmlName:'detail',xmlNamespace:'urn:a',type:'int'},
+    {path:'target.Q~urn%3Ab~detail',xmlName:'detail',xmlNamespace:'urn:b',type:'string'},
+  ];
+  const sources = [{prefix:'input',fields:[{key:'source.detail',xmlName:'detail',xmlNamespace:'urn:b',type:'string'}]}];
+  const {rules,report} = mapComplexSubtree(target,[],'target','${input.source}',sources);
+  assert.deepEqual(rules.map(rule=>[rule.target,rule.source]),[[target[1].path,'${input.source.detail}']]);
+  assert.deepEqual(report.unmatched,[target[0]]);
+});
+
+test('single-occurrence XSD alternatives need mutually exclusive source arms', () => {
+  const target = ['email','postal'].map((name,arm) => ({path:'target.'+name,type:'string',xmlChoices:[{id:1,arm}]}));
+  const source = ['email','postal'].map(name => ({key:'source.'+name,type:'string'}));
+  const plan = (fields,rules=[]) => mapComplexSubtree(target,rules,'target','${input.source}',[{prefix:'input',fields}]);
+  const conflicting = plan(source);
+  assert.deepEqual(conflicting.rules,[]);
+  assert.deepEqual(conflicting.report.unmatched,target);
+  assert.equal(conflicting.report.choiceConflicts,true);
+  const exclusive = plan(source.map((field,arm)=>({...field,xmlChoices:[{id:3,arm}]})));
+  assert.equal(exclusive.report.mapped,2);
+  assert.deepEqual(exclusive.report.unmatched,[]);
+  const manual = {target:target[0].path,source:'"manual"'};
+  const partial = plan(source,[manual]);
+  assert.deepEqual(partial.rules,[manual]);
+  assert.deepEqual(partial.report.unmatched,[target[1]]);
+});
+
+test('complex drops carry XML child order and translate matched sibling keys', () => {
+  const target = [
+    {path:'Target.row',type:'object[]',repeating:true},
+    ...['note','tag','#xmlOrder'].map(key=>({path:'Target.row.'+key,type:'string[]',repeating:true})),
+    {path:'Target.row.unmatched',type:'string'},
+  ];
+  const sources = [{prefix:'Start',fields:[
+    {key:'Source.row',type:'object[]',repeating:true},
+    ...['NOTE','tag','#xmlOrder','ignored'].map(key=>({key:'Source.row.'+key,type:'string[]',repeating:true})),
+  ]}];
+  const {rules,report} = mapComplexSubtree(target,[],'Target','${Start.Source}',sources);
+  const order = activityMappingsFromRules(rules)['Target.row.#xmlOrder'];
+  assert.deepEqual(order,{$rule:'direct',source:'${Start.Source.row.#xmlOrder}',autoGenerated:true,
+    omitMissing:true,xmlOrderAliases:{NOTE:'note',tag:'tag'}});
+  assert.equal(report.mapped,2);
+  assert.deepEqual(report.unmatched.map(field=>field.path),['Target.row.unmatched']);
+
+  const legacy = rules.filter(rule=>!rule.xmlOrderAliases);
+  const refreshed = mapComplexSubtree(target,legacy,'Target','${Start.Source}',sources);
+  assert.equal(refreshed.report.mapped,0);
+  assert.equal(refreshed.report.orderBindings,1);
+  assert.deepEqual(activityMappingsFromRules(refreshed.rules)['Target.row.#xmlOrder'],order);
+});
+
+test('changing a complex loop source rechecks types and retains independently mapped nested loops', () => {
+  const target = [
+    {path:'Order',type:'object[]',repeating:true}, {path:'Order.count',type:'int'},
+    {path:'Order.lines',type:'object[]',repeating:true}, {path:'Order.lines.name',type:'string'},
+    {path:'Order.flags',type:'string[]',repeating:true},
+  ];
+  const sources = [{prefix:'New', fields:[
+    {key:'orders.count',type:'string'}, {key:'orders.flags',type:'string'},
+    {key:'orders.lines',type:'object[]'}, {key:'orders.lines.name',type:'string'},
+  ]}];
+  const old = {target:'Order.count',source:'${Old.orders.count}',autoGenerated:true};
+  const loop = {target:'Order.lines',operator:'for-each',select:'${New.other.lines}'};
+  const name = {target:'Order.lines.name',source:'${New.other.lines.name}',autoGenerated:true};
+  const result = autoMapLoopChildren(target,[old,loop,name],'Order','${New.orders}',sources);
+  assert.deepEqual(result,[loop,name]);
+});
 
 test('loop-relative names expand only for real schema fields; plain string literals remain subject to quote validation',()=>{
   const paths=['activities.s.output.rows.name','Read.rows.name'];
@@ -41,6 +168,7 @@ test('short paths are display-only and expand back to the correct collection sco
   const scope='${Read.rows}';
   assert.equal(relativeLoopExpression('${Read.rows.address.city}',scope),'address.city');
   assert.equal(expandLoopExpression('address.city',scope),'${Read.rows.address.city}');
+  assert.equal(expandLoopExpression('Q~urn%3Aa~detail.#text',scope),'${Read.rows.Q~urn%3Aa~detail.#text}');
   for(const value of ["'literal'",'123','true','upperCase(name)','${Other.name}','']) assert.equal(expandLoopExpression(value,scope),value);
   assert.equal(relativeLoopExpression('${Other.name}',scope),'${Other.name}');
 });

@@ -38,7 +38,8 @@ def inherit_schema_selection(source, snapshot):
                 return snapshot
         except (ValueError, AttributeError):
             pass
-    choice,_=schema_selection(snapshot)
+    choice, element = schema_selection(snapshot)
+    if not choice and element.startswith('{'): choice = 'element|' + element
     if not choice:return source
     schema_selection(source)  # Apply the same offline/size checks before parsing.
     root=etree.fromstring(source.encode(),etree.XMLParser(resolve_entities=False,load_dtd=False,no_network=True))

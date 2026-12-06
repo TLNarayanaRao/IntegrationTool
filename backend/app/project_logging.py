@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import RLock
 
 from .store import DATA_DIR, safe_component
+from .studio_diagnostics import diagnostics
 
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_BACKUP_COUNT = 4
@@ -88,6 +89,7 @@ def _handler(project_id: str, project_name: str = "", configured_directory: str 
 def append_project_logs(project_id: str, project_name: str, entries: list[dict], configured_directory: str = "") -> None:
     if not entries:
         return
+    diagnostics.observe_logs(entries)
     lines = [json.dumps({"projectId": project_id, "project": project_name, **entry},
                         ensure_ascii=False, default=str, separators=(",", ":")) for entry in entries]
     with _lock:

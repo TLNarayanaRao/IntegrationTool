@@ -95,13 +95,13 @@ SUPPORTED = {
     ('timer', 'schedule'),
     *((('jdbc', operation) for operation in ('insert', 'update', 'query', 'truncate', 'delete', 'call', 'dynamic', 'metadata', 'health_check'))),
 }
-STRUCTURAL = {'start', 'end', 'log', 'mapper', 'native_map', 'call_task', 'catch', 'throw', 'rethrow'}
+STRUCTURAL = {'start', 'end', 'log', 'mapper', 'call_task', 'catch', 'throw', 'rethrow'}
 STRUCTURAL_ONLY = {'start', 'end', 'catch'}
 SUPPORTED_GROUP_TYPES = {'if', 'for_each', 'iterate', 'while', 'repeat', 'repeat_on_error',
                          'critical_section', 'transaction_jdbc', 'scope', 'none'}
 ACTIVITY_CAPABILITY_BY_KIND = {
     'timer': 'timer', 'confirm': 'confirm', 'throw': 'faults', 'rethrow': 'faults',
-    'log': 'log', 'basic': 'basic', 'mapper': 'mapper', 'native_map': 'mapper', 'call_task': 'call_task',
+    'log': 'log', 'basic': 'basic', 'mapper': 'mapper', 'call_task': 'call_task',
     'file': 'file', 'excel': 'excel', 'ftp': 'transfer', 'sftp': 'transfer',
     'http_response': 'http_response', 'script_transform': 'script_transform', 'python': 'python',
     'java': 'java', 'kafka': 'kafka', 'pubsub': 'pubsub', 'sap': 'sap',
@@ -636,7 +636,7 @@ def mapper_xml_dependencies(project: dict) -> list[str]:
         return re.search(r'\bxpath' + version + r'\s*\(', repr(config))
     uses_xml = any(c.get('generatedXmlBinding') or c.get('xmlStylesheet') or c.get('nativeXmlOutput')
                    or c.get('sourceCoercions') or xpath_call(c) for c in configs)
-    if not guards and not uses_xml and not _has_linked_mapper_xsd(project):
+    if not guards and not uses_xml and not _has_mapper_xsd_projection(project):
         return []
     requirements = ['lxml>=6,<7']
     if any(str(c.get('xpathVersion')) == '2.0' or xpath_call(c, '2') for c in configs):
@@ -837,9 +837,7 @@ def validate_export_mappings(project: dict) -> None:
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
             config = activity.get('config') or {}
-            if activity.get('type') in ('mapper', 'native_map', 'transform', 'ai_transform'):
-                if activity.get('type') == 'native_map' and (config.get('xmlStylesheet') or config.get('generatedXmlBinding')):
-                    failures.append(f'{activity.get("name")}: remove the stylesheet binding from Native Mapping')
+            if activity.get('type') in ('mapper', 'transform', 'ai_transform'):
                 schema = _selected_asset_schema(schemas.get(config.get('targetSchemaId')),config.get('targetSchemaText')) if schemas.get(config.get('targetSchemaId')) else config.get('targetSchemaText') or config.get('targetSchema')
                 errors = [] if config.get('xmlStylesheet') or config.get('generatedXmlBinding') else validator.validate_mapping_rules(config.get('mappings') or [], schema, custom_functions=[*config.get('customFunctions', []), *project.get('custom_functions', [])])
             else:
@@ -869,7 +867,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
     if any(group['type'] in {'for_each', 'iterate'} for task in project['tasks'] for group in task.get('groups') or []):
         files['application/group_execution.py'] = Path(__file__).with_name('group_execution.py').read_bytes()
     core_source = _filter_capability_blocks((root / 'core.py').read_text(encoding='utf-8'), capabilities)
-    core_source = core_source.replace('from .native.mapping_literals import parse_literal', Path(__file__).with_name('mapping_literals.py').read_text(encoding='utf-8'))
+    core_source = core_source.replace('from .native.mapping_literals import mapped_boundary, parse_literal', Path(__file__).with_name('mapping_literals.py').read_text(encoding='utf-8'))
     retry_source = Path(__file__).with_name('retry_policy.py').read_text(encoding='utf-8')
     core_source, linked_retry_policy = re.subn(r'^from \.retry_policy import [^\n]+$', lambda _: retry_source, core_source, flags=re.MULTILINE)
     if linked_retry_policy != 1:
@@ -1004,7 +1002,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         native_modules.add('mapper.py')
     if 'mapper.py' in native_modules:
         native_modules.update({'mapper_xml.py', 'mapper_binding.py', 'mapper_document_xslt.py', 'mapper_coercions.py', 'mapping_documents.py'})
-    if _has_mapper_binding(project) or _has_selected_source_schema(project) or _has_native_xml_output(project) or _has_linked_mapper_xsd(project):
+    if _has_mapper_binding(project) or _has_selected_source_schema(project) or _has_native_xml_output(project) or _has_mapper_xsd_projection(project):
         native_modules.update({'data_formats.py', 'faults.py', 'xsd_openapi.py', 'xsd_catalog.py', 'schema_validation.py'})
     if any(activity.get('type')=='flat' for task in project.get('tasks',[]) for activity in task.get('activities',[])):
         native_modules.update({'data_stream.py','data_groups.py'})
@@ -1264,7 +1262,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 if selected:
                     config['schemaText'] = _selected_asset_schema(selected['content'],config.get('schemaText'))
                     config['_formatSchemaPath'] = selected.get('source_path') or selected['name']
-            if activity.get('type') in ('mapper', 'native_map', 'transform', 'ai_transform'):
+            if activity.get('type') in ('mapper', 'transform', 'ai_transform'):
                 _mapper_schema_config(config, project.get('schemas', []), activity.get('name'))
             if project.get('custom_functions'): config['customFunctions'] = list({item['name']:item for item in [*config.get('customFunctions', []), *project['custom_functions']]}.values())
             outgoing = [edge for edge in task['transitions'] if edge['source'] == activity['id']]
@@ -1500,7 +1498,7 @@ def _has_mapper_binding(project):
 
 
 def _has_native_xml_output(project):
-    return any(activity['type'] == 'native_map' and activity.get('config', {}).get('nativeXmlOutput')
+    return any(activity['type'] in ('mapper', 'transform', 'ai_transform') and activity.get('config', {}).get('nativeXmlOutput')
                for task in project.get('tasks', []) for activity in task.get('activities', []))
 
 
@@ -1509,17 +1507,19 @@ def _linked_xsd(schema):
         re.search(r'<(?:[\w.-]+:)?(?:import|include|redefine|override)\b', schema))
 
 
-def _has_linked_mapper_xsd(project):
+def _has_mapper_xsd_projection(project):
+    from .xml_names import has_repeating_xml_compositor
+
     schemas = project.get('schemas', [])
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
-            if activity.get('type') not in ('mapper', 'native_map', 'transform', 'ai_transform'):
+            if activity.get('type') not in ('mapper', 'transform', 'ai_transform'):
                 continue
             config = activity.get('config') or {}
             reference = config.get('targetSchemaId')
             selected = next((asset for asset in schemas if reference and reference in (asset.get('id'), asset.get('name'))), None)
             schema = selected.get('content') if selected else config.get('targetSchema') or config.get('targetSchemaText')
-            if _linked_xsd(schema):
+            if _linked_xsd(schema) or has_repeating_xml_compositor(schema):
                 return True
     return False
 
@@ -1544,7 +1544,7 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
     transform_pipeline = 'script_transform' in kinds or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[]))
     if transform_pipeline: pending.add('transform_engine')
     xsd_projection = (transform_pipeline or bool(kinds & {'xml', 'json', 'flat'}) or _has_mapper_binding(project)
-                      or _has_selected_source_schema(project) or _has_native_xml_output(project) or _has_linked_mapper_xsd(project))
+                      or _has_selected_source_schema(project) or _has_native_xml_output(project) or _has_mapper_xsd_projection(project))
     if any(a['type']=='http_listener' or a['type']=='rest' and a.get('config',{}).get('operation')=='receiver' or a['type']=='soap' and a.get('config',{}).get('operation')=='service' for t in project.get('tasks',[]) for a in t.get('activities',[])):pending.add('http_server')
     files = {}
     while pending:
@@ -1632,9 +1632,8 @@ def _transformation_tools(project, package):
     schemas = project.get('schemas', [])
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
-            if activity.get('type') not in ('mapper', 'native_map'): continue
+            if activity.get('type') != 'mapper': continue
             config = {key:value for key,value in _runtime_activity_config(activity).items() if key not in {'templateHistory','contractBaseline','lastTestOutput','sampleInput'}}
-            if activity['type'] == 'native_map': config['nativeOnly'] = True
             config['customFunctions'] = list({item['name']: item for item in [*config.get('customFunctions', []), *project.get('custom_functions', [])]}.values())
             _mapper_schema_config(config, schemas, activity.get('name'))
             assets[f"{task['id']}/{activity['id']}"] = config

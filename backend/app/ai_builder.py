@@ -61,6 +61,7 @@ def story_operations(story: str, *, extra=None) -> list[tuple[str, str, str]]:
                'publish to pub/sub': CATALOG['pub/sub publish'],
                'pubsub publish': CATALOG['pub/sub publish'],
                'script transform': ('script_transform', 'transform', 'Transform'),
+               'native mapping': ('mapper', 'map', 'DataCompose'),
                'transform activity': ('script_transform', 'transform', 'Transform'),
                'send to ems': CATALOG['ems send'], 'parse edi': ('basic', 'edi_parse', 'Parse and Validate EDI'),
                'publish to amqp': ('amqp', 'send', 'AMQP Send Message'),

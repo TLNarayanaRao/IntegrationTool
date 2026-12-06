@@ -17,7 +17,8 @@ from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery
-from .mapping_literals import parse_literal
+from .mapping_literals import mapped_boundary, parse_literal
+from .xml_names import translate_xml_order
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings
 from .http_transport import request as http_request, merged as merge_http_config
 from .message_state import operate as mediation_operation
@@ -1032,7 +1033,7 @@ class WorkflowRuntime(DataFormats):
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
         cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, ctx)
         cfg.update({key: value for key, value in activity.config.items() if key in literal_keys})
-        if activity.type in ('mapper', 'native_map', 'transform', 'ai_transform') and (cfg.get('targetSchemaId') or cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId')):
+        if activity.type in ('mapper', 'transform', 'ai_transform') and (cfg.get('targetSchemaId') or cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId')):
             from .xsd_catalog import inherit_schema_selection
             schemas = getattr(ctx.get('project'), 'schemas', ())
             if cfg.get('targetSchemaId'):
@@ -1079,10 +1080,10 @@ class WorkflowRuntime(DataFormats):
         cfg = self.resolve_activity_config(activity, ctx)
         if activity.type == 'start':
             mapped = cfg['_mappedInput']
-            return self.unwrap_boundary(mapped, 'payload', ctx['input'])
+            return mapped_boundary(mapped, 'payload', ctx['input'], cfg.get('inputMappings'))
         if activity.type == 'end':
             mapped = cfg['_mappedInput']
-            return self.unwrap_boundary(mapped, 'result', ctx['last'])
+            return mapped_boundary(mapped, 'result', ctx['last'], cfg.get('inputMappings'))
         if activity.type == 'timer':
             now = datetime.now(timezone.utc)
             environment = str(ctx.get('context', {}).get('environment') or '').lower()
@@ -1271,9 +1272,7 @@ class WorkflowRuntime(DataFormats):
                     raise RuntimeError('Confirm Message requires an acknowledgement handle from a client/manual receiver')
                 return {'confirmed': False, 'count': 0, 'ackIds': [], 'technologies': []}
             return await self.confirm_messages(handles)
-        if activity.type in ('mapper', 'native_map', 'transform', 'ai_transform'):
-            if activity.type == 'native_map':
-                cfg = {**cfg, 'nativeOnly': True}
+        if activity.type in ('mapper', 'transform', 'ai_transform'):
             if self.as_bool(cfg.get('streamEnabled', False)):
                 plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()), kind='mapper', mapping_context={key: ctx.get(key, {}) for key in ('properties', 'activities', 'context', 'tasks', 'attributes')})
                 return plan['output']
@@ -1451,7 +1450,8 @@ class WorkflowRuntime(DataFormats):
             task = find_subtask(project.tasks, task_id, caller_id=str(ctx.get('context', {}).get('taskId') or ''))
             if not task or task.kind != 'subtask': raise RuntimeError(f'Sub Task {task_id!r} was not found')
             mapped_values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
-            mapped = self.unwrap_boundary(mapped_values, 'payload', ctx['last'] if isinstance(ctx['last'], dict) else {'value':ctx['last']})
+            fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
+            mapped = mapped_boundary(mapped_values, 'payload', fallback, cfg.get('inputMappings'))
             caller_origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
             protected_call = bool(task.library_origin and caller_origin.get('alias') != task.library_origin.get('alias'))
             execution_state = None if protected_call else {'activities': ctx.setdefault('activities', {}), 'tasks': ctx.setdefault('tasks', {})}
@@ -1959,7 +1959,11 @@ class WorkflowRuntime(DataFormats):
                 if loop(expression) and (children or expression.get('mapChildren') or any(
                         rule['target'].startswith(full) for rule in roots_by_parent.get(scope, ()))):
                     source = expression.get('select') or expression.get('source')
-                    values = self.resolve(source, context)
+                    if expression.get('omitMissing'):
+                        present, values = self.input_mapping_source(source, context, omit_missing=True)
+                        if not present: return False, None
+                    else:
+                        values = self.resolve(source, context)
                     values = values if isinstance(values, list) else ([] if values in (None, '') else [values])
                     groups = [[item] for item in values]
                     if expression['$rule'] == 'for-each-group':
@@ -1999,6 +2003,19 @@ class WorkflowRuntime(DataFormats):
         literal, parsed = parse_literal(expression)
         return literal if parsed else self.resolve(expression, ctx)
 
+    def input_mapping_source(self, expression, ctx, *, omit_missing=False):
+        if omit_missing and isinstance(expression, str):
+            reference = re.fullmatch(r'\$\{([^}]+)\}', expression)
+            if reference:
+                path = reference[1]
+                head, separator, tail = path.partition('.')
+                if head not in ('input', 'last', 'vars', 'properties', 'activities', 'context', 'tasks', 'attributes'):
+                    path = 'activities.' + head + '.output' + separator + tail
+                missing = object()
+                value = get_path(ctx, path, missing)
+                return (False, None) if value is missing else (True, value)
+        return True, self.mapping_value(expression, ctx)
+
     def evaluate_mapping(self, expression, ctx) -> tuple[bool, Any]:
         """Evaluate the structured mapping statements used by every activity Input tab."""
         if not isinstance(expression, dict) or '$rule' not in expression:
@@ -2021,7 +2038,11 @@ class WorkflowRuntime(DataFormats):
             for branch in branches:
                 if self.condition(branch.get('condition', ''), ctx): return True, self.mapping_value(branch.get('source'), ctx)
             return True, self.mapping_value(expression.get('otherwise'), ctx)
-        source = self.mapping_value(source_expression, ctx)
+        present, source = self.input_mapping_source(source_expression, ctx, omit_missing=expression.get('omitMissing'))
+        if not present: return False, None
+        if 'xmlOrderAliases' in expression:
+            source = translate_xml_order(source, expression['xmlOrderAliases'])
+            return bool(source), source
         if rule in ('for-each', 'copy-of'):
             values = source if isinstance(source, list) else ([] if source in (None, '') else [source])
             return True, values
@@ -2037,10 +2058,6 @@ class WorkflowRuntime(DataFormats):
             return True, [{'key': key, 'items': items} for key, items in groups.items()]
         return True, source
 
-    @staticmethod
-    def unwrap_boundary(mapped: dict, wrapper: str, fallback):
-        if not mapped: return fallback
-        return mapped[wrapper] if set(mapped) == {wrapper} else mapped
 
     @staticmethod
     def split_function_args(raw: str) -> list[str]:

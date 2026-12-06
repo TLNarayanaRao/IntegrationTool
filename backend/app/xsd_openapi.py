@@ -7,6 +7,8 @@ from lxml import etree
 
 from .data_formats import DataFormats
 
+from .xml_names import xml_mapping_key
+
 XSD = 'http://www.w3.org/2001/XMLSchema'
 XS = '{' + XSD + '}'
 INTEGERS = set('integer long int short byte nonNegativeInteger positiveInteger nonPositiveInteger negativeInteger unsignedLong unsignedInt unsignedShort unsignedByte'.split())
@@ -125,46 +127,70 @@ class XsdProjection:
             return self.simple_content(named, (*active, content))
         return self.primitive(named if named is not None else derivation, base.split(':')[-1], (*active, content))
 
-    def members(self, container, active=(), required=True, example=True):
-        if len(active) >= self.max_depth or self.nodes_left <= 0:
+    def effective_children(self, container):
+        return [child for child in container if child.tag in
+                (XS + 'element', XS + 'sequence', XS + 'all', XS + 'choice', XS + 'group')]
+
+    def members(self, container, active=(), required=True, example=True, maximum='1', budget=None, order_group=None):
+        available = self.nodes_left if budget is None else budget[0]
+        if len(active) >= self.max_depth or available <= 0:
             self.expansion_limited = True
             return
         if container in active:
             return
-        self.nodes_left -= 1
+        if budget is None: self.nodes_left -= 1
+        else: budget[0] -= 1
         active = (*active, container)
         choice = container.tag == XS + 'choice'
-        first_choice = next((child for child in container if child.tag in
-                             (XS + 'element', XS + 'sequence', XS + 'choice', XS + 'group')), None) if choice else None
+        first_choice = next(iter(self.effective_children(container)), None) if choice else None
         for child in container:
-            if self.nodes_left <= 0:
+            if (self.nodes_left if budget is None else budget[0]) <= 0:
                 return
+            if child.get('use') == 'prohibited' or child.get('maxOccurs') == '0':
+                continue
             include = example and (not choice or child is first_choice)
+            required_child = required and not choice and child.get('minOccurs') != '0'
+            group = self.lookup(child, child.get('ref'), etree.QName(child).localname) if child.tag in (XS + 'group', XS + 'attributeGroup') else None
+            local_max = child.get('maxOccurs', '1')
+            effective_max = 'unbounded' if 'unbounded' in (maximum, local_max) else str(int(maximum) * int(local_max))
+            compositor = child.tag in (XS + 'sequence', XS + 'all', XS + 'choice', XS + 'group')
+            ordered = order_group if order_group is not None else child if compositor and local_max != '1' else None
             if child.tag in (XS + 'element', XS + 'attribute'):
-                yield child, required and not choice, include
+                yield child, required and not choice, include, effective_max, order_group
             elif child.tag in (XS + 'sequence', XS + 'all', XS + 'choice', XS + 'complexContent', XS + 'simpleContent'):
-                yield from self.members(child, active, required and not choice and child.get('minOccurs') != '0',
-                                        include)
+                yield from self.members(child, active, required_child, include, effective_max, budget, ordered)
             elif child.tag in (XS + 'extension', XS + 'restriction'):
                 base = self.lookup(child, child.get('base'), 'complexType')
                 if base is not None and child.tag == XS + 'extension':
-                    yield from self.members(base, active, required, example)
-                yield from self.members(child, active, required, example)
-            elif child.tag in (XS + 'group', XS + 'attributeGroup'):
-                group = self.lookup(child, child.get('ref'), etree.QName(child).localname)
-                if group is not None:
-                    yield from self.members(group, active, required and not choice and child.get('minOccurs') != '0',
-                                            include)
+                    yield from self.members(base, active, required, example, maximum, budget, order_group)
+                yield from self.members(child, active, required, example, maximum, budget, order_group)
+            elif group is not None:
+                yield from self.members(group, active, required_child, include, effective_max, budget, ordered)
 
-    def element(self, occurrence, active=(), *, global_element=False, example=True):
+    def identity(self, occurrence, global_element=False):
         kind = etree.QName(occurrence).localname
         declaration = self.lookup(occurrence, occurrence.get('ref'), kind)
         qualified = declaration is not None or global_element or occurrence.get('form', occurrence.getroottree().getroot().get(kind + 'FormDefault')) == 'qualified'
         if declaration is None:
             declaration = occurrence
         name = declaration.get('name') or (occurrence.get('ref') or '').split(':')[-1]
-        xml = {'name': name}
         namespace = self.scopes[declaration.getroottree().getroot()] if qualified else None
+        return declaration, kind, name, namespace
+
+    def sibling_keys(self, members):
+        identities = {}
+        namespaces = {}
+        for child, *_ in members:
+            _, kind, name, namespace = self.identity(child)
+            key = ('@' if kind == 'attribute' else '') + name
+            identities[child] = key, namespace
+            namespaces.setdefault(key, set()).add(namespace)
+        return {child: xml_mapping_key(key, namespace) if len(namespaces[key]) > 1 else key
+                for child, (key, namespace) in identities.items()}
+
+    def element(self, occurrence, active=(), *, global_element=False, example=True):
+        declaration, kind, name, namespace = self.identity(occurrence, global_element)
+        xml = {'name': name}
         if namespace:
             xml['namespace'] = namespace
         if kind == 'attribute':
@@ -188,19 +214,23 @@ class XsdProjection:
             node = etree.Element(qname)
         if content is not None and content.tag == XS + 'complexType':
             properties, required = {}, []
-            for child, mandatory, include in self.members(content):
+            members = list(self.members(content))
+            keys = self.sibling_keys(members)
+            ordered_groups = {}
+            for child, mandatory, include, maximum, order_group in members:
                 if child.get('use') == 'prohibited' or child.get('maxOccurs') == '0':
                     continue
                 field, child_xml = self.element(child, (*active, content), example=node is not None and include)
                 attribute = field['xml'].get('attribute', False)
-                key = ('@' if attribute else '') + field['xml']['name']
+                key = keys[child]
                 minimum = int(child.get('minOccurs', '1'))
-                maximum = child.get('maxOccurs', '1')
                 if not attribute and maximum != '1':
-                    field = {'type': 'array', 'items': field, 'minItems': minimum, 'xml': {'wrapped': False}}
+                    field = {'type': 'array', 'items': field, 'minItems': minimum if mandatory else 0, 'xml': {'wrapped': False}}
                     if maximum != 'unbounded':
                         field['maxItems'] = int(maximum)
                 properties[key] = field
+                if not attribute and order_group is not None:
+                    ordered_groups.setdefault(order_group, []).append(key)
                 if mandatory and (child.get('use') == 'required' if attribute else minimum > 0):
                     required.append(key)
                 if child_xml is not None:
@@ -214,6 +244,10 @@ class XsdProjection:
                             node.append(deepcopy(child_xml))
                         self.examples_left -= copies * size
             schema = {'type': 'object', 'properties': properties}
+            groups = [list(dict.fromkeys(keys)) for keys in ordered_groups.values()]
+            groups = [group for group in groups if len(group) > 1]
+            if groups:
+                schema['x-mina-orderedGroups'] = groups
             if required:
                 schema['required'] = list(dict.fromkeys(required))
             text = self.simple_content(content)

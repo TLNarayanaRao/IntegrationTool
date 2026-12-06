@@ -144,6 +144,8 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
     if any(not isinstance(rule, dict) for rule in mappings):
         raise ValueError('Expected a mapping object')
     active = active_mapping_rules(mappings)
+    if any(rule.get('xmlOrderAliases') for rule in active):
+        raise ValueError('Preserving interleaved XML child order requires visual mapping execution')
     if _legacy_active_rules:
         # Older editable bindings could contain children outside their disabled loop.
         # Reproduce their original stylesheet only when checking a saved binding.

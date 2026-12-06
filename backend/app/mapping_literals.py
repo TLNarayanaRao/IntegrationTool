@@ -2,6 +2,7 @@
 import ast
 import json
 import re
+from typing import Any
 
 
 def parse_literal(value):
@@ -16,3 +17,13 @@ def parse_literal(value):
         try: return json.loads(text), True
         except (ValueError, TypeError): pass
     return value, False
+
+
+def mapped_boundary(values: dict, wrapper: str, fallback: Any, mappings: dict | None = None):
+    # An automatic mapping can intentionally return no fields. Falling back
+    # to the prior activity in that case would send the whole original object.
+    if not values:
+        if any(isinstance(rule, dict) and rule.get('omitMissing') for rule in (mappings or {}).values()):
+            return values
+        return fallback
+    return values[wrapper] if set(values) == {wrapper} else values

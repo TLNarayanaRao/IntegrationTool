@@ -13,7 +13,7 @@ from threading import BoundedSemaphore
 
 from lxml import etree
 
-from .xml_names import legacy_namespace
+from .xml_names import XML_ORDER, has_xml_order, legacy_namespace, xml_mapping_field
 
 XSL = '{http://www.w3.org/1999/XSL/Transform}'
 BW_FUNCTIONS = 'urn:mina:mapper:extensions'
@@ -221,28 +221,31 @@ def parse_xml(value, documents=None):
 def element_value(element, *, local_names=False, shape=None):
     if element.get(XSI_NIL) in ('true', '1'):
         return None
-    def name(key): return key.rsplit('}', 1)[-1] if local_names else key
-    fields = {'@' + name(key): value for key, value in element.attrib.items()}
+    properties = (shape or {}).get('properties', {})
+    fields = {(xml_mapping_field(properties, key, attribute=True)[0] if local_names else '@' + key): value
+              for key, value in element.attrib.items()}
     if not len(element) and not fields:
         return element.text or ''
     if element.text and element.text.strip():
         fields['#text'] = element.text
+    order, shape_keys = [], []
     for child in element:
-        local = child.tag.rsplit('}', 1)[-1]
-        definition = (shape or {}).get('properties', {}).get(local, {})
-        xml = (definition.get('items', {}) if definition.get('type') == 'array' else definition).get('xml', {})
-        namespace = child.tag[1:].partition('}')[0] if child.tag.startswith('{') else ''
-        if (xml.get('namespace') or '') != namespace:
-            definition = {}
+        if not isinstance(child.tag, str):
+            continue
+        field_key, definition = xml_mapping_field(properties, child.tag)
         repeated = definition.get('type') == 'array'
         value = element_value(child, local_names=local_names, shape=definition.get('items') if repeated else definition)
-        key = name(child.tag)
+        key = field_key if local_names else child.tag
+        order.append(key)
+        shape_keys.append(field_key)
         if key not in fields:
             fields[key] = [value] if repeated else value
         elif isinstance(fields[key], list):
             fields[key].append(value)
         else:
             fields[key] = [fields[key], value]
+    if has_xml_order(shape_keys if shape else order, shape):
+        fields[XML_ORDER] = order
     return fields
 
 

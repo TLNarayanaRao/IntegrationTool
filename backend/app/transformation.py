@@ -92,8 +92,7 @@ def _sample_document(config, value, sample_format=None):
 def test_mapping(config, value, *, executor=execute, collect_rule_errors=False, sample_format=None):
     # Tests emulate the selected upstream output, without invoking connectors.
     document = _sample_document(config, value, sample_format)
-    xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or
-                       config.get('nativeOnly') and config.get('nativeXmlOutput'))
+    xml_binding = bool(config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('nativeXmlOutput'))
     diagnostics = {}
     options = {**config, '_mapperSample': True, '_mappingDiagnostics': diagnostics if collect_rule_errors else None}
     if not xml_binding: options['validateOutput'] = False

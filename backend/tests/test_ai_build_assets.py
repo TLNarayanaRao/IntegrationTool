@@ -37,6 +37,17 @@ def workbook(source='Order.item', target='Delivery.product', transform=None):
     return data.getvalue()
 
 
+def mapping_workbook(*rows):
+    book = Workbook()
+    book.active.append(['Source', 'Target', 'Transformation Rule'])
+    for row in rows:
+        book.active.append(row)
+    data = BytesIO()
+    book.save(data)
+    book.close()
+    return asset('mapping.xlsx', data.getvalue())
+
+
 def asset(name, data):
     return AIBuildAsset(name=name, content=base64.b64encode(data).decode())
 
@@ -46,6 +57,104 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_workbook_infers_copy_and_for_each_using_nested_collection_paths(self):
+        text = {'type': 'string'}
+        array = lambda items: {'type': 'array', 'items': items}
+        record = lambda **properties: {'type': 'object', 'properties': properties}
+        source = record(rows=array(record(code=text, tags=array(text))), audit=array(record(note=text)))
+        target = record(orders=array(record(id=text, labels=array(text))), history=array(record(note=text)))
+        assets = [asset('source.schema.json', json.dumps(source).encode()),
+                  asset('target.schema.json', json.dumps(target).encode())]
+        book = mapping_workbook(('$.rows[*]', 'orders[]', 'For each record'), ('rows.code', 'orders.id', 'Trim'),
+                                ('rows.tags', 'orders.labels', 'For Each; uppercase'), ('audit', 'history', 'Copy'))
+        req = 'Host POST /orders with a REST receiver and return the transformed document.'
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            def generate(workbook):
+                return client.post('/api/ai/generate', json={'scope': 'project', 'requirement': req,
+                    'design_assets': [item.model_dump() for item in [*assets, workbook]]})
+
+            reply = generate(book)
+            self.assertEqual(reply.status_code, 200, reply.text)
+            project = reply.json()['project']
+            compose = next(activity['config'] for task in project['tasks'] for activity in task['activities']
+                           if activity['type'] == 'mapper')
+            rules = {rule['target']: rule for rule in compose['mappings']}
+            self.assertEqual(rules['orders']['operator'], 'for-each')
+            self.assertEqual(rules['orders.labels']['operator'], 'for-each')
+            self.assertEqual(rules['history']['operator'], 'copy-of')
+            self.assertNotIn('history.note', rules)
+            payload = {'rows': [{'code': ' X ', 'tags': ['a', 'b']}, {'code': 'Y', 'tags': []}],
+                       'audit': [{'note': 'same'}]}
+            preview = client.post('/api/mapper/test', json={
+                'inputJson': json.dumps(payload), 'mappings': compose['mappings'], 'options': compose})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertTrue(preview.json()['valid'], preview.text)
+            self.assertEqual(preview.json()['output'],
+                {'orders': [{'id': 'X', 'labels': ['A', 'B']}, {'id': 'Y', 'labels': []}], 'history': [{'note': 'same'}]})
+
+            implicit = generate(mapping_workbook(('audit', 'history', 'For Each')))
+            self.assertEqual(implicit.status_code, 200, implicit.text)
+            implicit_rules = next(activity['config']['mappings'] for task in implicit.json()['project']['tasks']
+                                  for activity in task['activities'] if activity['type'] == 'mapper')
+            self.assertEqual([row['target'] for row in implicit_rules], ['history', 'history.note'])
+
+            conflict = generate(mapping_workbook(('audit', 'history', 'Map-Copy'), ('audit.note', 'history.note', 'Trim')))
+            self.assertEqual(conflict.status_code, 422, conflict.text)
+            self.assertIn('mapping.xlsx, row 2', conflict.json()['detail'])
+            self.assertIn('row 3', conflict.json()['detail'])
+            incompatible = generate(mapping_workbook(('rows', 'orders', 'Copy-Of')))
+            self.assertEqual(incompatible.status_code, 422, incompatible.text)
+            self.assertIn('requires compatible item fields', incompatible.json()['detail'])
+
+    def test_workbook_repeating_xsd_preserves_interleaved_choice_order_in_generated_flow(self):
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+
+        def choice_schema(root, word, count):
+            return f"""<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="{root}"><xs:complexType><xs:sequence>
+                <xs:element name="row" maxOccurs="unbounded"><xs:complexType><xs:choice maxOccurs="unbounded">
+                  <xs:element name="{word}" type="xs:string"/><xs:element name="{count}" type="xs:int"/>
+                </xs:choice></xs:complexType></xs:element>
+              </xs:sequence></xs:complexType></xs:element></xs:schema>""".encode()
+
+        book = mapping_workbook(('Orders.row', 'Delivery.row', 'For Each'),
+                                ('Orders.row.note', 'Delivery.row.message', 'Trim'),
+                                ('Orders.row.count', 'Delivery.row.units', 'Copy-Of'))
+        files = [asset('source.xsd', choice_schema('Orders', 'note', 'count')),
+                 asset('target.xsd', choice_schema('Delivery', 'message', 'units')), book]
+        xml = '<Orders><row><note> first </note><count>2</count><note> last </note></row><row><count>3</count><note> next </note></row></Orders>'
+        result_xml = '<Delivery><row><message>first</message><units>2</units><message>last</message></row><row><units>3</units><message>next</message></row></Delivery>'
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            generated = client.post('/api/ai/generate', json={'scope': 'project',
+                'requirement': 'Host POST /orders with a REST receiver and return the mapped XML.',
+                'design_assets': [item.model_dump() for item in files]})
+            self.assertEqual(generated.status_code, 200, generated.text)
+            data = generated.json()
+            compose = next(activity['config'] for task in data['project']['tasks'] for activity in task['activities']
+                           if activity['type'] == 'mapper')
+            rules = {r['target']: r for r in compose['mappings']}
+            self.assertEqual(rules['Delivery.row.#xmlOrder']['xmlOrderAliases'], {'note': 'message', 'count': 'units'})
+            self.assertTrue(any('original order' in message for message in data['planningDecisions']))
+            preview = client.post('/api/mapper/test', json={'input': xml,
+                'mappings': compose['mappings'], 'options': compose})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertTrue(preview.json()['valid'], preview.text)
+            self.assertEqual(preview.json()['outputText'], result_xml)
+
+        project = {'id': 'ai-repeating-choice', **data['project']}
+        project['tasks'][0]['id'] = 'main'
+        payload = {'body': xml}
+        expected = {'__httpResponse': True, 'statusCode': 200, 'headers': {'content-type': 'application/xml'}, 'body': result_xml}
+        parity = PythonMapperParityTests()
+        parity.assert_studio(project, payload, expected)
+        from app.raw_python import engine_python_files, raw_python_files
+
+        for compiler in (engine_python_files, raw_python_files):
+            with self.subTest(archive=compiler.__name__):
+                result = parity.exported_result(compiler, project, payload, test_zip=True)
+                self.assertEqual((result['statusCode'], result['headers'], result['body']),
+                                 (200, {'content-type': 'application/xml'}, result_xml))
+
     def test_generated_mapping_preserves_required_nillable_xsd_fields(self):
         source = schema('Article', 'label').replace(b'type="xs:string"', b'type="xs:string" nillable="true"')
         target = schema('Product', 'name').replace(b'type="xs:string"', b'type="xs:string" nillable="true"')
@@ -56,9 +165,9 @@ class AIBuildAssetsTests(unittest.TestCase):
                 'design_assets': [item.model_dump() for item in files]})
             self.assertEqual(generated.status_code, 200, generated.text)
             config = next(item['config'] for task in generated.json()['project']['tasks'] for item in task['activities']
-                          if item['type'] == 'native_map')
+                          if item['type'] == 'mapper')
             response = client.post('/api/mapper/test', json={'inputJson': '{"label": null}',
-                'mappings': config['mappings'], 'options': {**config, 'nativeOnly': True}})
+                'mappings': config['mappings'], 'options': config})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertTrue(response.json()['valid'], response.text)
             output = etree.fromstring(response.json()['outputText'].encode())
@@ -84,7 +193,7 @@ class AIBuildAssetsTests(unittest.TestCase):
                     'design_assets': [item.model_dump() for item in files]})
                 self.assertEqual(generated.status_code, 200, generated.text)
                 config = next(item['config'] for task in generated.json()['project']['tasks'] for item in task['activities']
-                              if item['type'] == 'native_map')
+                              if item['type'] == 'mapper')
                 preview = client.post('/api/mapper/test', json={'inputJson': json.dumps(value),
                     'mappings': config['mappings'], 'options': config})
                 self.assertEqual(preview.status_code, 200, preview.text)
@@ -121,7 +230,7 @@ class AIBuildAssetsTests(unittest.TestCase):
                                           'target_schema': 'target.schema.json'}})
                 self.assertEqual(generated.status_code, 200, generated.text)
                 config = next(item['config'] for task in generated.json()['project']['tasks'] for item in task['activities']
-                              if item['type'] == 'native_map')
+                              if item['type'] == 'mapper')
                 samples = [{'inputJson': json.dumps(payload)}]
                 if not parse:
                     samples.extend([{'inputJson': json.dumps({'Batch': payload})},
@@ -164,7 +273,7 @@ class AIBuildAssetsTests(unittest.TestCase):
             self.assertEqual(generated.status_code, 200, generated.text)
             tasks = {task['name']: task for task in generated.json()['project']['tasks']}
             self.assertEqual(schema_errors({'request': value, 'value': {'document': value}}, tasks['Publication']['input_schema']), [])
-            config = next(item['config'] for item in tasks['Transformation']['activities'] if item['type'] == 'native_map')
+            config = next(item['config'] for item in tasks['Transformation']['activities'] if item['type'] == 'mapper')
             options = {'mappings': config['mappings'], 'options': config}
             preview = client.post('/api/mapper/test', json={**options, 'inputJson': json.dumps(value)})
             invalid = client.post('/api/mapper/test', json={**options, 'inputJson': '[{"id":"wrong","labels":[]}]'})
@@ -199,8 +308,8 @@ class AIBuildAssetsTests(unittest.TestCase):
             self.assertTrue(any(item['type'] == 'xml' and item['config'].get('operation') == 'parse'
                                 for item in project['tasks'][0]['activities']))
             config = next(item['config'] for task in project['tasks'] for item in task['activities']
-                          if item['type'] == 'native_map')
-            options = {'mappings': config['mappings'], 'options': {**config, 'nativeOnly': True}}
+                          if item['type'] == 'mapper')
+            options = {'mappings': config['mappings'], 'options': config}
             for sample in ({'inputJson': '{"item":"blue"}'}, {'inputJson': '{"Order":{"item":"blue"}}'},
                            {'input': '<Order><item>blue</item></Order>'}):
                 with self.subTest(sample=sample):
@@ -343,9 +452,9 @@ class AIBuildAssetsTests(unittest.TestCase):
         proposal = generated.json()
         self.assertTrue(all(result.get('expectedMatched') for result in proposal['sampleResults']), proposal['sampleResults'])
         compose = next(activity for task in proposal['project']['tasks'] for activity in task['activities']
-                       if activity['type'] == 'native_map')
+                       if activity['type'] == 'mapper')
         preview = TestClient(app).post('/api/mapper/test', json={'input': source, 'mappings': compose['config']['mappings'],
-                                                               'options': {**compose['config'], 'nativeOnly': True}})
+                                                               'options': compose['config']})
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertEqual(preview.json()['output']['value'], target)
         exported = {'id': 'ai-root-array', **proposal['project'], 'active_task_id': 'main'}
@@ -498,7 +607,7 @@ class AIBuildAssetsTests(unittest.TestCase):
             self.assertEqual([item['type'] for item in router['activities']], ['ems', 'json', 'call_task', 'confirm', 'end'])
             self.assertEqual([item['type'] for item in main['activities']], ['start', *['call_task'] * 5, 'end'])
             self.assertEqual(main['activities'][4]['config']['inputMappings']['value'], '${input.request}')
-            self.assertEqual([item['type'] for item in child['activities']], ['start', 'native_map', 'end'])
+            self.assertEqual([item['type'] for item in child['activities']], ['start', 'mapper', 'end'])
             parsers = [(task['name'], activity) for task in draft['project']['tasks'] for activity in task['activities']
                        if activity['config'].get('operation') == 'parse']
             self.assertEqual([task for task, _ in parsers], ['Router'])
@@ -662,7 +771,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual(end['type'], 'end')
         project = Project.model_validate_json((folder / 'project.json').read_text(encoding='utf-8'))
         starter, mapper_task = project.tasks
-        generated_rules = next(item['config']['mappings'] for item in transformation['activities'] if item['type'] == 'native_map')
+        generated_rules = next(item['config']['mappings'] for item in transformation['activities'] if item['type'] == 'mapper')
         self.assertEqual(mapper_task.activities[2].config['mappings'], generated_rules)
         self.assertEqual(len(generated_rules), 30)
         self.assertEqual(starter.activities[1].config['inputMappings'], {'payload': '${last.body}'})
@@ -768,6 +877,9 @@ class AIBuildAssetsTests(unittest.TestCase):
         spec = (folder / 'requirement.txt').read_text(encoding='utf-8').replace(
             'Publish to Pub/Sub.', 'Publish to Kafka, log, then publish to Pub/Sub.')
         raw_design = local_proposal(spec, 'project')
+        provider_mapping = next(item for task in raw_design['project']['tasks'] for item in task['activities']
+                                if item['type'] in ('mapper', 'transform'))
+        provider_mapping['type'] = 'native_map'
         requests = []
         base_client = httpx.AsyncClient
 
@@ -788,6 +900,8 @@ class AIBuildAssetsTests(unittest.TestCase):
             })
         self.assertEqual(result.status_code, 200, result.text)
         proposal = result.json()
+        self.assertFalse(any(item['type'] == 'native_map' for task in proposal['project']['tasks']
+                             for item in task['activities']))
         self.assertEqual(proposal['sampleResults'][0]['status'], 'passed', proposal['sampleResults'][0])
         self.assertTrue(proposal['sampleResults'][0]['expectedMatched'])
         self.assertNotIn('ORD-10482', json.dumps(requests))
@@ -879,9 +993,9 @@ class AIBuildAssetsTests(unittest.TestCase):
         payload = {'body': '<Order><item> bolts </item></Order>'}
         parity = PythonMapperParityTests()
         output = '<Delivery><product>bolts</product></Delivery>'
-        compose = next(item for item in child['activities'] if item['type'] == 'native_map')
+        compose = next(item for item in child['activities'] if item['type'] == 'mapper')
         preview = TestClient(app).post('/api/mapper/test', json={'input': payload['body'],
-            'mappings': compose['config']['mappings'], 'options': {**compose['config'], 'nativeOnly': True}})
+            'mappings': compose['config']['mappings'], 'options': compose['config']})
         self.assertEqual(preview.status_code, 200, preview.text)
         self.assertEqual(preview.json()['outputText'], output)
         expected = {'__httpResponse': True, 'headers': {'content-type': 'application/xml'}, 'statusCode': 200, 'body': output}

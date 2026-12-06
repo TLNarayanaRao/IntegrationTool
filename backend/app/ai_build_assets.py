@@ -17,7 +17,8 @@ from jsonschema.exceptions import SchemaError
 
 from .ai_activity_catalog import SOURCE_OUTPUTS
 from .ai_builder import QUEUE_RECEIVERS
-from .ai_workbook_rules import pipeline_expression, recalculate_expression, transformation_pipeline
+from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
+from .ai_workbook_rules import pipeline_expression, recalculate_expression, repeating_rule, transformation_pipeline
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .mapper import local_schema_target, rewrite_references, validate_mapping_rules
@@ -657,11 +658,11 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         _check_rule_fields(condition, source[0], location)
     existing_ids = {item['id'] for item in schemas}
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
-    choices, transforms, calculations, origins, recalculations = {}, {}, {}, {}, {}
+    choices, transforms, calculations, origins, recalculations, collections = {}, {}, {}, {}, {}, {}
     workbook_rows = 0
+    known_source, known_target = ({item['path']: item for item in fields(shape, include_structures=True)}
+                                   for shape in (source_mapping, target_mapping))
     if books or inline_mappings:
-        known_source, known_target = ({item['path']: item for item in fields(shape)} for shape in (source_mapping, target_mapping))
-
         def compile_rows(rows, label, position):
             try:
                 for row, raw_source, raw_target, transform in rows:
@@ -671,20 +672,30 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                     origins[dst] = f'{label}, {position.split()[-1].lower()} {row}'
                     if len(origins) > 5000:
                         raise ValueError('Use at most 5,000 target mappings across instructions and workbooks.')
-                    if transform.lower().startswith('recalculate as '):
+                    origin, destination = known_source[src], known_target[dst]
+                    structural = 'object' in (origin['type'], destination['type'])
+                    try:
+                        repeat = repeating_rule(transform)
+                    except ValueError as exc:
+                        raise ValueError(f'{position} {row}: {exc}') from exc
+                    if repeat:
+                        collections[dst] = (src, *repeat)
+                    elif structural:
+                        pipeline = transformation_pipeline(transform)
+                        if not collection(origin) or not collection(destination) or pipeline is None or pipeline['functions']:
+                            raise ValueError(f'{position} {row}: use For Each or Copy-Of on repeating records, or map individual child fields.')
+                        collections[dst] = (src, 'auto', pipeline)
+                    elif transform.lower().startswith('recalculate as '):
                         recalculations[dst] = (transform, row)
                     elif (pipeline := transformation_pipeline(transform)) is None:
-                        calculations[dst] = {'target': dst, 'targetType': known_target[dst]['type'], 'enabled': True,
-                                             'source': _calculation(transform, known_source, known_target[dst], row, src)}
+                        calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
+                                             'source': _calculation(transform, known_source, destination, row, src)}
+                    elif not compatible(origin, destination) and pipeline['functions'] and not (origin['repeats'] or destination['repeats']):
+                        calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
+                                             'source': '${last.' + src + '}', **pipeline}
                     else:
-                        origin, destination = known_source[src], known_target[dst]
-                        compatible = origin['type'] == destination['type'] or (origin['type'], destination['type']) == ('integer', 'number')
-                        if not compatible and pipeline['functions'] and not (origin['repeats'] or destination['repeats']):
-                            calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
-                                                 'source': '${last.' + src + '}', **pipeline}
-                        else:
-                            choices[dst] = src
-                            transforms[dst] = pipeline
+                        choices[dst] = src
+                        transforms[dst] = pipeline
             except ValueError as exc:
                 raise ValueError(f'{label}: {exc}') from exc
 
@@ -716,35 +727,52 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 numeric_target(field, row)
             except ValueError as exc:
                 raise ValueError(f'{origins[field]}: {exc}') from exc
-        if not choices and not calculations and not any(stage_rules.values()):
+        if not choices and not calculations and not collections and not any(stage_rules.values()):
             raise ValueError('The mapping workbook has no field mappings.')
     if sheet and not origins:
         raise ValueError(f'Mapping worksheet {sheet[1]} was not found or has no field mappings.')
-    explicit = bool(choices or calculations)
-    reviewed = choices.keys() | calculations.keys()
-    result = plan(source_mapping, target_mapping, list(calculations.values()), choices=choices,
-                  threshold=100 if explicit else 85, exact_names=not explicit)
-    rules = result['rules']
-    if explicit:
-        rules = [rule for rule in rules if rule['target'] in reviewed or
-                 rule.get('operator') == 'for-each' and any(path.startswith(rule['target']+'.') for path in choices)]
-        for rule in rules:
-            if rule['target'] in transforms:
-                transform = transforms[rule['target']]
-                if transform['functions'] and all(function in ('trim', 'upperCase', 'lowerCase') for function in transform['functions']) and rule.get('targetType') != 'string':
-                    raise ValueError(f'{origins[rule["target"]]}: Transformation for {rule["target"]} requires a scalar string field.')
-                rule.update(transform)
-    required_nullable = {field['path'] for field in fields(target_mapping) if field['required'] and field.get('nullable')}
+    explicit = bool(choices or calculations or collections)
+    reviewed = choices.keys() | calculations.keys() | collections.keys()
+    repeating = bool(collections) or any(known_target[dst]['repeats'] or known_source[src]['repeats']
+                                         for dst, src in choices.items())
+    if repeating:
+        rules = compile_workbook_mappings(known_source, known_target, choices, transforms, collections, calculations, origins)
+        paths = {rule['target'] for rule in rules}
+        copied = [rule['target'] + '.' for rule in rules if rule.get('operator') == 'copy-of']
+        findings = [f'Review target field {path} (unmapped).' for path, field in known_target.items()
+                    if field['type'] != 'object' and field['required'] and path not in paths
+                    and not any(path.startswith(prefix) for prefix in copied)]
+    else:
+        result = plan(source_mapping, target_mapping, list(calculations.values()), choices=choices,
+                      threshold=100 if explicit else 85, exact_names=not explicit)
+        rules = result['rules']
+        if explicit:
+            rules = [rule for rule in rules if rule['target'] in reviewed]
+            for rule in rules:
+                if rule['target'] in transforms:
+                    transform = transforms[rule['target']]
+                    if transform['functions'] and all(function in ('trim', 'upperCase', 'lowerCase') for function in transform['functions']) and rule.get('targetType') != 'string':
+                        raise ValueError(f'{origins[rule["target"]]}: Transformation for {rule["target"]} requires a scalar string field.')
+                    rule.update(transform)
+        else:
+            for rule in rules:
+                field = known_target.get(rule['target'])
+                if field and field['repeats']:
+                    rule.setdefault('omitMissing', True)
+        findings = [f"Review target field {item['target']} ({item['status']})." for item in result['recommendations']
+                    if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or explicit and item['target'] not in reviewed)]
+    rules = preserve_choice_order(rules, known_source, known_target)
+    if len(rules) > 5000:
+        raise ValueError('The generated mapping exceeds 5,000 rules. Narrow the selected schema or collection.')
     for rule in rules:
-        if rule['target'] in required_nullable and rule.get('operator') not in ('for-each', 'for-each-group'):
+        field = known_target.get(rule['target'])
+        if field and field.get('nullable') and (field['required'] or collection(field)) and field['type'] != 'object':
             rule.setdefault('nullPolicy', 'preserve')
     if not rules:
         raise ValueError('No unambiguous field mappings were found. Supply a mapping workbook with explicit paths.')
     errors = validate_mapping_rules(rules, target_mapping)
     if errors:
         raise ValueError('Generated mapping is invalid: ' + errors[0])
-    findings = [f"Review target field {item['target']} ({item['status']})." for item in result['recommendations']
-                if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or explicit and item['target'] not in reviewed)]
     decisions = [f'Use {schema_paths[primary[0]]} as the source and {schema_paths[primary[1]]} as the target.']
     decisions.extend(f'Infer the {role} contract from {schema_paths[name]}. Review fields, optionality, and repeats against representative data.'
                      for role, name in zip(('source', 'target'), primary) if named_schemas[name][1])
@@ -757,6 +785,12 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     linked = sorted(source[-1] | target[-1])
     if linked:
         decisions.append(f'Include the XSD dependencies required by the selected roots ({len(linked)}).')
+    repeat_count = sum(rule.get('operator') == 'for-each' for rule in rules)
+    copy_count = sum(rule.get('operator') == 'copy-of' for rule in rules)
+    if repeat_count or copy_count:
+        decisions.append(f'Use {repeat_count} For Each and {copy_count} Copy-Of collection bindings.')
+    if any(rule.get('xmlOrderAliases') for rule in rules):
+        decisions.append('Preserve the original order of repeating XML choice elements through the generated mappings.')
     source_sample = None
     if named_schemas[primary[0]][1]:
         content = load(primary[0])
@@ -988,7 +1022,7 @@ def attach_mapping(proposal, assets, requirement=''):
         document = '${last.value}'
     else:
         map_config.update(targetSchemaId=target_schema['id'], targetSchema=target_shape)
-    child.append(_step('Map-Fields', 'native_map', map_config, len(child)))
+    child.append(_step('Map-Fields', 'mapper', map_config, len(child)))
     child.append(_step('End', 'end', {'inputMappings': {'document': document}}, len(child)))
     tasks.append({'id': child_id, 'name': 'Map-Source-to-Target', 'kind': 'subtask', 'package_path': 'AI-Build',
                   'activities': child, 'transitions': [{'id': f'map-{index}', 'source': a['id'], 'target': b['id'], 'type': 'success'}
@@ -1059,7 +1093,7 @@ async def test_mapping_samples(proposal, samples, target_shape):
     data = proposal['project']
     task = next(item for item in data['tasks'] if item['id'] == MAPPING_TASK_ID)
     preview = Project(id='ai-mapping-preview', name='AI Mapping Preview', tasks=[task], schemas=data['schemas'])
-    xml = next(activity['config'].get('nativeXmlOutput') for activity in task['activities'] if activity['type'] == 'native_map')
+    xml = next(activity['config'].get('nativeXmlOutput') for activity in task['activities'] if activity['type'] == 'mapper')
     if xml:
         # AI Build mapping paths wrap the selected XSD element in an object.
         # The XML comparator starts at the element itself.

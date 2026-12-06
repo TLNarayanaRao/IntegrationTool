@@ -19,7 +19,9 @@ function metadata(text: string) {
     id:`${node.localName==='element'?'element':'type'}|{${ns}}${node.getAttribute('name')}`,
     name:node.getAttribute('name')!,kind:node.localName==='element'?'Element':'Complex type',
   }));
-  const value={options,selection:root.getAttributeNS(XSD_SELECTION_NS,'structure') || ''};
+  const element=root.getAttributeNS(XSD_SELECTION_NS,'element');
+  const value={options,selection:root.getAttributeNS(XSD_SELECTION_NS,'structure') ||
+    (element?.startsWith('{') ? 'element|' + element : '')};
   metadataCache.set(text,value);if(metadataCache.size>4)metadataCache.delete(metadataCache.keys().next().value!);
   return value;
 }

@@ -44,6 +44,7 @@ from .jira_story import router as jira_story_router
 from .project_logging import append_project_logs, project_log_info, read_project_logs
 from .observability import telemetry_status, span
 from .time_utils import log_timestamp
+from .studio_diagnostics import STUDIO_EVENTS, diagnostics
 
 app = FastAPI(title='MINA Runtime', version='0.1.0')
 
@@ -166,6 +167,24 @@ class StudioEntryCache:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if (diagnostics.settings and scope['type'] == 'http' and scope['path'].startswith('/api/')
+                and not scope['path'].startswith('/api/studio-diagnostics')):
+            reported = False
+
+            async def send_api(message):
+                nonlocal reported
+                if message['type'] == 'http.response.start' and message['status'] >= 500:
+                    diagnostics.count('runtime.server_error')
+                    reported = True
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_api)
+            except Exception:
+                if not reported:
+                    diagnostics.count('runtime.server_error')
+                raise
+            return
         if scope['type'] != 'http' or scope['path'] not in ('/', '/index.html'):
             await self.app(scope, receive, send)
             return
@@ -182,6 +201,59 @@ class StudioEntryCache:
 
 
 app.add_middleware(StudioEntryCache)
+
+
+@app.get('/api/studio-diagnostics')
+async def studio_diagnostics_status():
+    return JSONResponse({'enabled': bool(diagnostics.settings), 'status': diagnostics.status},
+                        headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/studio-diagnostics/events', status_code=204)
+async def studio_diagnostics_event(request: Request):
+    if not diagnostics.settings:
+        return Response(status_code=204)
+    site, origin = request.headers.get('sec-fetch-site'), request.headers.get('origin')
+    if site not in (None, 'same-origin') or (site is None and origin and origin != str(request.base_url).rstrip('/')):
+        return Response(status_code=403)
+    if request.headers.get('content-type', '').split(';', 1)[0].lower() != 'application/json':
+        return Response(status_code=415)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 128:
+            return Response(status_code=413)
+        body.extend(chunk)
+    try:
+        event = json.loads(body)
+    except (ValueError, UnicodeError):
+        return Response(status_code=400)
+    if not isinstance(event, str) or event not in STUDIO_EVENTS:
+        return Response(status_code=400)
+    diagnostics.count(event)
+    return Response(status_code=204)
+
+
+async def _flush_studio_diagnostics():
+    while True:
+        await asyncio.to_thread(diagnostics.flush)
+        await asyncio.sleep(5)
+
+
+@app.on_event('startup')
+async def start_studio_diagnostics():
+    await asyncio.to_thread(diagnostics.configure)
+    if diagnostics.settings:
+        app.state.diagnostics_task = asyncio.create_task(_flush_studio_diagnostics())
+
+
+@app.on_event('shutdown')
+async def stop_studio_diagnostics():
+    task = getattr(app.state, 'diagnostics_task', None)
+    if task:
+        await _cancel_and_wait(task)
+        app.state.diagnostics_task = None
+        await asyncio.to_thread(diagnostics.flush, deliver=False)
+
 
 @app.on_event('shutdown')
 async def shutdown_native_connectors():
@@ -2568,8 +2640,7 @@ def mapper_test(payload: dict):
                               sample_format='json' if 'inputJson' in payload else None)
         output = mapped['output']
         schema = options.get('targetSchema') or options.get('targetSchemaText')
-        xml_binding = bool(options.get('xmlStylesheet') or options.get('generatedXmlBinding') or
-                           options.get('nativeOnly') and options.get('nativeXmlOutput'))
+        xml_binding = bool(options.get('xmlStylesheet') or options.get('generatedXmlBinding') or options.get('nativeXmlOutput'))
         rules = [{'target': target} for target in mappings] if isinstance(mappings, dict) else mappings
         active = active_mapping_rules(rules)
         mapped_targets = sorted({str(rule.get('target')) for rule in active if rule.get('target')})

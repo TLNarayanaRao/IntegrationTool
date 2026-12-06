@@ -10,6 +10,7 @@ from .flow_graph import parallel_plan
 from time import perf_counter
 from uuid import uuid4
 from .models import CONTINUOUS_EVENT_OPERATIONS, DebugBreakpointRule, Project, find_subtask, is_event_activity
+from .mapping_literals import mapped_boundary
 from .runtime import WorkflowRuntime
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
@@ -647,7 +648,8 @@ class DebugManager:
                     if starter is None:
                         starter = next(item for item in target.activities if item.id not in incoming)
                     values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
-                    mapped = self.runtime.unwrap_boundary(values, 'payload', ctx['last'])
+                    fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
+                    mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
                     child_context = {**ctx, 'input': mapped, 'last': mapped, 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], 'jdbcTransactions': {}, 'formatCursors': {}}
                     ctx['tasks'].setdefault(target.id, {'name': target.name, 'activities': {}})
                     state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'call', 'message': f'Entering Sub Task: {target.name}', **location, 'calledTaskId': target.id})

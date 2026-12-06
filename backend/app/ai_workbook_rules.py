@@ -3,6 +3,26 @@ import json
 import re
 
 
+def repeating_rule(rule):
+    """Recognize collection instructions without conscripting scalar Copy rules."""
+    label, separator, suffix = rule.strip().rstrip('.').partition(';')
+    label = ' '.join(label.casefold().split())
+    key = re.sub(r'[\s_-]+', '', label)
+    if key in ('copyof', 'mapcopy', 'copycollection', 'copyentirecollection') or re.fullmatch(
+            r'(?:copy (?:the )?(?:whole|entire) (?:collection|array|list)(?: as is| unchanged)?|'
+            r'(?:make a copy of|copy) each (?:item|record|element|entry|row)(?: as is| unchanged)?)', label):
+        if separator and suffix.strip():
+            raise ValueError('Copy-Of copies the whole collection. Use For Each for per-item transformations.')
+        return 'copy-of', {'functions': []}
+    if key in ('foreach', 'mapeach', 'iterate', 'iterateovercollection') or re.fullmatch(
+            r'(?:for (?:each|every)|map each|iterate over)(?: the)? (?:source )?(?:item|record|element|entry|row|collection|array)(?: in (?:the )?(?:source|collection|array|list))?', label):
+        options = transformation_pipeline(suffix) if separator else {'functions': []}
+        if options is None:
+            raise ValueError('Use a supported transformation after For Each, such as For Each; Trim.')
+        return 'for-each', options
+    return None
+
+
 def transformation_pipeline(rule):
     """Return mapping options for a recognized single-field rule."""
     text = ' '.join(rule.strip().rstrip('.').split())

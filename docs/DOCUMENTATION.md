@@ -21,6 +21,34 @@ Open a Studio menu with a click or the Down Arrow. Use the arrow keys to move th
 
 In an activity's **Input → Functions** tab, double-click a built-in, XPath, or project function to open its reference. You can also focus the function and press **F1**. Built-in and XPath references include a signature, sample inputs, and an example result. For a project function, enter a JSON array of sample arguments and select **Evaluate example** to see the result. Use **Close** or **Escape** to return to the Input editor.
 
+In an activity's **Input** tab, drag a complex field from **Data** onto a complex
+target with a schema tree. Studio maps corresponding leaves throughout the subtree,
+preserves existing rules, and creates loops for matching nested collections. The
+mapping notice lists the fields that still need attention. Select a field in the
+notice to find it in the target tree. When the dropped root itself repeats,
+**For Each** and **SmartMap** build editable fields. **Copy-Of** copies the whole
+collection. Changing a For Each source refreshes automatically generated bindings
+while preserving manually edited mappings. Automatically mapped fields with missing
+source values stay absent, including in Call Sub Task inputs and End outputs.
+
+XSD task interfaces use the selected root and resolve project imports and includes
+relative to the schema file. Studio shows the namespace beside same-named XML
+fields when it needs to distinguish them. A repeating element stays a collection
+when only one item is present. For a choice that accepts one alternative at a
+time, automatic mapping fills multiple alternatives only when the source schema
+also makes them mutually exclusive. Otherwise, Studio lists the competing fields
+so you can choose an alternative or add conditions.
+
+Repeating XSD choices preserve the original sequence of different child elements.
+Studio adds an **XML child order** binding when you drag a matching complex
+structure. **Call Sub Task**, **End**, and visual DataCompose mappings carry this
+binding with the mapped values. Structured XML includes the sequence as an
+optional `#xmlOrder` array of child names. Native JSON Parse and Render carry the
+array as data. Render XML uses it to place the current mapped values in their
+original order, including when the child names were mapped to a different case or
+namespace. For an existing field-by-field mapping, drop the complex element again
+to add the order binding while keeping the existing field bindings. Preserving this sequence requires visual mapping execution.
+
 Use **Import** on the Project ribbon to open a project file. Use **Open** and choose **Structured project folder** to open a folder in desktop Studio. **Save** writes back to the opened project file or folder. For a workspace-only project, Save updates the Studio workspace. **Export** creates a separate copy and keeps the existing Save destination. Deployment archives imported for editing are saved in the workspace.
 
 Click or drag an item from the Activity Palette to add it to the open task. Click an activity’s **+** handle to add and connect its successor, or drag the handle to position the successor on the canvas. To connect two existing activities, click the arrow handle and then the target activity, or drag the arrow handle to the target. Press **Escape** to cancel. In the Input editor, open **Functions → New** to enter the function name, parameters, and expression in one dialog.
@@ -203,6 +231,9 @@ When the source message is JSON and the selected contract is an XSD, specify
 JSON once against that XSD. Transformation End shows the return mapping.
 In **DataCompose → Map & Test**, paste the original XML or JSON, including
 root arrays, to test the generated rules without starting the transport.
+AI Build and Jira Build use DataCompose for generated visual mappings.
+For an XSD target, DataCompose can render and validate XML directly from the
+visual mappings. Use **Render XML from target XSD** in its transformation policies.
 For an XML flow generated from an XSD, Map & Test also accepts a matching
 JSON object with or without the XSD root wrapper. It validates and prepares
 the sample before running the formulas. **Copy errors** copies the error
@@ -396,6 +427,23 @@ rules report the workbook row for review. The build validates workbook paths and
 the row for unresolved or conflicting mappings. Without a workbook, it
 proposes high-confidence matches and shows required target fields for review.
 
+For a repeating collection, use paths such as `Order.lines[*]` and
+`Delivery.items[]` in the **Source** and **Target** columns.
+
+| Transformation Rule | Generated mapping |
+| --- | --- |
+| `For Each` | Iterates the source collection and maps its child rows. If the workbook has no child rows for that collection, AI Build maps unambiguous matching child paths. |
+| `Copy-Of` or `Map-Copy` | Copies the entire collection when the item layouts match. A child row under the same copied target reports a conflict. |
+| `Copy` on a collection | Uses Copy-Of for matching item layouts, or For Each when the records need child mappings. |
+| `For Each; Trim` | Trims each item of a repeating string field. Put record-field transformations on child rows. |
+
+Child rows can also imply For Each. AI Build derives the nested loops from the
+source and target schemas and reports conflicting collection sources with their
+workbook row. When mapped XSD choice alternatives interleave, it creates an
+**XML child order** binding and carries the sequence through Transformation
+and Publication. A JSON contract can expose the optional `#xmlOrder` field
+as an array of strings when JSON must carry that sequence.
+
 For a numeric target, the same column can contain a text calculation such as
 `${quantity} * (${unitPriceCents} - ${discountCentsPerUnit})`. Include the
 row's Source Field among the referenced input paths. Calculations support
@@ -460,3 +508,47 @@ need to be verified in the target environment.
 Schema and workbook contents are processed locally. Model-assisted generation
 receives the requirement and contract roles for orchestration. It does not
 receive the attached documents or workbook rows.
+## Diagnostic email reporting
+
+The Studio host administrator can opt in to periodic diagnostic email. In Studio,
+open **Help → Diagnostic Reporting** to check configuration and delivery status.
+The application works with reporting disabled by default.
+
+1. Select **Download configuration template** in that dialog and save it as
+   `diagnostics.ini` in the Studio runtime data directory. The source template
+   is at `frontend/public/diagnostics.example.ini`. For the installed Windows app, use
+   `%APPDATA%\MINA Studio\workspace-data\diagnostics.ini` after the first launch.
+   For a standalone browser Studio, use `<MINA_DATA_DIR>/diagnostics.ini`,
+   which defaults to `backend/data/diagnostics.ini` in a source checkout.
+   Set `MINA_DIAGNOSTICS_CONFIG` on the Studio host to use another absolute path.
+2. Under `[diagnostics]`, set `recipient` to the email address that should
+   receive reports. Set `sender`, `smtp_host`, `smtp_port`, and
+   `smtp_security` for your mail relay. Use `starttls` with port 587 or
+   `tls` with port 465 when those match your relay. The relay must present
+   a certificate trusted by the Studio host.
+3. For authenticated SMTP, set `smtp_username` in the INI and provide
+   `MINA_DIAGNOSTICS_SMTP_PASSWORD` in the environment of the process that
+   launches Studio. For example, start the Windows app from the same
+   PowerShell session after setting the variable. A Windows service can
+   receive it from its service environment. Keep credentials out of projects
+   and the INI.
+4. Set `enabled = true` and restart Studio. The interval defaults to 1440
+   minutes (daily) and accepts values from 15 to 10080 minutes. For a
+   configuration check, use a dedicated inbox and the 15-minute interval,
+   open Studio to generate an event, and review the status and inbox.
+
+Studio aggregates opened screens, renderer error categories, backend server
+errors, project log warning/error categories, and duration buckets for
+known activities. The email also identifies the product version and
+operating system family. Raw logs, stack traces, user and machine names,
+project identifiers, URLs, payloads, and credentials stay local. The relay
+and recipient can still see normal email routing metadata, including the
+configured sender.
+
+The local runtime collects counters in the background and keeps unsent
+aggregates in `diagnostics.sqlite3` under the runtime data directory. It sends
+nonempty reports while Studio is running, retries SMTP failures after five
+minutes, and keeps pending counters across restarts. Configuration and
+delivery failures are shown in Help. Set `enabled = false` and restart
+to stop collection and delivery. This feature covers Studio and its local
+Run and Debug sessions. Deployments use their separate runtime monitoring.

@@ -13,6 +13,8 @@ def normalize_transform_activity(activity):
     normalized = activity
     if activity.get('type') == LEGACY_SCRIPT_KIND:
         normalized = {**activity, 'type': 'script_transform'}
+    elif activity.get('type') == 'native_map':
+        normalized = {**activity, 'type': 'mapper'}
     config = activity.get('config')
     fault = config.get('errorType') if isinstance(config, dict) else None
     if isinstance(fault, str) and fault in LEGACY_FAULTS:

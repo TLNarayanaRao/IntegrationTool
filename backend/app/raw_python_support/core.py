@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Any
-from .native.mapping_literals import parse_literal
+from .native.mapping_literals import mapped_boundary, parse_literal
 from .observability import instrument
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings, retry_boolean
 from time import perf_counter
@@ -149,12 +149,6 @@ def mapping_document(ctx: Context) -> dict:
             'last': ctx.last, 'properties': ctx.properties, 'vars': ctx.variables, 'activities': ctx.outputs,
             'attributes': ctx.attributes, 'context': {'error': ctx.variables.get('error'),
                 'taskId': ctx.task_id, 'activityId': ctx.activity_id, 'environment': ctx.environment_name}}
-
-
-def boundary_value(values, wrapper, fallback):
-    if not values:
-        return fallback
-    return values[wrapper] if set(values) == {wrapper} else values
 
 
 def assign_path(target: dict, path: str, value: Any) -> None:
@@ -361,8 +355,9 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     for key, value in resolved_input.items():
         cfg[key] = value
     operation = str(cfg.get('operation') or '')
-    if kind == 'start': return boundary_value(resolved_input, 'payload', ctx.input)
-    if kind == 'end': return boundary_value(resolved_input, 'result', ctx.last)
+    if kind in ('start', 'end'):
+        if kind == 'start': return mapped_boundary(resolved_input, 'payload', ctx.input, input_mappings)
+        return mapped_boundary(resolved_input, 'result', ctx.last, input_mappings)
     if kind == 'catch': return ctx.variables.get('error') or ctx.last
     # CAPABILITY timer START
     if kind == 'timer':
@@ -464,9 +459,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
             return await activities.external_command(cfg)
     # CAPABILITY basic END
     # CAPABILITY mapper START
-    if kind in ('mapper', 'native_map'):
-        if kind == 'native_map':
-            cfg = {**cfg, 'nativeOnly': True}
+    if kind == 'mapper':
         if retry_boolean(cfg.get('streamEnabled', False)):
             from .native.transform_engine import execute_activity_async
             from .config import SCHEMAS
@@ -496,9 +489,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
             if len(matches) != 1:
                 raise RuntimeError(f'Sub Task {reference!r} was not found')
             target = matches[0]
-        values = mapped(raw, ctx)
         fallback = ctx.last if isinstance(ctx.last, dict) else {'value': ctx.last}
-        child = Context(boundary_value(values, 'payload', fallback), ctx.properties, ctx.resources)
+        child = Context(mapped_boundary(resolved_input, 'payload', fallback, input_mappings), ctx.properties, ctx.resources)
         child.timing_run_id = ctx.timing_run_id
         target_origin = TASK_DETAILS[target][3]
         if not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias'):

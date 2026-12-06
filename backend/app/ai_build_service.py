@@ -57,6 +57,10 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
 
     def finalize(proposal):
         nonlocal sample_design
+        for task in proposal['project']['tasks']:
+            for activity in task['activities']:
+                if activity['type'] in ('native_map', 'transform', 'ai_transform'):
+                    activity['type'] = 'mapper'
         # Keep the established EMS/JMS confirmed-delivery recipe. Other
         # generated starters use the same source-specific settlement as normal builds.
         if confirmed and any((activity['type'], activity['config'].get('operation')) in QUEUE_RECEIVERS

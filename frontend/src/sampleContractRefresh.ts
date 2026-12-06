@@ -15,7 +15,7 @@ function updateSchemaBindings(tasks: Tasks, visit: (config: Config, patch: Confi
       const { type, config } = activity;
       const patch: Config = {};
       if (type === 'xml' || type === 'json') visit(config, patch, 'schemaId', 'schemaText');
-      if (type === 'mapper' || type === 'native_map' || type === 'transform' || type === 'ai_transform') {
+      if (type === 'mapper' || type === 'transform' || type === 'ai_transform') {
         for (const side of ['source', 'target'] as const) {
           visit(config, patch, `${side}SchemaId`, `${side}SchemaText`, `${side}Schema`);
         }

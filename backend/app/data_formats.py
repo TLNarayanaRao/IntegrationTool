@@ -7,7 +7,7 @@ from pathlib import Path
 from lxml import etree
 from .faults import MinaFault
 from .mapper import validate_output
-from .xml_names import legacy_name
+from .xml_names import XML_ORDER, has_xml_order, legacy_name, ordered_xml_children, xml_mapping_field
 
 @lru_cache(maxsize=8)
 def compiled_xsd(schema, bundle=()):
@@ -23,7 +23,7 @@ def mapping_xsd_catalog(schema, bundle):
 
     path, assets = bundle
     graph = SchemaGraph(schema, path, assets, DataFormats.safe_xml)
-    return XsdProjection(graph.root, graph)
+    return XsdProjection(graph.root, graph, max_depth=64)
 
 
 @lru_cache(maxsize=16)
@@ -126,6 +126,8 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
     namespaces.update(local_ns)
     xml = (shape or {}).get('xml', {})
     def tag(key, definition=None, attribute=False):
+        if definition and definition.get('name') and key.startswith('Q~'):
+            key = definition['name']
         if key.startswith('{'): return key
         prefix, sep, local = key.partition(':')
         if sep:
@@ -142,12 +144,14 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
         ranks = {field: rank for rank, field in enumerate(fields)}
         if generic and not value: element.set(JSON_KIND, 'object')
         entries = []
+        ordered_content = tree_input and '#content' in value
         for key, item in value.items():
-            if key == '@xmlns' and badger: continue
+            if key == XML_ORDER or key == '@xmlns' and badger: continue
             if key in ('#text', '$') and (tree_input or badger or key == '$'):
-                if item is not None: element.text = str(item).lower() if isinstance(item, bool) else str(item)
+                if item is not None and not ordered_content:
+                    element.text = str(item).lower() if isinstance(item, bool) else str(item)
                 continue
-            if key == '#content' and tree_input:
+            if key == '#content' and ordered_content:
                 last = None
                 for part in item:
                     for child, text in part.items():
@@ -155,13 +159,21 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
                             if last is None: element.text = (element.text or '') + str(text)
                             else: last.tail = (last.tail or '') + str(text)
                         else:
-                            last = xml_from_value(child, text, tree_input=True, nil_for_null=nil_for_null)
+                            field = (xml_mapping_field(fields, child)[1] if child.startswith('{') else fields.get(child)) or None
+                            if field and field.get('type') == 'array':
+                                field = field.get('items')
+                            last = xml_from_value(child, text, field, badger=badger, namespaces=namespaces,
+                                                  tree_input=True, nil_for_null=nil_for_null)
                             element.append(last)
                 continue
             raw_key = key.removeprefix('@')
             local = etree.QName(raw_key).localname if raw_key.startswith('{') else raw_key.rsplit(':', 1)[-1]
             field_key = ('@' if key.startswith('@') else '') + local
-            field = fields.get(key, fields.get(field_key))
+            if raw_key.startswith('{'):
+                field_key, field = xml_mapping_field(fields, raw_key, attribute=key.startswith('@'))
+                field = field or None
+            else:
+                field = fields.get(key, fields.get(field_key))
             attr = key.startswith('@') and (badger or tree_input)
             if field is None and not attr: field = fields.get('@' + local)
             if shape and field is None and ignore: continue
@@ -170,21 +182,27 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
                 if item is not None:
                     element.set(tag(key.removeprefix('@'), field.get('xml') if field else None, attribute=True), str(item).lower() if isinstance(item, bool) else str(item))
                 continue
-            rank = ranks.get(local, len(fields))
-            entries.append((rank, key, item, field))
-        if '#content' in value and tree_input:
+            order_key = key if key in fields else field_key if field_key in fields else key
+            rank = ranks.get(order_key, len(fields))
+            entries.append((rank, key, order_key, item, field))
+        if ordered_content:
             return element
-        for _, key, item, field in sorted(entries, key=lambda entry: entry[0]):
+        children = []
+        for _, key, order_key, item, field in sorted(entries, key=lambda entry: entry[0]):
             is_array = isinstance(item, list)
             if generic and is_array and not item:
                 child = xml_from_value(key, '', field, badger=badger, namespaces=namespaces, generic=True)
                 child.set(JSON_KIND, 'empty-array')
-                element.append(child)
+                children.append((order_key, child))
             for entry in item if is_array else [item]:
                 child_shape = field.get('items') if field and field.get('type') == 'array' else field
                 child = xml_from_value(key, entry, child_shape, badger=badger, ignore=ignore, namespaces=namespaces, tree_input=tree_input, generic=generic, nil_for_null=nil_for_null)
                 if generic and is_array and len(item) == 1: child.set(JSON_KIND, 'array-item')
-                element.append(child)
+                children.append((order_key, child))
+        order = value.get(XML_ORDER)
+        if shape and isinstance(order, list):
+            order = [xml_mapping_field(fields, key)[0] if isinstance(key, str) and key.startswith('{') else key for key in order]
+        element.extend(child for _, child in ordered_xml_children(children, order, shape))
     elif isinstance(value, list):
         element.set(JSON_KIND, 'array')
         for item in value: element.append(xml_from_value('item', item, badger=badger, namespaces=namespaces, generic=True, nil_for_null=nil_for_null))
@@ -239,7 +257,10 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
         qname = etree.QName(key)
         local = qname.localname
         prefix = next((prefix for prefix, uri in element.nsmap.items() if prefix and uri == qname.namespace), None)
-        result[('@' if badger or tree_input else '') + (f'{prefix}:{local}' if badger and prefix else local)] = cast(item, fields.get('@' + local))
+        field_key, field = xml_mapping_field(fields, key, attribute=True)
+        output_key = ('@' + (f'{prefix}:{local}' if prefix else local) if badger
+                      else field_key if tree_input else field_key.removeprefix('@'))
+        result[output_key] = cast(item, field)
     children = [child for child in element if isinstance(child.tag, str)]
     def convert(child, field=None):
         return json_from_xml(child, field, badger=badger, infer=infer, empty=empty, inherited=element.nsmap, tree_input=tree_input)
@@ -247,12 +268,13 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
     counts = {}
     mixed = tree_input and children and (bool((element.text or '').strip()) or any((child.tail or '').strip() for child in children))
     ordered = [{'#text': element.text}] if mixed and element.text else []
+    entries = []
     for child in children:
-        key = name(child)
+        field_key, field = xml_mapping_field(fields, child.tag)
+        key = name(child) if badger else field_key
         counts[key] = counts.get(key, 0) + 1
-    for child in children:
-        key = name(child)
-        field = fields.get(etree.QName(child).localname, {})
+        entries.append((child, key, field))
+    for child, key, field in entries:
         array = counts[key] > 1 or field.get('type') == 'array' or child.get(JSON_KIND) in ('array-item','empty-array')
         item = convert(child, field.get('items') if field.get('type') == 'array' else field)
         if mixed:
@@ -273,6 +295,10 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
         result['#text' if tree_input else '$'] = cast(text, (shape or {}).get('x-mina-textSchema') or (shape if not children else None))
     if mixed:
         result['#content'] = ordered
+    if not badger:
+        keys = [key for _, key, _ in entries]
+        if has_xml_order(keys, shape):
+            result[XML_ORDER] = keys
     return result
 
 
@@ -526,13 +552,13 @@ class DataFormats:
 
     @staticmethod
     def xml_element_value(root, *, local_names=False, shape=None, nil_as_null=False):
-        def field_name(name):
-            return name.rsplit('}', 1)[-1] if local_names else name
-
         def convert(element, current):
             if nil_as_null and element.get(XSI_NIL) in ('true', '1'):
                 return None
-            children = list(element); result = {'@' + field_name(key): value for key, value in element.attrib.items()}
+            children = list(element)
+            fields = (current or {}).get('properties', {})
+            result = {(xml_mapping_field(fields, key, attribute=True)[0] if local_names else '@' + key): value
+                      for key, value in element.attrib.items()}
             if not children:
                 text = element.text or ''
                 if result or (current or {}).get('type') == 'object':
@@ -541,9 +567,13 @@ class DataFormats:
                 return text
             mixed=bool(element.text and element.text.strip() or any(child.tail and child.tail.strip() for child in children))
             ordered=[{'#text':element.text}] if mixed and element.text else []
+            order, shape_keys = [], []
             for child in children:
-                name = field_name(child.tag)
-                definition = (current or {}).get('properties', {}).get(child.tag.rsplit('}', 1)[-1], {})
+                if not isinstance(child.tag, str): continue
+                field_key, definition = xml_mapping_field(fields, child.tag)
+                name = field_key if local_names else child.tag
+                order.append(name)
+                shape_keys.append(field_key)
                 repeated = definition.get('type') == 'array'
                 value = convert(child, definition.get('items') if repeated else definition)
                 if mixed:
@@ -556,6 +586,7 @@ class DataFormats:
                     result[name] = [value] if repeated else value
             if element.text and element.text.strip(): result['#text'] = element.text.strip()
             if mixed:result['#content']=ordered
+            if has_xml_order(shape_keys if current else order, current): result[XML_ORDER] = order
             return result
         return convert(root, shape)
 
@@ -603,12 +634,13 @@ class DataFormats:
                                 else:last.tail=(last.tail or '')+str(item)
                             else:last=build(key,item);element.append(last)
                     return element
+                children = []
                 for key, item in value.items():
                     if key.startswith('@'): element.set(key[1:], str(item).lower() if isinstance(item,bool) else str(item))
                     elif key == '#text': element.text = str(item)
-                    elif isinstance(item, list):
-                        for entry in item: element.append(build(key, entry))
-                    else: element.append(build(key, item))
+                    elif key != XML_ORDER:
+                        children.extend((key, build(key, entry)) for entry in (item if isinstance(item, list) else [item]))
+                element.extend(child for _, child in ordered_xml_children(children, value.get(XML_ORDER)))
             elif value is not None: element.text = str(value).lower() if isinstance(value,bool) else str(value)
             return element
         root = build(root_name, source)

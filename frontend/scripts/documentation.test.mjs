@@ -58,10 +58,11 @@ test('DataCompose configuration documents its custom schema and policy controls'
   assert.ok(rows.some(row=>row[0].endsWith(`\n${key}`)),key);
  }
 });
-test('Native Mapping appears as a separate activity with its XML output option', () => {
- const native = model.pages.find(page => page.type === 'native_map');
- assert.equal(native?.title, 'Native Mapping');
- const rows = native.sections.find(section => section.title === 'Configuration').blocks.find(block => block.kind === 'table').rows;
+test('DataCompose documents its XSD XML output as a single activity', () => {
+ assert.ok(!model.pages.some(page => page.type === 'native_map'));
+ const compose = model.pages.find(page => page.type === 'mapper');
+ assert.equal(compose?.title, 'DataCompose');
+ const rows = compose.sections.find(section => section.title === 'Configuration').blocks.find(block => block.kind === 'table').rows;
  assert.ok(rows.some(row => row[0].endsWith('\nnativeXmlOutput')));
  assert.ok(rows.some(row => row[0].endsWith('\ntargetSchemaId')));
 });

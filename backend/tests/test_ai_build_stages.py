@@ -23,6 +23,14 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_generated_visual_mapping_uses_datacompose_without_design_files(self):
+        requirement = 'Host POST /orders using an HTTP Listener. Parse JSON. Use Native Mapping.'
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+        self.assertEqual(response.status_code, 200, response.text)
+        transformation = next(task for task in response.json()['project']['tasks'] if task['name'] == 'Transformation')
+        self.assertEqual([activity['type'] for activity in transformation['activities']], ['start', 'mapper', 'end'])
+
     def test_acknowledgement_matches_source_protocol_in_generated_router(self):
         cases = [
             ('EMS topic subscriber', 'confirm', None),
@@ -225,7 +233,7 @@ async def main():
         parsers = [step for task in project.tasks for step in task.activities if step.config.get('operation') == 'parse']
         self.assertEqual([(step.type, step.config.get('schemaType')) for step in parsers], [('json', 'XSD')])
         sample = {'orderId': 'ord-9'}
-        mapper = next(step for task in project.tasks for step in task.activities if step.type == 'native_map')
+        mapper = next(step for task in project.tasks for step in task.activities if step.type == 'mapper')
         self.assertEqual(test_mapping(mapper.config, sample)['output'], {'id': 'ORD-9'})
         message = {'messages': [{'data': json.dumps(sample)}]}
         output = {'document': {'id': 'ORD-9'}}

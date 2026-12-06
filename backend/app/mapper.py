@@ -250,7 +250,7 @@ def _path_tokens(path: str) -> list[tuple[str, bool]]:
     return tokens
 
 
-def get_path(value: Any, path: str):
+def get_path(value: Any, path: str, missing=None):
     tokens = _path_tokens(path)
     def walk(current, index):
         if index == len(tokens): return current
@@ -258,16 +258,18 @@ def get_path(value: Any, path: str):
         if isinstance(current, list):
             if not part.isdigit():
                 # XPath-style traversal through a sequence preserves the sequence.
-                return [walk(item, index) for item in current]
+                values = [walk(item, index) for item in current]
+                return values if missing is None else [value for value in values if value is not missing]
             # BW/XPath positions are one-based: book[1] is the first book.
             position = int(part) - 1 if bracket_index else int(part)
-            if position < 0 or position >= len(current): return None
+            if position < 0 or position >= len(current): return missing
             current = current[position]
         elif isinstance(current, dict):
             remaining = '.'.join(token for token, bracket in tokens[index:] if not bracket)
             if all(not bracket for _, bracket in tokens[index:]) and remaining in current: return current[remaining]
-            current = current.get(part)
-        else: return None
+            if part not in current: return missing
+            current = current[part]
+        else: return missing
         return walk(current, index + 1)
     return walk(value, 0)
 
@@ -652,14 +654,18 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
         return children(group, (*seen, group))
 
     def populated(value, name):
-        return value.get(name) is not None and value[name] != []
+        return name in value and value[name] != []
 
-    def names(node, depth=0):
+    def property_name(node, keys):
+        name = node.get('name') or node.get('ref', '').split(':')[-1]
+        return keys.get(node, ('@' if local(node) == 'attribute' else '') + name)
+
+    def names(node, keys, depth=0):
         if _budget: _budget()
         if depth >= 64: raise ValueError('XSD model group nesting exceeds 64 levels')
         if local(node) == 'element':
-            return {node.get('name') or node.get('ref', '').split(':')[-1]}
-        return set().union(*(names(child, depth + 1) for child in children(node)))
+            return {property_name(node, keys)}
+        return set().union(*(names(child, keys, depth + 1) for child in children(node)))
 
     def can_be_empty(node):
         if node.get('minOccurs') == '0':
@@ -674,9 +680,9 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
             return []
         if local(node) == 'element':
             return [node]
-        if local(node) == 'choice':
+        if local(node) in particles:
             branches = [unit_alternatives(child) for child in children(node)]
-            if branches and all(branches):
+            if branches and (local(node) == 'choice' or len(branches) == 1) and all(branches):
                 return [element for branch in branches for element in branch]
         return []
 
@@ -688,44 +694,54 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
         if name in ('boolean', 'bool'): return isinstance(value, bool)
         return True
 
-    def contents(container, value, path, active):
+    def contents(container, value, path, active, keys):
         for child in container:
             tag = local(child)
-            if tag in ('element', 'attribute'): field(child, value, path, active)
-            elif tag in particles: particle(child, value, path, active)
+            if tag in ('element', 'attribute'): field(child, value, path, active, keys)
+            elif tag in particles: particle(child, value, path, active, keys)
             elif tag == 'extension':
                 base = resolve(child, child.get('base', ''), types, 'complexType', 'simpleType')
-                if base is not None and base not in active: contents(base, value, path, (*active, base))
-                contents(child, value, path, active)
-            elif tag in ('complexContent', 'simpleContent'): contents(child, value, path, active)
+                if base is not None and base not in active: contents(base, value, path, (*active, base), keys)
+                contents(child, value, path, active, keys)
+            elif tag in ('complexContent', 'simpleContent'): contents(child, value, path, active, keys)
 
-    def particle(node, value, path, active, depth=0):
+    def particle(node, value, path, active, keys, depth=0):
         if _budget: _budget()
         if depth >= 64: raise ValueError('XSD model group nesting exceeds 64 levels')
         if local(node) == 'element':
-            field(node, value, path, active)
+            field(node, value, path, active, keys)
             return
+        branches = children(node)
         if local(node) != 'choice':
-            if node.get('minOccurs') != '0' or any(populated(value, name) for name in names(node)):
-                for child in children(node):
-                    particle(child, value, path, active, depth + 1)
+            maximum = node.get('maxOccurs', '1')
+            leaves = unit_alternatives(branches[0]) if len(branches) == 1 and maximum != '1' else []
+            if leaves:
+                present = [(leaf, property_name(leaf, keys)) for leaf in leaves if populated(value, property_name(leaf, keys))]
+                count = sum(len(value[name]) if isinstance(value[name], list) else 1 for _, name in present)
+                minimum = int(node.get('minOccurs', '1'))
+                if count < minimum or maximum != 'unbounded' and count > int(maximum):
+                    errors.append(f'{path}: model group occurrence count is outside {minimum}..{maximum}')
+                for leaf, _ in present:
+                    field(leaf, value, path, active, keys, choice_maximum='unbounded')
+            elif node.get('minOccurs') != '0' or any(populated(value, name) for name in names(node, keys)):
+                for child in branches:
+                    particle(child, value, path, active, keys, depth + 1)
             return
 
-        branches = children(node)
-        branch_names = [names(branch) for branch in branches]
+        branch_names = [names(branch, keys) for branch in branches]
         present = {name for name in set().union(*branch_names) if populated(value, name)}
         minimum = int(node.get('minOccurs', '1'))
         maximum = node.get('maxOccurs', '1')
         bounds_error = f'{path}: choice occurrence count is outside {minimum}..{maximum}'
         flat = [unit_alternatives(branch) for branch in branches]
         if flat and all(flat):
-            alternatives = {next(iter(names(leaf))): leaf for branch in flat for leaf in branch}
+            alternatives = {next(iter(names(leaf, keys))): leaf for branch in flat for leaf in branch}
             occurrences = sum(len(value[name]) if isinstance(value[name], list) else 1 for name in present)
             if occurrences < minimum or maximum != 'unbounded' and occurrences > int(maximum):
                 errors.append(bounds_error)
             for name, leaf in alternatives.items():
                 if name in present:
-                    field(leaf, value, path, active, choice_maximum='unbounded')
+                    field(leaf, value, path, active, keys, choice_maximum='unbounded')
             return
         if not present:
             if minimum and not any(can_be_empty(branch) for branch in branches):
@@ -738,11 +754,11 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
         # Validate a selected composite branch independently. Overlapping
         # field names can occur in alternatives, so try each possible branch.
         failures = []
-        for branch, keys in zip(branches, branch_names):
-            if not present <= keys:
+        for branch, branch_keys in zip(branches, branch_names):
+            if not present <= branch_keys:
                 continue
             start = len(errors)
-            particle(branch, value, path, active, depth + 1)
+            particle(branch, value, path, active, keys, depth + 1)
             if len(errors) == start:
                 if minimum > 1 and not any(can_be_empty(option) for option in branches):
                     errors.append(bounds_error)
@@ -755,18 +771,18 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
             errors.append(bounds_error if all(local(branch) == 'element' for branch in branches)
                           else f'{path}: mapped fields do not match a single XSD choice alternative')
 
-    def field(node, parent, prefix, active=(), *, choice_maximum=None):
+    key_cache = {}
+    def field(node, parent, prefix, active=(), keys=None, *, choice_maximum=None):
         if _budget: _budget()
-        name = node.attrib.get('name') or node.attrib.get('ref', '').split(':')[-1]
+        name = property_name(node, keys or {})
         if not name: return
-        if local(node) == 'attribute': name = '@' + name
         path = f'{prefix}.{name}'.strip('.')
         minimum = 1 if node.attrib.get('use') == 'required' else 0 if local(node) == 'attribute' else int(node.attrib.get('minOccurs', '1'))
         maximum = choice_maximum or node.attrib.get('maxOccurs', '1')
-        value = parent.get(name) if isinstance(parent, dict) else None
-        if value is None:
+        if not isinstance(parent, dict) or name not in parent:
             if minimum: errors.append(f'{path}: required field is not mapped')
             return
+        value = parent[name]
         # A scalar or object represents one XSD occurrence, even when more are allowed.
         values = value if isinstance(value, list) else [value]
         if len(values) < minimum or maximum != 'unbounded' and len(values) > int(maximum): errors.append(f'{path}: occurrence count is outside {minimum}..{maximum}')
@@ -778,9 +794,13 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
         if definition is None: definition = resolve(declaration, type_ref, types, 'complexType', 'simpleType')
         for index, item in enumerate(values):
             item_path = f'{path}[{index + 1}]' if isinstance(value, list) else path
+            if item is None and declaration.get('nillable') in ('true', '1'):
+                continue
             if definition is not None and local(definition) == 'complexType':
                 if not isinstance(item, dict): errors.append(f'{item_path}: expected object'); continue
-                contents(definition, item, item_path, (*active, definition))
+                if catalog is not None and definition not in key_cache:
+                    key_cache[definition] = catalog.sibling_keys(catalog.members(definition, budget=[16000]))
+                contents(definition, item, item_path, (*active, definition), key_cache.get(definition, {}))
             else:
                 restriction = next((child for child in definition.iter() if local(child) == 'restriction'), None) if definition is not None else None
                 expected = restriction.attrib.get('base', type_name) if restriction is not None else type_name
@@ -823,6 +843,20 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
     return errors
 
 
+def contains_mapping_key(document, matches, budget=None):
+    pending = [document]
+    while pending:
+        if budget: budget()
+        value = pending.pop()
+        if isinstance(value, dict):
+            if any(matches(key) for key in value if isinstance(key, str)):
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
+
+
 def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=None) -> list[str]:
     """Validate project JSON contracts, including local refs and value constraints.
 
@@ -836,11 +870,33 @@ def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=Non
         try: schema = json.loads(schema)
         except (ValueError, TypeError):
             catalog = None
-            if xsd_options is not None and has_linked_xsd(schema):
+            options = xsd_options or {}
+            bundle = (options.get('xmlTargetSchemaPath', ''), tuple((options.get('xmlSchemaDocuments') or {}).items()))
+            from .xml_names import XML_ORDER, has_repeating_xml_compositor
+
+            if has_repeating_xml_compositor(schema) or has_linked_xsd(schema):
+                ordered_xml = contains_mapping_key(document, lambda key: key == XML_ORDER, budget)
+            else:
+                ordered_xml = False
+            if ordered_xml:
+                from lxml import etree
+                from .data_formats import DataFormats, render_xsd_value, xsd_shape
+                from .faults import MinaFault
+
+                try:
+                    shape = xsd_shape(schema, bundle=bundle)
+                    name = shape['xml']['name']
+                    if not isinstance(document, dict) or name not in document:
+                        return [f'{name}: required field is not mapped']
+                    xml = render_xsd_value(shape, document[name], nil_for_null=True)
+                    DataFormats.validate_xml_document(xml, schema, bundle)
+                    return []
+                except (MinaFault, ValueError, TypeError, etree.Error) as error:
+                    return [str(error)]
+            if (xsd_options is not None and has_linked_xsd(schema)) or (re.search(r'\bform\s*=', schema) and
+                    contains_mapping_key(document, lambda key: key.removeprefix('@').startswith('Q~'), budget)):
                 from .data_formats import mapping_xsd_catalog
 
-                options = xsd_options or {}
-                bundle = (options.get('xmlTargetSchemaPath', ''), tuple((options.get('xmlSchemaDocuments') or {}).items()))
                 catalog = mapping_xsd_catalog(schema, bundle)
             return validate_xsd_output(document, schema, budget, catalog)
     if schema is None or schema == '': return []
@@ -1346,34 +1402,34 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         if not kind and options.get('_mapperSample'):
             kinds = {source_types[key] for key in ('input.' + path, 'last.' + path) if key in source_types}
             if len(kinds) == 1: kind = kinds.pop()
-        if not kind: return value
+        if not kind or value is _OMIT: return value
         try:
             return [_coerce(item, kind, 'safe') for item in value] if isinstance(value, list) else _coerce(value, kind, 'safe')
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f'Source {path} could not be converted to {kind}: {exc}') from exc
 
-    def xml_path(path):
-        value = get_path(document, path)
+    def xml_path(path, missing=None):
+        value = get_path(document, path, missing)
         head, separator, tail = path.partition('.')
-        if value is None and head not in {'input', 'last', 'activities', 'context', 'properties', 'vars', 'tasks'}:
-            return get_path(document, 'activities.' + head + '.output' + separator + tail)
+        if value is missing and head not in {'input', 'last', 'activities', 'context', 'properties', 'vars', 'tasks'}:
+            return get_path(document, 'activities.' + head + '.output' + separator + tail, missing)
         return value
 
-    def sample_path(path):
-        value = get_path(document, path)
-        if value is not None:
+    def sample_path(path, missing=None):
+        value = get_path(document, path, missing)
+        if value is not missing:
             return value
         root, _, relative = path.partition('.')
         if root in document or path in document or '[' in root:
-            return None
+            return missing
         if root == 'activities':
             match = re.fullmatch(r'[^.]+\.output((?:\.|\[).*)?', relative)
             if match:
-                return get_path(document['last'], (match[1] or '').lstrip('.'))
+                return get_path(document['last'], (match[1] or '').lstrip('.'), missing)
         elif relative and root not in {'input', 'last', 'properties', 'vars', 'context', 'tasks', 'coerced'}:
             # A standalone sample can stand in for the named upstream output.
-            return get_path(document['last'], relative)
-        return None
+            return get_path(document['last'], relative, missing)
+        return missing
 
     def get_xml_root():
         nonlocal xml_root
@@ -1399,7 +1455,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     stylesheet = options.get('xmlStylesheet')
     schema = options.get('targetSchema') or options.get('targetSchemaText')
     if options.get('nativeOnly') and (stylesheet or options.get('generatedXmlBinding')):
-        raise ValueError('Native Mapping runs visual mapping rules. Remove the stylesheet binding from this activity.')
+        raise ValueError('Visual-only mapping requires visual rules. Remove the stylesheet binding from this activity.')
     if options.get('generatedXmlBinding'):
         from .mapper_binding import generate_binding
         source_schema = options.get('sourceSchemaText') or ''
@@ -1536,8 +1592,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if rule.get('inputTemplate') and not re.fullmatch(r'\$\{[^}]+\}', text):
                 return re.sub(r'\$\{[^}]+\}', lambda match: str(evaluate_source(match[0], bindings, depth + 1)), text)
             relative = _relative_path(source_path, scope_source) if scope is not _OMIT else None
+            missing = _OMIT if rule.get('omitMissing') and re.fullmatch(r'\$\{[^}]+\}', text) else None
             if relative is not None:
-                return typed_source(source_path, get_path(scope, relative))
+                return typed_source(source_path, get_path(scope, relative, missing))
             if source_path.startswith('coerced.'):
                 return typed_source(source_path, coercion_value(source_path))
             if grouping_key and source_path.split('.', 1)[0] not in {'input', 'last', 'activities', 'properties', 'vars', 'context', 'tasks'}:
@@ -1545,8 +1602,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 if local is not None or not text.startswith('${') or '.' not in source_path:
                     return local
             if options.get('_mapperSample'):
-                return typed_source(source_path, sample_path(source_path))
-            return typed_source(source_path, xml_path(source_path) if options.get('inputMappingSemantics') else get_path(document, source_path))
+                return typed_source(source_path, sample_path(source_path, missing))
+            return typed_source(source_path, xml_path(source_path, missing) if options.get('inputMappingSemantics')
+                                else get_path(document, source_path, missing))
         return evaluate_source(rule.get('select') or rule.get('source', ''))
 
     def condition_passes(rule: dict, scope: Any = _OMIT, scope_source: str = '') -> bool:
@@ -1605,6 +1663,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
 
     def mapped_value(rule: dict, value: Any, *, collection_item=False, target=None):
         try:
+            if 'xmlOrderAliases' in rule:
+                from .xml_names import translate_xml_order
+                return translate_xml_order(value, rule['xmlOrderAliases']) or _OMIT
             value = transform_value(value, rule.get('functions', []), lookup_tables)
             if options.get('inputMappingSemantics') and rule.get('operator') == 'copy-of' and not rule.get('duplicateOf') and not isinstance(value, list):
                 value = [] if value in (None, '') else [value]
@@ -1630,7 +1691,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             value, present = conditional_value(rule, scope, scope_source)
         except Exception as error:
             return recover_field(error, rule, target)
-        return mapped_value(rule, value, target=target) if present else _OMIT
+        return mapped_value(rule, value, target=target) if present and value is not _OMIT else _OMIT
 
     def write_field(output, path, value, rule, target=None):
         if value is _OMIT: return
@@ -1650,6 +1711,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if not collect_errors: raise
             recover_field(error, loop, diagnostic_path, recoverable=False)
             return []
+        if value is _OMIT: return _OMIT
         if loop_source == 'current-group()': loop_source = scope_source
         values = value if isinstance(value, list) else ([] if value in (None, '') else [value])
         operator = str(loop.get('operator', '')).lower()
@@ -1743,6 +1805,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     def write_loop(output, target, loop, scope=_OMIT, scope_source='', diagnostic_path=None):
         path = diagnostic_path or target
         generated = render_loop(loop, scope, scope_source, path)
+        if generated is _OMIT: return
         if not collect_errors:
             merge_loop(output, target, generated, loop)
             return
@@ -1768,11 +1831,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         diagnostics.update(mappingErrors=list(field_errors.values()), mappingErrorsTruncated=truncated)
     if options.get('removeEmptyStructures'): result = _clean_empty(result)
     schema = options.get('targetSchema') or options.get('targetSchemaText')
-    if options.get('nativeOnly') and options.get('nativeXmlOutput'):
+    if options.get('nativeXmlOutput'):
         from .data_formats import DataFormats, render_xsd_value, xsd_shape
         from .mapper_xml import element_value, parse_xml, xml_result_shape
         if not isinstance(schema, str) or not schema.lstrip().startswith('<'):
-            raise ValueError('Native Mapping XML output requires an XSD target schema')
+            raise ValueError('Rendering XML from visual mappings requires an XSD target schema')
         config = {'_formatSchemaPath': options.get('xmlTargetSchemaPath', ''),
                   '_formatSchemaAssets': (options.get('xmlSchemaDocuments') or {}).items()}
         bundle = DataFormats.schema_bundle(config, {}, schema)

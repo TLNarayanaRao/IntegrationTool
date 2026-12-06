@@ -91,7 +91,6 @@
   {"type":"flat","operation":"render","label":"Render Data","category":"Data","required":{"records":"Data records"}},
   {"type":"excel","operation":"read","label":"Read Excel Workbook","category":"Data","required":{}},
   {"type":"mapper","operation":"map","label":"DataCompose","category":"General","required":{"source":"Source document"}},
-  {"type":"native_map","operation":"map","label":"Native Mapping","category":"General","required":{"source":"Source document"}},
   {"type":"script_transform","operation":"transform","label":"Transform","category":"General","required":{}},
   {"type":"log","operation":"write","label":"Log","category":"General","required":{}},
   {"type":"catch","operation":"catch","label":"Catch Exception","category":"General","required":{}},

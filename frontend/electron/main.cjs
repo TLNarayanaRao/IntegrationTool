@@ -211,6 +211,17 @@ async function createWindow() {
   if (token) protectStudioRequests(mainWindow.webContents, origin, token);
   await healthReady(runtimePort, executable, startup.signal, token);
   if (mainWindow.isDestroyed()) return;
+  mainWindow.webContents.once('render-process-gone', (_event, details) => {
+    if (app.isQuitting || !['crashed', 'oom', 'abnormal-exit', 'launch-failed', 'integrity-failure'].includes(details.reason)) return;
+    const body = JSON.stringify('studio.renderer_crash');
+    const request = http.request(`${origin}/api/studio-diagnostics/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(token ? { [header]: token } : {}) },
+    }, response => response.resume());
+    request.setTimeout(1000, () => request.destroy());
+    request.on('error', () => {});
+    request.end(body);
+  });
   runtimeReady = true;
   recordStartup('Runtime ready');
   publishStartup(2);

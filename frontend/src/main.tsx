@@ -5,6 +5,8 @@ import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
+import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
+import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
 import { createPortal } from "react-dom";
 import DeploymentExplorer from "./DeploymentExplorer";
@@ -175,7 +177,6 @@ type Kind =
   | "flat"
   | "avro"
   | "mapper"
-  | "native_map"
   | "script_transform"
   | "transform"
   | "ai_transform"
@@ -305,6 +306,7 @@ class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Er
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    recordStudioDiagnostic("studio.render_error");
     console.error("MINA Studio render failure", error, info.componentStack);
   }
 
@@ -655,7 +657,6 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
     icon: Activity,
     items: [
       { type: "mapper", operation: "map", label: "DataCompose", asset: "mapper-symbol.svg" },
-      { type: "native_map", operation: "map", label: "Native Mapping", asset: "mapper-symbol.svg" },
       { type: "script_transform", operation: "transform", label: "Transform", asset: "script-transform.svg" },
       { type: "log", operation: "write", label: "Log", asset: "log" },
       { type: "catch", operation: "catch", label: "Catch Exception", asset: "catch-exception.svg" },
@@ -1311,7 +1312,11 @@ const normalizeProject = (value: any): Project => {
   const source = value && typeof value === "object" ? value : {};
   const tasks = Array.isArray(source.tasks) ? source.tasks : [];
   const normalizedTasks = tasks.map((rawTask: any, taskIndex: number) => {
-    if (rawTask?.library_origin) return rawTask as Task;
+    if (rawTask?.library_origin && !Array.isArray(rawTask.activities)) return rawTask as Task;
+    if (rawTask?.library_origin) return {
+      ...rawTask, activities: rawTask.activities.map((activity: any) =>
+        activity.type === "native_map" ? { ...activity, type: "mapper" } : activity),
+    } as Task;
     const task = rawTask && typeof rawTask === "object" ? rawTask : {};
     const activities = Array.isArray(task.activities) ? task.activities : [];
     const usedActivityNames = new Set<string>();
@@ -1326,7 +1331,8 @@ const normalizeProject = (value: any): Project => {
         return {
           ...activity,
           id: String(activity.id || `activity-${taskIndex + 1}-${activityIndex + 1}`),
-          type: /^data(?:weave)$/.test(String(activity.type || "")) ? "script_transform" : String(activity.type || "log"),
+          type: activity.type === "native_map" ? "mapper"
+            : /^data(?:weave)$/.test(String(activity.type || "")) ? "script_transform" : String(activity.type || "log"),
           name: uniqueActivityName(activityReferenceName(activity.name), usedActivityNames),
           position: {
             x: Number.isFinite(Number(position.x)) ? Number(position.x) : 80 + activityIndex * 190,
@@ -1482,7 +1488,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (!dynamic && !fallbackValid) add("error", "Task", `${item.name} has no valid Sub Task or dynamic override.`, "Select a fallback Sub Task or enter a dynamic ID/name expression.", item.id);
       if (dynamic.startsWith("${") && !dynamic.endsWith("}")) add("error", "Task", `${item.name} has an incomplete dynamic Sub Task expression.`, "Close the expression with } or enter a literal Sub Task ID/name.", item.id);
     }
-    if (["mapper", "native_map", "transform", "ai_transform"].includes(item.type)) {
+    if (["mapper", "transform", "ai_transform"].includes(item.type)) {
       if (!Object.keys(item.config.targetSchema || {}).length && !String(item.config.targetSchemaText || "").trim() && !item.config.targetSchemaId) add("mapping", "DataCompose", `${item.name} has no target schema.`, "Select an XSD from Project Schemas or define an inline target schema.", item.id);
       if (!(item.config.mappings || []).length) add("mapping", "DataCompose", `${item.name} has no field mappings.`, "Map execution-path fields to the target schema.", item.id, {kind:"input"});
     }
@@ -1904,7 +1910,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [renameOpen, setRenameOpen] = useState(false),
     [renameExplorerItem, setRenameExplorerItem] = useState<{type:"task"|"resource"|"schema"|"property";id:string} | null>(null),
     [sampleGalleryOpen, setSampleGalleryOpen] = useState(false),
-    [helpDialog, setHelpDialog] = useState<"about" | "shortcuts" | null>(null),
+    [helpDialog, setHelpDialog] = useState<"about" | "shortcuts" | "diagnostics" | null>(null),
     [treeHeight, setTreeHeight] = useState(305),
     [configHeight, setConfigHeight] = useState(285),
     [explorerWidth, setExplorerWidth] = useState(Number(localStorage.getItem("mina-explorer-width")) || 245),
@@ -2574,7 +2580,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       });
     if (d.type === "excel") Object.assign(config, { filePath: "", sheetName: "", headerRow: 1, startRow: 2, maximumRows: 0, dataOnly: true, nestedHeaders: true, skipBlankRows: true });
     if (d.type === "basic" && d.operation === "external_command") Object.assign(config, { command: "", provideCommandOutput: true, removeParameterQuotes: false, outputFile: "", outputLineSplitting: "None", splitToken: "", workingDirectory: "", environment: "", timeoutSeconds: 300, encoding: "utf-8" });
-    if (["mapper", "native_map", "transform", "ai_transform"].includes(d.type))
+    if (["mapper", "transform", "ai_transform"].includes(d.type))
       Object.assign(config, {
         language: "JSONPath / functions",
         sourceSchema: {},
@@ -4006,6 +4012,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const helpCommands: StudioCommand[] = [
       { label: "MINA Documentation", detail: "Searchable product reference, activity tabs and downloadable PDF", icon: BookOpen, action: () => window.open("/help/index.html", "_blank", "noopener") },
       { label: "Keyboard Shortcuts", detail: "Designer and runtime commands", icon: Settings2, action: () => setHelpDialog("shortcuts") },
+      { label: "Diagnostic Reporting", detail: "Anonymous email reporting status", icon: Activity, action: () => setHelpDialog("diagnostics") },
       { label: "About MINA", detail: "Product and project information", icon: Workflow, action: () => setHelpDialog("about") },
       { label: "Third-party licenses", detail: "Licenses, notices and software inventory", icon: BookOpen, action: () => window.open("/legal/index.html", "_blank", "noopener,noreferrer") },
   ];
@@ -4774,7 +4781,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             <b>
               <Settings2 /> {edge ? "Transition" : resource ? "Connection" : "Activity"}
             </b>
-            {node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) => tab !== "map_test" || ["mapper", "native_map", "transform", "ai_transform", "script_transform"].includes(node.type)).map(
+            {node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) => tab !== "map_test" || ["mapper", "transform", "ai_transform", "script_transform"].includes(node.type)).map(
               (tab) => (
                 <button
                   key={tab}
@@ -5209,7 +5216,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setSelected(""); setSelectedIds([]); setSelectedEdge(null); setAiBuilderOpen(false);
           setLogs([{ level: "INFO", message: `Applied AI Build design. ${draft.issues.length} validation findings remain in the draft.` }]);
         }}/>}
-      {helpDialog && <HelpDialog mode={helpDialog} onClose={() => setHelpDialog(null)}/>}
+      {helpDialog === "diagnostics" ? <StudioDiagnosticsDialog onClose={() => setHelpDialog(null)}/>
+        : helpDialog && <HelpDialog mode={helpDialog} onClose={() => setHelpDialog(null)}/>}
       {currentValidation && <ValidationReview key={currentValidation.taskId ?? "project"}
         title={currentValidation.title} open={currentValidation.open}
         issues={currentValidation.open ? currentValidation.issues.map(issue => ({ issue, location: findingLocation(issue) })) : []}
@@ -8989,4 +8997,7 @@ function SavedProjects({ open, focusOpen, onClose }: {
   </div></ModalLayer>;
 }
 
+window.addEventListener("error", () => recordStudioDiagnostic("studio.script_error"));
+window.addEventListener("unhandledrejection", () => recordStudioDiagnostic("studio.unhandled_rejection"));
+recordStudioDiagnostic("studio.opened");
 createRoot(document.getElementById("root")!).render(<StudioErrorBoundary><StudioWorkspace /></StudioErrorBoundary>);

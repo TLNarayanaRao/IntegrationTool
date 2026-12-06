@@ -157,13 +157,14 @@ test('Mapper schema tree exposes choice alternatives as optional and repeating w
     return document;
   };
   const fn = ast.statements.find(statement => statement.name?.text === 'transformSchemaFields');
-  const context = vm.createContext({mappingSchemaDefinition: JSON.parse,
+  const context = vm.createContext({mappingSchemaDefinition: JSON.parse, XML_ORDER_FIELD: '#xmlOrder',
     DOMParser: class { parseFromString(value) { return buildDocument(value.includes('unbounded') ? 'unbounded' : '1', value.includes('group')); } }});
   vm.runInContext(compile(fn.getText(ast)), context);
   for (const maxOccurs of ['1', 'unbounded']) {
     const fields = context.transformSchemaFields({targetSchema: `<choice maxOccurs="${maxOccurs}"/>`});
-    assert.deepEqual(Array.from(fields.slice(1), field => [field.path, field.required, field.minOccurs, field.maxOccurs, field.repeating]),
+    assert.deepEqual(Array.from(fields.filter(field => field.path !== 'contact.#xmlOrder').slice(1), field => [field.path, field.required, field.minOccurs, field.maxOccurs, field.repeating]),
       ['email', 'extension', 'mobile'].map(name => [`contact.${name}`, false, '0', maxOccurs, maxOccurs === 'unbounded']));
+    assert.equal(fields.some(field => field.path === 'contact.#xmlOrder'), maxOccurs === 'unbounded');
   }
   const groupField = context.transformSchemaFields({targetSchema: '<group/>'}).find(field => field.path === 'contact.building');
   assert.equal(groupField.required, false);
