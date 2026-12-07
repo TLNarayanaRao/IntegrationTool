@@ -25,9 +25,9 @@ async def run_task(task_id: str, payload=None, environment_name: str = DEFAULT_E
 
 
 async def _release_broker_delivery(context):
-    if pending := context.transport.pop('brokerDelivery', None):
+    for settle in context.transport.pop('brokerDeliveries', {}).values():
         try:
-            await pending[1](False)
+            await settle(False)
         except Exception:
             logging.exception('Could not release an unconfirmed broker delivery')
 

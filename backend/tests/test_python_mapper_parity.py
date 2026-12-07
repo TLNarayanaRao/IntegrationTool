@@ -1363,11 +1363,14 @@ class PythonMapperParityTests(unittest.TestCase):
         project['tasks'].append(child)
         task['activities'].insert(1, dict(id='Call',name='Call',type='call_task',config={
             'taskId': 'child', 'inputMappings': {'rows': {'$rule': 'for-each', 'source': '${input.rows}', 'mapChildren': True},
-                'rows.value': {'$rule': 'direct', 'source': '${input.rows.name}'}}}))
+                'rows.value': {'$rule': 'direct', 'source': '${input.rows.name}'},
+                'rows.index': 'position()', 'rows.source': './name', 'rows.batch': '../batch'}}))
         task['transitions'] = [dict(id='call',source='Start',target='Call'), dict(id='return',source='Call',target='End')]
-        payload, expected = {'rows': [{'name':'Ada','extra':1}]}, {'rows': [{'value':'Ada'}]}
+        payload = {'batch': 'orders', 'rows': [{'name': 'Ada', 'extra': 1}, {'name': 'Jo'}]}
+        expected = {'rows': [{'value': row['name'], 'index': index, 'source': row['name'], 'batch': 'orders'}
+                             for index, row in enumerate(payload['rows'], 1)]}
         self.assert_studio(project, payload, expected)
-        self.assert_exports(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
 
     def test_auto_mapped_nested_subtask_and_end_omit_missing_fields(self):
         project = self.project()
@@ -1488,12 +1491,143 @@ class PythonMapperParityTests(unittest.TestCase):
         self.assert_studio(project, payload, payload)
         self.assert_exports(project, payload, payload, test_zip=True)
 
+    def test_repeating_input_focus_expressions_match_run_debug_and_archives(self):
+        data = {'batch': 'batch-7', 'rows': [{'kind': 'A', 'value': 2}, {'kind': 'B', 'value': 4}, {'kind': 'A', 'value': 3}]}
+        bindings = {
+            'groups': {'$rule': 'for-each-group', 'source': '${input.rows}', 'groupBy': 'current()/kind'},
+            'groups.kind': 'current-grouping-key()',
+            'groups.batch': '../batch',
+            'groups.index': 'position()',
+            'groups.values': 'current-group()/value',
+            'groups.total': 'sum(current-group()/value)',
+            'groups.items': {'$rule': 'for-each', 'source': 'current-group()'},
+            'groups.items.value': './value',
+            'groups.items.same': '.',
+            'groups.items.first': 'current-group()[1]/value',
+            'groups.items.outer': 'current()/../kind',
+            'groups.items.index': 'position()',
+            'groups.items.second': {'$rule': 'if', 'condition': 'position() = 2', 'source': 'current()/value'},
+        }
+        expected = {'groups': [
+            {'kind': 'A', 'index': 1, 'batch': 'batch-7', 'values': [2, 3], 'total': 5, 'items': [
+                {'value': 2, 'same': data['rows'][0], 'first': 2, 'outer': 'A', 'index': 1},
+                {'value': 3, 'same': data['rows'][2], 'first': 2, 'outer': 'A', 'index': 2, 'second': 3},
+            ]},
+            {'kind': 'B', 'index': 2, 'batch': 'batch-7', 'values': [4], 'total': 4, 'items': [
+                {'value': 4, 'same': data['rows'][1], 'first': 4, 'outer': 'B', 'index': 1},
+            ]},
+        ]}
+        ordinary = self.project(input_mappings=bindings)
+        self.assert_studio(ordinary, data, expected)
+        self.assert_exports(ordinary, data, expected, test_zip=True)
+
+        visual_rules = [{'target': path, **({'operator': binding['$rule'], **binding}
+                         if isinstance(binding, dict) else {'source': binding})} for path, binding in bindings.items()]
+        visual = self.project(visual_rules)
+        self.assert_studio(visual, data, expected)
+        self.assert_exports(visual, data, expected, test_zip=True)
+
     def test_omitted_boundary_fields_do_not_return_unmapped_source(self):
         binding = {'$rule': 'direct', 'source': '${Start.optional}', 'omitMissing': True}
         project = self.project(input_mappings={'result.optional': binding})
         payload = {'private': 'keep internal'}
         self.assert_studio(project, payload, {})
         self.assert_exports(project, payload, {}, test_zip=True)
+
+    def test_activity_input_repeat_focus_in_render_json_and_http_send_response(self):
+        rows = [{'value': 4}, {'value': 7}]
+        data = {'batches': [{'label': 'batch-a', 'rows': rows}, {'label': 'skip', 'rows': []}]}
+        source = '${input.batches[1].rows}'
+        # Compare parsed output because JSON rendering can choose different whitespace across builds.
+        project = self.project()
+        task = project['tasks'][0]
+        task['activities'].pop()  # The HTTP response terminates the flow.
+        task['activities'].insert(1, dict(id='RenderJSON', name='RenderJSON', type='json', config={
+            'operation': 'render',
+            'inputMappings': {
+                'payload.groups': {'$rule': 'for-each-group', 'source': source, 'groupBy': 'position()'},
+                'payload.numbered': {'$rule': 'for-each', 'source': source},
+                'payload.numbered.value': 'current()/value',
+                'payload.numbered.label': '../label',
+                'payload.numbered.index': 'position()',
+            },
+        }))
+        headers = 'DynamicHTTPHeaders.Headers'
+        task['activities'].insert(2, dict(id='Reply', name='Reply', type='http_response', config={
+            'inputMappings': {
+                headers: {'$rule': 'for-each', 'source': source},
+                headers + '.headerName': 'concat("X-Row-", position())',
+                headers + '.headerValue': './value',
+                'body': 'jsonParse(${RenderJSON.jsonString})',
+            },
+        }))
+        task['transitions'] = [dict(id='t0', source='Start', target='RenderJSON'),
+                               dict(id='t1', source='RenderJSON', target='Reply')]
+        expected = {'groups': [{'key': str(index), 'items': [row]} for index, row in enumerate(rows, 1)],
+                    'numbered': [{**row, 'label': 'batch-a', 'index': index} for index, row in enumerate(rows, 1)]}
+        response = {'statusCode': 200, 'body': {'payload': expected}, 'headers': {'x-row-1': '4', 'x-row-2': '7'}}
+        self.assert_studio(project, data, {'__httpResponse': True, **response})
+        for compiler, marker in ((raw_python_files, 'sent'), (engine_python_files, '__httpResponse')):
+            with self.subTest(archive=compiler.__name__):
+                self.assertEqual(self.exported_result(compiler, project, data, test_zip=True), {marker: True, **response})
+
+    def test_repeat_item_values_support_scalar_nested_and_grouped_loops(self):
+        from app.mapper import validate_mapping_rules
+
+        field_types = {'formatOptions.fields': 'string'}
+        self.assertEqual(validate_mapping_rules({'formatOptions.fields': '__mina_constant__:"kind,items"'},
+                                                input_types=field_types), [])
+        self.assertTrue(validate_mapping_rules({'formatOptions.fields': '__mina_constant__:123'},
+                                               input_types=field_types))
+        data = {'rows': [{'kind': 'A', 'amount': 4}, {'kind': 'B', 'amount': 7}, {'kind': 'A', 'amount': 9}]}
+        bindings = {
+            'groups': {'$rule': 'for-each-group', 'source': '${input.rows}', 'groupBy': './kind'},
+            'groups.items': {'$rule': 'for-each', 'source': 'current-group()',
+                             'itemExpression': 'concat(../kind, ":", position(), ":", current()/amount)'},
+            'totals': {'$rule': 'for-each-group', 'source': '${input.rows}', 'groupBy': './kind',
+                       'itemExpression': 'sum(current-group()/amount)'},
+        }
+        expected = {'groups': [{'items': ['A:1:4', 'A:2:9']}, {'items': ['B:1:7']}], 'totals': [13, 7]}
+        for project in (self.project(input_mappings=bindings),
+                        self.project([{'target': path, 'operator': rule['$rule'], **rule}
+                                      for path, rule in bindings.items()])):
+            self.assert_studio(project, data, expected)
+            self.assert_exports(project, data, expected, test_zip=True)
+
+    def test_indexed_loop_references_use_the_current_item_in_fields_and_conditions(self):
+        rows = [{'kind': 'A', 'value': 4}, {'kind': 'B', 'value': 6}, {'kind': 'A', 'value': 9}]
+        payload = {'batches': [{'rows': rows, 'name': 'selected'}, {'rows': [], 'name': 'other'}]}
+        source = 'input.batches[1].rows'
+        bindings = {
+            'groups': {'$rule': 'for-each-group', 'source': '${' + source + '}', 'groupBy': './kind'},
+            'groups.items': {'$rule': 'for-each', 'source': 'current-group()'},
+            'groups.items.value': '${' + source + '.value}',
+            'groups.items.batch': '${input.batches[1].name}',
+            'groups.items.text': 'concat("value-", ${' + source + '.value})',
+            'groups.items.mark': {'$rule': 'if', 'condition': '${' + source + '.value} = 9', 'source': 'true'},
+        }
+        expected = {'groups': [{'items': [
+            {'value': 4, 'batch': 'selected', 'text': 'value-4'},
+            {'value': 9, 'batch': 'selected', 'text': 'value-9', 'mark': True},
+        ]}, {'items': [{'value': 6, 'batch': 'selected', 'text': 'value-6'}]}]}
+        project = self.project(input_mappings=bindings)
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_conflicting_item_value_and_child_mapping_reports_the_loop(self):
+        from app.mapper import execute, validate_mapping_rules
+        from app.runtime import WorkflowRuntime
+
+        loop = {'$rule': 'for-each', 'source': '${input.rows}', 'itemExpression': './name'}
+        bindings = {'rows': loop, 'rows.name': './name'}
+        context = {'input': {'rows': [{'name': 'one'}]}}
+        message = 'rows: clear Item value or remove the child mappings'
+        self.assertIn(message, validate_mapping_rules(bindings))
+        with self.assertRaisesRegex(ValueError, message):
+            WorkflowRuntime().map_input_values(bindings, context)
+        with self.assertRaisesRegex(ValueError, message):
+            execute(context, [{'target': 'rows', 'operator': 'for-each', **loop},
+                              {'target': 'rows.name', 'source': './name'}], {'validateOutput': False})
 
     def test_shared_input_duplicates_keep_separate_nested_bindings_and_ignore_blanks(self):
         payload = {'original': [{'name':'Ada','items':[{'value':'A'}]}],

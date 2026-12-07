@@ -1,3 +1,13 @@
+export function loopFocusSuggestions(paths: string[], prefix: string, requested = false) {
+  const unquoted = prefix.replace(/"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/g, " ");
+  if (/["']|\$\{?[^}]*$/.test(unquoted)) return [];
+  const match = /(?:^|[\s(,=<>!])([\w.-]*)$/.exec(unquoted);
+  if (!match || (!match[1] && !requested)) return [];
+  const token = match[1].toLowerCase();
+  return paths.filter(path => (path === "." || path === ".." || /^(?:current|current-group|current-grouping-key|position|parent-item)\(\)$/.test(path))
+    && path.startsWith(token)).map(path => ({label: path, insert: path}));
+}
+
 export function mappingPathSuggestions(paths: string[], prefix: string): string[] {
   const token = prefix.match(/[\w.@\[\]-]+$/)?.[0] || "";
   if (!token) return [];
@@ -12,6 +22,7 @@ export function mappingPathSuggestions(paths: string[], prefix: string): string[
 }
 
 export function completeMapping(prefix: string, suffix: string, insertion: string): string {
-  const replacement = prefix.replace(/\$\{?[\w.@\[\]-]+$|[\w:.@\[\]-]+$/, () => insertion);
+  const token = /\$\{?[\w.@\[\]-]+$|[\w:.@\[\]-]+$/;
+  const replacement = token.test(prefix) ? prefix.replace(token, () => insertion) : prefix + insertion;
   return replacement + (suffix.startsWith("}") && insertion.endsWith("}") ? suffix.slice(1) : suffix);
 }

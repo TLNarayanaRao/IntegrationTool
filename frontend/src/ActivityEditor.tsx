@@ -141,10 +141,16 @@ const commonErrors = [
 function httpRequestFields(output = false): DataField[] {
   const root = output ? "RestOutputResponse" : "RestInputRequest";
   const field = (path: string, type = "string", repeating = false) => ({...d(`${root}.${path}`, path.split(".").slice(-1)[0], type), minOccurs:"0", maxOccurs:repeating ? "unbounded" : "1", repeating});
-  const mime = [field("mimeEnvelopeElement", "object"),field("mimeEnvelopeElement.mimePart", "object[]", true),
-    field("mimeEnvelopeElement.mimePart.mimeHeaders", "object"),
-    ...["content-type","content-transfer-encoding","content-id","content-disposition"].map(name => field(`mimeEnvelopeElement.mimePart.mimeHeaders.${name}`)),
-    field("mimeEnvelopeElement.mimePart.binaryContent"),field("mimeEnvelopeElement.mimePart.textContent"),field("mimeEnvelopeElement.mimePart.fileName")];
+  const mime: DataField[] = [];
+  let envelope = "mimeEnvelopeElement";
+  // The transport accepts the top envelope plus eight nested envelopes.
+  for (let depth = 0; depth <= (output ? 0 : 8); depth++) {
+    const part = `${envelope}.mimePart`;
+    mime.push(field(envelope, "object"), field(part, "object[]", true), field(`${part}.mimeHeaders`, "object"),
+      ...["content-type","content-transfer-encoding","content-id","content-disposition"].map(name => field(`${part}.mimeHeaders.${name}`)),
+      field(`${part}.binaryContent`), field(`${part}.textContent`), field(`${part}.fileName`));
+    envelope = `${part}.mimeEnvelopeElement`;
+  }
   const customHeaders = output ? "Headers.DynamicHeaders" : "CustomHeaders";
   const headers = [field("Headers", "object"),...(output ? ["Allow","Content-Type","Content-Length","Content-Encoding","Date","Location","Set-Cookie","Pragma"] : ["accept","content-type","Accept-Charset","Accept-Encoding","Cookie","pragma"]).map(name => field(`Headers.${name}`, output && ["Allow","Set-Cookie"].includes(name) ? "string[]" : "string", output && ["Allow","Set-Cookie"].includes(name))),
     field(customHeaders, "object[]", true),field(`${customHeaders}.name`),field(`${customHeaders}.value`)];
@@ -200,13 +206,30 @@ function httpInputMappings(config: any): any {
 
 function httpRequestOccurrences(fields: DataField[], mappings: any): DataField[] {
   let result=fields;
-  for (const root of ["RestInputRequest.CustomHeaders","RestInputRequest.mimeEnvelopeElement.mimePart","DynamicHTTPHeaders.Headers"]) {
-    const indices=[...new Set(Object.keys(mappings || {}).filter(key => key.startsWith(`${root}.`)).map(key => key.slice(root.length+1).split('.')[0]).filter(key => /^\d+$/.test(key)))].sort((a,b)=>Number(a)-Number(b));
-    if (!indices.length) continue;
-    const children=(root === "DynamicHTTPHeaders.Headers" ? activityContract({type:"http_response",config:{}}).input : httpRequestFields()).filter(field => field.key.startsWith(`${root}.`));
+  const occurrences = new Map<string, Set<string>>();
+  for (const key of Object.keys(mappings || {})) {
+    const segments = key.split(".");
+    for (let i = 1; i < segments.length; i++) {
+      if (!/^\d+$/.test(segments[i])) continue;
+      const root = segments.slice(0, i).join(".");
+      if (root !== "RestInputRequest.CustomHeaders" && root !== "DynamicHTTPHeaders.Headers" &&
+          !/^RestInputRequest(?:\.mimeEnvelopeElement\.mimePart(?:\.\d+)?)+$/.test(root)) continue;
+      const entries = occurrences.get(root) || new Set<string>();
+      entries.add(segments[i]);
+      occurrences.set(root, entries);
+    }
+  }
+  if (!occurrences.size) return result;
+  const template = [...occurrences.keys()].some(root => root.startsWith("RestInputRequest.")) ? httpRequestFields() : [];
+  for (const [root, entries] of [...occurrences].sort(([a], [b]) => a.length - b.length)) {
+    const index = result.findIndex(field => field.key === root);
+    if (index < 0) continue;
+    const indices = [...entries].sort((a,b) => Number(a) - Number(b));
+    const canonical = root.replace(/\.\d+(?=\.|$)/g, "");
+    const children = (root === "DynamicHTTPHeaders.Headers" ? activityContract({type:"http_response",config:{}}).input : template)
+      .filter(field => field.key.startsWith(`${canonical}.`));
     result=result.filter(field => !field.key.startsWith(`${root}.`));
-    const index=result.findIndex(field => field.key===root)+1;
-    result=[...result.slice(0,index),...indices.flatMap(number => [{...d(`${root}.${number}`,`${root.split('.').slice(-1)[0]} [${Number(number)+1}]`,"object"),minOccurs:"1",maxOccurs:"1"},...children.map(field => ({...field,key:`${root}.${number}${field.key.slice(root.length)}`}))]),...result.slice(index)];
+    result=[...result.slice(0,index+1),...indices.flatMap(number => [{...d(`${root}.${number}`,`${root.split('.').slice(-1)[0]} [${Number(number)+1}]`,"object"),minOccurs:"1",maxOccurs:"1"},...children.map(field => ({...field,key:`${root}.${number}${field.key.slice(canonical.length)}`}))]),...result.slice(index+1)];
   }
   return result;
 }
@@ -307,8 +330,8 @@ function parentTreePaths(path: string): string[] {
 function hasTreeChildren(rows: Array<{ path: string; depth: number }>, row: { path: string; depth: number }): boolean {
   return rows.some((candidate) => candidate.depth === row.depth + 1 && candidate.path.startsWith(`${row.path}.`));
 }
-function useTreeCollapse() {
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+function useTreeCollapse(initialCollapsed: string[] = []) {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(initialCollapsed));
   const toggle = (path: string) => setCollapsed((current) => {
     const next = new Set(current);
     if (next.has(path)) next.delete(path); else next.add(path);
@@ -1710,16 +1733,41 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     if(node.type==="flat" && node.config?.streaming)return contract;
     if (node.type === "json" && node.config?.schemaType === "Generic") return contract;
     const asset = activitySchemaAsset(node, schemas);
-    const schemaFields = formatSchemaOutputFields(node, schemaDataFields(activitySchemaText(node, schemas), asset?.source_path || asset?.name, schemas));
+    const schemaText = activitySchemaText(node, schemas);
+    let flatArrayRoot = false;
+    let schemaInput = schemaText;
+    if (node.type === "flat" && node.config?.nestedRecords && schemaText.trimStart().startsWith("{")) {
+      try {
+        const schema = JSON.parse(schemaText);
+        if (schema.type === "array") {
+          flatArrayRoot = true;
+          schemaInput = JSON.stringify({type:"object", properties:{records:schema}});
+        }
+      } catch { /* The schema editor reports invalid JSON. */ }
+    }
+    const schemaFields = formatSchemaOutputFields(node, schemaDataFields(schemaInput, asset?.source_path || asset?.name, schemas));
     const parsing = node.config?.operation === "parse";
     const documentFields = parsing && node.config?.includeStructuredDocument
       ? [d("structuredDocument", "Structured document", "object"),
         ...schemaFields.map(field => ({...field, key: `structuredDocument.${field.key}`}))] : [];
     if (!schemaFields.length) return documentFields.length ? {...contract, output: [...contract.output, ...documentFields]} : contract;
     const flatLeaves = schemaFields.filter((field) => !schemaFields.some((candidate) => candidate.key.startsWith(`${field.key}.`)));
-    const repeatRoot = schemaFields.find(field=>field.repeating || field.type==="array")?.key || schemaFields[0]?.key;
+    let nestedRecordFields: DataField[] = [];
+    if (node.type === "flat" && node.config?.nestedRecords) {
+      const xml = schemaText.trimStart().startsWith("<");
+      const xmlRoot = xml ? schemaFields[0].key : "";
+      const prefix = xmlRoot ? `${xmlRoot}.` : "";
+      const members = schemaFields.filter(field => field.key.startsWith(prefix) && !field.key.slice(prefix.length).includes("."));
+      const selected = node.config?.recordElement;
+      const record = selected ? members.find(field => field.repeating && field.key.slice(prefix.length) === selected)
+        : members.length === 1 && members[0].repeating ? members[0] : undefined;
+      const root = flatArrayRoot ? "records" : record?.key || xmlRoot;
+      const recordPrefix = root ? `${root}.` : "";
+      nestedRecordFields = schemaFields.filter(field => field.key.startsWith(recordPrefix))
+        .map(field => ({...field, key:`records.${field.key.slice(recordPrefix.length)}`}));
+    }
     const fields = node.type === "flat"
-      ? [d("records", "Records", "array", !parsing), ...(node.config?.nestedRecords ? schemaFields.filter(field=>field.key.startsWith(repeatRoot+".")).map(field=>({...field,key:"records."+field.key.slice(repeatRoot.length+1)})) : flatLeaves.map((field) => ({ ...field, key: `records.${field.label}` })))]
+      ? [d("records", "Records", "array", !parsing), ...(node.config?.nestedRecords ? nestedRecordFields : flatLeaves.map((field) => ({ ...field, key: `records.${field.label}` })))]
       : schemaFields;
     const mappedFields = parsing ? [...fields, ...documentFields] : fields;
     const mappedKeys = new Set(mappedFields.map(field => field.key));
@@ -2034,7 +2082,19 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
     if (rule.enabled === false) continue;
     const target = { path: rule.target, occurrenceId: rule.occurrenceId };
     const operator = rule.operator || rule.$rule;
-    if (['for-each','for-each-group'].includes(operator)) continue;
+    if (['for-each','for-each-group'].includes(operator)) {
+      for (const [label, expression] of [["Loop source", rule.select || rule.source], ["Grouping key", rule.groupBy], ["Item value", rule.itemExpression]]) {
+        const error = validateMapping(expression, "expression", paths);
+        if (error) issues.push({path:target.path, error:`${label}: ${error}`, target});
+      }
+      if (rule.itemExpression && rules.some(other => other.enabled !== false && !other.pending &&
+          other.target.startsWith(rule.target + ".") &&
+          (other.duplicateOf ? other.parentOccurrenceId : other.occurrenceId) === rule.occurrenceId &&
+          (!other.duplicateOf || !!mappingSource(other)))) {
+        issues.push({path:target.path, error:"Clear Item value or remove the child mappings.", target});
+      }
+      continue;
+    }
     if (rule.constant !== undefined) {check(target,rule.constant,true);continue;}
     if (operator === 'choose') {
       let branches = rule.whens;
@@ -3261,20 +3321,37 @@ function ExpandedInputMappingDialog({ title, mappingCount, onClose, onApply, chi
   </ModalLayer>, document.body);
 }
 
-function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, duplicate, sources, computedGrouping = false, onContextMenu, onLoopDrop }: { row: MappingTreeRow; highlighted?: boolean; collapsed: boolean; toggle: (key: string) => void; patch: (value: any) => void; remove: () => void; duplicate?: () => void; sources: any[]; computedGrouping?: boolean; onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onLoopDrop?: (event: React.DragEvent) => boolean }) {
+function mappingLoopScopes(rows: MappingTreeRow[]) {
+  return new Map(rows.filter(row => row.kind === "loop" || row.duplicateRoot && ["for-each", "for-each-group"].includes(row.rule?.operator))
+    .map(row => [row.key, row.rule?.operator]));
+}
+
+function mappingFocusPaths(row: MappingTreeRow, scopes: Map<string, string>) {
+  const grouping = row.kind === "grouping";
+  const ownScope = row.loopKey || `${row.occurrenceId || "primary"}:${row.field.path}`;
+  const loops = row.ancestors.filter(key => !grouping || key !== ownScope).map(key => scopes.get(key)).filter(Boolean);
+  if (!loops.length && !grouping) return [];
+  return [".", "current()", "position()", "..",
+    ...(loops.length + Number(grouping) > 1 ? ["parent-item()"] : []),
+    ...(loops.includes("for-each-group") ? ["current-group()", "current-grouping-key()", "vars.currentGroup", "vars.groupKey"] : [])];
+}
+
+function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, duplicate, sources, focusPaths, computedGrouping = false, onContextMenu, onLoopDrop }: { row: MappingTreeRow; highlighted?: boolean; collapsed: boolean; toggle: (key: string) => void; patch: (value: any) => void; remove: () => void; duplicate?: () => void; sources: any[]; focusPaths: string[]; computedGrouping?: boolean; onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onLoopDrop?: (event: React.DragEvent) => boolean }) {
   const grouped = (row.rule.operator || row.rule.$rule) === "for-each-group";
-  const paths = ["input", "last", "current-group()", ...(computedGrouping ? ["vars.current"] : []), ...(sources || []).flatMap((source: ActivitySource) => [activityReferenceName(source.activity.name), ...source.fields.map(field => `${activityReferenceName(source.activity.name)}.${field.key}`)])];
+  const item = row.kind === "item";
+  const paths = ["input", "last", ...focusPaths, ...(computedGrouping ? ["vars.current"] : []), ...(sources || []).flatMap((source: ActivitySource) => [activityReferenceName(source.activity.name), ...source.fields.map(field => `${activityReferenceName(source.activity.name)}.${field.key}`)])];
   return <div tabIndex={-1} data-input-row={row.key} data-input-jump={highlighted || undefined} className={`mapping-loop-row ${row.kind === "grouping" ? "mapping-grouping-row" : ""}`} data-target={row.kind === "loop" ? `${row.key}:source` : undefined} style={{ paddingLeft: 10 + row.depth * 16 }} onContextMenu={event => {event.stopPropagation(); if (row.kind === "loop") onContextMenu?.(event);}} onDragOver={event => {event.preventDefault();event.stopPropagation();}} onDrop={event => {
     event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;
     if(row.kind === "grouping") {
       const source = String(mappingSource(row.rule) || "").replace(/^\$\{|\}$/g, "");
       const path = value.replace(/^\$\{|\}$/g, "");
       patch({groupBy:path.startsWith(`${source}.`) ? path.slice(source.length+1) : computedGrouping ? value : path});
-    } else if (!onLoopDrop?.(event)) patch({source:value,select:value});
+    } else if (item) patch({itemExpression:value});
+    else if (!onLoopDrop?.(event)) patch({source:value,select:value});
   }}>
     {row.kind === "loop" ? <TreeToggle path={row.key} label={`${row.field.name} loop`} collapsed={collapsed} toggle={toggle}/> : <i className="tree-elbow"/>}
-    <span className="mapping-loop-label" title={computedGrouping && row.kind === "grouping" ? "Drag a field or enter a formula evaluated for each record. Use vars.current for the record." : undefined}><Braces/><b>{row.kind === "grouping" ? "Grouping key" : `${row.field.name} - [${grouped ? "For-Each-Group" : "For-Each"}]`}</b></span>
-    <MappingExpressionInput label={row.kind === "grouping" ? `${row.field.name} grouping key` : `${row.field.name} loop source`} paths={paths} value={row.kind === "grouping" ? row.rule.groupBy || "" : mappingSource(row.rule)} onChange={(value: string) => patch(row.kind === "grouping" ? { groupBy: value } : { source: value, select: value })}/>
+    <span className="mapping-loop-label" title={item ? "Optional expression evaluated for each item or group." : computedGrouping && row.kind === "grouping" ? "Drag a field or enter a formula evaluated for each record. Use vars.current for the record." : undefined}><Braces/><b>{item ? "Item value" : row.kind === "grouping" ? "Grouping key" : `${row.field.name} - [${grouped ? "For-Each-Group" : "For-Each"}]`}</b></span>
+    <MappingExpressionInput label={item ? `${row.field.name} item value` : row.kind === "grouping" ? `${row.field.name} grouping key` : `${row.field.name} loop source`} paths={paths} value={item ? row.rule.itemExpression || "" : row.kind === "grouping" ? row.rule.groupBy || "" : mappingSource(row.rule)} onChange={(value: string) => patch(item ? { itemExpression: value || undefined } : row.kind === "grouping" ? { groupBy: value } : { source: value, select: value })}/>
     {row.kind === "loop" && <span className="mapping-loop-actions">{duplicate && <button type="button" aria-label={`Duplicate ${row.field.name} loop`} onClick={duplicate}><Plus/></button>}<button type="button" aria-label={`Remove ${row.field.name} loop`} onClick={remove}><X/></button></span>}
   </div>;
 }
@@ -3325,13 +3402,15 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
     repeating:field.repeating ?? (/array|\[\]/i.test(field.type) || Number(field.maxOccurs) > 1 || field.maxOccurs === "unbounded")}));
   const schemaRows = useMemo(() => buildRows(fields), [fields]);
   const rows = useMemo(() => requestTree ? buildRows(httpRequestOccurrences(fields,mappings)) : schemaRows, [requestTree,fields,mappings,schemaRows]), firstTarget = rows.find((row) => row.explicit)?.path || "";
-  const resize = useSourcePaneWidth(expanded ? 350 : undefined), tree = useTreeCollapse(), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(firstTarget), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any>({});
+  const nestedMime = useMemo(() => rows.filter(row => /\.mimePart(?:\.\d+)?\.mimeEnvelopeElement$/.test(row.path)).map(row => `primary:${row.path}`), [rows]);
+  const resize = useSourcePaneWidth(expanded ? 350 : undefined), tree = useTreeCollapse(nestedMime), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(firstTarget), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any>({});
   const [repeatingDrop, setRepeatingDrop] = useState<RepeatingDrop | null>(null);
   const [complexDrop, setComplexDrop] = useState<ComplexDropReport | null>(null);
   const rules = useMemo(() => activityMappingRules(mappings), [mappings]);
   const ruleIndex = useMemo(() => new Map(rules.map(rule => [`${rule.occurrenceId || "primary"}:${rule.target}`,rule])), [rules]);
   const initialInputPaths = useMemo(() => dataTreeRows(initialInputFields ?? []).map(field => `input.${field.path}`), [initialInputFields]);
   const displayRows = useMemo(() => mappingTreeRows(rows, rules, schemaRows), [rows,rules,schemaRows]);
+  const focusScopes = useMemo(() => mappingLoopScopes(displayRows), [displayRows]);
   const selectInputRow = React.useCallback((row: MappingTreeRow) => setSelected(row.field.path), []);
   const targetSearch = useInputTargetSearch(displayRows, root, inputTargetRequest, tree.reveal, selectInputRow);
   const connectionMappings = useMemo(() => Object.fromEntries(displayRows.filter(row => row.rule && (row.kind === "loop" || row.kind === "field" && !row.loopKey))
@@ -3374,7 +3453,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
     const rule = value && typeof value === "object" && value.$rule
       ? {...value,operator:value.$rule} : {source:value,operator:"direct",select:undefined,autoGenerated:undefined,omitMissing:undefined,xmlOrderAliases:undefined};
     const next = {...previous,...rule,target:path,occurrenceId};
-    if (next.operator !== "for-each" && next.operator !== "for-each-group") {delete next.mapChildren; delete next.smartMatch;}
+    if (next.operator !== "for-each" && next.operator !== "for-each-group") {delete next.mapChildren; delete next.smartMatch; delete next.itemExpression;}
     if (next.operator === "copy-of") delete next.select;
     set(activityMappingsFromRules(previous ? rules.map(item => item === previous ? next : item) : [...rules,next]));
   };
@@ -3462,11 +3541,12 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
         const showMenu = (event: React.MouseEvent) => { event.preventDefault(); setSelected(field.path); setContextMenu({x:event.clientX, y:event.clientY, path:field.path, label:field.label || field.name,
           occurrenceId:row.occurrenceId,duplicateRoot:row.duplicateRoot,required:field.required, defaultLoopSource:defaultGroupedLoopSource(row, displayRows)}); };
         if (row.kind !== "field") return <LoopMappingRow key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} sources={sources}
-          onLoopDrop={event => offerDrop(row,event)} onContextMenu={showMenu} duplicate={field.repeating ? () => duplicateRow(field.path,row.occurrenceId) : undefined}
+          focusPaths={mappingFocusPaths(row, focusScopes)} onLoopDrop={event => offerDrop(row,event)} onContextMenu={showMenu} duplicate={field.repeating ? () => duplicateRow(field.path,row.occurrenceId) : undefined}
           patch={patch => patchLoop(row,patch)} remove={() => setRowValue(field.path,mappingSource(row.rule),row.occurrenceId)}/>;
         const structural = field.group || isComplexSchemaType(field.validationType || field.type || ''), canMapStructure = structural && (field.group || field.repeating);
         const isCustomHeaders = ["RestInputRequest.CustomHeaders","DynamicHTTPHeaders.Headers"].includes(field.path);
-        const isHeaderOccurrence = /^(?:RestInputRequest\.(?:CustomHeaders|mimeEnvelopeElement\.mimePart)|DynamicHTTPHeaders\.Headers)\.\d+$/.test(field.path);
+        const isMimePart = /^RestInputRequest(?:\.mimeEnvelopeElement\.mimePart(?:\.\d+)?)*\.mimeEnvelopeElement\.mimePart$/.test(field.path);
+        const isHeaderOccurrence = /^(?:RestInputRequest\.CustomHeaders|DynamicHTTPHeaders\.Headers|RestInputRequest(?:\.mimeEnvelopeElement\.mimePart(?:\.\d+)?)*\.mimeEnvelopeElement\.mimePart)\.\d+$/.test(field.path);
         const addLabel = isCustomHeaders ? "Add header" : `Add ${field.name}`;
         const copy = row.rule?.operator === "copy-of";
         const rowValue = row.occurrenceId ? row.rule : mappings[field.path];
@@ -3480,7 +3560,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
         };
         const binding = <MappingBinding structural={structural} sourceScope={sourceScope(row)} expression={copy || row.occurrenceId && !["if","choose","when-otherwise"].includes(row.rule?.operator) ? mappingSource(rowValue) : rowValue ?? ""}
           fieldType={field.type} fieldLabel={`${field.label || field.name}${cardinalitySymbol(field)}`}
-          validationType={field.validationType || field.type} sources={sources} extraPaths={initialInputPaths} onChange={change}/>;
+          validationType={field.validationType || field.type} sources={sources} extraPaths={[...initialInputPaths, ...mappingFocusPaths(row, focusScopes)]} onChange={change}/>;
         return <div key={row.key} tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.occurrenceId ? row.key : field.path} className={`input-tree-row ${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{"--target-depth":row.depth + 1} as React.CSSProperties} onClick={() => setSelected(field.path)} onContextMenu={showMenu} onDragOver={event => {event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {
           event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;
           if (offerDrop(row,event)) return;
@@ -3498,7 +3578,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
         }}>
           {row.hasChildren ? <TreeToggle path={row.key} label={field.name} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle}/> : <i className="tree-elbow"/>}
           <span className="target-tree-field"><b>{row.loopKey ? field.name : field.label || field.name}{copy ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}</b><small>{field.type}{parent && ` · Mapped through ${parent}`}</small>{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} onClick={event => {event.stopPropagation(); deleteRule(field.path,row.occurrenceId,true);}}>×</button>}
-          {!row.occurrenceId && requestTree && (isCustomHeaders || field.path === "RestInputRequest.mimeEnvelopeElement.mimePart") && !mappings[field.path] && <button type="button" className={isCustomHeaders ? "add-custom-header" : undefined} aria-label={addLabel} title={addLabel} onClick={event=>{event.stopPropagation();addOccurrence(field.path);}}><Plus/>{isCustomHeaders && addLabel}</button>}
+          {!row.occurrenceId && requestTree && (isCustomHeaders || isMimePart) && !mappings[field.path] && <button type="button" className={isCustomHeaders ? "add-custom-header" : undefined} aria-label={addLabel} title={addLabel} onClick={event=>{event.stopPropagation();addOccurrence(field.path);}}><Plus/>{isCustomHeaders && addLabel}</button>}
           {requestTree && isHeaderOccurrence && <button type="button" aria-label={`Remove ${field.label}`} title={`Remove ${field.label}`} onClick={event=>{event.stopPropagation();removeOccurrence(field.path);}}><X/></button>}
           </span>
           {row.loopKey || (requestTree && isHeaderOccurrence) || (row.hasChildren && !rowValue) ? <span/> : mediaLabel
@@ -4125,7 +4205,6 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     ...sources.map((entry:any) => ({...entry, reference:activityReferenceName(entry.activity.name)})),
   ], [sources, config.sourceCoercions, runtimeVariables]);
   const loopScopes = useMemo(() => new Map(mappings.filter((rule:any) => ['for-each','for-each-group'].includes(rule.operator)).map((rule:any) => [`${rule.occurrenceId || 'primary'}:${rule.target}`, rule.select || rule.source])), [mappings]);
-  const groupedPaths = useMemo(() => [...sourcePaths, "vars.groupKey", "vars.currentGroup", "current-group()", "current-grouping-key()"], [sourcePaths]);
   const sourceScopeFor = (row:MappingTreeRow):string | undefined => {
     let path=row.field.path;
     while(path.includes('.')) { path=path.slice(0,path.lastIndexOf('.')); const scope=loopScopes.get(`${row.occurrenceId || 'primary'}:${path}`); if (typeof scope==='string' && scope !== 'current-group()') return scope; }
@@ -4158,17 +4237,8 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
   };
   const removeOccurrence = (occurrenceId: string) => setMappings(removeRepeatOccurrence(mappings, occurrenceId));
   const displayRows = useMemo(() => mappingTreeRows(fields, mappings), [fields, mappings]);
-  const groupedAncestors = useMemo(() => new Set(displayRows.filter(row => (row.kind === "loop" || row.duplicateRoot) && row.rule?.operator === "for-each-group").map(row => row.key)), [displayRows]);
-  const loopAncestors = useMemo(() => new Set(displayRows
-    .filter(row => row.kind === "loop" || row.duplicateRoot && ["for-each", "for-each-group"].includes(row.rule?.operator))
-    .map(row => row.key)), [displayRows]);
-  const nestedPaths = useMemo(() => [...sourcePaths, "parent-item()"], [sourcePaths]);
-  const nestedGroupedPaths = useMemo(() => [...groupedPaths, "parent-item()"], [groupedPaths]);
-  const fieldCompletionPaths = (row: MappingTreeRow) => {
-    const grouped = row.ancestors.some(key => groupedAncestors.has(key));
-    const nested = visualMapping && row.ancestors.filter(key => loopAncestors.has(key)).length > 1;
-    return grouped ? (nested ? nestedGroupedPaths : groupedPaths) : (nested ? nestedPaths : sourcePaths);
-  };
+  const focusScopes = useMemo(() => mappingLoopScopes(displayRows), [displayRows]);
+  const fieldCompletionPaths = (row: MappingTreeRow) => [...sourcePaths, ...mappingFocusPaths(row, focusScopes)];
   const selectRow = React.useCallback((row: MappingTreeRow) => { setSelected(row.field.path); setSelectedOccurrence(row.occurrenceId); }, []);
   const targetSearch = useInputTargetSearch(displayRows, root, inputTargetRequest, tree.reveal, selectRow);
   const updateRule = (target: string, occurrenceId: string | undefined, patch: any) => {
@@ -4248,7 +4318,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       setContextMenu({x:event.clientX,y:event.clientY,path:field.path,label:field.name,required:field.required,
         occurrenceId:row.occurrenceId,duplicateRoot:row.duplicateRoot,defaultLoopSource:defaultGroupedLoopSource(row, displayRows)});
     };
-    if(row.kind !== "field") return <LoopMappingRow computedGrouping key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} sources={sources} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} patch={patch => updateRule(field.path,row.occurrenceId,patch)} duplicate={field.repeating ? () => duplicateOccurrence(field.path,row.occurrenceId) : undefined} onContextMenu={showMenu} onLoopDrop={event => offerRepeatingDrop(row,event)} remove={() => updateRule(field.path,row.occurrenceId,{operator:undefined,select:undefined})}/>;
+    if(row.kind !== "field") return <LoopMappingRow computedGrouping focusPaths={mappingFocusPaths(row, focusScopes)} key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} sources={sources} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} patch={patch => updateRule(field.path,row.occurrenceId,patch)} duplicate={field.repeating ? () => duplicateOccurrence(field.path,row.occurrenceId) : undefined} onContextMenu={showMenu} onLoopDrop={event => offerRepeatingDrop(row,event)} remove={() => updateRule(field.path,row.occurrenceId,{operator:undefined,select:undefined})}/>;
     const change = (value: any) => {
       if (rule?.operator === "copy-of" && value === "") {
         if (row.duplicateRoot) updateRule(field.path,row.occurrenceId,{operator:"for-each", source:"", select:undefined, constant:undefined});

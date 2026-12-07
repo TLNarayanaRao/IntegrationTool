@@ -208,7 +208,7 @@ def mapped(config: dict, ctx: Context) -> dict:
     if has_active_copy or any(isinstance(value, dict) and '$rule' in value or
            isinstance(value, (str, Template)) and re.match(r'[\w:-]+\(', str(mapping_expression(value)).strip())
            for value in entries.values()):
-        from .native.mapper import INPUT_OCCURRENCES, activity_occurrence_rules, execute as execute_mapping
+        from .native.mapper import INPUT_OCCURRENCES, activity_occurrence_rules, execute as execute_mapping, is_loop_focus_expression
         rules = []
         for path, value in entries.items():
             if path == INPUT_OCCURRENCES: continue
@@ -216,7 +216,7 @@ def mapped(config: dict, ctx: Context) -> dict:
                 rule = mapping_expression(value)
                 rule = {**rule, 'operator': rule['$rule']}
             elif isinstance(value, (Reference, Template)) or isinstance(value, str) and (
-                    value.startswith('${') or re.match(r'[\w:-]+\(', value.strip()) or
+                    value.startswith('${') or is_loop_focus_expression(value) or re.match(r'[\w:-]+\(', value.strip()) or
                     len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'")):
                 rule = {'source': mapping_expression(value)}
                 if has_active_copy and isinstance(value, Template): rule['inputTemplate'] = True
@@ -382,18 +382,25 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY confirm START
     if kind == 'confirm':
         delivery = ctx.transport
-        if pending := delivery.get('brokerDelivery'):
-            ack_id, settle = pending
-            if str(cfg.get('ackId') or '') != str(ack_id):
+        previous = ctx.last if isinstance(ctx.last, dict) else {}
+        handles = cfg.get('ackIds') or cfg.get('ackId') or cfg.get('acknowledgementHandle')
+        if not sap_early_confirm and not handles and not (input_mappings.keys() & {'ackIds', 'ackId', 'acknowledgementHandle'}):
+            handles = previous.get('ackIds') or previous.get('ackId') or previous.get('AckID')
+        handles = [str(handle) for handle in (handles if isinstance(handles, list) else [handles]) if handle]
+        if pending := delivery.get('brokerDeliveries'):
+            if not handles:
+                if cfg.get('failIfMissing', True): raise RuntimeError('Confirm Message requires an active acknowledgement handle')
+                return {'confirmed': False, 'count': 0, 'ackIds': []}
+            if len(set(handles)) != len(handles) or any(handle not in pending for handle in handles):
                 raise RuntimeError('Confirm Message acknowledgement handle does not match the active delivery')
-            delivery.pop('brokerDelivery')
-            await settle(True)
-            return {'confirmed': True, 'count': 1, 'ackIds': [ack_id]}
+            for handle in handles:
+                await pending.pop(handle)(True)
+            return {'confirmed': True, 'count': len(handles), 'ackIds': handles}
         delivery_id, listener_key = delivery.get('deliveryId'), delivery.get('listenerKey')
         if not delivery_id or not listener_key:
             if cfg.get('failIfMissing', True): raise RuntimeError('Confirm Message requires an active acknowledgement handle')
             return {'confirmed': False, 'count': 0}
-        if str(cfg.get('ackId') or cfg.get('acknowledgementHandle') or delivery_id) != str(delivery_id):
+        if handles and handles != [str(delivery_id)]:
             raise RuntimeError('Confirm Message acknowledgement handle does not match the active delivery')
         if delivery.get('completed'): raise RuntimeError('Delivery was already confirmed')
         from . import connectors

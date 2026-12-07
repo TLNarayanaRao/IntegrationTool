@@ -1,5 +1,5 @@
 export type MappingTreeField = { path: string; name: string; depth: number; type?: string; validationType?: string; repeating?: boolean; required?: boolean; minOccurs?: string; maxOccurs?: string; [key: string]: any };
-export type MappingTreeRow = { kind: "loop" | "grouping" | "field"; key: string; field: MappingTreeField; rule: any; depth: number; ancestors: string[]; occurrenceId?: string; loopKey?: string; hasChildren: boolean; duplicateRoot?: boolean };
+export type MappingTreeRow = { kind: "loop" | "grouping" | "item" | "field"; key: string; field: MappingTreeField; rule: any; depth: number; ancestors: string[]; occurrenceId?: string; loopKey?: string; hasChildren: boolean; duplicateRoot?: boolean };
 
 /** Statements wrap target nodes; duplicate occurrences include their whole subtree. */
 export function mappingTreeRows(fields: MappingTreeField[], mappings: any[] | Record<string, any>, duplicateFields = fields): MappingTreeRow[] {
@@ -47,6 +47,10 @@ export function mappingTreeRows(fields: MappingTreeField[], mappings: any[] | Re
     result.push({ kind: "field", key, field, rule, depth, ancestors, occurrenceId, loopKey: loop && !duplicateRoot ? loopKey : undefined, hasChildren: !copy && !!descendants.length, duplicateRoot });
     if (duplicateRoot && (rule?.operator || rule?.$rule) === 'for-each-group') {
       result.push({kind:'grouping', key:`${key}:grouping`, field, rule, depth:depth+1, ancestors:[...ancestors,key], occurrenceId, hasChildren:false});
+    }
+    if (loop && (!descendants.length || rule.itemExpression)) {
+      result.push({kind:'item', key:`${key}:item`, field, rule, depth:depth+1,
+        ancestors:duplicateRoot ? [...ancestors,key] : ancestors, occurrenceId, hasChildren:false});
     }
     if (!copy) descendants.forEach(child => visit(child, depth + 1, [...ancestors, key], occurrenceId));
     if (!duplicateRoot) for (const duplicate of duplicates.get(field.path) || []) {

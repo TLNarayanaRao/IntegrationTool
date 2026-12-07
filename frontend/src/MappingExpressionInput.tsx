@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { mapperFunctionCatalog } from "./mapper-functions";
-import { completeMapping, mappingPathSuggestions } from "./mappingCompletion";
+import { completeMapping, loopFocusSuggestions, mappingPathSuggestions } from "./mappingCompletion";
 import { focusNextMapping } from "./mappingFocus";
 import { xpathSuggestions } from "./xpathPalette";
 
@@ -14,9 +14,20 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   const [completionSelected, setCompletionSelected] = useState(false);
   useEffect(() => {
     if (!open) return;
-    const close = (event: Event) => { if (!(event.target instanceof Element && event.target.closest('[role="listbox"]'))) setOpen(false); };
-    window.addEventListener("scroll", close, true); window.addEventListener("resize", close);
-    return () => { window.removeEventListener("scroll", close, true); window.removeEventListener("resize", close); };
+    const reposition = (event: Event) => {
+      const field = input.current;
+      if (!field) return;
+      const scroller = event.target instanceof Element ? event.target : null;
+      if (scroller && (scroller === field || !scroller.contains(field))) return;
+      const next = field.getBoundingClientRect();
+      const visible = scroller?.getBoundingClientRect();
+      const top = Math.max(0, visible?.top ?? 0);
+      const bottom = Math.min(window.innerHeight, visible?.bottom ?? window.innerHeight);
+      if (next.bottom <= top || next.top >= bottom) setOpen(false);
+      else setRect(next);
+    };
+    window.addEventListener("scroll", reposition, true); window.addEventListener("resize", reposition);
+    return () => { window.removeEventListener("scroll", reposition, true); window.removeEventListener("resize", reposition); };
   }, [open]);
   const text = value == null ? "" : String(value);
   const Input = multiline ? "textarea" : "input";
@@ -45,9 +56,13 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   const [caret, setCaret] = useState<number | null>(null);
   const prefix = text.slice(0, caret ?? text.length), suffix = text.slice(caret ?? text.length);
   const token = prefix.match(/(?:\$\{?|)([\w:.@\[\]-]+)$/)?.[1] || "";
-  const options = open && token ? mappingPathSuggestions(paths, prefix)
+  const focusOptions = open ? loopFocusSuggestions(paths, prefix, completionSelected) : [];
+  const pathOptions = open && token ? mappingPathSuggestions(paths, prefix)
+    .filter(path => !focusOptions.some(option => option.label === path) && path !== "." && path !== "..")
     .map(path => ({ label: path, insert: path.endsWith("()") ? path : `\${${path}}` }))
-    .concat(xpathSuggestions(prefix), mapperFunctionCatalog.filter(fn => fn.name.toLowerCase().startsWith(token.toLowerCase())).map(fn => ({ label: fn.signature, insert: fn.template }))).slice(0, 30) : [];
+    .concat(xpathSuggestions(prefix).filter(option => !focusOptions.some(focus => focus.label === option.insert)),
+      mapperFunctionCatalog.filter(fn => fn.name.toLowerCase().startsWith(token.toLowerCase())).map(fn => ({ label: fn.signature, insert: fn.template }))) : [];
+  const options = [...focusOptions, ...pathOptions].slice(0, 30);
   const activeOption = options.length ? Math.min(index, options.length - 1) : -1;
   useEffect(() => {
     const list = listbox.current;

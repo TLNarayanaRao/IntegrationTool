@@ -80,7 +80,7 @@ SUPPORTED = {
     ('soap', 'service'), ('soap', 'request_reply'), ('http_response', 'response'), ('http_response', ''),
     ('xml', 'parse'), ('xml', 'render'), ('json', 'parse'), ('json', 'render'),
     ('flat', 'parse'), ('flat', 'render'), ('avro', 'parse'), ('avro', 'render'), ('excel', 'read'), ('script_transform', 'transform'), ('script_transform', ''),
-    ('python', 'invoke'), ('java', 'invoke'),
+    ('python', 'invoke'), ('python', ''), ('java', 'invoke'), ('java', ''),
     *((('snowflake', operation) for operation in ('insert', 'query', 'update', 'delete', 'bulk_load'))),
     *((('amqp', operation) for operation in ('send', 'get', 'receive', 'dead_letter'))),
     ('kafka', 'publish'), ('kafka', 'send'), ('kafka', 'receive'), ('kafka', 'get'),
@@ -1508,7 +1508,11 @@ def _linked_xsd(schema):
 
 
 def _has_mapper_xsd_projection(project):
-    from .xml_names import has_repeating_xml_compositor
+    if __package__:
+        from .xml_names import has_repeating_xml_compositor
+    else:
+        from runpy import run_path
+        has_repeating_xml_compositor = run_path(str(Path(__file__).with_name('xml_names.py')))['has_repeating_xml_compositor']
 
     schemas = project.get('schemas', [])
     for task in project.get('tasks', []):

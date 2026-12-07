@@ -152,12 +152,14 @@ class MessagingThroughput(unittest.TestCase):
             types.SimpleNamespace(message_id=str(i), data=b'test', attributes={}, publish_time=None)) for i in range(2)]
         async def exercise():
             runtime = WorkflowRuntime()
-            value = await runtime.messaging('pubsub', {'resourceId': 'c', 'operation': 'pull', 'acknowledgeMode': 'Client'},
+            value = await runtime.messaging('pubsub', {'resourceId': 'c', 'operation': 'pull', 'acknowledgeMode': 'Client', 'maxMessages': 2},
                 context('pubsub', {'projectId': 'qa'}))
             subscriber.close.assert_not_called()
-            callbacks = [runtime.acknowledgements[x['ackId']]['callback'] for x in value['messages']]
-            callbacks[0](); subscriber.close.assert_not_called()
-            callbacks[1](); subscriber.close.assert_called_once()
+            first, second = [item['ackId'] for item in value['messages']]
+            await runtime.confirm_messages([first])
+            subscriber.close.assert_not_called()
+            await runtime.confirm_messages([second])
+            subscriber.close.assert_called_once()
         with patch('app.runtime.create_pubsub_client', return_value=subscriber): asyncio.run(exercise())
 
     def test_listener_notifications_cancel_without_orphan_waiters(self):

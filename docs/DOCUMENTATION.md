@@ -31,6 +31,28 @@ collection. Changing a For Each source refreshes automatically generated binding
 while preserving manually edited mappings. Automatically mapped fields with missing
 source values stay absent, including in Call Sub Task inputs and End outputs.
 
+Inside **For Each** or **For Each Group**, type `.` or `current()` to map the
+current item. Use `./quantity` or `current()/quantity` for one of its fields.
+`position()` gives the one-based position in the current loop. In a nested
+loop, `..`, `../id`, and `current()/../id` refer to the enclosing loop item.
+In an outer loop with a source path such as `${input.order.lines}`, `..`
+refers to the object that owns that collection.
+Inside **For Each Group**, `current-group()` gives all items in the group,
+`current-group()/quantity` gives their quantities, and
+`current-group()[1]/quantity` gets the first item's quantity.
+`current-grouping-key()` returns the group key. A nested loop can select
+`current-group()` as its source. These expressions work in repeating Input
+mappings and conditions across activities. The Input editor suggests them
+within the relevant loop. A grouping key such as `./category` or `position()`
+also works when For Each Group has no child mappings and returns its groups
+as `key` and `items`.
+For a repeating input with no child fields, use **Item value** under the
+loop to map each output item. For example, `concat(position(), "-", .)`
+prefixes each input string with its position. Leave **Item value** blank
+to keep the existing copy or group behavior.
+If a schema change adds child fields to an existing loop, **Item value**
+stays editable. Clear it before mapping child fields in that loop.
+
 XSD task interfaces use the selected root and resolve project imports and includes
 relative to the schema file. Studio shows the namespace beside same-named XML
 fields when it needs to distinguish them. A repeating element stays a collection

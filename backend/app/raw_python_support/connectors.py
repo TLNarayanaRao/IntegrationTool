@@ -26,9 +26,13 @@ _AMQP_SETTLEMENTS: dict[str, Any] = {}
 
 
 def _track_delivery(ctx, ack_id, settle):
-    if ctx is None or ctx.transport.get('brokerDelivery'):
+    if ctx is None:
         raise RuntimeError('A generated receiver requires its own delivery context')
-    ctx.transport['brokerDelivery'] = (ack_id, settle)
+    pending = ctx.transport.setdefault('brokerDeliveries', {})
+    key = str(ack_id)
+    if key in pending:
+        raise RuntimeError('A generated receiver returned a duplicate acknowledgement handle')
+    pending[key] = settle
 
 
 async def close_kafka() -> None:

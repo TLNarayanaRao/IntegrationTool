@@ -9,7 +9,7 @@ from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
-from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, apply_function, evaluate_condition, get_path, has_linked_xsd, validate_output, execute_async as execute_mapping_async
+from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_group_identity, mapping_source_parent, resolve_loop_focus, validate_output, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
 from .sap import sap_adapter
@@ -1934,11 +1934,21 @@ class WorkflowRuntime(DataFormats):
         def structure(expression):
             return loop(expression) or isinstance(expression, dict) and expression.get('$rule') == 'copy-of'
 
-        def scope_context(context, source, item, group):
-            scoped = {**context, 'vars': {**context.get('vars', {}), 'current': item, 'currentGroup': group}}
-            match = re.fullmatch(r'\$\{([^}]+)\}', str(source or ''))
-            if not match: return scoped
-            parts = match[1].split('.')
+        def scope_context(context, source, item, group, key, position, source_parent):
+            frames = context.get('_mappingFocus', ())
+            inherited_group, inherited_key = frames[-1][1:3] if frames else (None, None)
+            focus = (item, group if group is not None else inherited_group, key if group is not None else inherited_key, position, source_parent)
+            variables = {**context.get('vars', {}), 'current': item, 'currentGroup': focus[1] or [item]}
+            if focus[1] is not None:
+                variables['groupKey'] = focus[2]
+            scoped = {**context, '_mappingFocus': (*frames, focus), 'vars': variables}
+            source_paths = context.get('_mappingSourcePaths', ())
+            selection = str(source or '').strip()
+            match = re.fullmatch(r'\$\{([^}]+)\}', selection)
+            source_path = match[1] if match else source_paths[-1][0] if selection == 'current-group()' and source_paths else ''
+            scoped['_mappingSourcePaths'] = (*source_paths, (source_path, item))
+            if not source_path or '[' in source_path: return scoped
+            parts = source_path.split('.')
             if parts[0] not in ('input', 'last', 'vars', 'properties', 'activities', 'context', 'tasks', 'attributes'):
                 parts = ['activities', parts[0], 'output', *parts[1:]]
             # Copy only dictionaries on the source path; never mutate process data.
@@ -1956,25 +1966,43 @@ class WorkflowRuntime(DataFormats):
             roots = [path for path in parents if not any(path.startswith(parent + '.') for parent in parents if parent != path)]
             def render(path, expression, children, scope):
                 full = prefix + path + '.'
-                if loop(expression) and (children or expression.get('mapChildren') or any(
-                        rule['target'].startswith(full) for rule in roots_by_parent.get(scope, ()))):
+                if loop(expression):
+                    item_expression = expression.get('itemExpression')
+                    nested_copy = any(rule['target'].startswith(full) and rule.get('enabled', True)
+                                      and (rule.get('select') or rule.get('source')) for rule in roots_by_parent.get(scope, ()))
+                    if item_expression and (children or nested_copy):
+                        raise ValueError(f'{full[:-1]}: clear Item value or remove the child mappings')
+                    map_children = item_expression or children or expression.get('mapChildren') or nested_copy
                     source = expression.get('select') or expression.get('source')
-                    if expression.get('omitMissing'):
-                        present, values = self.input_mapping_source(source, context, omit_missing=True)
-                        if not present: return False, None
-                    else:
-                        values = self.resolve(source, context)
+                    present, values = self.input_mapping_source(source, context, omit_missing=expression.get('omitMissing'))
+                    if not present: return False, None
                     values = values if isinstance(values, list) else ([] if values in (None, '') else [values])
-                    groups = [[item] for item in values]
-                    if expression['$rule'] == 'for-each-group':
+                    grouped_loop = expression['$rule'] == 'for-each-group'
+                    if not grouped_loop and not map_children:
+                        return True, values
+                    parent_ref = mapping_source_parent(source) if not context.get('_mappingFocus') else None
+                    _, source_parent = self.input_mapping_source(parent_ref, context, omit_missing=True) if parent_ref else (False, None)
+                    iterations = [(item, None, None) for item in values]
+                    if grouped_loop:
                         grouped = {}
-                        for item in values:
-                            key = item
-                            for part in str(expression.get('groupBy') or '').split('.'):
-                                if part: key = key.get(part) if isinstance(key, dict) else None
-                            grouped.setdefault(json.dumps(key, sort_keys=True, default=str), []).append(item)
-                        groups = list(grouped.values())
-                    return True, [evaluate(children, scope_context(context, source, group[0], group), full, scope) for group in groups]
+                        by = str(expression.get('groupBy') or '').strip()
+                        for position, item in enumerate(values, 1):
+                            if not by:
+                                key = item
+                            elif re.fullmatch(r'[\w@#-]+(?:\.[\w@#-]+)*', by):
+                                key = get_path(item, by)
+                            else:
+                                key = self.mapping_value(by, scope_context(context, source, item, None, None, position, source_parent))
+                            grouped.setdefault(mapping_group_identity(key), (key, []))[1].append(item)
+                        if not map_children:
+                            return True, [{'key': str(key), 'items': items} for key, items in grouped.values()]
+                        iterations = [(items[0], items, key) for key, items in grouped.values()]
+                    result_items = []
+                    for position, (item, group, key) in enumerate(iterations, 1):
+                        scoped = scope_context(context, source, item, group, key, position, source_parent)
+                        result_items.append(self.mapping_value(item_expression, scoped) if item_expression
+                                            else evaluate(children, scoped, full, scope))
+                    return True, result_items
                 return self.evaluate_mapping(expression, context)
 
             for path, expression in entries.items():
@@ -2003,17 +2031,27 @@ class WorkflowRuntime(DataFormats):
         literal, parsed = parse_literal(expression)
         return literal if parsed else self.resolve(expression, ctx)
 
+    @staticmethod
+    def scoped_mapping_reference(path, ctx, missing=None):
+        for source, item in reversed(ctx.get('_mappingSourcePaths', ())):
+            relative = _relative_path(path, source) if source else None
+            if relative is not None:
+                return True, get_path(item, relative, missing)
+        return False, missing
+
     def input_mapping_source(self, expression, ctx, *, omit_missing=False):
-        if omit_missing and isinstance(expression, str):
-            reference = re.fullmatch(r'\$\{([^}]+)\}', expression)
-            if reference:
+        if isinstance(expression, str):
+            reference = re.fullmatch(r'\$\{([^}]+)\}', expression.strip())
+            if reference and (omit_missing or '[' in reference[1]):
                 path = reference[1]
-                head, separator, tail = path.partition('.')
-                if head not in ('input', 'last', 'vars', 'properties', 'activities', 'context', 'tasks', 'attributes'):
-                    path = 'activities.' + head + '.output' + separator + tail
                 missing = object()
-                value = get_path(ctx, path, missing)
-                return (False, None) if value is missing else (True, value)
+                scoped, value = self.scoped_mapping_reference(path, ctx, missing)
+                if not scoped:
+                    head = re.split(r'[.\[]', path, maxsplit=1)[0]
+                    if head not in ('input', 'last', 'vars', 'properties', 'activities', 'context', 'tasks', 'attributes'):
+                        path = 'activities.' + head + '.output' + path[len(head):]
+                    value = get_path(ctx, path, missing)
+                return (not omit_missing, None) if value is missing else (True, value)
         return True, self.mapping_value(expression, ctx)
 
     def evaluate_mapping(self, expression, ctx) -> tuple[bool, Any]:
@@ -2043,19 +2081,9 @@ class WorkflowRuntime(DataFormats):
         if 'xmlOrderAliases' in expression:
             source = translate_xml_order(source, expression['xmlOrderAliases'])
             return bool(source), source
-        if rule in ('for-each', 'copy-of'):
+        if rule == 'copy-of':
             values = source if isinstance(source, list) else ([] if source in (None, '') else [source])
             return True, values
-        if rule == 'for-each-group':
-            values = source if isinstance(source, list) else ([] if source in (None, '') else [source])
-            group_path = str(expression.get('groupBy') or '').strip('.')
-            groups: dict[str, list[Any]] = {}
-            for item in values:
-                current = item
-                for part in group_path.split('.') if group_path else []:
-                    current = current.get(part) if isinstance(current, dict) else None
-                groups.setdefault(str(current), []).append(item)
-            return True, [{'key': key, 'items': items} for key, items in groups.items()]
         return True, source
 
 
@@ -2068,8 +2096,12 @@ class WorkflowRuntime(DataFormats):
         variables = variables or {}
         text = expression.strip()
         if text in variables: return variables[text]
+        focused, value = resolve_loop_focus(text, ctx.get('_mappingFocus', ()))
+        if focused: return value
         if condition_paths and (reference := re.fullmatch(r'\$\{([^}]+)\}', text)):
             path = reference.group(1)
+            scoped, value = self.scoped_mapping_reference(path, ctx)
+            if scoped: return value
             root = re.split(r'[.\[]', path, maxsplit=1)[0]
             if root in ('input', 'last', 'vars', 'properties', 'activities', 'tasks', 'context', 'attributes'):
                 return get_path(ctx, path)
@@ -2118,6 +2150,14 @@ class WorkflowRuntime(DataFormats):
         except (TypeError, ValueError, IndexError) as exc: raise RuntimeError(str(exc)) from exc
 
     def resolve(self, value, ctx):
+        if ctx.get('_mappingFocus') and isinstance(value, str):
+            focused, item = resolve_loop_focus(value.strip(), ctx.get('_mappingFocus', ()))
+            if focused: return item
+            if reference := re.fullmatch(r'\$\{([^}]+)\}', value.strip()):
+                scoped, item = self.scoped_mapping_reference(reference[1], ctx)
+                if scoped: return item
+                if '[' in reference[1]:
+                    return self.input_mapping_source(value, ctx)[1]
         if isinstance(value, str) and value.startswith('${attributes') and value.endswith('}'):
             path = value[2:-1]
             if path == 'attributes' or path.startswith('attributes.'):

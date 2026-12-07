@@ -95,6 +95,22 @@ test('manual repeated header structures have independent name/value mappings',()
   assert(refreshed.some(field=>field.key==='RestInputRequest.CustomHeaders.2.value'));
   assert(!refreshed.some(field=>field.key.includes('CustomHeaders.0.0')));
 });
+test('HTTP and REST expose nested MIME loops and preserve manual part indices',()=>{
+  const root='RestInputRequest.mimeEnvelopeElement.mimePart';
+  const inner=root+'.mimeEnvelopeElement.mimePart';
+  for (const [type,operation] of [['http','request'],['rest','invoke']]) {
+    const contract=context.activityContract({type,config:{operation}});
+    assert.equal(contract.input.find(field=>field.key===inner)?.repeating,true);
+    const first=root+'.0.mimeEnvelopeElement.mimePart';
+    const second=root+'.1.mimeEnvelopeElement.mimePart';
+    const mappings={ [root+'.0']:'{}', [root+'.1']:'{}', [first+'.0.textContent']:'"first"' };
+    const fields=context.httpRequestOccurrences(contract.input,mappings);
+    assert(fields.some(field=>field.key===first+'.0.textContent'));
+    assert(fields.some(field=>field.key===second+'.textContent'));
+    assert(!fields.some(field=>field.key===first+'.textContent'));
+    assert(!fields.some(field=>field.key===root+'.0.0.textContent'));
+  }
+});
 test('old custom headers migrate into visible repeating name/value entries',()=>{
   const mappings=context.httpInputMappings({headers:{'Content-Type':'text/plain','X-Old':'before'},inputMappings:{'headers.X-Old':'${input.value}'}});
   assert.equal(mappings['RestInputRequest.Headers.content-type'],'"text/plain"');

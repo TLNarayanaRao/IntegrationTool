@@ -22,6 +22,22 @@ test('For-Each-Group places an editable Grouping row before the target', () => {
   assert.deepEqual(rows.slice(1,4).map(row=>row.kind),['loop','grouping','field']);
   assert.equal(rows[2].rule.groupBy,'ProductName');
 });
+test('leaf repeats expose an item-value row in their own loop and parent scope', () => {
+  const nested = [...fields, {path:'Orders.Order.Tags',name:'Tags',depth:2,repeating:true}];
+  const rows = mappingTreeRows(nested, [
+    {target:'Orders.Order',operator:'for-each-group',source:'${input.orders}'},
+    {target:'Orders.Order.Tags',operator:'for-each',source:'current-group()/tag',itemExpression:'position()'},
+    {target:'Orders.Order.Tags',operator:'for-each',source:'current-group()/other',itemExpression:'.',
+      occurrenceId:'copy',duplicateOf:'primary'},
+  ]);
+  const [original, copy] = rows.filter(row=>row.kind==='item');
+  assert.equal(original.rule.itemExpression,'position()');
+  assert.ok(original.ancestors.includes('primary:Orders.Order.Tags:loop'));
+  assert.ok(original.ancestors.includes('primary:Orders.Order:loop'));
+  assert.equal(copy.rule.itemExpression,'.');
+  assert.ok(copy.ancestors.includes('copy:Orders.Order.Tags'));
+  assert.ok(!copy.ancestors.includes('primary:Orders.Order.Tags:loop'));
+});
 test('duplicate occurrences contain independent, editable child trees', () => {
   const rows = mappingTreeRows(fields, [
     {target:'Orders.Order',operator:'for-each',source:'${input.first}'},
@@ -37,6 +53,14 @@ test('duplicate occurrences contain independent, editable child trees', () => {
   assert.equal(duplicate[0].loopKey,undefined);
   assert.equal(new Set(rows.map(row=>row.key)).size,rows.length);
   assert.ok(!duplicate[2].ancestors.includes('primary:Orders.Order:loop'));
+});
+
+test('keeps a saved item expression editable after the schema gains child fields', () => {
+  const rows = mappingTreeRows(fields, {'Orders.Order':{$rule:'for-each',source:'${input.orders}',itemExpression:'.'}});
+  const item = rows.find(row=>row.kind==='item');
+  assert.equal(item?.key,'primary:Orders.Order:item');
+  assert.equal(item?.rule.itemExpression,'.');
+  assert.ok(rows.some(row=>row.key==='primary:Orders.Order.Price'));
 });
 
 test('large schemas use indexed lookups rather than scanning every field for each row', () => {

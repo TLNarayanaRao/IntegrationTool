@@ -249,6 +249,8 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
                         key=lambda rule: (str(rule.get('target', '')).count('.'), bool(rule.get('duplicateOf'))))
     for rule in loop_rules:
         target = rule.get('target')
+        if rule.get('itemExpression'):
+            raise ValueError(f'{target}: Item value requires visual mapping execution')
         target_parts = _segments(target)
         occurrence = rule.get('occurrenceId')
         copy = rule['operator'] == 'copy-of'

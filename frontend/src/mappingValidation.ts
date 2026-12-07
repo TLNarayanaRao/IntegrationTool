@@ -35,6 +35,7 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     if (!candidates.length) return `Unknown mapping source: ${root}.`;
     if (candidates.length > 1 && !candidates.some(candidate => candidate === normalized || candidate.startsWith(`${normalized}.`))) return `Source field not found: ${path}.`;
   }
+  if (/^\.\.?(?:\/[\w@#%~.:-]+(?:\[\d+\])*)*$/.test(text)) return "";
   if (unquoted.includes("${") || /[\w:-]+\s*\(/.test(unquoted)) return "";
   if (/^\$/.test(text)) return "Use ${source.field} for a field mapping.";
   const types = fieldType.toLowerCase().replace(/\bxs[d]?:/g, "").split("|");

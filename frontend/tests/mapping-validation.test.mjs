@@ -52,3 +52,10 @@ test('nullable string contracts do not bypass quote validation', () => {
   for (const value of ['123','unquoted','true']) assert.match(validateMapping(value,'string|null'), /quotes/);
   assert.ok(validateMapping('123','null'));
 });
+
+test('repeating focus references are dynamic values, including relative paths', () => {
+  for (const value of ['.', '..', './value', '../id', 'current()/sku', 'current-group()[1]/qty', 'position()']) {
+    assert.equal(validateMapping(value, 'integer'), '');
+  }
+  assert.notEqual(validateMapping('ordinary text', 'string'), '');
+});
