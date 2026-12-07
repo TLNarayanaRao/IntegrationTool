@@ -13,6 +13,13 @@ import re
 from pathlib import Path
 from pprint import pformat
 
+if __package__:
+    from .flow_intake import graph_starters, starter_mode
+else:
+    from runpy import run_path
+    _intake = run_path(str(Path(__file__).with_name('flow_intake.py')))
+    graph_starters, starter_mode = _intake['graph_starters'], _intake['starter_mode']
+
 
 def _normalize_transform_project(project):
     if __package__:
@@ -107,12 +114,6 @@ ACTIVITY_CAPABILITY_BY_KIND = {
     'java': 'java', 'kafka': 'kafka', 'pubsub': 'pubsub', 'sap': 'sap',
     'ems': 'jms', 'jms': 'jms', 'jdbc': 'jdbc', 'snowflake': 'snowflake', 'amqp': 'amqp',
 }
-EVENT_OPERATIONS = {('kafka', 'receive'), ('kafka', 'get'), ('pubsub', 'pull'), ('pubsub', 'subscribe'), ('ems', 'queue_receiver'),
-                    ('ems', 'topic_subscriber'), ('jms', 'receive_message'), ('sap', 'idoc_listener'), ('sap', 'rfc_bapi_listener'), ('timer', 'schedule')}
-EVENT_OPERATIONS.update({('basic', 'sqs_receive'), ('basic', 's3_event'), ('basic', 'cdc_receive'),
-                         ('http_listener', 'listen'), ('rest', 'receiver'), ('soap', 'service'), ('jms', 'wait_request'),
-                         ('file', 'poll'), ('amqp', 'receive')})
-
 
 def _activity_capabilities(kind: str, operation: str) -> set[str] | None:
     """Resolve one persisted activity model to linker capabilities.
@@ -427,16 +428,19 @@ def _specialize_module(source: str, limits: dict[str, dict[str, set[str]]]) -> s
 def _starter_event(task: dict) -> dict | None:
     if task.get('kind') != 'starter': return None
     activities = {item['id']: item for item in task['activities']}
-    incoming = {edge['target'] for edge in task.get('transitions', [])}
-    entries = [item for item in task['activities'] if item['id'] not in incoming and item['type'] != 'catch']
+    def mode(item):
+        return starter_mode(item['type'], item.get('config', {}).get('operation') or '')
+    entries = graph_starters(task['activities'], (edge['target'] for edge in task.get('transitions', [])),
+                             lambda item: item['id'], lambda item: item['type'] == 'start', mode)
     if len(entries) != 1: return None
     candidate = entries[0]
     if candidate['type'] == 'start':
+        # Keep the previously supported direct-export form of a Starter Task
+        # with a Start wrapper for a single downstream event activity.
         successors = [edge['target'] for edge in task.get('transitions', [])
                       if edge['source'] == candidate['id'] and _edge_type(edge) == 'success']
         if len(successors) == 1: candidate = activities.get(successors[0], candidate)
-    operation = str(candidate.get('config', {}).get('operation') or '')
-    return candidate if (candidate['type'], operation) in EVENT_OPERATIONS else None
+    return candidate if mode(candidate) in ('http', 'listener', 'schedule') else None
 
 
 def _identifier(value: str) -> str:
@@ -864,6 +868,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
     files = {f'application/{name}': (root / name).read_bytes()
              for name in ('__init__.py', 'diagnostics.py', 'qualification.py')}
     files['application/flow_graph.py'] = Path(__file__).with_name('flow_graph.py').read_bytes()
+    files['application/flow_intake.py'] = Path(__file__).with_name('flow_intake.py').read_bytes()
     if any(group['type'] in {'for_each', 'iterate'} for task in project['tasks'] for group in task.get('groups') or []):
         files['application/group_execution.py'] = Path(__file__).with_name('group_execution.py').read_bytes()
     core_source = _filter_capability_blocks((root / 'core.py').read_text(encoding='utf-8'), capabilities)

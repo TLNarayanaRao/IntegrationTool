@@ -9,6 +9,7 @@ import os
 
 from .config import DEFAULT_ENVIRONMENT, environment
 from .core import Context, execute_with_policy, resolve
+from .flow_intake import event_available, timer_repeat
 # CONNECTOR_IMPORT
 from .registry import EVENT_STARTERS, STARTERS, TASKS
 from .diagnostics import check_runtime
@@ -81,9 +82,7 @@ async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
                     from .native.file_operations import file_poll_events
                     file_options = resolve(config, context)
                     output, seen_files = file_poll_events(output, file_options, seen_files)
-                available = output is not None and (not isinstance(output, dict) or
-                    bool(output.get('scheduledTime') or output.get('count') or output.get('received') or output.get('messages') or output.get('body') is not None))
-                if available:
+                if event_available(output):
                     if kind == 'sap' and isinstance(output, dict):
                         delivery_id = output.pop('_sapDeliveryId', None)
                         listener_key = output.pop('_sapListenerKey', None)
@@ -110,14 +109,9 @@ async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
                 if kind == 'sap' and isinstance(output, dict) and output.get('mock'):
                     await asyncio.sleep(.1)
                 if kind == 'timer':
-                    repeat_value = resolve(config.get('repeatEnabled', False), context)
-                    repeat = repeat_value.lower() in {'true', '1', 'yes', 'on'} if isinstance(repeat_value, str) else bool(repeat_value)
-                    mode = str(resolve(config.get('scheduleMode') or '', context)).lower()
-                    if not repeat and mode != 'cron':
-                        return
-                    if repeat and mode != 'cron':
-                        unit = {'seconds': 1, 'minutes': 60, 'hours': 3600, 'days': 86400}.get(str(resolve(config.get('unit') or 'minutes', context)).lower(), 60)
-                        await asyncio.sleep(max(1, float(resolve(config.get('interval') or 1, context)) * unit))
+                    repeat, delay_after_tick = timer_repeat(resolve(config, context))
+                    if not repeat: return
+                    if delay_after_tick: await asyncio.sleep(delay_after_tick)
                 elif kind == 'file':
                     await asyncio.sleep(max(.1, float(file_options.get('pollInterval') or 1)))
             except asyncio.CancelledError:

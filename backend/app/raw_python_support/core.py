@@ -14,6 +14,7 @@ from typing import Any
 from .native.mapping_literals import mapped_boundary, parse_literal
 from .observability import instrument
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings, retry_boolean
+from .flow_intake import timer_enabled
 from time import perf_counter
 from traceback import format_exception
 from uuid import uuid4
@@ -362,8 +363,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY timer START
     if kind == 'timer':
         now = datetime.now(timezone.utc)
-        run_once = bool(cfg.get('runOnceOnLocalStart', True)) and ctx.environment_name == 'local'
-        mode = str(cfg.get('scheduleMode') or 'dateTime')
+        run_once = timer_enabled(cfg.get('runOnceOnLocalStart', True)) and ctx.environment_name.lower() == 'local'
+        mode = str(cfg.get('scheduleMode') or 'dateTime').strip().lower()
         if run_once:
             scheduled, trigger_mode = now, 'local-run-once'
         elif mode == 'cron':
@@ -499,6 +500,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         fallback = ctx.last if isinstance(ctx.last, dict) else {'value': ctx.last}
         child = Context(mapped_boundary(resolved_input, 'payload', fallback, input_mappings), ctx.properties, ctx.resources)
         child.timing_run_id = ctx.timing_run_id
+        child.environment_name = ctx.environment_name
+        child.transport['brokerDeliveries'] = ctx.transport.setdefault('brokerDeliveries', {})
         target_origin = TASK_DETAILS[target][3]
         if not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias'):
             child.outputs = ctx.outputs

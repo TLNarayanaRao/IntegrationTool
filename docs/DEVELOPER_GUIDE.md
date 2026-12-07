@@ -58,3 +58,9 @@ generation, and covered source changes invalidate `docs:check`. Add a map for an
 new activity family, update its tests, regenerate both manuals, then rebuild the
 installer/deployment artifacts needed by your users. A source map is navigation
 guidance, not proof that every exposed option is implemented or provider-tested.
+
+Starter classification, event handoff and timer continuation live in
+`backend/app/flow_intake.py`. After adding a starter, regenerate the Studio
+lookup with `python backend/app/flow_intake.py frontend/src/starterOperations.json`
+from the checkout root. `test_flow_intake_reuse.py` checks the generated lookup
+and exercises the same timer, library and acknowledgement contracts across modes.

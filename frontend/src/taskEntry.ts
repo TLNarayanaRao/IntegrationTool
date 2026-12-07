@@ -1,22 +1,22 @@
+import registry from "./starterOperations.json";
+
 type EntryActivity = {
   type: string;
   operation?: string;
   config?: { operation?: string; aiTransportPlaceholder?: { role: "source" | "target"; protocol: string } };
 };
 
-export const isEventActivity = (item: EntryActivity) => {
+export const starterMode = (item: EntryActivity) => {
   const operation = item.operation || item.config?.operation || "";
-  return item.type === "start" || item.type === "timer" || item.type === "http_listener" ||
-    (item.type === "rest" && operation === "receiver") || (item.type === "soap" && operation === "service") ||
-    (item.type === "file" && operation === "poll") ||
-    (item.type === "basic" && ["sqs_receive", "s3_event", "cdc_receive"].includes(operation)) ||
-    (item.type === "ems" && ["queue_receiver", "topic_subscriber"].includes(operation)) ||
-    (item.type === "jms" && operation === "receive_message") ||
-    (item.type === "kafka" && ["receive", "get"].includes(operation)) ||
-    (item.type === "pubsub" && operation === "subscribe") ||
-    (item.type === "amqp" && operation === "receive") ||
-    (item.type === "sap" && ["idoc_listener", "rfc_bapi_listener"].includes(operation));
+  const http: Record<string, readonly string[]> = registry.http;
+  const continuous: Record<string, readonly string[]> = registry.continuous;
+  if (item.type === "http_listener" || http[item.type]?.includes(operation)) return "http";
+  if (continuous[item.type]?.includes(operation)) return item.type === "timer" ? "schedule" : "listener";
+  if (item.type === "start" || item.type === "timer") return "once";
+  return undefined;
 };
+
+export const isEventActivity = (item: EntryActivity) => starterMode(item) !== undefined;
 
 export const taskEntryLabels = {
   starter: "Starter",

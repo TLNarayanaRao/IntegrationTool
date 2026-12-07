@@ -13,7 +13,7 @@ SPEC.loader.exec_module(compiler)
 
 
 class EngineExportTests(unittest.TestCase):
-    BASE = {'runtime', 'models', 'transform_compat', 'mapper', 'mapping_literals', 'time_utils', 'flow_graph', 'group_execution', 'data_formats',
+    BASE = {'runtime', 'models', 'transform_compat', 'mapper', 'mapping_literals', 'time_utils', 'flow_graph', 'flow_intake', 'group_execution', 'data_formats',
             'faults', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapper_document_xslt', 'observability'}
 
     def project(self, kind='log'):

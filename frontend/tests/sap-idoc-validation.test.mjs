@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { entrySource } from './starter-source.mjs';
 
 // Exercise the actual Task and Project validators without mounting the Studio.
 const source = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('main.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const entrySource = await readFile(new URL('../src/taskEntry.ts', import.meta.url), 'utf8');
 const setupSource = await readFile(new URL('../src/executionSetup.ts', import.meta.url), 'utf8');
 const namingSource = await readFile(new URL('../src/studioObjectName.ts', import.meta.url), 'utf8');
 const packageSource = await readFile(new URL('../src/ProjectPackages.tsx', import.meta.url), 'utf8');

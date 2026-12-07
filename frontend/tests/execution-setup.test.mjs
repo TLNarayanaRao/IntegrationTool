@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { entrySource } from "./starter-source.mjs";
 
 const compile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(compile(source)).toString("base64")}`;
-const entry = moduleUrl(await readFile(new URL("../src/taskEntry.ts", import.meta.url), "utf8"));
+const entry = moduleUrl(entrySource);
 const source = await readFile(new URL("../src/executionSetup.ts", import.meta.url), "utf8");
 const { executionReadiness, launchEntry, launchTaskChoices, parseLaunchInput, selectedLaunchMode } = await import(moduleUrl(source.replace('"./taskEntry"', JSON.stringify(entry))));
 

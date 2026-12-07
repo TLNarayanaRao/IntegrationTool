@@ -3,7 +3,7 @@
     "id": "router-main-template",
     "name": "Router–Main Integration Template",
     "category": "MINA Templates",
-    "description": "Router parses JSON and calls Main. Main passes the parsed request through Filters, Validation, Enrichment, Transformation, and Publication. Open Router and select Test Subtask to try it.",
+    "description": "Choose a starter for Router or import it as a callable Subtask. Main passes the request through Filters, Validation, Enrichment, Transformation, and Publication.",
     "activities": ["Parse JSON", "Call Sub Task", "Filters", "Validation", "Enrichment", "Transformation", "Publication", "Confirm Message"],
     "file": "/samples/router-main-template.json",
     "ready": true

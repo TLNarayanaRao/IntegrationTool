@@ -23,7 +23,8 @@ import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type J
 import { appendAiDraftTasks, reuseAiDraftSchemas } from "./aiDraftTasks";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
-import { isEventActivity, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
+import { isEventActivity, starterMode, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
+import { configureRouterSample } from "./routerSample";
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
@@ -2971,7 +2972,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const first=saved.tasks.find(item=>item.id===plan.tasks[0].id)?.activities[0]?.id||"";
     setOpenTaskIds(current=>[...new Set([...current,plan.tasks[0].id])]);setSelected(first);setSelectedIds(first?[first]:[]);setSelectedEdge(null);setSelectedResource(null);
   };
-  const hostApiBlueprint = async (taskId:string) => {
+  const hostApiBlueprint = async (taskId:string, warnings: string[] = []) => {
     const attempt = ++executionAttempt.current;
     selectedBatchTask.current = ""; setExecutionBatch(null);
     selectTask(taskId); setAutoExecutionPanel(true); setExecutionPanelOpen(true); setMonitorMode("normal");
@@ -2981,9 +2982,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setExecutionEnvironment(project.active_environment);
       const response=await fetch(`/api/projects/${project.id}/run`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({task_id:taskId,environment:project.active_environment,input:{}})});
       const output=await response.json();
-      if (attempt !== executionAttempt.current) return output;
+      if (attempt !== executionAttempt.current) throw new Error("API hosting was interrupted. The saved API tasks are available to run again.");
       if(!response.ok)throw new Error(typeof output.detail==="string"?output.detail:JSON.stringify(output.detail||"API hosting failed"));
-      setLogs(output.logs||[]);setEndpoints(output.endpoints||[]);setExecutionOutputs(output.activity_outputs||{});setRuntimeState(output);
+      setLogs([...(output.logs||[]), ...warnings.map(message => ({level:"WARN",kind:"runtime",message}))]);setEndpoints(output.endpoints||[]);setExecutionOutputs(output.activity_outputs||{});setRuntimeState(output);
       return output;
     } catch(error) {
       if (attempt === executionAttempt.current) {
@@ -5185,9 +5186,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         }}/>}
       {sampleGalleryOpen && <SampleGallery
         onClose={() => setSampleGalleryOpen(false)}
-        onImport={async (file) => { const imported = await importProject(file); if (imported) setSampleGalleryOpen(false); return imported; }}
+        onImport={importProject}
       />}
-      {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={updated=>{const saved=normalizeProject(updated);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
+      {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={(updated,warnings)=>{const saved=normalizeProject(updated);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);setLogs([{level:"INFO",message:"API contract updated. Start an API task to host the updated routes."},...(warnings||[]).map(message=>({level:"WARN",message}))]);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
       {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}
         renderProjectBuilder={(seed, back) => <ModalLayer>
           <div className="runtime-modal home-project-build" role="dialog" aria-modal="true" aria-label="Build Jira project"
@@ -6884,6 +6885,8 @@ function ThemePicker({ theme, setTheme, plainMode, setPlainMode }: any) {
 type SampleProject = { id: string; name: string; category: string; description: string; activities: string[]; file: string; ready: boolean; family?: string; kit?: string };
 function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (file: File) => Promise<any> }) {
   const [samples, setSamples] = useState<SampleProject[]>([]), [search, setSearch] = useState(""), [loading, setLoading] = useState(true), [opening, setOpening] = useState(""), [error, setError] = useState("");
+  const [routerSample, setRouterSample] = useState<SampleProject | null>(null);
+  const starterChoices = packs.flatMap(pack => pack.items).filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
   useEffect(() => {
     let active = true;
     fetch(`/samples/catalog.json?v=${encodeURIComponent(String(import.meta.env.VITE_APP_VERSION || "current"))}`, { cache: "no-store" }).then((response) => {
@@ -6893,30 +6896,42 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
     return () => { active = false; };
   }, []);
   const visible = samples.filter((sample) => `${sample.name} ${sample.category} ${sample.description} ${sample.activities.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const open = async (sample: SampleProject) => {
+  const open = async (sample: SampleProject, starter?: Def) => {
     setOpening(sample.id); setError("");
     try {
       const response = await fetch(sample.file, { cache: "no-store" });
       if (!response.ok) throw new Error(`Unable to load installed sample ${sample.name}.`);
-      const project = await response.json();
+      const original = await response.json();
+      const project = starter ? seedAddedProtocols(undefined, normalizeProject(configureRouterSample(original, starter, connectionDefaults))) : original;
       // Opening a sample creates a new project; keep an earlier edited copy intact.
       project.id = `${sample.id}-${newStudioId()}`;
       const imported = await onImport(new File([JSON.stringify(project)], `${sample.id}.json`, { type: "application/json" }));
       if (!imported) throw new Error("Unable to create the sample project. Check the Studio log for details.");
+      onClose();
     } catch (reason: any) { setError(reason?.message || "Unable to open sample project."); }
     finally { setOpening(""); }
   };
-  return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div className="sample-gallery">
-    <div className="sample-gallery-header"><span><BookOpen/><span><b>Installed sample projects</b><small>Learn with editable projects bundled with MINA Studio</small></span></span><button aria-label="Close samples" onClick={onClose}>×</button></div>
+  const back = () => {setRouterSample(null); setError("");};
+  return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !opening) onClose(); }}
+    onKeyDown={event => {if (event.key === "Escape" && !opening) {event.stopPropagation(); routerSample ? back() : onClose();}}}>
+    <div className={`sample-gallery${routerSample ? " router-starter-picker" : ""}`} role="dialog" aria-modal="true" aria-labelledby="sample-gallery-title">
+    <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed sample projects"}</b><small>{routerSample ? routerSample.name : "Learn with editable projects bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={onClose} disabled={!!opening}>×</button></div>
+    {routerSample ? <>
+      <p className="router-starter-description">Choose an activity to import Router as a Starter Task. Use Import as is to keep Router callable as a Subtask.</p>
+      <div className="sample-gallery-content router-starter-options">{starterChoices.map((starter, index) =>
+        <button type="button" key={`${starter.type}:${starter.operation}`} autoFocus={index === 0} disabled={!!opening} onClick={() => void open(routerSample, starter)}>{starter.label}</button>)}
+      </div>
+      <div className="sample-gallery-footer"><span role="status">{opening ? "Importing Router…" : "Configure the selected transport before running."}</span><button type="button" onClick={back} disabled={!!opening}>Back</button><button type="button" onClick={() => void open(routerSample)} disabled={!!opening}>Import as is</button></div>
+    </> : <>
     <div className="sample-gallery-search"><Search/><input autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search samples, activities, or technologies…"/><button onClick={() => setSearch("HTTP & REST")}>HTTP &amp; REST examples</button></div>
     <div className="sample-gallery-content">{loading ? <div className="sample-gallery-empty"><LoaderCircle/> Loading installed samples…</div> : visible.map((sample) => <article key={sample.id}>
       <div className="sample-card-heading"><span><Package/></span><div><em>{sample.category}</em><h3>{sample.name}</h3></div><i className={sample.ready ? "ready" : "setup"}>{sample.ready ? "READY TO RUN" : "CONNECTION SETUP"}</i></div>
       <p>{sample.description}</p>
       <div className="sample-activities">{sample.activities.map((activity) => <code key={activity}>{activity}</code>)}</div>
-      <button disabled={!!opening} onClick={() => void open(sample)}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> Open editable sample</>}</button>
+      <button disabled={!!opening} onClick={() => {setError(""); if (sample.id === "router-main-template") setRouterSample(sample); else void open(sample);}}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> Open editable sample</>}</button>
       {sample.kit && <a className="sample-kit-download" href={sample.kit} download>Download sample kit</a>}
     </article>)}{!loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
-    <div className="sample-gallery-footer"><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a><button onClick={onClose}>Close</button></div>{error && <p className="sample-gallery-error"><AlertTriangle/>{error}</p>}
+    <div className="sample-gallery-footer"><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a><button onClick={onClose} disabled={!!opening}>Close</button></div></>}{error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
   </div></ModalLayer>;
 }
 function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
@@ -7254,6 +7269,8 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
   );
 }
 const propertyExpression = (key: string) => `\${properties.${key}}`;
+const amqpTlsEnabled = (config: any) => /^(true|1|yes|on)$/i.test(String(config.sslEnabled).trim());
+
 const connectionFieldSets: Record<string, any[]> = {
   trading_partner: [
     { key: "localAs2Id", label: "Local AS2 ID", help: "AS2 identifier that the partner configured for MINA." },
@@ -7365,10 +7382,10 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "retryAttempts", label: "Retry attempts", when: (config: any) => config.brokerType !== "RabbitMQ" },
     { key: "networkRecoveryIntervalMsec", label: "RabbitMQ recovery interval (msec)", when: (config: any) => config.brokerType === "RabbitMQ" },
     { key: "sslEnabled", label: "SSL confidentiality", options: ["false", "true"] },
-    { key: "caFile", label: "Trusted CA file", when: (config: any) => String(config.sslEnabled) === "true" },
-    { key: "clientCertificateFile", label: "Client certificate", when: (config: any) => String(config.sslEnabled) === "true" },
-    { key: "clientKeyFile", label: "Client private key", when: (config: any) => String(config.sslEnabled) === "true" },
-    { key: "clientKeyPassword", label: "Private key password", password: true, when: (config: any) => String(config.sslEnabled) === "true" },
+    { key: "caFile", label: "Trusted CA file", when: amqpTlsEnabled },
+    { key: "clientCertificateFile", label: "Client certificate", when: amqpTlsEnabled },
+    { key: "clientKeyFile", label: "Client private key", when: amqpTlsEnabled },
+    { key: "clientKeyPassword", label: "Private key password", password: true, when: amqpTlsEnabled },
   ],
   http: [
     { key: "connectorMode", label: "Connection role", options: ["client", "server", "both"] },
@@ -7850,7 +7867,19 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
         const title = <span className="connection-field-label"><span>{field.label}{required && <i>*</i>}</span><small>{required ? "Required" : "Optional"}</small></span>;
         const mapped = binding && <small className="resolved-property-value">Value resolved from <code>{binding}</code></small>;
         const textValue = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-        return <label className={required ? "connection-field-required" : "connection-field-optional"} key={`${field.key}-${field.label}`}>{title}{field.options ? <><select required={required} value={String(value)} onChange={(event) => setConnectionField(field.key, event.target.value)}>{field.options.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","Certificate"]).includes(option)).map((option: string) => <option key={option} value={option}>{option}</option>)}</select>{mapped}</> : <span className={`property-field-wrap ${field.multiline ? "multiline" : ""}`}>{field.multiline ? <textarea required={required} rows={9} spellCheck={false} placeholder={field.placeholder || "Paste the complete service-account JSON object"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/> : <input required={required} placeholder={field.placeholder || (required ? "Required value" : "Optional")} type={field.password ? "password" : "text"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/>}<button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><Braces/></button>{field.jsonFile && <input className="service-account-file" aria-label="Upload service account JSON" type="file" accept="application/json,.json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; const content = await file.text(); setDraft((current: any) => { const config = { ...current.config, [field.key]: content }; try { const parsed = JSON.parse(content); if (parsed.project_id) config.projectId = parsed.project_id; } catch {} return { ...current, config }; }); event.currentTarget.value = ""; }}/>} {mapped}</span>}</label>;
+        const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><Braces/></button>;
+        const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","Certificate"]).includes(option));
+        const selectValue = binding ? String(draft.config[field.key]) : String(value);
+        return <label className={required ? "connection-field-required" : "connection-field-optional"} key={`${field.key}-${field.label}`}>
+          {title}<span className={`property-field-wrap${options ? " has-options" : ""}${field.multiline ? " multiline" : ""}`}>
+            {options ? <select required={required} value={selectValue} onChange={(event) => setConnectionField(field.key, event.target.value)}>
+              {binding && <option value={selectValue}>{binding}{value === "" ? "" : ` (${value})`}</option>}
+              {options.map(option => <option key={option} value={option}>{option}</option>)}
+            </select> : field.multiline ? <textarea required={required} rows={9} spellCheck={false} placeholder={field.placeholder || "Paste the complete service-account JSON object"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/> : <input required={required} placeholder={field.placeholder || (required ? "Required value" : "Optional")} type={field.password ? "password" : "text"} value={textValue} onChange={(event) => setConnectionField(field.key, event.target.value)}/>}
+            {propertyPicker}
+            {field.jsonFile && <input className="service-account-file" aria-label="Upload service account JSON" type="file" accept="application/json,.json" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; const content = await file.text(); setDraft((current: any) => { const config = { ...current.config, [field.key]: content }; try { const parsed = JSON.parse(content); if (parsed.project_id) config.projectId = parsed.project_id; } catch {} return { ...current, config }; }); event.currentTarget.value = ""; }}/>} {mapped}
+          </span>
+        </label>;
       })}
       {type === "sap" && <section ref={idocBrowserRef} className="sap-idoc-browser"><header><span><b>SAP IDOC METADATA</b><small>Target release: {draft.config.release === "720" ? "SAP 7.20" : draft.config.release === "730" ? "SAP 7.30" : "Current / auto-detect"}. Retrieve and store the matching schema in this shared connection.</small></span><button type="button" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button></header><div className="sap-idoc-search"><Search/><input value={idocSearch} onChange={(event) => setIdocSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && fetchIdocs()} placeholder="Filter IDoc types, for example ORDERS…"/></div>{idocError && <p className="sap-idoc-error">{idocError}</p>}<div className="sap-idoc-list">{idocs.map((item) => { const selected = draft.config.selectedIdoc?.idocType === item.idocType; return <button type="button" className={selected ? "selected" : ""} key={`${item.idocType}-${item.release}`} onClick={() => selectIdoc(item)}><span><b>{item.idocType}</b><small>{item.description || "SAP IDoc"}</small></span><code>{item.extensionType || "basic"} · {item.release || "current"}</code>{selected && <i>Schema fetched</i>}</button>; })}{!idocs.length && <p>Test the SAP connection, then retrieve the available IDoc types.</p>}</div>{draft.config.selectedIdoc && <footer><CheckCircle2/><span><b>{draft.config.selectedIdoc.idocType}</b><small>{draft.config.selectedIdoc.segments?.length || 0} metadata rows · SAP release {draft.config.selectedIdoc.release || draft.config.release} · schema stored with shared connection</small></span></footer>}</section>}
       {type === "snowflake" && <section ref={snowflakeBrowserRef} className="sap-idoc-browser snowflake-entity-browser"><header><span><b>SNOWFLAKE SCHEMA METADATA</b><small>Retrieve TABLE and VIEW entities from the configured database and schema, then select each entity whose column metadata should be stored.</small></span><button type="button" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button></header><div className="sap-idoc-search"><Search/><input value={snowflakeSearch} onChange={(event) => setSnowflakeSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && fetchSnowflakeEntities()} placeholder="Entity name pattern, for example ORDER_%…"/></div>{snowflakeError && <p className="sap-idoc-error">{snowflakeError}</p>}<div className="sap-idoc-list">{snowflakeEntities.map((item) => { const stored = (draft.config.entityCatalog || []).some((entry: any) => entry.database === item.database && entry.schema === item.schema && entry.name === item.name); return <button type="button" className={stored ? "selected" : ""} key={`${item.database}.${item.schema}.${item.name}`} onClick={() => selectSnowflakeEntity(item)}><span><b>{item.name}</b><small>{item.database}.{item.schema}</small></span><code>{item.entityType || "TABLE"}</code>{stored && <i>Metadata fetched</i>}</button>; })}{!snowflakeEntities.length && <p>Test the Snowflake connection, then retrieve tables and views.</p>}</div>{!!draft.config.entityCatalog?.length && <footer><CheckCircle2/><span><b>{draft.config.entityCatalog.length} entities stored</b><small>{draft.config.entityCatalog.reduce((count: number, item: any) => count + (item.columns?.length || 0), 0)} columns available to Snowflake activity input/output editors</small></span><button type="button" onClick={clearSnowflakeMetadata}>Remove metadata</button></footer>}</section>}

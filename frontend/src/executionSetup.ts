@@ -1,4 +1,4 @@
-import { taskEntryActivities } from "./taskEntry";
+import { starterMode, taskEntryActivities } from "./taskEntry";
 
 export type LaunchMode = "run" | "debug" | "subtask";
 export type SetupMode = LaunchMode | "debug-input";
@@ -45,19 +45,12 @@ export function parseLaunchInput(source: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-const continuousOperations: Record<string, string[]> = {
-  timer: ["schedule"], file: ["poll"], ems: ["queue_receiver", "topic_subscriber"], jms: ["receive_message"],
-  amqp: ["receive"], kafka: ["receive", "get"], pubsub: ["subscribe"], sap: ["idoc_listener", "rfc_bapi_listener"],
-};
-
 export function launchEntry(task: LaunchTask) {
   const [entry, extra] = taskEntryActivities(task.activities, task.transitions);
   if (!entry || extra) return { kind: "invalid" as const };
-  const operation = String(entry.config.operation ?? "");
-  if (entry.type === "http_listener" || entry.type === "rest" && operation === "receiver" || entry.type === "soap" && operation === "service")
-    return { kind: "listener" as const, name: entry.name };
-  if (continuousOperations[entry.type]?.includes(operation))
-    return { kind: entry.type === "timer" ? "schedule" as const : "listener" as const, name: entry.name };
+  const mode = starterMode(entry);
+  if (mode === "http" || mode === "listener" || mode === "schedule")
+    return { kind: mode === "http" ? "listener" as const : mode, name: entry.name };
   return { kind: "once" as const, name: entry.name };
 }
 

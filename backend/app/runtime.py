@@ -186,12 +186,34 @@ class WorkflowRuntime(DataFormats):
                                         'release': release, 'created': log_timestamp()}
         return ack_id
 
-    async def release_unconfirmed(self, delivery):
+    @staticmethod
+    def acknowledgement_handles(delivery):
         if not isinstance(delivery, dict):
-            return
-        handles = delivery.get('ackIds') or ([delivery['ackId']] if delivery.get('ackId') else [])
+            return ()
+        return delivery.get('ackIds') or ([delivery['ackId']] if delivery.get('ackId') else [])
+
+    def track_delivery(self, scope, delivery, *, managed=False):
+        for handle in self.acknowledgement_handles(delivery):
+            token = str(handle)
+            pending = self.acknowledgements.get(token)
+            if pending and (managed or pending.get('workflowManaged')) and 'deliveryScope' not in pending:
+                pending['deliveryScope'] = scope
+                scope.add(token)
+
+    def take_acknowledgement(self, handle):
+        token = str(handle)
+        pending = self.acknowledgements.pop(token, None)
+        if pending and (scope := pending.get('deliveryScope')) is not None:
+            scope.discard(token)
+        return pending
+
+    async def release_delivery_scope(self, scope):
+        await self.release_unconfirmed({'ackIds': tuple(scope)})
+
+    async def release_unconfirmed(self, delivery):
+        handles = self.acknowledgement_handles(delivery)
         for handle in handles:
-            pending = self.acknowledgements.pop(str(handle), None)
+            pending = self.take_acknowledgement(handle)
             if pending and pending.get('release'):
                 try:
                     result = pending['release']()
@@ -200,15 +222,11 @@ class WorkflowRuntime(DataFormats):
                 except Exception:
                     logging.getLogger(__name__).exception('Could not release an unconfirmed delivery')
 
-    def manages_acknowledgement(self, delivery):
-        token = delivery.get('ackId') if isinstance(delivery, dict) else None
-        return bool(token and self.acknowledgements.get(token, {}).get('workflowManaged'))
-
     async def confirm_messages(self, handles) -> dict:
         handles = handles if isinstance(handles, list) else [handles]
         confirmed, technologies = [], []
         for handle in [item for item in handles if item]:
-            pending = self.acknowledgements.pop(str(handle), None)
+            pending = self.take_acknowledgement(handle)
             if not pending: raise RuntimeError(f'Acknowledgement handle {handle!r} was not found or was already confirmed')
             callback = pending.get('callback')
             if callback:
@@ -468,7 +486,8 @@ class WorkflowRuntime(DataFormats):
             execution = self.run(body, copy.deepcopy(payload), resources=resources, properties=properties,
                 entry_activity_id=entry, project=project, branch_context=branch,
                 execution_state=copy.deepcopy({key: snapshot[key] for key in ('activities', 'tasks')}), branch_output=output,
-                capture_branch_variables=kind in MULTI_ROUTE_GROUPS)
+                capture_branch_variables=kind in MULTI_ROUTE_GROUPS,
+                delivery_scope=None if kind == 'async' else ctx.get('_deliveryScope'))
             try:
                 result = await asyncio.wait_for(execution, timeout=timeout) if timeout else await execution
             except TimeoutError:
@@ -628,7 +647,7 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
@@ -638,6 +657,11 @@ class WorkflowRuntime(DataFormats):
         if branch_context is not None:
             meta = branch_context['context']
             correlation_id = meta.get('correlationId') or meta.get('debugSessionId') or correlation_id
+            if delivery_scope is None:
+                delivery_scope = branch_context.get('_deliveryScope')
+        owns_deliveries = delivery_scope is None
+        if owns_deliveries:
+            delivery_scope = set()
         execution_state = execution_state or {'activities': {}, 'tasks': {}}
         activity_outputs = execution_state.setdefault('activities', {})
         task_outputs = execution_state.setdefault('tasks', {})
@@ -649,7 +673,7 @@ class WorkflowRuntime(DataFormats):
             'context': {'taskId': process.id, 'activityId': '', 'environment': environment or getattr(project, 'active_environment', ''), 'correlationId': correlation_id, 'runId': run_id, 'executionId': run_id,
                         'jmsSenderScope': jms_sender_scope or self.jms_application_scope(project.id if project else process.id)},
             'transport': transport or {},
-            '_process': process, 'groupStack': [], 'jdbcTransactions': {},
+            '_process': process, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': delivery_scope,
         }
         if debug_session_id:
             context['context']['debugSessionId'] = debug_session_id
@@ -675,12 +699,19 @@ class WorkflowRuntime(DataFormats):
         outgoing_by_source = {}
         for transition in process.transitions:
             outgoing_by_source.setdefault(transition.source, []).append(transition)
+        if event_output is not _NO_EVENT_OUTPUT:
+            entry = activity_by_id.get(entry_activity_id)
+            self.track_delivery(delivery_scope, event_output, managed=bool(entry and entry.config.get('confirmOnSuccess')))
         try: group_plans = self.compile_groups(process)
         except Exception as exc:
+            if owns_deliveries:
+                await self.release_delivery_scope(delivery_scope)
             self.log(logs, 'ERROR', str(exc)); return finish('failed', {})
         incoming = {t.target for t in process.transitions}
         starts = [activity_by_id[entry_activity_id]] if entry_activity_id in activity_by_id else ([a for a in process.activities if a.type == 'start'] or [a for a in process.activities if a.id not in incoming and a.type != 'catch'])
         if len(starts) != 1:
+            if owns_deliveries:
+                await self.release_delivery_scope(delivery_scope)
             self.log(logs, 'ERROR', 'Process must have exactly one Start activity')
             return finish('failed', {})
         current = starts[0]
@@ -725,8 +756,8 @@ class WorkflowRuntime(DataFormats):
                         self.log(logs, 'INFO', f'Event delivered: {process.name} / {current.name}', kind='event', taskId=process.id, runtimeActivityId=current.id, activityName=current.name, activityType=current.type, operation=operation)
                     else:
                         context['last'] = await self.execute_with_policy(current, context)
-                    if current is starts[0] and (current.config.get('confirmOnSuccess') or self.manages_acknowledgement(context['last'])):
-                        context['_managedDelivery'] = context['last']
+                    if current is starts[0] and current.config.get('confirmOnSuccess'):
+                        self.track_delivery(delivery_scope, context['last'], managed=True)
                     self.record_activity_output(current, context['last'], context, activity_input)
                 except Exception as exc: error = exc
                 finally: self._active_activity.pop(run_id, None)
@@ -830,8 +861,8 @@ class WorkflowRuntime(DataFormats):
             task_state['error'] = {'message': str(exc), 'activityId': current.id}
             return finish('failed', {})
         finally:
-            if branch_context is None and context.get('_managedDelivery') is not None:
-                await self.release_unconfirmed(context['_managedDelivery'])
+            if owns_deliveries and delivery_scope:
+                await self.release_delivery_scope(delivery_scope)
 
     def eligible_success_transitions(self, outgoing, context: dict):
         """Return every success edge eligible after an activity completes.
@@ -1097,7 +1128,7 @@ class WorkflowRuntime(DataFormats):
             # than accidentally making it wait for the production schedule.
             is_debug = bool(ctx.get('context', {}).get('debugSessionId'))
             run_once = self.as_bool(cfg.get('runOnceOnLocalStart', True)) and (environment == 'local' or is_debug)
-            mode = str(cfg.get('scheduleMode') or 'dateTime')
+            mode = str(cfg.get('scheduleMode') or 'dateTime').strip().lower()
             if run_once:
                 scheduled = now
                 trigger_mode = 'local-run-once'
@@ -1411,7 +1442,7 @@ class WorkflowRuntime(DataFormats):
                         message['settlementToken'] = token; message['ackId'] = token
                     return {'received': True, **message}
                 if operation == 'dead_letter':
-                    token = str(cfg.get('settlementToken') or ''); pending = self.acknowledgements.pop(token, None)
+                    token = str(cfg.get('settlementToken') or ''); pending = self.take_acknowledgement(token)
                     if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
                     dead_key = f"{pending.get('destination', key)}:$deadletter"; self.messages.setdefault(dead_key, []).append({**pending.get('message', {}), 'deadLetterReason': cfg.get('deadLetterReason'), 'deadLetterErrorDescription': cfg.get('deadLetterErrorDescription')})
                     return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
@@ -1429,9 +1460,11 @@ class WorkflowRuntime(DataFormats):
                         # Dead Letter uses the provider's separate reject operation.
                         self.acknowledgements[token].update(deadLetter=callback, workflowManaged=getattr(callback, 'workflow_managed', False))
                         message['settlementToken'] = token; message['ackId'] = token
+                        if (scope := ctx.get('_deliveryScope')) is not None:
+                            self.track_delivery(scope, message, managed=self.as_bool(cfg.get('confirmOnSuccess')))
                     return {'received': True, **message}
                 if operation == 'dead_letter':
-                    token = str(cfg.get('settlementToken') or ''); pending = self.acknowledgements.pop(token, None)
+                    token = str(cfg.get('settlementToken') or ''); pending = self.take_acknowledgement(token)
                     if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
                     if callback := pending.get('deadLetter'):
                         await asyncio.shield(asyncio.to_thread(callback, True))
@@ -1464,7 +1497,8 @@ class WorkflowRuntime(DataFormats):
             metadata = ctx.get('context', {})
             invocation = self.run(task, mapped, ctx['resources'], ctx['properties'], project=project, execution_state=execution_state,
                                   jms_sender_scope=metadata.get('debugSessionId') or metadata.get('jmsSenderScope'),
-                                  environment=metadata.get('environment'), debug_session_id=metadata.get('debugSessionId'))
+                                  environment=metadata.get('environment'), debug_session_id=metadata.get('debugSessionId'),
+                                  delivery_scope=None if cfg.get('spawn') else ctx.get('_deliveryScope'))
             if cfg.get('spawn'):
                 async def run_detached():
                     result = await invocation

@@ -25,6 +25,7 @@ from .store import delete_project, get_project, list_projects, list_project_summ
 from .project_import import MAX_IMPORT_BYTES, project_payload, read_project_source
 from .runtime import WorkflowRuntime
 from .file_operations import file_poll_events
+from .flow_intake import event_available as _event_available, timer_repeat
 from .http_transport import HTTPFault
 from .debugger import DebugManager
 from .mapper import active_mapping_rules, execute as execute_mapping, recommend
@@ -513,17 +514,6 @@ def _event_subscription(item: Project, task, activity, environment: str) -> dict
         'resourceName': resource_name, 'url': f'{technology} · {resource_name} · {destination}',
     }
 
-def _event_available(output) -> bool:
-    if not isinstance(output, dict): return output is not None
-    # A timer emits a schedule event rather than a transport envelope. Its
-    # payload intentionally has no messageId/body/count, so it must still
-    # enter the workflow and trigger the downstream activities.
-    if output.get('scheduledTime'): return True
-    if 'received' in output: return bool(output.get('received'))
-    if 'count' in output: return int(output.get('count') or 0) > 0
-    if output.get('messages'): return True
-    return bool(output.get('MessageID') or output.get('messageId') or output.get('body') is not None)
-
 def _listener_context(item: Project, task, resources: dict, properties: dict, environment: str, debug_session_id: str | None = None) -> dict:
     return {
         'input': {}, 'vars': {}, 'last': {}, 'resources': resources, 'properties': properties,
@@ -575,6 +565,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 if not _event_available(output):
                     await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)) if activity.type in ('file', 'basic') else .1)
                     continue
+                repeat, timer_delay = timer_repeat(resolved_config) if activity.type == 'timer' else (True, 0.0)
                 if activity.type == 'sap' and isinstance(output, dict):
                     # These are transport-control values, not business payload.
                     # Keep them out of mappings and logs while retaining them
@@ -595,6 +586,8 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                     session = debugger.sessions.get(debug_session_id)
                     if session and session.get('frames'):
                         session['frames'][-1]['context']['transport'] = delivery_transport
+                        if not repeat:
+                            session['oneShotEvent'] = True
                     await debugger.trigger_event(debug_session_id, output)
                     session = debugger.sessions.get(debug_session_id)
                     if sap_delivery_id and sap_listener_key and not delivery_transport.get('completed'):
@@ -614,12 +607,8 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         await _persist_debug_logs(session)
                         _publish_runtime_state(project_id, status=session.get('status', 'listening'), logs=session['logs'][-500:], endpoints=session.get('endpoints', []), environment=environment)
                     if activity.type == 'timer':
-                        repeat = runtime.as_bool(resolved_config.get('repeatEnabled', False))
-                        cron = str(resolved_config.get('scheduleMode') or '').lower() == 'cron'
-                        if not repeat and not cron: return
-                        if repeat and not cron:
-                            multiplier = {'seconds':1, 'minutes':60, 'hours':3600, 'days':86400}.get(str(resolved_config.get('unit') or 'minutes').lower(), 60)
-                            await asyncio.sleep(max(1.0, float(resolved_config.get('interval', 1) or 1) * multiplier))
+                        if not repeat: return
+                        if timer_delay: await asyncio.sleep(timer_delay)
                     elif activity.type == 'file':
                         await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)))
                     continue
@@ -637,15 +626,13 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 previous = runtime_states.get(state_key, {})
                 combined_logs = list(previous.get('logs', [])) + result.logs
                 append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
-                _publish_runtime_state(project_id, status='listening', logs=combined_logs[-500:], result=result, environment=environment)
+                _publish_runtime_state(project_id, status='listening' if repeat else result.status,
+                                       logs=combined_logs[-500:], result=result, environment=environment,
+                                       endpoints=None if repeat else [])
                 await _record_execution(execution_history.save_run, item, task, environment, result)
                 if activity.type == 'timer':
-                    repeat = runtime.as_bool(resolved_config.get('repeatEnabled', False))
-                    cron = str(resolved_config.get('scheduleMode') or '').lower() == 'cron'
-                    if not repeat and not cron: return
-                    if repeat and not cron:
-                        multiplier = {'seconds':1, 'minutes':60, 'hours':3600, 'days':86400}.get(str(resolved_config.get('unit') or 'minutes').lower(), 60)
-                        await asyncio.sleep(max(1.0, float(resolved_config.get('interval', 1) or 1) * multiplier))
+                    if not repeat: return
+                    if timer_delay: await asyncio.sleep(timer_delay)
                 elif activity.type == 'file':
                     await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)))
             except asyncio.CancelledError:

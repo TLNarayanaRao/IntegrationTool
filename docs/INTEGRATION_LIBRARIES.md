@@ -14,7 +14,12 @@ The archive contains the published asset definitions, declared setting types,
 and a checksum. Project environment values are omitted. Use property references
 for credentials and URLs that contain credentials.
 Bindings used by recognized connector credential fields are created as password properties.
-Move project-only custom function calls out of a subtask before publishing. Library publication reports them because those functions need a definition in the consuming project.
+Library publication captures the project functions called by the exported tasks,
+including nested function calls and their property bindings. MINA keeps these
+definitions private to the installed release and scopes their names to the
+library alias. Functions with the same name in the consuming project keep their
+own behavior. Publish a new library version to deliver changes to a captured
+function.
 
 ## Use one release in multiple projects
 
@@ -27,7 +32,9 @@ Move project-only custom function calls out of a subtask before publishing. Libr
 Each project pins the exact version and checksum. To change a version, choose
 the new release with the same alias, select **Review version change**, and
 apply the change after reviewing the exported contracts and binding changes.
-Compatible upgrades preserve existing references. To roll back, select the
+Compatible upgrades preserve existing references. The version review also flags
+changes to the transport, security or driver settings of a public connection,
+including an AMQP switch from plain transport to TLS. To roll back, select the
 previous version using the same process. References to a removed or private
 export must be remapped before the change can be applied.
 

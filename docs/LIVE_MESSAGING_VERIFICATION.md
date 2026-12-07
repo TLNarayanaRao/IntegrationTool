@@ -14,6 +14,20 @@ For work that requires redelivery on failure, set AMQP Receive Message to **Clie
 
 The receiver reuses connections on their owning threads. Each process can keep up to 32 receive connections open, with one outstanding client acknowledgement per connection. Idle connections retire after 15 seconds. The connector reports capacity exhaustion so listener retry can back off without blocking settlement. The concurrent throughput figures use multiple simultaneous task executions. A single Studio Run listener processes deliveries sequentially.
 
+The workflow owns client acknowledgements from RabbitMQ Receive activities at
+entry or inside the task. Synchronous Subtasks and parallel branches keep the
+handles available to the caller and its join. Unconfirmed deliveries are
+released when the owning execution completes, fails or is stopped. A detached
+task owns its deliveries and should settle them before ending.
+
+Open **Samples → AMQP Reliable Consumer** for a RabbitMQ 0.9.1 starter. Set
+its host, queue and credentials in **Properties**. In the AMQP connection
+editor, use the property button beside **SSL confidentiality** to bind
+`connections.amqp.sslEnabled`. Set it to `false` with the plain broker port
+for local testing and `true` with the TLS broker port in production. Set the
+trusted CA PEM path in the TLS profile when the broker uses a private CA. Set
+client certificate and private key paths if the broker requires mutual TLS.
+
 The loopback checks covered failure and completion without Confirm, Confirm followed by failure, automatic acknowledgement, dead-letter routing, empty queues, binary messages, heartbeat while a delivery was pending, and disconnect/reconnect with redelivery. Loopback throughput establishes the performance of this fixture. Production rates depend on persistence, network latency, queue topology, and the work performed before Confirm.
 
 The local setup follows the [Kafka KRaft quickstart](https://kafka.apache.org/39/getting-started/quickstart/). [Artemis](https://artemis.apache.org/) supplies the real JMS/AMQP test broker. Their binary distributions were checked against the official SHA-512 files and kept under ignored `tmp/`; no broker binaries or downloaded SDKs were added to the repository or installer.

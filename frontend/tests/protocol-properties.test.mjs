@@ -9,7 +9,7 @@ const ast = ts.createSourceFile("main.tsx", source, ts.ScriptTarget.Latest, true
 const names = new Set([
   "defaultProperties", "newEnvironmentProperties", "connectorType", "connectorPropertyPrefix", "protocolPropertyTemplates",
   "propertyBindingKey", "connectionPropertyValue", "addMissingProperties",
-  "addProtocolProperties", "connectionFieldSets", "connectionDefaults", "seedAddedProtocols",
+  "addProtocolProperties", "amqpTlsEnabled", "connectionFieldSets", "connectionDefaults", "seedAddedProtocols",
 ]);
 const helpers = ast.statements.filter(statement => names.has(statement.name?.text) ||
   statement.declarationList?.declarations.some(declaration => names.has(declaration.name.text)));
@@ -18,6 +18,14 @@ const moduleCode = ts.transpileModule(helpers.map(statement => statement.getText
 }).outputText;
 const api = vm.runInNewContext(`${moduleCode}\n({ ${[...names].join(", ")} })`);
 const values = items => Object.fromEntries(items.map(item => [item.key, item.value]));
+
+test("AMQP TLS fields use the resolved profile toggle", () => {
+  const ca = api.connectionFieldSets.amqp.find(field => field.key === "caFile");
+  assert.equal(ca.when({sslEnabled: false}), false);
+  assert.equal(ca.when({sslEnabled: "false"}), false);
+  assert.equal(ca.when({sslEnabled: true}), true);
+  assert.equal(ca.when({sslEnabled: " YES "}), true);
+});
 
 test("new environments use core properties and templates for protocols in use", () => {
   const core = values(api.newEnvironmentProperties());

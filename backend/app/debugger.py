@@ -151,7 +151,8 @@ class DebugManager:
         logs = [{'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug session started: {project.name} / {task.name}', 'taskId': task.id, 'sessionId': session_id}]
         logs=_DebugLogs(logs,self.log_limit,session_id)
         group_plans = self.runtime.compile_groups(task)
-        context = {'input': initial, 'vars': {}, 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}}
+        deliveries = set()
+        context = {'input': initial, 'vars': {}, 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries}
         operation = starters[0].config.get('operation')
         continuous_listener = operation in CONTINUOUS_EVENT_OPERATIONS.get(starters[0].type, ())
         self.sessions[session_id] = {
@@ -165,6 +166,7 @@ class DebugManager:
             'groupPlans': {task.id: group_plans},
             'trace': DebugTrace(self.trace_limit, capture_trace),
             'entryTaskId': task.id,
+            'deliveryScope': deliveries,
             'stopRequested': False,
         }
         if continuous_listener:
@@ -256,6 +258,10 @@ class DebugManager:
         if complete_request and state.get('httpPending') is not None:
             from .debug_http import finish_request
             finish_request(state)
+        if state.get('oneShotEvent'):
+            state['listenerMode'] = False
+            state['endpoints'] = []
+            return
         if not state.get('listenerMode') or state.get('status') == 'stopped' or state.get('stopRequested'): return
         task = next(item for item in state['project'].tasks if item.id == state['listenerTaskId'])
         activity_id = state['listenerActivityId']
@@ -266,7 +272,7 @@ class DebugManager:
             'runtime': self.runtime, 'logs': state['logs'], 'activities': execution_state['activities'],
             'tasks': execution_state['tasks'],
             'context': {'taskId': task.id, 'activityId': activity_id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']},
-            '_process': task, 'groupStack': [], 'jdbcTransactions': {},
+            '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': state['deliveryScope'],
         }
         state['frames'] = [{'taskId': task.id, 'activityId': activity_id, 'context': context}]
         state['status'] = 'listening'
@@ -274,12 +280,15 @@ class DebugManager:
 
     async def trigger_event(self, session_id: str, output: dict):
         state = self.sessions.get(session_id)
-        if not state or state.get('stopRequested') or not state.get('listenerMode') or state.get('status') != 'listening': return self.view(state) if state else None
+        if not state or state.get('stopRequested') or not state.get('listenerMode') or state.get('status') != 'listening':
+            ignored = set()
+            self.runtime.track_delivery(ignored, output)
+            await self.runtime.release_delivery_scope(ignored)
+            return self.view(state) if state else None
         frame = state['frames'][-1]
         task = next(item for item in state['project'].tasks if item.id == frame['taskId'])
         activity = next(item for item in task.activities if item.id == frame['activityId'])
-        if activity.config.get('confirmOnSuccess') or self.runtime.manages_acknowledgement(output):
-            state['managedDelivery'] = output
+        self.runtime.track_delivery(state['deliveryScope'], output, managed=bool(activity.config.get('confirmOnSuccess')))
         intake_started = perf_counter()
         ctx = frame['context']; ctx['input'] = output; ctx['last'] = output; ctx['context']['activityId'] = activity.id
         state['_brokerTraceCarrier'] = messaging_carrier(output)
@@ -306,7 +315,7 @@ class DebugManager:
         outgoing = [edge for edge in task.transitions if edge.source == activity.id]
         chosen_edges = self.runtime.select_group_transitions(self.runtime.eligible_success_transitions(outgoing, ctx), ctx, state.get('groupPlans', {}).get(task.id, {}))
         if not chosen_edges:
-            await self.runtime.release_unconfirmed(state.pop('managedDelivery', None))
+            await self.runtime.release_delivery_scope(state['deliveryScope'])
             if activity.type == 'sap' and ctx.get('transport') is not None:
                 ctx['transport']['eventFailed'] = True
             message = f'{activity.name} has no matching outgoing transition'
@@ -314,6 +323,8 @@ class DebugManager:
             trace.finish_job('failed')
             from .debug_http import finish_request
             finish_request(state, message)
+            if state.get('oneShotEvent'):
+                state['status'] = 'failed'
             self.rearm_listener(state, complete_request=False)
             return self.view(state)
         next_event = state.pop('breakOnNextEvent', False)
@@ -365,7 +376,7 @@ class DebugManager:
             source = frame['context']
             ctx = {**source, **{key: deepcopy(source.get(key, {})) for key in
                                ('input', 'last', 'vars', 'context', 'activities', 'tasks', 'properties')},
-                   'logs': [], 'groupStack': [], 'jdbcTransactions': {}}
+                   'logs': [], 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': set()}
             if 'value' in options:
                 ctx['input'] = deepcopy(options['value'])
                 ctx['last'] = deepcopy(options['value'])
@@ -395,6 +406,7 @@ class DebugManager:
             except Exception as exc:
                 result.update(status='failed', error=str(exc) or type(exc).__name__)
             finally:
+                await self.runtime.release_delivery_scope(ctx['_deliveryScope'])
                 state['_testing'] = False
                 state.pop('_testDriver', None)
             result['durationMs'] = round((perf_counter() - started) * 1000, 3)
@@ -547,7 +559,7 @@ class DebugManager:
                 state.pop('pauseRequested', None)
             trace.suspend()
             if state['status'] in ('completed', 'failed'):
-                await self.runtime.release_unconfirmed(state.pop('managedDelivery', None))
+                await self.runtime.release_delivery_scope(state['deliveryScope'])
                 trace.finish_job(state['status'])
             if state.get('listenerMode') and state['status'] == 'completed':
                 self.rearm_listener(state)
@@ -567,7 +579,7 @@ class DebugManager:
             driver.cancel()
         if drivers:
             await asyncio.wait(drivers, timeout=3)
-        await self.runtime.release_unconfirmed(state.pop('managedDelivery', None))
+        await self.runtime.release_delivery_scope(state['deliveryScope'])
         for frame in reversed(state.get('frames', [])):
             plans = state.get('groupPlans', {}).get(frame['taskId'], {})
             while frame['context'].get('groupStack'):

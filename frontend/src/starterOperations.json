@@ -1,0 +1,47 @@
+{
+  "continuous": {
+    "basic": [
+      "sqs_receive",
+      "s3_event",
+      "cdc_receive"
+    ],
+    "timer": [
+      "schedule"
+    ],
+    "file": [
+      "poll"
+    ],
+    "ems": [
+      "queue_receiver",
+      "topic_subscriber"
+    ],
+    "jms": [
+      "receive_message"
+    ],
+    "amqp": [
+      "receive"
+    ],
+    "kafka": [
+      "receive",
+      "get"
+    ],
+    "pubsub": [
+      "subscribe"
+    ],
+    "sap": [
+      "idoc_listener",
+      "rfc_bapi_listener"
+    ]
+  },
+  "http": {
+    "http_listener": [
+      "listen"
+    ],
+    "rest": [
+      "receiver"
+    ],
+    "soap": [
+      "service"
+    ]
+  }
+}

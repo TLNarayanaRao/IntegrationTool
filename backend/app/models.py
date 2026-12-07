@@ -3,6 +3,7 @@ from unicodedata import normalize
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, JsonValue, model_validator
 from .transform_compat import normalize_transform_activity
+from .flow_intake import CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
 
 ActivityKind = Literal[
     'start', 'http', 'http_listener', 'http_response', 'rest', 'soap',
@@ -90,19 +91,6 @@ class SchemaAsset(BaseModel):
     package_path: PackagePath = 'Default'
     library_origin: dict[str, Any] | None = None
 
-CONTINUOUS_EVENT_OPERATIONS = {
-    'basic': {'sqs_receive', 's3_event', 'cdc_receive'},
-    'timer': {'schedule'},
-    'file': {'poll'},
-    'ems': {'queue_receiver', 'topic_subscriber'},
-    'jms': {'receive_message'},
-    'amqp': {'receive'},
-    'kafka': {'receive', 'get'},
-    'pubsub': {'subscribe'},
-    'sap': {'idoc_listener', 'rfc_bapi_listener'},
-}
-
-
 def transport_placeholder_message(config: dict) -> str | None:
     placeholder = config.get('aiTransportPlaceholder')
     if not isinstance(placeholder, dict) or placeholder.get('role') not in ('source', 'target'):
@@ -112,11 +100,7 @@ def transport_placeholder_message(config: dict) -> str | None:
 
 
 def is_event_activity(activity: Activity) -> bool:
-    operation = activity.config.get('operation', '')
-    return activity.type in ('start', 'timer', 'http_listener') or \
-        (activity.type == 'rest' and operation == 'receiver') or \
-        (activity.type == 'soap' and operation == 'service') or \
-        operation in CONTINUOUS_EVENT_OPERATIONS.get(activity.type, ())
+    return starter_mode(activity.type, activity.config.get('operation', '')) is not None
 
 def effective_event_activities(activities: list[Activity], transitions: list[Transition] | None = None) -> list[Activity]:
     """Return event activities that are actual task entry points.
@@ -125,11 +109,8 @@ def effective_event_activities(activities: list[Activity], transitions: list[Tra
     task. Those remain ordinary blocking/polling activities and must not replace
     an explicit root Start activity as the deployed event source.
     """
-    incoming = {transition.target for transition in (transitions or [])}
-    roots = [activity for activity in activities if activity.id not in incoming]
-    candidates = roots if transitions is not None else activities
-    external = [activity for activity in candidates if activity.type != 'start' and is_event_activity(activity)]
-    return external or [activity for activity in candidates if activity.type == 'start']
+    return graph_starters(activities, (edge.target for edge in transitions or ()),
+                          lambda activity: activity.id, lambda activity: activity.type == 'start', is_event_activity)
 
 class ProcessDefinition(BaseModel):
     id: str = 'main'
@@ -212,6 +193,7 @@ class CustomFunction(BaseModel):
     parameters: list[str] = Field(default_factory=list)
     expression: str
     description: str = ''
+    library_origin: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 class LibraryPin(BaseModel):
     alias: str = Field(pattern=r'^[a-z][a-z0-9-]{0,47}$')

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .engine.models import effective_event_activities
+from .engine.flow_intake import event_available as _event_available, timer_repeat
 from .engine.runtime import WorkflowRuntime
 from .engine.sap import sap_adapter
 from .project import DEFAULT_ENVIRONMENT, build_project
@@ -93,15 +94,6 @@ async def _run_cli_task(task_id, payload, environment):
     return result
 
 
-def _event_available(output: Any) -> bool:
-    if not isinstance(output, dict): return output is not None
-    if output.get('scheduledTime'): return True
-    if 'received' in output: return bool(output['received'])
-    if 'count' in output: return int(output.get('count') or 0) > 0
-    if output.get('messages'): return True
-    return bool(output.get('MessageID') or output.get('messageId') or output.get('body') is not None)
-
-
 def _listener_context(project, task, resources, properties, environment: str) -> dict:
     return {'input': {}, 'vars': {}, 'last': {}, 'resources': resources, 'properties': properties,
             'project': project, 'runtime': RUNTIME, 'logs': [], 'activities': {},
@@ -161,12 +153,9 @@ async def _receive_forever(project, task, event, environment: str) -> None:
                         LOG.error('RFC/BAPI request completed without a Reply from RFC/BAPI activity and was rolled back')
                 _record(result)
                 if event.type == 'timer':
-                    repeat = bool(cfg.get('repeatEnabled'))
-                    cron = str(cfg.get('scheduleMode') or '').lower() == 'cron'
-                    if not repeat and not cron: return
-                    if repeat and not cron:
-                        unit = {'seconds': 1, 'minutes': 60, 'hours': 3600, 'days': 86400}.get(str(cfg.get('unit') or 'minutes').lower(), 60)
-                        await asyncio.sleep(max(1, float(cfg.get('interval') or 1) * unit))
+                    repeat, delay = timer_repeat(cfg)
+                    if not repeat: return
+                    if delay: await asyncio.sleep(delay)
                 elif event.type == 'file':
                     await asyncio.sleep(max(.1, float(cfg.get('pollInterval') or 1)))
             except asyncio.CancelledError:

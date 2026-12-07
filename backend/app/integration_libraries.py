@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, Field, model_validator
 
-from .models import EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask
+from .models import CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask
 
 FORMAT = 'mina-integration-library'
 PREFIX = 'mina-library-'
@@ -30,6 +30,8 @@ VERSION = r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 PROPERTY = re.compile(r'\$\{properties\.([^}]+)\}')
 REFERENCE = re.compile(r'\$\{([^}]+)\}')
 SECRET = re.compile(r'(?i)(password|passwd|secret|token|privatekey|credentials?|authorization|apikey)$')
+CUSTOM_CALL = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<![\w:-])custom:([\w:-]+)(?=\s*\()''')
+CUSTOM_NAME = re.compile(r'custom:([\w:-]+)')
 ASSETS = ('tasks', 'resources', 'schemas')
 
 
@@ -49,6 +51,7 @@ class LibraryRelease(BaseModel):
     exports: dict[str, list[str]] = Field(default_factory=dict)
     settings: list[LibrarySetting] = Field(default_factory=list, max_length=500)
     dependencies: list[dict[str, str]] = Field(default_factory=list)
+    custom_functions: list[CustomFunction] = Field(default_factory=list, max_length=500, exclude_if=lambda value: not value)
 
     @model_validator(mode='after')
     def validate_release(self):
@@ -88,7 +91,11 @@ class LibraryRelease(BaseModel):
         keys = [setting.key for setting in self.settings]
         if len(keys) != len(set(keys)) or any(not re.fullmatch(r'[A-Za-z0-9_.-]{1,180}', key) for key in keys):
             raise ValueError('Library settings must have unique property keys.')
+        functions = [function.name for function in self.custom_functions]
+        if len(set(functions)) != len(functions) or any(not CUSTOM_NAME.fullmatch('custom:' + name) for name in functions):
+            raise ValueError('Library custom functions must have unique valid names.')
         documents = [document for schema in self.schemas if (document := data_format_document(schema))]
+        documents.extend(function.expression for function in self.custom_functions)
         for config in [*configs(self.tasks, self.resources), *documents]:
             validate_credentials(config)
         if property_keys(self.tasks, self.resources, documents) - set(keys):
@@ -122,6 +129,23 @@ def strings(value, key=''):
     elif isinstance(value, dict):
         for field, child in value.items():
             yield from strings(child, field)
+
+
+def custom_function_dependencies(configs, functions):
+    """Follow only referenced project functions, including calls inside definitions."""
+    available = {item.name: item for item in functions}
+    selected = {}
+    pending = list(configs)
+    while pending:
+        for _, value in strings(pending.pop()):
+            names = [match[1] for match in CUSTOM_CALL.finditer(value) if match[1]]
+            if match := CUSTOM_NAME.fullmatch(value):
+                names.append(match[1])
+            for name in names:
+                if name in available and name not in selected:
+                    selected[name] = available[name]
+                    pending.append(available[name].expression)
+    return [selected[name] for name in sorted(selected)]
 
 
 def data_format_document(schema: SchemaAsset) -> dict | None:
@@ -354,12 +378,6 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
                     selected['tasks'].add(target.id)
                     pending.append(target.id)
     tasks = [by_id['tasks'][key].model_copy(deep=True) for key in sorted(selected['tasks'])]
-    project_functions = {item.name for item in project.custom_functions}
-    for config in configs(tasks, []):
-        for _, text in strings(config):
-            used_functions = project_functions.intersection(re.findall(r'\bcustom:([\w:-]+)\s*\(', text))
-            if used_functions:
-                raise ValueError(f'Library uses project custom functions that are unavailable to consumers: {", ".join(sorted(used_functions))}.')
     for task in tasks:
         for activity in task.activities:
             if activity.type == 'call_task':
@@ -421,9 +439,11 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
                     include_schema(reference if reference in by_id['schemas'] else schema_names.get(reference))
     resources = [by_id['resources'][key] for key in sorted(selected['resources'])]
     schemas = [by_id['schemas'][key] for key in sorted(selected['schemas'])]
+    functions = custom_function_dependencies(configs(tasks, resources), project.custom_functions)
     profile = {value.key: value.data_type for values in project.properties.values() for value in values}
     settings = []
     documents = [document for schema in schemas if (document := data_format_document(schema))]
+    documents.extend(function.expression for function in functions)
     sensitive = set().union(*(validate_credentials(config) for config in [*configs(tasks, resources), *documents]))
     for key in sorted(property_keys(tasks, resources, documents)):
         settings.append({'key': key, 'data_type': 'password' if key in sensitive else profile.get(key, 'string'), 'required': True})
@@ -434,7 +454,8 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
                           tasks=[task.model_copy(update={'library_origin': None}) for task in tasks],
                           resources=[item.model_copy(update={'library_origin': None}) for item in resources],
                           schemas=[item.model_copy(update={'library_origin': None}) for item in schemas],
-                          settings=settings, dependencies=dependencies)
+                          settings=settings, dependencies=dependencies,
+                          custom_functions=[function.model_copy(update={'library_origin': None}) for function in functions])
 
 
 def pin_info(pin: LibraryPin) -> dict[str, str]:
@@ -475,6 +496,7 @@ def studio_project(project: Project, *, workspace=False) -> dict:
     if not project.libraries and not any(asset.library_origin for asset in (*project.tasks, *project.resources, *project.schemas)):
         return project.model_dump()
     view = project.model_dump(exclude={'process', 'tasks', 'resources', 'schemas', 'libraries'})
+    view['custom_functions'] = [function.model_dump() for function in project.custom_functions if not function.library_origin]
     view['libraries'] = [pin_reference(pin) for pin in project.libraries]
     view['tasks'] = [task.model_dump() for task in project.tasks if not task.library_origin]
     view['resources'] = [asset.model_dump() for asset in project.resources if not asset.library_origin or (
@@ -583,6 +605,7 @@ def pinned_project(project: Project, pins: list[LibraryPin]) -> Project:
 def materialize(project: Project) -> None:
     for category in ASSETS:
         setattr(project, category, [asset for asset in getattr(project, category) if not asset.library_origin])
+    project.custom_functions = [function for function in project.custom_functions if not function.library_origin]
     used_aliases = set()
     for pin in project.libraries:
         if pin.alias in used_aliases:
@@ -596,6 +619,10 @@ def materialize(project: Project) -> None:
                for category in ASSETS}
         schema_names = {schema.name: ids['schemas'][schema.id] for schema in release.schemas}
         scope = f'Libraries/{pin.alias}'
+        function_names = {function.name: 'mina-lib-' + hashlib.sha256(
+            f'{pin.alias}/{function.name}'.encode()).hexdigest()[:32] for function in release.custom_functions}
+        if function_names.keys() and set(function_names.values()).intersection(function.name for function in project.custom_functions):
+            raise ValueError(f'Library {pin.alias!r} conflicts with an existing function identifier.')
         task_activities = {
             task.id: {activity.id: 'lib-' + hashlib.sha256(
                 f'{ids["tasks"][task.id]}/{activity.id}'.encode()).hexdigest()[:20]
@@ -630,7 +657,22 @@ def materialize(project: Project) -> None:
                 elif parts[0] not in ('last', 'input', 'vars', 'context', 'attributes'):
                     parts[0] = active.get(parts[0], parts[0])
                 return '${' + '.'.join(parts) + '}'
-            return REFERENCE.sub(reference, value)
+            value = REFERENCE.sub(reference, value)
+            if function_names:
+                def function_reference(match):
+                    if not match[1]:
+                        return match[0]
+                    return 'custom:' + function_names.get(match[1], match[1])
+                if match := CUSTOM_NAME.fullmatch(value):
+                    return function_reference(match)
+                value = CUSTOM_CALL.sub(function_reference, value)
+            return value
+
+        for function in release.custom_functions:
+            identity = function_names[function.name]
+            project.custom_functions.append(function.model_copy(update={
+                'id': identity, 'name': identity, 'expression': rewrite(function.expression, {}), 'library_origin': pin.alias,
+            }))
 
         for category in ASSETS:
             collection = getattr(project, category)
@@ -721,6 +763,8 @@ def unbound_settings(project: Project, environment: str, task_id: str | None = N
             elif document := data_format_document(asset):
                 documents.append(document)
                 pending_configs.append(document)
+    functions = custom_function_dependencies(configs(selected_tasks, used['resources'].values()), project.custom_functions)
+    documents.extend(function.expression for function in functions)
     refs = property_keys(selected_tasks, used['resources'].values(), documents)
     return [key for pin in project.libraries for item in pin.library.get('settings', [])
             if item.get('required', True) and (key := setting_key(pin.alias, item['key'])) in refs
@@ -764,7 +808,13 @@ def broken_exports(previous: LibraryRelease, current: LibraryRelease) -> list[st
                     schema_ids.extend(resolved_schema_reference(ref, '', paths, names) for ref in schema_references(text))
             return task.input_schema, task.output_schema, boundary, closure(schema_ids)
 
-        return {'tasks': task_contract, 'resources': lambda item: item.type, 'schemas': lambda item: closure([item.id])}
+        def resource_contract(item):
+            controls = ('brokerType', 'amqpVersion', 'sslEnabled', 'tlsEnabled', 'scheme', 'connectorMode',
+                        'securityProtocol', 'authenticationType', 'authentication', 'sslMode', 'encrypt',
+                        'driver', 'connectionMode', 'verifyTls', 'trustServerCertificate')
+            return item.type, tuple((key, item.config.get(key)) for key in controls)
+
+        return {'tasks': task_contract, 'resources': resource_contract, 'schemas': lambda item: closure([item.id])}
 
     old_contracts, new_contracts = contracts(previous), contracts(current)
     for category in ASSETS:

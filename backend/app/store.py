@@ -93,6 +93,7 @@ def save_project(project: Project, *, enforce_names: bool = False) -> Project:
     metadata = project.model_dump(exclude={'tasks','resources','process'})
     if project.libraries:
         metadata['schemas'] = [item.model_dump() for item in project.schemas if not item.library_origin]
+        metadata['custom_functions'] = [item.model_dump() for item in project.custom_functions if not item.library_origin]
     active_task_files = set()
     for task in project.tasks:
         if project.libraries and task.library_origin: continue

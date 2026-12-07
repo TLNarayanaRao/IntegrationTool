@@ -1,4 +1,4 @@
-import {useEffect,useState} from "react";
+import {useState} from "react";
 import {CheckCircle2,FileUp,Globe,Play,ShieldCheck,X} from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import {DEFAULT_PACKAGE, PackageDialog, packagePaths} from "./ProjectPackages";
@@ -51,7 +51,7 @@ async function api(path:string,body:any){
   return result;
 }
 
-export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepareUpdate,onUpdated,onClose,onApply,onHost}: {resources:any[];tasks:any[];packages:string[];projectId:string;onPrepareUpdate:()=>Promise<unknown>;onUpdated:(project:any)=>void;onClose:()=>void;onApply:(plan:any)=>Promise<void>;onHost:(taskId:string)=>Promise<any>}){
+export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepareUpdate,onUpdated,onClose,onApply,onHost}: {resources:any[];tasks:any[];packages:string[];projectId:string;onPrepareUpdate:()=>Promise<unknown>;onUpdated:(project:any,warnings:string[])=>void;onClose:()=>void;onApply:(plan:any)=>Promise<void>;onHost:(taskId:string,warnings?:string[])=>Promise<any>}){
   const servers=resources.filter(resource=>resource.type==="http"&&resource.config?.connectorMode!=="client");
   const [document,setDocument]=useState("");const [validated,setValidated]=useState<any>(null);const [selected,setSelected]=useState<string[]>([]);
   const [operationFilter,setOperationFilter]=useState("");
@@ -62,7 +62,7 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
   const [scheme,setScheme]=useState("http");const [certificateFile,setCertificateFile]=useState("");const [privateKeyFile,setPrivateKeyFile]=useState("");
   const [name,setName]=useState("");const [mode,setMode]=useState("stub");const [working,setWorking]=useState("");const [error,setError]=useState("");
   const [mockExamples,setMockExamples]=useState<Record<string,number>>({});
-  const [applied,setApplied]=useState<any>(null);const [endpoints,setEndpoints]=useState<any[]>([]);
+  const [applied,setApplied]=useState<any>(null);
   const [apiPackage,setApiPackage]=useState(DEFAULT_PACKAGE);const [newPackages,setNewPackages]=useState<string[]>([]);
   const [packageDialog,setPackageDialog]=useState<{parent?:string}|null>(null);
   const [updateTarget,setUpdateTarget]=useState('new');const [preview,setPreview]=useState<any>(null);const [reviewed,setReviewed]=useState(false);
@@ -83,7 +83,6 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
   const resetPreview=()=>{setPreview(null);setReviewed(false);};
   const chooseOperations=(values:string[])=>{setSelected(values);resetPreview();};
   const destinations=packagePaths([...packages,...newPackages]);
-  useEffect(()=>{const listener=(event:KeyboardEvent)=>{if(event.key==="Escape"&&!working&&!packageDialog)onClose();};window.addEventListener("keydown",listener);return()=>window.removeEventListener("keydown",listener);},[onClose,working,packageDialog]);
   const updateDocument=(text:string)=>{setDocument(text);setValidated(null);setSelected([]);setMockExamples({});setOperationFilter("");setError("");resetPreview();};
   const load=async(file?:File)=>{if(!file)return;if(file.size>8*1024*1024){setError("The API document limit is 8 MiB.");return;}setWorking("Loading API document…");try{const text=await file.text();setDocuments({[file.name]:text});setDocumentPath(file.name);updateDocument(text);}catch{setError("The API document could not be read.");}finally{setWorking("");}};
   const loadFolder=async(files:FileList|null)=>{
@@ -125,11 +124,12 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
         plan=await api("/api/api-blueprint/plan",{document,referenceDocuments,documentPath,operationIds:selected,connection,name,responseMode:mode,mockExamples:mockSelection,packagePath:apiPackage});
         await onApply(plan);setApplied(plan);
       }
-      const result=await onHost(plan.tasks[0].id);setEndpoints(result.endpoints||[]);
+      await onHost(plan.tasks[0].id,plan.warnings);
+      onClose();
     }catch(error:any){setError(error.message);}finally{setWorking("");}
   };
   const selectTarget=(id:string)=>{
-    setUpdateTarget(id);setApplied(null);setEndpoints([]);setPrepared(false);setMockExamples({});resetPreview();
+    setUpdateTarget(id);setApplied(null);setPrepared(false);setMockExamples({});resetPreview();
     if(id==='new'){setConnectionId('new');return;}
     const resource=resources.find(resource=>resource.id===id);
     setConnectionId(id);setApiPackage(resource.package_path||DEFAULT_PACKAGE);setDocuments({});setDocumentPath('');
@@ -145,12 +145,12 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
     setWorking('Applying reviewed API update…');setError('');
     try{
       const result=await api(`/api/projects/${encodeURIComponent(projectId)}/api-blueprint/apply`,{...updateRequest(),expectedRevision:preview.revision,previewToken:preview.token,reviewed});
-      onUpdated(result.project);
-      const tasks=result.project.tasks.filter((task:any)=>task.activities.some((activity:any)=>activity.type==='rest'&&activity.config?.operation==='receiver'&&activity.config?.resourceId===updateTarget));
-      setApplied({tasks,warnings:result.changes.warnings});setPreview(null);
+      onUpdated(result.project,result.changes.warnings);
+      onClose();
     }catch(error:any){setError(error.message);}finally{setWorking('');}
   };
-  return <><ModalLayer className="modal-backdrop api-blueprint-layer"><section className="api-blueprint" role="dialog" aria-modal="true" aria-labelledby="api-blueprint-title" inert={!!packageDialog}>
+  return <><ModalLayer className="modal-backdrop api-blueprint-layer"><section className="api-blueprint" role="dialog" aria-modal="true" aria-labelledby="api-blueprint-title" inert={!!packageDialog}
+    onKeyDown={event=>{if(event.key==='Escape'&&!working&&!packageDialog){event.stopPropagation();onClose();}}}>
     <header><div><Globe/><h2 id="api-blueprint-title">MINA API Blueprint</h2></div><button aria-label="Close API Blueprint" onClick={onClose} disabled={!!working}><X/></button></header>
     <main>
       <p>Load a RAML 1.0, OpenAPI or Swagger contract, validate its operations, then create or safely update editable API flows. One Run hosts all selected operations together.</p>
@@ -199,8 +199,8 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
         {!!preview.requiresReview&&!preview.conflicts.length&&<label className="api-blueprint-review"><input type="checkbox" aria-label="I reviewed the API contract changes" checked={reviewed} disabled={!!working} onChange={event=>setReviewed(event.target.checked)}/>I reviewed the contract changes and will check retained mappings against changed schemas.</label>}
       </section>}
       {error&&<p role="alert" className="api-blueprint-error">{error}</p>}
-      {applied&&<div className="api-blueprint-result"><b>{applied.tasks.length} editable API tasks saved.</b>{applied.warnings.map((warning:string)=><p key={warning}>{warning}</p>)}{endpoints.map(endpoint=><p key={endpoint.activityId+endpoint.taskId}><b>{endpoint.methods.join(", ")}</b> <code>{endpoint.configuredUrl}</code></p>)}{endpoints.length>0&&<p>API is listening. Use Studio Stop to release its ports.</p>}</div>}
+      {applied&&<div className="api-blueprint-result"><b>{applied.tasks.length} editable API tasks saved.</b>{(applied.warnings||[]).map((warning:string)=><p key={warning}>{warning}</p>)}</div>}
     </main>
-    <footer><span role="status">{working|| (applied?`API tasks saved in ${apiPackage}.`:updating?"Preview first. Existing implementations are preserved.":"No API tasks or server connections are changed until you create the API.")}</span><button disabled={!!working} onClick={onClose}>Close</button>{updating&&preview&&!applied&&<button disabled={!!working} onClick={()=>void previewUpdate()}>Refresh preview</button>}<button className="primary" disabled={!!working||!validated||!selected.length||endpoints.length>0||!!(updating&&!applied&&preview&&(preview.conflicts.length||(preview.requiresReview&&!reviewed)))} onClick={()=>void (updating&&!applied?(preview?applyUpdate():previewUpdate()):create())}><Play/>{applied?"Host API":updating?(preview?"Apply reviewed update":"Preview update"):"Create & host API"}</button></footer>
+    <footer><span role="status">{working|| (applied?`API tasks saved in ${apiPackage}.`:updating?"Preview first. Existing implementations are preserved.":"No API tasks or server connections are changed until you create the API.")}</span><button disabled={!!working} onClick={onClose}>Close</button>{updating&&preview&&!applied&&<button disabled={!!working} onClick={()=>void previewUpdate()}>Refresh preview</button>}<button className="primary" disabled={!!working||!validated||!selected.length||!!(updating&&!applied&&preview&&(preview.conflicts.length||(preview.requiresReview&&!reviewed)))} onClick={()=>void (updating&&!applied?(preview?applyUpdate():previewUpdate()):create())}><Play/>{applied?"Host API":updating?(preview?"Apply reviewed update":"Preview update"):"Create & host API"}</button></footer>
   </section></ModalLayer>{packageDialog&&<PackageDialog paths={destinations} parent={packageDialog.parent} onClose={()=>setPackageDialog(null)} onSave={path=>{setNewPackages(current=>[...current,path]);setApiPackage(path);setPackageDialog(null);}}/>}</>;
 }

@@ -19,6 +19,16 @@ Only explicitly selected product source files and guides are read. The generator
 
 Open a Studio menu with a click or the Down Arrow. Use the arrow keys to move through available commands, Enter to activate one, and Escape to return to the menu button. Menus scroll when the window is too short to display all commands.
 
+In **Samples → MINA Templates**, open **Router–Main Integration Template**.
+Select a starter to import an editable copy with that activity at the head of
+Router, or select **Import as is** to keep Router callable from **Test Subtask**.
+The imported Main and its child tasks stay intact. Configure the chosen transport
+before running. The File Poller routes the file-event metadata. Add Read File when
+you need file contents. The sample's JSON transports expect a JSON body. For SQS
+and S3 notification queues set `router.queueUrl`. For PostgreSQL CDC set
+`router.cdcChannel` and the runtime CDC connection setting. The sample chooser
+closes after a successful import and keeps errors visible for retry.
+
 In an activity's **Input → Functions** tab, double-click a built-in, XPath, or project function to open its reference. You can also focus the function and press **F1**. Built-in and XPath references include a signature, sample inputs, and an example result. For a project function, enter a JSON array of sample arguments and select **Evaluate example** to see the result. Use **Close** or **Escape** to return to the Input editor.
 
 In an activity's **Input** tab, drag a complex field from **Data** onto a complex

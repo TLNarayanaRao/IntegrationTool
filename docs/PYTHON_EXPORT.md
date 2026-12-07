@@ -21,6 +21,19 @@ the directory. To map the name of the first matching file from a preceding
 poll, use `${last.files.0.fileName}`. Numeric segments in these paths use
 zero-based indexes.
 
+Studio Run, Debug and both Python archives share the trigger rules for root
+activities. Pub/Sub **Pull** and JMS **Wait Request** are explicit one-shot
+operations. Use **Subscribe** or **Receive Message** for a continuously listening
+starter. Put the event directly at the root in new tasks. Direct Python retains
+support for existing Starter Tasks that use a Start wrapper in front of a true
+listener.
+
+The listener honors explicit `received` and `count` values and can process an
+event identified only by a message ID. A scheduler with `repeatEnabled` bound to
+the text `false` is a one-shot schedule in both archive modes. A cron schedule
+continues to calculate its next trigger. In a managed deployment, the application
+can remain idle after its one-shot starter completes.
+
 ## Parallel branches and joins
 
 Multiple eligible success transitions start parallel branches. When all branches
