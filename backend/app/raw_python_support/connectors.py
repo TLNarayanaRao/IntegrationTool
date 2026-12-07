@@ -201,7 +201,7 @@ async def snowflake(operation: str, connection: dict, cfg: dict, payload: Any) -
 
 
 async def amqp(operation: str, connection: dict, cfg: dict, payload: Any, ctx=None) -> dict:
-    from .native.amqp import amqp_adapter
+    from .native.amqp import amqp_adapter, receive_message
     if cfg.get('confirmOnSuccess'):
         cfg = {**cfg, 'acknowledgeMode': 'Client'}
     destination = str(cfg.get('queueName') or cfg.get('topicName') or cfg.get('entityName') or connection.get('entityName') or 'default')
@@ -226,14 +226,17 @@ async def amqp(operation: str, connection: dict, cfg: dict, payload: Any, ctx=No
         activity = {**cfg, 'body': cfg.get('body', cfg.get('message', payload))}
         return await asyncio.to_thread(amqp_adapter.send, connection, activity)
     if operation in {'get', 'receive'}:
-        message, callback = await asyncio.to_thread(amqp_adapter.get, connection, cfg)
+        message, callback = await receive_message(connection, cfg)
         if not message: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
         if callback:
             from uuid import uuid4
             token = str(uuid4())
-            if cfg.get('confirmOnSuccess'):
+            if cfg.get('confirmOnSuccess') or getattr(callback, 'workflow_managed', False):
                 async def settle(success):
-                    await asyncio.to_thread(callback if success else callback.release)
+                    await asyncio.shield(asyncio.to_thread(callback if success else callback.release))
+                async def reject():
+                    await asyncio.shield(asyncio.to_thread(callback, True))
+                settle.dead_letter = reject
                 _track_delivery(ctx, token, settle)
             else:
                 _AMQP_SETTLEMENTS[token] = callback
@@ -241,6 +244,11 @@ async def amqp(operation: str, connection: dict, cfg: dict, payload: Any, ctx=No
         return {'received': True, **message}
     if operation == 'dead_letter':
         token = str(cfg.get('settlementToken') or cfg.get('ackId') or '')
+        pending = ctx.transport.get('brokerDeliveries', {}) if ctx is not None else {}
+        if reject := getattr(pending.get(token), 'dead_letter', None):
+            pending.pop(token)
+            await reject()
+            return {'status': 'Success', 'settlementToken': token}
         callback = _AMQP_SETTLEMENTS.pop(token, None)
         if not callback: raise RuntimeError('AMQP settlement token was not found or expired')
         result = callback(True)

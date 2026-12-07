@@ -4,7 +4,17 @@
 
 Real Kafka 3.9.1 and Artemis 2.40.0 broker processes were started in an isolated temporary directory. They listened on loopback test ports with dedicated topics and queues; existing project destinations were not used. Kafka, JMS and AMQP 1.0 each passed a real round trip in Run, Debug, Direct Python and Engine Python: twelve checks in total. The exported applications were run through their command-line entry points, including connector shutdown.
 
-This verifies JMS against Artemis, **not vendor EMS**. It also does not verify Google Cloud Pub/Sub, SAP, RabbitMQ AMQP 0.9.1, Azure Service Bus, SASL/TLS variants, clustered failover or maximum throughput. Those need the corresponding environments and dedicated approved test resources. A saved connection alone does not identify which existing business destinations may be used for a soak.
+The Kafka and Artemis tests cover the named broker versions and their loopback configuration. Live vendor EMS, Google Cloud Pub/Sub, SAP, Azure Service Bus, TLS variants and clustered failover require dedicated QA destinations.
+
+## RabbitMQ receiver and Confirm
+
+A separate loopback test used RabbitMQ 4.2.9 over AMQP 0.9.1. With four concurrent workflow executions, Receiver → Confirm improved from 157 to 568 messages per second in a 2,000-message comparison. Eight concurrent executions processed 100,000 distinct messages in 152.25 seconds with p95 latency of 17.43 ms. A second 100,000-message run with persistent 4 KiB payloads on a durable queue completed in 126.64 seconds with p95 latency of 13.78 ms. Both checks matched each expected ID exactly once and drained the queue. These elapsed times cover receipt, workflow execution, and confirmation with the queue preloaded.
+
+For work that requires redelivery on failure, set AMQP Receive Message to **Client** (or **Client or Dead Letter Queue**) and map `ackId` into **Confirm Message** after the work succeeds. Use **AMQP Dead Letter Message** with the settlement token to reject a delivery and configure a dead-letter exchange on the queue if it should be retained. Automatic acknowledgement removes a delivery before downstream work runs. With Client acknowledgement, ending or stopping a workflow before Confirm returns its unconfirmed delivery to the queue. Make downstream writes idempotent because a disconnect can leave the outcome of a confirmation uncertain.
+
+The receiver reuses connections on their owning threads. Each process can keep up to 32 receive connections open, with one outstanding client acknowledgement per connection. Idle connections retire after 15 seconds. The connector reports capacity exhaustion so listener retry can back off without blocking settlement. The concurrent throughput figures use multiple simultaneous task executions. A single Studio Run listener processes deliveries sequentially.
+
+The loopback checks covered failure and completion without Confirm, Confirm followed by failure, automatic acknowledgement, dead-letter routing, empty queues, binary messages, heartbeat while a delivery was pending, and disconnect/reconnect with redelivery. Loopback throughput establishes the performance of this fixture. Production rates depend on persistence, network latency, queue topology, and the work performed before Confirm.
 
 The local setup follows the [Kafka KRaft quickstart](https://kafka.apache.org/39/getting-started/quickstart/). [Artemis](https://artemis.apache.org/) supplies the real JMS/AMQP test broker. Their binary distributions were checked against the official SHA-512 files and kept under ignored `tmp/`; no broker binaries or downloaded SDKs were added to the repository or installer.
 

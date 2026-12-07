@@ -278,7 +278,7 @@ class DebugManager:
         frame = state['frames'][-1]
         task = next(item for item in state['project'].tasks if item.id == frame['taskId'])
         activity = next(item for item in task.activities if item.id == frame['activityId'])
-        if activity.config.get('confirmOnSuccess'):
+        if activity.config.get('confirmOnSuccess') or self.runtime.manages_acknowledgement(output):
             state['managedDelivery'] = output
         intake_started = perf_counter()
         ctx = frame['context']; ctx['input'] = output; ctx['last'] = output; ctx['context']['activityId'] = activity.id

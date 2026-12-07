@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import zipfile
@@ -191,6 +192,52 @@ class RemainingActivityResources(unittest.TestCase):
             with patch.object(amqp, '_rabbit_connection', return_value=connection):
                 with self.assertRaises((ValueError, AttributeError)): amqp.get({'brokerType': 'RabbitMQ'}, {'acknowledgeMode': 'Client'})
             connection.close.assert_called_once()
+
+    def test_rabbit_managed_receives_reuse_the_owner_thread_and_release_unconfirmed_delivery(self):
+        connection, channel = self.rabbit()
+        result = channel.basic_get.return_value
+        threads = []
+        def observe(value):
+            def call(*args, **kwargs):
+                threads.append(threading.get_ident())
+                return value
+            return call
+
+        channel.basic_get.side_effect = observe(result)
+        channel.basic_ack.side_effect = observe(None)
+        channel.basic_nack.side_effect = observe(None)
+        config = {'brokerType': 'RabbitMQ', 'hostPort': 'owner-thread-fixture'}
+        activity = {'operation': 'receive', 'acknowledgeMode': 'Client'}
+        with patch.object(amqp, '_rabbit_connection', return_value=connection) as opening:
+            _, confirm = amqp.get(config, activity)
+            self.assertTrue(confirm.workflow_managed)
+            confirm()
+            _, retry = amqp.get(config, activity)
+            retry.release()
+            retry()
+        opening.assert_called_once()
+        channel.basic_ack.assert_called_once_with(1)
+        channel.basic_nack.assert_called_once_with(1, requeue=True)
+        self.assertEqual(len(set(threads)), 1)
+        self.assertNotIn(threading.get_ident(), threads)
+
+    def test_cancelling_managed_amqp_receive_releases_the_late_delivery(self):
+        async def exercise():
+            started, finish = threading.Event(), threading.Event()
+            callback = MagicMock()
+            def receive(*_):
+                started.set()
+                self.assertTrue(finish.wait(5))
+                return {'messageId': 'late'}, callback
+            with patch.object(amqp.amqp_adapter, 'get', side_effect=receive):
+                task = asyncio.create_task(amqp.receive_message({}, {'confirmOnSuccess': True}))
+                self.assertTrue(await asyncio.to_thread(started.wait, 5))
+                task.cancel()
+                finish.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            callback.release.assert_called_once()
+        asyncio.run(exercise())
 
     def test_azure_auto_manual_empty_and_error_paths_close_resources(self):
         sdk = types.ModuleType('azure.servicebus')

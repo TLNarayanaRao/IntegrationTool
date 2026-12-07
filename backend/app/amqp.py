@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import ssl
+import threading
+import time
 import uuid
+from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
+from queue import Empty, Queue
 from typing import Any
 
 
@@ -40,8 +45,171 @@ def _rabbit_connection(config: dict):
         if config.get("clientCertificateFile") and config.get("clientKeyFile"):
             context.load_cert_chain(config.get("clientCertificateFile"), config.get("clientKeyFile"), config.get("clientKeyPassword") or None)
         ssl_options = pika.SSLOptions(context, host)
-    parameters = pika.ConnectionParameters(host=host, port=port, virtual_host=config.get("virtualHost") or "/", credentials=credentials, socket_timeout=float(config.get("connectionTimeoutMsec") or 30000) / 1000, heartbeat=int(config.get("heartbeatSeconds") or 60), connection_attempts=max(1, int(config.get("retryAttempts") or 1)), retry_delay=float(config.get("retryIntervalMsec") or 3000) / 1000, ssl_options=ssl_options)
+    timeout = float(config.get("connectionTimeoutMsec") or 30000) / 1000
+    parameters = pika.ConnectionParameters(host=host, port=port, virtual_host=config.get("virtualHost") or "/", credentials=credentials, socket_timeout=timeout, blocked_connection_timeout=timeout, heartbeat=int(config.get("heartbeatSeconds") or 60), connection_attempts=max(1, int(config.get("retryAttempts") or 1)), retry_delay=float(config.get("retryIntervalMsec") or 3000) / 1000, ssl_options=ssl_options)
     return pika.BlockingConnection(parameters)
+
+
+_rabbit_lanes = []
+_rabbit_lock = threading.Lock()
+
+
+class _RabbitReceiveLane:
+    """Own one Pika connection and at most one unsettled delivery."""
+    def __init__(self, config):
+        self.config = dict(config)
+        self.commands = Queue()
+        self.busy = True
+        self.idle_since = time.monotonic()
+        threading.Thread(target=self.run, name="mina-rabbit-receive", daemon=True).start()
+
+    def call(self, operation, *args):
+        result = Future()
+        self.commands.put((operation, args, result))
+        return result.result()
+
+    def release(self):
+        with _rabbit_lock:
+            self.idle_since = time.monotonic()
+            self.busy = False
+
+    def run(self):
+        connection = channel = None
+
+        def disconnect():
+            nonlocal connection, channel
+            if connection is not None and connection.is_open:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+            connection = channel = None
+
+        while True:
+            try:
+                operation, args, result = self.commands.get(timeout=.25)
+            except Empty:
+                with _rabbit_lock:
+                    if not self.busy and time.monotonic() - self.idle_since >= 15:
+                        _rabbit_lanes.remove(self)
+                        break
+                if connection is not None:
+                    try:
+                        connection.process_data_events(time_limit=0)
+                    except Exception:
+                        disconnect()
+                continue
+            try:
+                if operation == 'get':
+                    if connection is None or not connection.is_open:
+                        connection = _rabbit_connection(self.config)
+                        channel = connection.channel()
+                    queue, auto_ack = args
+                    result.set_result(channel.basic_get(queue=queue, auto_ack=auto_ack))
+                elif channel is None or not channel.is_open:
+                    raise AmqpAdapterError("RabbitMQ connection closed before message settlement", "AMQPConnectionException")
+                else:
+                    tag, acknowledge, requeue = args
+                    if acknowledge:
+                        channel.basic_ack(tag)
+                    else:
+                        channel.basic_nack(tag, requeue=requeue)
+                    result.set_result(None)
+            except Exception as exc:
+                disconnect()
+                result.set_exception(exc)
+        disconnect()
+
+
+def _rabbit_receive(config, activity, client_ack):
+    with _rabbit_lock:
+        lane = next((entry for entry in _rabbit_lanes if not entry.busy and entry.config == config), None)
+        if lane:
+            lane.busy = True
+        elif len(_rabbit_lanes) < 32:
+            lane = _RabbitReceiveLane(config)
+            _rabbit_lanes.append(lane)
+        else:
+            # Waiters must not occupy the executor needed to settle existing deliveries.
+            raise AmqpAdapterError("RabbitMQ receiver capacity is busy", "AMQPConnectionException")
+
+    method = None
+    try:
+        method, props, body = lane.call('get', _address(config, activity), not client_ack)
+        if not method:
+            lane.release()
+            return None, None
+        output = _rabbit_message(method, props, body, activity)
+    except Exception:
+        if method and client_ack:
+            try:
+                lane.call('settle', method.delivery_tag, False, True)
+            except Exception:
+                pass
+        lane.release()
+        raise
+    if not client_ack:
+        lane.release()
+        return output, None
+
+    lock = threading.Lock()
+    settled = False
+
+    def complete(acknowledge, requeue):
+        nonlocal settled
+        with lock:
+            if settled:
+                return
+            settled = True
+        try:
+            lane.call('settle', method.delivery_tag, acknowledge, requeue)
+        finally:
+            lane.release()
+
+    def settle(dead=False):
+        complete(not dead, False)
+    settle.release = lambda: complete(False, True)
+    settle.workflow_managed = True
+    return output, settle
+
+
+def _rabbit_message(method, props, body, activity):
+    return {
+        "UserProperties": props.headers or {},
+        "MessageProperties": {
+            "deliveryMode": props.delivery_mode == 2, "messageID": props.message_id,
+            "timestamp": props.timestamp, "expiration": props.expiration, "priority": props.priority,
+            "type": props.type, "contentType": props.content_type, "correlationID": props.correlation_id,
+            "redelivered": bool(getattr(method, "redelivered", False)),
+        },
+        "body": body if activity.get("messageType") == "BytesMessage" else body.decode(errors="replace"),
+        "messageId": props.message_id or str(uuid.uuid4()),
+    }
+
+
+async def receive_message(config, activity):
+    """Release a managed delivery if its awaiting workflow is cancelled."""
+    operation = asyncio.to_thread(amqp_adapter.get, config, activity)
+    if not (_rabbit_receiver(config, activity) or _as_bool(activity.get("confirmOnSuccess"))):
+        return await operation
+    pending = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        try:
+            _, callback = await pending
+            if release := getattr(callback, 'release', None):
+                await asyncio.to_thread(release)
+        except Exception:
+            # A broken client connection already releases any unsettled delivery.
+            pass
+        raise
+
+
+def _rabbit_receiver(config, activity):
+    return (config.get('brokerType') == 'RabbitMQ' and
+            (config.get('amqpVersion') or 'AMQP-0-9-1') == 'AMQP-0-9-1' and
+            activity.get('operation') == 'receive')
 
 
 def _address(config: dict, activity: dict) -> str:
@@ -208,7 +376,7 @@ def _settlement(resources, acknowledge):
 def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
     with ExitStack() as resources:
         broker = str(config.get("brokerType") or "Qpid-1-0")
-        client_ack = str(activity.get("acknowledgeMode") or "Auto") != "Auto"
+        client_ack = str(activity.get("acknowledgeMode") or "Auto").strip().lower() not in ("auto", "automatic")
         if broker == "AzureSB-1-0":
             try:
                 from azure.servicebus import ServiceBusReceiveMode
@@ -236,11 +404,13 @@ def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
             except Exception as exc:
                 raise AmqpAdapterError(str(exc), "AMQPPluginException") from exc
         if broker == "RabbitMQ" and str(config.get("amqpVersion") or "AMQP-0-9-1") == "AMQP-0-9-1":
+            if _rabbit_receiver(config, activity):
+                return _rabbit_receive(config, activity, client_ack)
             connection = _rabbit_connection(config); resources.callback(connection.close)
             channel = connection.channel(); queue = _address(config, activity)
             channel.basic_qos(prefetch_count=int(activity.get("prefetchCount") or 20)); method, props, body = channel.basic_get(queue=queue, auto_ack=not client_ack)
             if not method: return None, None
-            output = {"UserProperties": props.headers or {}, "MessageProperties": {"deliveryMode": props.delivery_mode == 2, "messageID": props.message_id, "timestamp": props.timestamp, "expiration": props.expiration, "priority": props.priority, "type": props.type, "contentType": props.content_type, "correlationID": props.correlation_id}, "body": body.decode(errors="replace") if activity.get("messageType", "TextMessage") != "BytesMessage" else body, "messageId": props.message_id or str(uuid.uuid4())}
+            output = _rabbit_message(method, props, body, activity)
             callback = _settlement(resources, lambda dead: channel.basic_nack(method.delivery_tag, requeue=False) if dead else channel.basic_ack(method.delivery_tag)) if client_ack else None
             return output, callback
         try:

@@ -659,7 +659,6 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         resource_id = str(cfg.get('resourceId') or '')
         resource = ctx.resources.get(resource_id)
         if not resource or resource.type != 'amqp': raise ValueError(f'{name} requires a shared AMQP connection')
-        return await connectors.amqp(operation, resolve(resource.config, ctx), cfg, ctx.last,
-                                     **({'ctx': ctx} if cfg.get('confirmOnSuccess') else {}))
+        return await connectors.amqp(operation, resolve(resource.config, ctx), cfg, ctx.last, ctx=ctx)
     # CAPABILITY amqp END
     raise NotImplementedError(f'Raw Python operation is not implemented: {kind}/{operation}')

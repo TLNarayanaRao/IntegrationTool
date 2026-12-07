@@ -15,7 +15,7 @@ from .transform_engine import execute_activity_async as execute_transform_activi
 from .sap import sap_adapter
 from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
-from .amqp import amqp_adapter
+from .amqp import amqp_adapter, receive_message as receive_amqp_message
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery
 from .mapping_literals import mapped_boundary, parse_literal
 from .xml_names import translate_xml_order
@@ -199,6 +199,10 @@ class WorkflowRuntime(DataFormats):
                         await result
                 except Exception:
                     logging.getLogger(__name__).exception('Could not release an unconfirmed delivery')
+
+    def manages_acknowledgement(self, delivery):
+        token = delivery.get('ackId') if isinstance(delivery, dict) else None
+        return bool(token and self.acknowledgements.get(token, {}).get('workflowManaged'))
 
     async def confirm_messages(self, handles) -> dict:
         handles = handles if isinstance(handles, list) else [handles]
@@ -721,7 +725,7 @@ class WorkflowRuntime(DataFormats):
                         self.log(logs, 'INFO', f'Event delivered: {process.name} / {current.name}', kind='event', taskId=process.id, runtimeActivityId=current.id, activityName=current.name, activityType=current.type, operation=operation)
                     else:
                         context['last'] = await self.execute_with_policy(current, context)
-                    if current is starts[0] and current.config.get('confirmOnSuccess'):
+                    if current is starts[0] and (current.config.get('confirmOnSuccess') or self.manages_acknowledgement(context['last'])):
                         context['_managedDelivery'] = context['last']
                     self.record_activity_output(current, context['last'], context, activity_input)
                 except Exception as exc: error = exc
@@ -1414,21 +1418,23 @@ class WorkflowRuntime(DataFormats):
             try:
                 if operation == 'send': return await asyncio.to_thread(amqp_adapter.send, rcfg, cfg)
                 if operation in ('get', 'receive'):
-                    message, callback = await asyncio.to_thread(amqp_adapter.get, rcfg, cfg)
+                    message, callback = await receive_amqp_message(rcfg, cfg)
                     if not message: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
                     if callback:
                         release = getattr(callback, 'release', None)
+                        async def settle(action):
+                            await asyncio.shield(asyncio.to_thread(action))
                         token = self.register_acknowledgement('amqp', message.get('messageId', ''),
-                            lambda: asyncio.to_thread(callback), (lambda: asyncio.to_thread(release)) if release else None)
+                            lambda: settle(callback), (lambda: settle(release)) if release else None)
                         # Dead Letter uses the provider's separate reject operation.
-                        self.acknowledgements[token]['deadLetter'] = callback
+                        self.acknowledgements[token].update(deadLetter=callback, workflowManaged=getattr(callback, 'workflow_managed', False))
                         message['settlementToken'] = token; message['ackId'] = token
                     return {'received': True, **message}
                 if operation == 'dead_letter':
                     token = str(cfg.get('settlementToken') or ''); pending = self.acknowledgements.pop(token, None)
                     if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
                     if callback := pending.get('deadLetter'):
-                        await asyncio.to_thread(callback, True)
+                        await asyncio.shield(asyncio.to_thread(callback, True))
                     return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
             except MinaFault: raise
             except Exception as exc: raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
