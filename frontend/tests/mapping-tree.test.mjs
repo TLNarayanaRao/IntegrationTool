@@ -63,6 +63,16 @@ test('keeps a saved item expression editable after the schema gains child fields
   assert.ok(rows.some(row=>row.key==='primary:Orders.Order.Price'));
 });
 
+test('a custom child is only shown in the occurrence that defines it', () => {
+  const rows = mappingTreeRows(fields, [
+    {target:'Orders.Order', operator:'for-each', source:'${input.orders}'},
+    {target:'Orders.Order', operator:'for-each', source:'${input.other}', occurrenceId:'copy', duplicateOf:'primary'},
+    {target:'Orders.Order.Note', source:'current()/note', customChild:true, occurrenceId:'copy'},
+  ]);
+  assert.equal(rows.find(row => row.key === 'copy:Orders.Order.Note')?.rule.source, 'current()/note');
+  assert.ok(!rows.some(row => row.key === 'primary:Orders.Order.Note'));
+});
+
 test('large schemas use indexed lookups rather than scanning every field for each row', () => {
   let pathReads = 0;
   const largeFields = [{path:'root',name:'root',depth:0}, ...Array.from({length:3000}, (_,i) => ({

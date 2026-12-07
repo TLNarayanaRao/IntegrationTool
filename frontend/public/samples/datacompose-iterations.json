@@ -1,0 +1,543 @@
+{
+  "id": "sample-datacompose-iterations",
+  "name": "DataCompose Iterations and Groups",
+  "description": "Group order lines by region, sort the groups, and iterate each group with a fresh position.",
+  "active_environment": "local",
+  "active_task_id": "main",
+  "properties": {
+    "local": []
+  },
+  "resources": [],
+  "tasks": [
+    {
+      "id": "main",
+      "name": "Run-Sample",
+      "kind": "starter",
+      "package_path": "Demo",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": "integer"
+                },
+                "firstSku": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "sku": {
+                        "type": "string"
+                      },
+                      "position": {
+                        "type": "integer"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      },
+                      "original": {
+                        "type": "object",
+                        "properties": {
+                          "region": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "region",
+                          "sku",
+                          "qty"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "sku",
+                      "position",
+                      "quantity",
+                      "original"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "position",
+                "firstSku",
+                "lines"
+              ]
+            }
+          }
+        },
+        "required": [
+          "regions"
+        ]
+      },
+      "activities": [
+        {
+          "id": "timer",
+          "type": "timer",
+          "name": "Start-Demo",
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          },
+          "position": {
+            "x": 80,
+            "y": 150
+          }
+        },
+        {
+          "id": "call",
+          "type": "call_task",
+          "name": "Group-Order-Lines",
+          "config": {
+            "taskId": "compose",
+            "inputMappings": {
+              "payload": "__mina_constant__:{\"lines\":[{\"region\":\"West\",\"sku\":\"W1\",\"qty\":2},{\"region\":\"East\",\"sku\":\"E1\",\"qty\":3},{\"region\":\"West\",\"sku\":\"W2\",\"qty\":4}]}"
+            }
+          },
+          "position": {
+            "x": 285,
+            "y": 150
+          }
+        },
+        {
+          "id": "end",
+          "type": "end",
+          "name": "End",
+          "config": {},
+          "position": {
+            "x": 490,
+            "y": 150
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "main-1",
+          "source": "timer",
+          "target": "call",
+          "type": "success"
+        },
+        {
+          "id": "main-2",
+          "source": "call",
+          "target": "end",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "compose",
+      "name": "Group-Order-Lines",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "region": {
+                  "type": "string"
+                },
+                "sku": {
+                  "type": "string"
+                },
+                "qty": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "region",
+                "sku",
+                "qty"
+              ]
+            }
+          }
+        },
+        "required": [
+          "lines"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": "integer"
+                },
+                "firstSku": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "sku": {
+                        "type": "string"
+                      },
+                      "position": {
+                        "type": "integer"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      },
+                      "original": {
+                        "type": "object",
+                        "properties": {
+                          "region": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "region",
+                          "sku",
+                          "qty"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "sku",
+                      "position",
+                      "quantity",
+                      "original"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "position",
+                "firstSku",
+                "lines"
+              ]
+            }
+          }
+        },
+        "required": [
+          "regions"
+        ]
+      },
+      "activities": [
+        {
+          "id": "start",
+          "type": "start",
+          "name": "Start",
+          "config": {},
+          "position": {
+            "x": 80,
+            "y": 150
+          }
+        },
+        {
+          "id": "compose",
+          "type": "mapper",
+          "name": "DataCompose",
+          "config": {
+            "sourceSchema": {
+              "type": "object",
+              "properties": {
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "region": {
+                        "type": "string"
+                      },
+                      "sku": {
+                        "type": "string"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "region",
+                      "sku",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "lines"
+              ]
+            },
+            "targetSchema": {
+              "type": "object",
+              "properties": {
+                "regions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "position": {
+                        "type": "integer"
+                      },
+                      "firstSku": {
+                        "type": "string"
+                      },
+                      "lines": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "sku": {
+                              "type": "string"
+                            },
+                            "position": {
+                              "type": "integer"
+                            },
+                            "quantity": {
+                              "type": "integer"
+                            },
+                            "original": {
+                              "type": "object",
+                              "properties": {
+                                "region": {
+                                  "type": "string"
+                                },
+                                "sku": {
+                                  "type": "string"
+                                },
+                                "qty": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "region",
+                                "sku",
+                                "qty"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "sku",
+                            "position",
+                            "quantity",
+                            "original"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "position",
+                      "firstSku",
+                      "lines"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "regions"
+              ]
+            },
+            "mappings": [
+              {
+                "target": "regions",
+                "source": "${input.lines}",
+                "operator": "for-each-group",
+                "groupBy": "./region",
+                "sortBy": "current-grouping-key()"
+              },
+              {
+                "target": "regions.name",
+                "source": "current-grouping-key()"
+              },
+              {
+                "target": "regions.position",
+                "source": "position()"
+              },
+              {
+                "target": "regions.firstSku",
+                "source": "current()/sku"
+              },
+              {
+                "target": "regions.lines",
+                "source": "current-group()",
+                "operator": "for-each"
+              },
+              {
+                "target": "regions.lines.sku",
+                "source": "current-element()/sku"
+              },
+              {
+                "target": "regions.lines.position",
+                "source": "position()"
+              },
+              {
+                "target": "regions.lines.quantity",
+                "source": "./qty"
+              },
+              {
+                "target": "regions.lines.original",
+                "source": ".",
+                "operator": "copy-of"
+              }
+            ],
+            "sampleInput": {
+              "lines": [
+                {
+                  "region": "West",
+                  "sku": "W1",
+                  "qty": 2
+                },
+                {
+                  "region": "East",
+                  "sku": "E1",
+                  "qty": 3
+                },
+                {
+                  "region": "West",
+                  "sku": "W2",
+                  "qty": 4
+                }
+              ]
+            },
+            "validateOutput": true,
+            "testCases": [
+              {
+                "name": "Grouped lines and nested positions",
+                "input": {
+                  "lines": [
+                    {
+                      "region": "West",
+                      "sku": "W1",
+                      "qty": 2
+                    },
+                    {
+                      "region": "East",
+                      "sku": "E1",
+                      "qty": 3
+                    },
+                    {
+                      "region": "West",
+                      "sku": "W2",
+                      "qty": 4
+                    }
+                  ]
+                },
+                "expected": {
+                  "regions": [
+                    {
+                      "name": "East",
+                      "position": 1,
+                      "firstSku": "E1",
+                      "lines": [
+                        {
+                          "sku": "E1",
+                          "position": 1,
+                          "quantity": 3,
+                          "original": {
+                            "region": "East",
+                            "sku": "E1",
+                            "qty": 3
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "name": "West",
+                      "position": 2,
+                      "firstSku": "W1",
+                      "lines": [
+                        {
+                          "sku": "W1",
+                          "position": 1,
+                          "quantity": 2,
+                          "original": {
+                            "region": "West",
+                            "sku": "W1",
+                            "qty": 2
+                          }
+                        },
+                        {
+                          "sku": "W2",
+                          "position": 2,
+                          "quantity": 4,
+                          "original": {
+                            "region": "West",
+                            "sku": "W2",
+                            "qty": 4
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 285,
+            "y": 150
+          }
+        },
+        {
+          "id": "end",
+          "type": "end",
+          "name": "End",
+          "config": {},
+          "position": {
+            "x": 490,
+            "y": 150
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "compose-1",
+          "source": "start",
+          "target": "compose",
+          "type": "success"
+        },
+        {
+          "id": "compose-2",
+          "source": "compose",
+          "target": "end",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

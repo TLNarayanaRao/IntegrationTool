@@ -4,7 +4,7 @@ export function loopFocusSuggestions(paths: string[], prefix: string, requested 
   const match = /(?:^|[\s(,=<>!])([\w.-]*)$/.exec(unquoted);
   if (!match || (!match[1] && !requested)) return [];
   const token = match[1].toLowerCase();
-  return paths.filter(path => (path === "." || path === ".." || /^(?:current|current-group|current-grouping-key|position|parent-item)\(\)$/.test(path))
+  return paths.filter(path => (path === "." || path === ".." || /^(?:current|current-element|current-group|current-grouping-key|position|parent-item)\(\)$/.test(path))
     && path.startsWith(token)).map(path => ({label: path, insert: path}));
 }
 

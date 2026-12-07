@@ -9,7 +9,7 @@ from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
-from .mapper import INPUT_OCCURRENCES, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_group_identity, mapping_source_parent, resolve_loop_focus, validate_output, execute_async as execute_mapping_async
+from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, resolve_loop_focus, validate_output, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
 from .sap import sap_adapter
@@ -28,6 +28,7 @@ from .time_utils import log_timestamp
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .flow_graph import parallel_plan, execute_parallel
+from .variable_state import SharedVariables
 
 class RuntimeErrorWithLogs(Exception): pass
 _NO_EVENT_OUTPUT = object()
@@ -37,7 +38,7 @@ class WorkflowRuntime(DataFormats):
         self.activity_circuits = ActivityCircuits()
         self.messages: dict[str, list[dict]] = {}
         self.acknowledgements: dict[str, dict] = {}
-        self.shared_variables: dict[str, Any] = {}
+        self.shared_variables = SharedVariables()
         self.group_locks: dict[str, asyncio.Lock] = {}
         self.background_groups: WeakValueDictionary[tuple, asyncio.Semaphore] = WeakValueDictionary()
         self._publisher_lock = threading.Lock()
@@ -72,6 +73,7 @@ class WorkflowRuntime(DataFormats):
         return f'mina-run:{self._jms_scope_id}:{project_id}'
 
     def close_application_senders(self, project_id: str):
+        self.shared_variables.clear_application(project_id)
         from .http_transport import close_clients
         close_clients(project_id)
         if self._jms_executor is not None or self._jms_receivers_used:
@@ -476,7 +478,7 @@ class WorkflowRuntime(DataFormats):
             raise MinaFault(f'{group.name}: route timeout must be finite and nonnegative', fault_type='GROUP_VALIDATION')
 
         async def run_route(entry, body, payload, index, item=False):
-            branch = {**snapshot, 'vars': {**snapshot['vars']}}
+            branch = {**snapshot, 'vars': {**snapshot['vars']}, '_jobVariables': ctx.get('_jobVariables')}
             if item:
                 branch['vars'].update(currentElement=payload, currentIndex=index + 1)
                 branch['vars'][str(cfg.get('currentElementName') or 'currentElement')] = payload
@@ -647,7 +649,7 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
@@ -659,6 +661,8 @@ class WorkflowRuntime(DataFormats):
             correlation_id = meta.get('correlationId') or meta.get('debugSessionId') or correlation_id
             if delivery_scope is None:
                 delivery_scope = branch_context.get('_deliveryScope')
+            if job_variables is None:
+                job_variables = branch_context.get('_jobVariables')
         owns_deliveries = delivery_scope is None
         if owns_deliveries:
             delivery_scope = set()
@@ -674,6 +678,7 @@ class WorkflowRuntime(DataFormats):
                         'jmsSenderScope': jms_sender_scope or self.jms_application_scope(project.id if project else process.id)},
             'transport': transport or {},
             '_process': process, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': delivery_scope,
+            '_jobVariables': {} if job_variables is None else job_variables,
         }
         if debug_session_id:
             context['context']['debugSessionId'] = debug_session_id
@@ -1166,10 +1171,12 @@ class WorkflowRuntime(DataFormats):
             if operation in {'deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'}:
                 return await asyncio.to_thread(mediation_operation, operation, cfg, cfg.get('payload', ctx['last']))
             if operation == 'empty': return ctx['last']
-            if operation == 'assign':
-                name, value = str(cfg.get('variable') or '').strip(), cfg.get('value', ctx['last'])
-                if not name: raise RuntimeError('Assign Variable requires a process variable name')
-                ctx['vars'][name] = value; return {'name': name, 'value': value}
+            if operation in {'assign', 'get_process_variable'}:
+                name = str(cfg.get('variable') or '').strip()
+                if not name: raise ValueError('A process variable name is required')
+                if operation == 'assign':
+                    ctx['vars'][name] = copy.deepcopy(cfg.get('value', ctx['last']))
+                return {'name': name, 'value': copy.deepcopy(ctx['vars'].get(name, cfg.get('default')))}
             if operation == 'checkpoint':
                 checkpoint_id, created = str(uuid.uuid4()), log_timestamp()
                 checkpoint = {'checkpointId': checkpoint_id, 'name': str(cfg.get('checkpointName') or activity.name), 'timestamp': created, 'activityId': activity.id}
@@ -1187,12 +1194,12 @@ class WorkflowRuntime(DataFormats):
                 values = cfg.get('values') or {}
                 if not isinstance(values, dict): raise RuntimeError('Set Process Context requires an object')
                 ctx['context'].update(values); return {'context': dict(ctx['context'])}
-            if operation == 'get_shared_variable':
-                name = str(cfg.get('name') or '').strip(); return {'name': name, 'value': self.shared_variables.get(name, cfg.get('default'))}
-            if operation == 'set_shared_variable':
-                name, value = str(cfg.get('name') or '').strip(), cfg.get('value', ctx['last'])
-                if not name: raise RuntimeError('Set Shared Variable requires a name')
-                self.shared_variables[name] = value; return {'name': name, 'value': value}
+            if operation in {'get_shared_variable', 'set_shared_variable'}:
+                origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
+                application = (getattr(ctx.get('project'), 'id', None),
+                               ctx.get('context', {}).get('environment') or 'local', origin.get('alias'))
+                return self.shared_variables.access(operation, cfg, ctx['last'], application=application,
+                                                    job=ctx.setdefault('_jobVariables', {}))
             if operation == 'external_command':
                 command = str(cfg.get('command') or cfg.get('commandToExecute') or '').strip()
                 if not command: raise MinaFault('External Command requires a command to execute', fault_type='InvalidInputException')
@@ -1498,7 +1505,8 @@ class WorkflowRuntime(DataFormats):
             invocation = self.run(task, mapped, ctx['resources'], ctx['properties'], project=project, execution_state=execution_state,
                                   jms_sender_scope=metadata.get('debugSessionId') or metadata.get('jmsSenderScope'),
                                   environment=metadata.get('environment'), debug_session_id=metadata.get('debugSessionId'),
-                                  delivery_scope=None if cfg.get('spawn') else ctx.get('_deliveryScope'))
+                                  delivery_scope=None if cfg.get('spawn') else ctx.get('_deliveryScope'),
+                                  job_variables=None if cfg.get('spawn') else ctx.setdefault('_jobVariables', {}))
             if cfg.get('spawn'):
                 async def run_detached():
                     result = await invocation
@@ -1983,9 +1991,8 @@ class WorkflowRuntime(DataFormats):
                 variables['groupKey'] = focus[2]
             scoped = {**context, '_mappingFocus': (*frames, focus), 'vars': variables}
             source_paths = context.get('_mappingSourcePaths', ())
-            selection = str(source or '').strip()
-            match = re.fullmatch(r'\$\{([^}]+)\}', selection)
-            source_path = match[1] if match else source_paths[-1][0] if selection == 'current-group()' and source_paths else ''
+            group_source = mapping_group_source(frames, (path for path, _ in source_paths)) if source == 'current-group()' else ''
+            source_path = mapping_collection_path(source, source_paths[-1][0] if source_paths else '', group_source=group_source)
             scoped['_mappingSourcePaths'] = (*source_paths, (source_path, item))
             if not source_path or '[' in source_path: return scoped
             parts = source_path.split('.')
@@ -2018,9 +2025,10 @@ class WorkflowRuntime(DataFormats):
                     if not present: return False, None
                     values = values if isinstance(values, list) else ([] if values in (None, '') else [values])
                     grouped_loop = expression['$rule'] == 'for-each-group'
-                    if not grouped_loop and not map_children:
+                    bindings = tuple(mapping_loop_bindings(expression))
+                    if not grouped_loop and not map_children and not expression.get('sortBy') and not bindings:
                         return True, values
-                    parent_ref = mapping_source_parent(source) if not context.get('_mappingFocus') else None
+                    parent_ref = mapping_source_parent(mapping_collection_path(source)) if not context.get('_mappingFocus') else None
                     _, source_parent = self.input_mapping_source(parent_ref, context, omit_missing=True) if parent_ref else (False, None)
                     iterations = [(item, None, None) for item in values]
                     if grouped_loop:
@@ -2034,14 +2042,25 @@ class WorkflowRuntime(DataFormats):
                             else:
                                 key = self.mapping_value(by, scope_context(context, source, item, None, None, position, source_parent))
                             grouped.setdefault(mapping_group_identity(key), (key, []))[1].append(item)
-                        if not map_children:
-                            return True, [{'key': str(key), 'items': items} for key, items in grouped.values()]
                         iterations = [(items[0], items, key) for key, items in grouped.values()]
+                    def sort_key(key_expression, iteration, position):
+                        scoped = scope_context(context, source, *iteration, position, source_parent)
+                        if re.fullmatch(r'[\w@#-]+(?:\.[\w@#-]+)*', key_expression):
+                            return get_path(iteration[0], key_expression)
+                        return self.mapping_value(key_expression, scoped)
+
+                    iterations = order_mapping_iterations(iterations, {**expression, 'target': full[:-1]}, sort_key)
                     result_items = []
                     for position, (item, group, key) in enumerate(iterations, 1):
                         scoped = scope_context(context, source, item, group, key, position, source_parent)
-                        result_items.append(self.mapping_value(item_expression, scoped) if item_expression
-                                            else evaluate(children, scoped, full, scope))
+                        for name, binding in bindings:
+                            scoped['vars'][name] = self.mapping_value(binding, scoped)
+                        if item_expression:
+                            result_items.append(self.mapping_value(item_expression, scoped))
+                        elif map_children:
+                            result_items.append(evaluate(children, scoped, full, scope))
+                        else:
+                            result_items.append({'key': str(key), 'items': group} if grouped_loop else item)
                     return True, result_items
                 return self.evaluate_mapping(expression, context)
 
@@ -2136,7 +2155,7 @@ class WorkflowRuntime(DataFormats):
         variables = variables or {}
         text = expression.strip()
         if text in variables: return variables[text]
-        focused, value = resolve_loop_focus(text, ctx.get('_mappingFocus', ()))
+        focused, value = resolve_loop_focus(text, ctx.get('_mappingFocus') or activity_group_focus(ctx.get('vars', {})))
         if focused: return value
         if condition_paths and (reference := re.fullmatch(r'\$\{([^}]+)\}', text)):
             path = reference.group(1)
@@ -2190,6 +2209,11 @@ class WorkflowRuntime(DataFormats):
         except (TypeError, ValueError, IndexError) as exc: raise RuntimeError(str(exc)) from exc
 
     def resolve(self, value, ctx):
+        if isinstance(value, str) and not ctx.get('_mappingFocus'):
+            frames = activity_group_focus(ctx.get('vars', {}))
+            if frames:
+                focused, item = resolve_loop_focus(value.strip(), frames)
+                if focused: return item
         if ctx.get('_mappingFocus') and isinstance(value, str):
             focused, item = resolve_loop_focus(value.strip(), ctx.get('_mappingFocus', ()))
             if focused: return item

@@ -1,0 +1,367 @@
+{
+  "id": "sample-variable-scopes",
+  "name": "Shared and Process Variables",
+  "description": "Run twice to see how process, job-shared, and application-shared variables behave across a Subtask call and separate runs.",
+  "active_environment": "local",
+  "active_task_id": "main",
+  "properties": {
+    "local": []
+  },
+  "resources": [],
+  "tasks": [
+    {
+      "id": "main",
+      "name": "Run-Variable-Scopes",
+      "kind": "starter",
+      "package_path": "Demo",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "previousApplicationCode": {
+            "type": "string"
+          },
+          "parentProcessCode": {
+            "type": "string"
+          },
+          "jobCodeAfterCall": {
+            "type": "string"
+          },
+          "child": {
+            "type": "object",
+            "properties": {
+              "processCode": {
+                "type": "string"
+              },
+              "jobCode": {
+                "type": "string"
+              },
+              "applicationCode": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "processCode",
+              "jobCode",
+              "applicationCode"
+            ]
+          }
+        },
+        "required": [
+          "previousApplicationCode",
+          "parentProcessCode",
+          "jobCodeAfterCall",
+          "child"
+        ]
+      },
+      "activities": [
+        {
+          "id": "timer",
+          "type": "timer",
+          "name": "Start-Demo",
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          },
+          "position": {
+            "x": 80,
+            "y": 150
+          }
+        },
+        {
+          "id": "previous-app",
+          "type": "basic",
+          "name": "Read-Previous-Application",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "demoCode",
+            "scope": "application",
+            "default": "unset"
+          },
+          "position": {
+            "x": 285,
+            "y": 150
+          }
+        },
+        {
+          "id": "set-process",
+          "type": "basic",
+          "name": "Set-Parent-Process",
+          "config": {
+            "operation": "assign",
+            "variable": "demoCode",
+            "value": "parent-only"
+          },
+          "position": {
+            "x": 490,
+            "y": 150
+          }
+        },
+        {
+          "id": "set-job",
+          "type": "basic",
+          "name": "Set-Shared-Job",
+          "config": {
+            "operation": "set_shared_variable",
+            "name": "demoCode",
+            "scope": "job",
+            "value": "visible-to-child"
+          },
+          "position": {
+            "x": 695,
+            "y": 150
+          }
+        },
+        {
+          "id": "set-app",
+          "type": "basic",
+          "name": "Set-Shared-Application",
+          "config": {
+            "operation": "set_shared_variable",
+            "name": "demoCode",
+            "scope": "application",
+            "value": "shared-across-runs"
+          },
+          "position": {
+            "x": 900,
+            "y": 150
+          }
+        },
+        {
+          "id": "call",
+          "type": "call_task",
+          "name": "Inspect-Variable-Scopes",
+          "config": {
+            "taskId": "worker"
+          },
+          "position": {
+            "x": 1105,
+            "y": 150
+          }
+        },
+        {
+          "id": "read-updated",
+          "type": "basic",
+          "name": "Read-Updated-Job",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "demoCode",
+            "scope": "job",
+            "default": null
+          },
+          "position": {
+            "x": 1310,
+            "y": 150
+          }
+        },
+        {
+          "id": "end",
+          "type": "end",
+          "name": "End",
+          "config": {
+            "inputMappings": {
+              "previousApplicationCode": "${activities.previous-app.output.value}",
+              "parentProcessCode": "${vars.demoCode}",
+              "jobCodeAfterCall": "${activities.read-updated.output.value}",
+              "child": "${activities.call.output}"
+            }
+          },
+          "position": {
+            "x": 1515,
+            "y": 150
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "main-1",
+          "source": "timer",
+          "target": "previous-app",
+          "type": "success"
+        },
+        {
+          "id": "main-2",
+          "source": "previous-app",
+          "target": "set-process",
+          "type": "success"
+        },
+        {
+          "id": "main-3",
+          "source": "set-process",
+          "target": "set-job",
+          "type": "success"
+        },
+        {
+          "id": "main-4",
+          "source": "set-job",
+          "target": "set-app",
+          "type": "success"
+        },
+        {
+          "id": "main-5",
+          "source": "set-app",
+          "target": "call",
+          "type": "success"
+        },
+        {
+          "id": "main-6",
+          "source": "call",
+          "target": "read-updated",
+          "type": "success"
+        },
+        {
+          "id": "main-7",
+          "source": "read-updated",
+          "target": "end",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "name": "Inspect-Variable-Scopes",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "processCode": {
+            "type": "string"
+          },
+          "jobCode": {
+            "type": "string"
+          },
+          "applicationCode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "processCode",
+          "jobCode",
+          "applicationCode"
+        ]
+      },
+      "activities": [
+        {
+          "id": "start",
+          "type": "start",
+          "name": "Start",
+          "config": {},
+          "position": {
+            "x": 80,
+            "y": 150
+          }
+        },
+        {
+          "id": "read-process",
+          "type": "basic",
+          "name": "Read-Child-Process",
+          "config": {
+            "operation": "get_process_variable",
+            "variable": "demoCode",
+            "default": "not-inherited"
+          },
+          "position": {
+            "x": 285,
+            "y": 150
+          }
+        },
+        {
+          "id": "read-job",
+          "type": "basic",
+          "name": "Read-Shared-Job",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "demoCode",
+            "scope": "job",
+            "default": null
+          },
+          "position": {
+            "x": 490,
+            "y": 150
+          }
+        },
+        {
+          "id": "read-app",
+          "type": "basic",
+          "name": "Read-Shared-Application",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "demoCode",
+            "scope": "application",
+            "default": null
+          },
+          "position": {
+            "x": 695,
+            "y": 150
+          }
+        },
+        {
+          "id": "update-job",
+          "type": "basic",
+          "name": "Update-Shared-Job",
+          "config": {
+            "operation": "set_shared_variable",
+            "name": "demoCode",
+            "scope": "job",
+            "value": "updated-by-child"
+          },
+          "position": {
+            "x": 900,
+            "y": 150
+          }
+        },
+        {
+          "id": "end",
+          "type": "end",
+          "name": "End",
+          "config": {
+            "inputMappings": {
+              "processCode": "${activities.read-process.output.value}",
+              "jobCode": "${activities.read-job.output.value}",
+              "applicationCode": "${activities.read-app.output.value}"
+            }
+          },
+          "position": {
+            "x": 1105,
+            "y": 150
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "worker-1",
+          "source": "start",
+          "target": "read-process",
+          "type": "success"
+        },
+        {
+          "id": "worker-2",
+          "source": "read-process",
+          "target": "read-job",
+          "type": "success"
+        },
+        {
+          "id": "worker-3",
+          "source": "read-job",
+          "target": "read-app",
+          "type": "success"
+        },
+        {
+          "id": "worker-4",
+          "source": "read-app",
+          "target": "update-job",
+          "type": "success"
+        },
+        {
+          "id": "worker-5",
+          "source": "update-job",
+          "target": "end",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

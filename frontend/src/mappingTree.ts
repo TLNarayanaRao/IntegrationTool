@@ -7,9 +7,19 @@ export function mappingTreeRows(fields: MappingTreeField[], mappings: any[] | Re
   const result: MappingTreeRow[] = [];
   const indexFields = (schema: MappingTreeField[]) => {
     const fieldIndex = new Map(schema.map(field => [field.path, field]));
+    const customChildren = new Map<string, Set<string | undefined>>();
+    for (const rule of rules) {
+      if (!rule.customChild) continue;
+      const path = rule.target, end = path.lastIndexOf('.'), parent = fieldIndex.get(path.slice(0, end));
+      if (!parent || fieldIndex.has(path) && !customChildren.has(path)) continue;
+      if (!fieldIndex.has(path)) fieldIndex.set(path, {path, name:path.slice(end + 1), depth:parent.depth + 1, type:'any'});
+      const scopes = customChildren.get(path) || new Set();
+      scopes.add(rule.occurrenceId);
+      customChildren.set(path, scopes);
+    }
     const children = new Map<string, MappingTreeField[]>();
     const roots: MappingTreeField[] = [];
-    for (const field of schema) {
+    for (const field of fieldIndex.values()) {
       let prefix = field.path, parent: MappingTreeField | undefined;
       while (prefix.includes('.')) {
         prefix = prefix.slice(0, prefix.lastIndexOf('.'));
@@ -19,10 +29,10 @@ export function mappingTreeRows(fields: MappingTreeField[], mappings: any[] | Re
       if (parent) { const entries = children.get(parent.path) || []; entries.push(field); children.set(parent.path, entries); }
       else roots.push(field);
     }
-    return {children,roots};
+    return {children,roots,customChildren};
   };
-  const {children:childIndex,roots} = indexFields(fields);
-  const duplicateChildIndex = duplicateFields === fields ? childIndex : indexFields(duplicateFields).children;
+  const primary = indexFields(fields);
+  const duplicate = duplicateFields === fields ? primary : indexFields(duplicateFields);
   const ruleIndex = new Map<string, Map<string | undefined, any>>();
   const duplicates = new Map<string, any[]>();
   for (const rule of rules) {
@@ -37,7 +47,8 @@ export function mappingTreeRows(fields: MappingTreeField[], mappings: any[] | Re
     const rule = ruleIndex.get(field.path)?.get(occurrenceId);
     const key = `${occurrenceId || "primary"}:${field.path}`, loopKey = `${key}:loop`;
     const loop = ["for-each", "for-each-group"].includes(rule?.operator || rule?.$rule);
-    const descendants = (occurrenceId ? duplicateChildIndex : childIndex).get(field.path) || [];
+    const index = occurrenceId ? duplicate : primary;
+    const descendants = (index.children.get(field.path) || []).filter(child => !index.customChildren.has(child.path) || index.customChildren.get(child.path)?.has(occurrenceId));
     const copy = (rule?.operator || rule?.$rule) === "copy-of" && rule.enabled !== false;
     if (loop && !duplicateRoot) {
       result.push({ kind: "loop", key: loopKey, field, rule, depth, ancestors, occurrenceId, loopKey, hasChildren: true });
@@ -63,6 +74,6 @@ export function mappingTreeRows(fields: MappingTreeField[], mappings: any[] | Re
       visit(field, depth, loop ? ancestors.slice(0, -1) : ancestors, duplicate.occurrenceId, true);
     }
   }
-  roots.forEach(field => visit(field, field.depth, []));
+  primary.roots.forEach(field => visit(field, field.depth, []));
   return result;
 }

@@ -46,6 +46,7 @@ class Context:
     resources: dict[str, Any]
     last: Any = None
     variables: dict[str, Any] = field(default_factory=dict)
+    job_variables: dict[str, Any] = field(default_factory=dict)
     outputs: dict[str, Any] = field(default_factory=dict)
     transactions: dict[str, Any] = field(default_factory=dict)
     transport: dict[str, Any] = field(default_factory=dict)
@@ -80,6 +81,7 @@ class Context:
         child = Context(copy.deepcopy(self.input), self.properties, self.resources)
         child.last = copy.deepcopy(self.last)
         child.variables = copy.deepcopy(self.variables)
+        child.job_variables = self.job_variables
         child.outputs = self.outputs
         child.timing_run_id = self.timing_run_id
         child.transactions = self.transactions
@@ -206,7 +208,9 @@ def mapped(config: dict, ctx: Context) -> dict:
     has_active_copy = isinstance(occurrences, list) and any(
         isinstance(rule, dict) and rule.get('duplicateOf') and rule.get('enabled', True)
         and (rule.get('select') or rule.get('source')) for rule in occurrences)
-    if has_active_copy or any(isinstance(value, dict) and '$rule' in value or
+    group_focus = 'currentIndex' in ctx.variables
+    if has_active_copy or any(group_focus and isinstance(value, str) and re.match(r'^\.{1,2}(?:[/\[]|$)', value.strip()) or
+           isinstance(value, dict) and '$rule' in value or
            isinstance(value, (str, Template)) and re.match(r'[\w:-]+\(', str(mapping_expression(value)).strip())
            for value in entries.values()):
         from .native.mapper import INPUT_OCCURRENCES, activity_occurrence_rules, execute as execute_mapping, is_loop_focus_expression
@@ -444,11 +448,12 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
             from .native.message_state import operate
             return await asyncio.to_thread(operate, operation, cfg, cfg.get('payload', ctx.last))
         if operation == 'empty': return ctx.last
-        if operation == 'assign':
-            key = str(cfg.get('variable') or '')
-            if not key: raise ValueError('Assign Variable needs a name')
-            ctx.variables[key] = cfg.get('value', ctx.last)
-            return {'name': key, 'value': ctx.variables[key]}
+        if operation in {'assign', 'get_process_variable'}:
+            key = str(cfg.get('variable') or '').strip()
+            if not key: raise ValueError('A process variable name is required')
+            if operation == 'assign':
+                ctx.variables[key] = copy.deepcopy(cfg.get('value', ctx.last))
+            return {'name': key, 'value': copy.deepcopy(ctx.variables.get(key, cfg.get('default')))}
         if operation == 'sleep':
             duration = float(cfg.get('duration') or 0)
             unit = str(cfg.get('unit') or 'milliseconds')
@@ -461,7 +466,10 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
                     'timestamp': datetime.now(timezone.utc).isoformat(), 'activityId': activity_id}
         if operation in {'get_shared_variable', 'set_shared_variable'}:
             from . import activities
-            return activities.shared_variable(operation, cfg, ctx.last)
+            from .registry import TASK_DETAILS
+            entry = TASK_DETAILS.get(ctx.task_id)
+            origin = (entry[3] or {}) if entry else {}
+            return activities.shared_variable(operation, cfg, ctx, origin.get('alias'))
         if operation == 'external_command':
             from . import activities
             return await activities.external_command(cfg)
@@ -505,6 +513,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         target_origin = TASK_DETAILS[target][3]
         if not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias'):
             child.outputs = ctx.outputs
+        if not cfg.get('spawn'):
+            child.job_variables = ctx.job_variables
         return await TASKS[target](child)
     # CAPABILITY call_task END
     # CAPABILITY file START

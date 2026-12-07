@@ -673,6 +673,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "python", operation: "invoke", label: "Python Invoke", asset: "python-invoke.svg" },
       { type: "basic", operation: "external_command", label: "External Command", asset: "external-command.svg" },
       { type: "basic", operation: "assign", label: "Assign", asset: "general-assign.svg" },
+      { type: "basic", operation: "get_process_variable", label: "Get Process Variable", asset: "general-assign.svg" },
       { type: "basic", operation: "checkpoint", label: "Checkpoint", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "deduplicate", label: "Deduplicate Message", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "message_receipt", label: "Message Receipt", asset: "general-checkpoint.svg" },

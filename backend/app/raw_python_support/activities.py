@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import Any
 
 
-_SHARED_VARIABLES: dict[str, Any] = {}
+from .native.variable_state import SharedVariables
+
+_SHARED_VARIABLES = SharedVariables()
 
 
 def _bool(value: Any, default: bool = False) -> bool:
@@ -169,8 +171,6 @@ async def python_invoke(cfg: dict, payload: Any) -> dict:
     return await asyncio.wait_for(asyncio.to_thread(invoke), timeout=float(cfg.get('timeout') or 60))
 
 
-def shared_variable(operation: str, cfg: dict, payload: Any) -> dict:
-    name = str(cfg.get('name') or '').strip()
-    if not name: raise ValueError('Shared Variable requires a name')
-    if operation == 'set_shared_variable': _SHARED_VARIABLES[name] = cfg.get('value', payload)
-    return {'name': name, 'value': _SHARED_VARIABLES.get(name, cfg.get('default'))}
+def shared_variable(operation: str, cfg: dict, ctx, library_alias: str | None) -> dict:
+    return _SHARED_VARIABLES.access(operation, cfg, ctx.last,
+                                    application=(None, ctx.environment_name, library_alias), job=ctx.job_variables)

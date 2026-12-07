@@ -7,6 +7,17 @@ const {activityMappingRules,activityMappingsFromRules,autoMapLoopChildren,emptyR
 const fields=[{path:'Record',type:'object[]',repeating:true},{path:'Record.Name',type:'string'},{path:'Record.Address',type:'object'},{path:'Record.Address.City',type:'string'},{path:'Record.Marks',type:'number'}];
 const sources=[{activity:{id:'s',type:'start',name:'Read'},reference:'Read',distance:1,fields:[{key:'rows.name'},{key:'rows.address.city'},{key:'rows.MARKS'}]}];
 
+test('retargeting a loop preserves sort and local variables in activity inputs', () => {
+  const loopVariables = [{name:'normalized', expression:'upper-case(./name)'}];
+  const settings = {sortBy:'./name', sortOrder:'descending', loopVariables};
+  const input = activityMappingsFromRules([{target:'Record', operator:'for-each', source:'${input.rows}', ...settings}]);
+  const retargeted = mapActivityRepeatingDrop(fields, input, 'Record', '${Read.rows}', sources, 'for-each');
+  assert.equal(retargeted.Record.source, '${Read.rows}');
+  assert.equal(retargeted.Record.sortBy, settings.sortBy);
+  assert.equal(retargeted.Record.sortOrder, settings.sortOrder);
+  assert.deepEqual(retargeted.Record.loopVariables, loopVariables);
+});
+
 test('complex drops map deeply nested siblings, preserve manual rules and report unmatched required fields', () => {
   const folder = Array.from({length:75}, (_, i) => 'part' + i).join('.');
   const manual = {target:'Target.manual',constant:'keep'};

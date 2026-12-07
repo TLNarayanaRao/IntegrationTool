@@ -1,11 +1,11 @@
 {
-  "fingerprint": "2da13fed8a2f464115584665105ceea2fdd1919db1c109ac4eb86a27e0f406f1",
+  "fingerprint": "796a78b2982b3863791d2fc88646e40e2480291cb5f9c41b6a49864527e169ac",
   "files": {
-    "documentation-data.json": "5255f8ff5e2a7a53a43c53e0c65005e102b7bf4bee490e09c39e4141907b0aaa",
-    "documentation-data.js": "2d5c435514f5b7972dae6b4bf8230817d2604d9bcf7143642d40f86ddffc0348",
-    "MINA-Documentation.pdf": "f56aa730189b1c2ee173706b3309274ae64ff2911989a0dfb238c0a6b7992565",
-    "developer-data.json": "25d18b362f3802b3a8a4fedb033f3653bf202906fa5759cf8e426f970c294597",
-    "MINA-Developer-Guide.pdf": "68bf903465d0a45b6cfecc89c9fd2f1639a53d5659515dbb8a6e06d28da565a6",
+    "documentation-data.json": "9b2a0c55bea103ce3ca49b03fb643f7356660550d4096b0e9ec8e626c7cff515",
+    "documentation-data.js": "b17e5eb617d79e8159b6ef55bb9b9cc7740f3602addea6e2cf120f4cb10a1aba",
+    "MINA-Documentation.pdf": "8c504e8a18d1033316877547f80c528e850dd1134a694d81c4def5a8316a9277",
+    "developer-data.json": "3fc44070004a9057895e810071ec0abd865375a5847043789997da339a72941f",
+    "MINA-Developer-Guide.pdf": "3930517b05a51ac7336e7bc4f36aabcefb636e86265e6d57d898ba95e13ff935",
     "activity-icons/f3a93a6e7102-start-play.png": "b5224c82d6600f4066260aaf7a163411a394b2445fc3ecadf3584c7be0299e6f",
     "activity-icons/8ef29f8110cc-scheduler.svg": "8ef29f8110cc4993a5c1a3a635444a6cb0c957fdf1b8725e50278d30c3edb8a9",
     "activity-icons/8ef29f8110cc-scheduler.svg.png": "7d42664f162d20872a44faa3b07a9ea2f33660a9f2ad3811f955a0f7e71c6df5",
@@ -161,10 +161,10 @@
     "activity-icons/c74fb4f69aae-json.png": "4b0a138951e84c320752012c2b90074a53f52f8a880f7b7820d9b17eff2c6026"
   },
   "counts": {
-    "activities": 133,
+    "activities": 134,
     "groups": 15,
     "functions": 115,
     "connections": 13,
-    "pages": 495
+    "pages": 497
   }
 }

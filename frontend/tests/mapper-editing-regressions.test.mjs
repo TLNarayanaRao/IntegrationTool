@@ -15,6 +15,48 @@ const schemaAssetsUrl = moduleUrl(schemaAssetJs);
 const schemaAssets = await import(schemaAssetsUrl);
 function all(node) {return node && typeof node==='object' ? [node,...(node.children||[]).flatMap(all)] : [];}
 
+test('Input sources use the innermost local declaration and expose a repeat index', () => {
+  const names = new Set(['activityGroupVariables', 'mappingFocusPaths']);
+  const context = vm.createContext({});
+  vm.runInContext(compile(ast.statements.filter(node => names.has(node.name?.text))
+    .map(node => node.getText(ast).replace(/^export /, '')).join('\n')), context);
+  const groups = [
+    {id:'repeat',name:'Repeat',type:'repeat',member_activity_ids:[]},
+    {id:'outer',name:'Outer',type:'scope',parent_group_id:'repeat',member_activity_ids:[], config:{localVariables:[{name:'code'}]}},
+    {id:'inner',name:'Inner',type:'scope',parent_group_id:'outer',member_activity_ids:['target'],config:{localVariables:[{name:'code'}]}},
+  ];
+  const variables = context.activityGroupVariables({id:'target'}, {groups});
+  assert.equal(variables.find(variable => variable.name === 'code').scope, 'Inner');
+  const row = {kind:'field', field:{path:'value'}, ancestors:[]};
+  assert.deepEqual([...context.mappingFocusPaths(row,new Map(),variables)], ['position()']);
+});
+
+test('the shared mapping dialog applies sort, local variables, and named children', () => {
+  const dialog = ast.statements.find(statement => statement.name?.text === 'MappingToolsDialog');
+  const options = {path:'Rows.Row',label:'Row',childPaths:[],openChildren:true,existingChildren:[]};
+  const cases = [
+    {mode:'sort', state:{0:'./rank',1:'descending'}, expected:{sortBy:'./rank',sortOrder:'descending'}},
+    {mode:'variables', state:{2:[{name:'label',expression:'upper-case(./name)'}]},
+      expected:{loopVariables:[{name:'label',expression:'upper-case(./name)'}]}},
+    {mode:'child', state:{4:'Label',5:'${vars.label}'}, expected:['Rows.Row.Label','${vars.label}',true]},
+  ];
+  for (const {mode,state,expected} of cases) {
+    let hook = 0, saved;
+    const context = vm.createContext({ModalLayer:'ModalLayer',MappingExpressionInput:'MappingExpressionInput',
+      React:{createElement:(tag,props,...children) => ({tag,props,children})},
+      useState(initial) {
+        const index = hook++;
+        const value = Object.hasOwn(state,index) ? state[index] : typeof initial === 'function' ? initial() : initial;
+        return [value, () => {}];
+      }});
+    vm.runInContext(compile(dialog.getText(ast)), context);
+    const view = context.MappingToolsDialog({mode,menu:options,rule:{},close:() => {},
+      save:patch => saved=patch, addChild:(...args) => saved=args});
+    all(view).find(node => node.tag === 'form').props.onSubmit({preventDefault() {}});
+    assert.deepEqual(JSON.parse(JSON.stringify(saved)),expected,mode);
+  }
+});
+
 test('DataCompose pipeline preserves structured arguments and quoted commas', async () => {
   const studio = ts.createSourceFile('mapper.tsx', await readFile(new URL('../src/MapperStudio.tsx', import.meta.url), 'utf8'),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -357,9 +399,12 @@ test('Mapper complex target rows open their context menu even without a direct b
  function visit(node) {if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='showMenu') menu=node;ts.forEachChild(node,visit);}
  visit(editor);
  let opened,prevented=false,selected=false;
- const context=vm.createContext({structural:true,canMapStructure:false,field:{path:'root',name:'root'},
-  row:{ancestors:[]},displayRows:[],selectRow:()=>selected=true,setContextMenu:value=>opened=value,defaultGroupedLoopSource:()=>undefined});
- vm.runInContext(compile(`const ${menu.getText(ast)}; globalThis.openMenu=showMenu;`),context);
+ const field = {path:'root',name:'root',type:'object'};
+ const childOptions = ast.statements.find(statement => statement.name?.text === 'mappingChildOptions');
+ const context=vm.createContext({field, visualMapping:true, config:{}, row:{field,ancestors:[]},displayRows:[],
+  mappingSource:()=>undefined,isXsdSchema:()=>false,selectRow:()=>selected=true,setContextMenu:value=>opened=value,defaultGroupedLoopSource:()=>undefined});
+ vm.runInContext(compile(`${childOptions.getText(ast)}\nconst ${menu.getText(ast)}; globalThis.openMenu=showMenu;`),context);
  context.openMenu({preventDefault:()=>prevented=true,clientX:20,clientY:30});
  assert.equal(prevented,true);assert.equal(selected,true);assert.equal(opened.path,'root');
+ assert.equal(opened.openChildren,true);
 });

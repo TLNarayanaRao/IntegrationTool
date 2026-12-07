@@ -152,7 +152,7 @@ class DebugManager:
         logs=_DebugLogs(logs,self.log_limit,session_id)
         group_plans = self.runtime.compile_groups(task)
         deliveries = set()
-        context = {'input': initial, 'vars': {}, 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries}
+        context = {'input': initial, 'vars': {}, 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
         operation = starters[0].config.get('operation')
         continuous_listener = operation in CONTINUOUS_EVENT_OPERATIONS.get(starters[0].type, ())
         self.sessions[session_id] = {
@@ -272,7 +272,7 @@ class DebugManager:
             'runtime': self.runtime, 'logs': state['logs'], 'activities': execution_state['activities'],
             'tasks': execution_state['tasks'],
             'context': {'taskId': task.id, 'activityId': activity_id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']},
-            '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': state['deliveryScope'],
+            '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': state['deliveryScope'], '_jobVariables': {},
         }
         state['frames'] = [{'taskId': task.id, 'activityId': activity_id, 'context': context}]
         state['status'] = 'listening'
@@ -654,7 +654,7 @@ class DebugManager:
                 dynamic_id = self.runtime.resolve(config.get('dynamicTaskId', ''), ctx)
                 target_id = str(dynamic_id or config.get('taskId') or '').strip()
                 target = find_subtask(project.tasks, target_id, caller_id=task.id)
-                if target and not target.library_origin:
+                if target and not target.library_origin and not config.get('spawn'):
                     incoming = {edge.target for edge in target.transitions}
                     starter = next((item for item in target.activities if item.type == 'start'), None)
                     if starter is None:
@@ -662,7 +662,7 @@ class DebugManager:
                     values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
                     fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
                     mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
-                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], 'jdbcTransactions': {}, 'formatCursors': {}}
+                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': {}, 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], 'jdbcTransactions': {}, 'formatCursors': {}}
                     ctx['tasks'].setdefault(target.id, {'name': target.name, 'activities': {}})
                     state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'call', 'message': f'Entering Sub Task: {target.name}', **location, 'calledTaskId': target.id})
                     ctx['tasks'][target.id]['input'] = mapped

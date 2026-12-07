@@ -251,6 +251,8 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
         target = rule.get('target')
         if rule.get('itemExpression'):
             raise ValueError(f'{target}: Item value requires visual mapping execution')
+        if rule.get('sortBy') or rule.get('loopVariables'):
+            raise ValueError(f'{target}: loop sorting and mapping variables require visual mapping execution')
         target_parts = _segments(target)
         occurrence = rule.get('occurrenceId')
         copy = rule['operator'] == 'copy-of'

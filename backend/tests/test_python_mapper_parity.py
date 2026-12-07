@@ -65,7 +65,7 @@ class PythonMapperParityTests(unittest.TestCase):
             with self.subTest(archive=compiler.__name__):
                 self.assertEqual(self.exported_result(compiler, project, payload, test_zip=test_zip), expected)
 
-    def assert_studio(self, project, payload, expected, starter_event=False, *, debug_output=...):
+    def assert_studio(self, project, payload, expected, starter_event=False, *, debug_output=..., pause_on_error=True):
         from app.debugger import DebugManager
         from app.models import Project
         from app.runtime import WorkflowRuntime
@@ -78,7 +78,7 @@ class PythonMapperParityTests(unittest.TestCase):
             result = await runtime.run(studio_project.tasks[0], payload, resources=resources, project=studio_project)
             self.assertEqual((result.status, result.output), ('completed', expected), result.logs if result.status == 'failed' else None)
             debugger = DebugManager(runtime)
-            session = debugger.start(studio_project, 'main', payload, resources, {}, [])['sessionId']
+            session = debugger.start(studio_project, 'main', payload, resources, {}, [], pause_on_error=pause_on_error)['sessionId']
             if starter_event:
                 entry = studio_project.tasks[0].activities[0].id
                 view = await debugger.trigger_event(session, result.activity_outputs[entry]['output'])
@@ -88,6 +88,230 @@ class PythonMapperParityTests(unittest.TestCase):
                 self.assertEqual((view['status'], view['output']), ('completed', expected_debug))
 
         asyncio.run(run())
+
+    def test_relative_nested_loop_keeps_dragged_field_paths_in_scope(self):
+        from app.main import mapper_test
+
+        sample = {'batch': {'id': 'B1', 'orders': [
+            {'id': 'A', 'lines': [{'sku': 'a'}, {'sku': 'b'}]},
+            {'id': 'B', 'lines': [{'sku': 'c'}]},
+        ]}}
+        expected = {'orders': [
+            {'batch': 'B1', 'lines': [{'sku': 'a', 'order': 'A', 'position': 1},
+                                     {'sku': 'b', 'order': 'A', 'position': 2}]},
+            {'batch': 'B1', 'lines': [{'sku': 'c', 'order': 'B', 'position': 1}]},
+        ]}
+        rules = [
+            dict(target='orders', operator='for-each', source='input.batch.orders'),
+            dict(target='orders.batch', source='../id'),
+            dict(target='orders.lines', operator='for-each', source='current()/lines'),
+            dict(target='orders.lines.sku', source='${input.batch.orders.lines.sku}'),
+            dict(target='orders.lines.order', source='${input.batch.orders.id}'),
+            dict(target='orders.lines.position', source='position()'),
+        ]
+        self.assertEqual(mapper_test({'input': sample, 'mappings': rules})['output'], expected)
+        project = self.project(rules)
+        self.assert_studio(project, sample, expected)
+        self.assert_exports(project, sample, expected, test_zip=True)
+
+        mappings = {rule['target']: {'$rule': 'for-each', 'source': rule['source']}
+                    if rule.get('operator') else rule['source'] for rule in rules}
+        mappings['orders']['source'] = '${input.batch.orders}'
+        mappings['orders.lines']['source'] = './lines'
+        end_project = self.project(input_mappings=mappings)
+        self.assert_studio(end_project, sample, expected)
+        self.assert_exports(end_project, sample, expected, test_zip=True)
+
+    def test_input_conversion_sort_children_and_variables(self):
+        from app.main import mapper_test
+
+        sample = {'records': [{'label':'b', 'rank':2}, {'label':'A', 'rank':1},
+                              {'label':'C', 'rank':2}, {'label':'last', 'rank':None}]}
+        loop = {'operator':'for-each', 'source':'${input.records}', 'sortBy':'current()/rank', 'sortOrder':'descending',
+                'loopVariables':[{'name':'normalized', 'expression':'upper-case(./label)'},
+                                 {'name':'formatted', 'expression':'concat(${vars.normalized}, "-", position())'}]}
+        children = {'rows.label':'${vars.formatted}', 'rows.rank':'current-element()/rank'}
+        expected = {'rows':[{'label':'B-1','rank':2}, {'label':'C-2','rank':2},
+                            {'label':'A-3','rank':1}, {'label':'LAST-4','rank':None}]}
+        rules = [dict(target='rows', **loop), *[dict(target=key, source=source, customChild=True) for key, source in children.items()]]
+        rules[-1]['nullPolicy'] = 'keep'
+        self.assertEqual(mapper_test({'input':sample, 'mappings':rules})['output'], expected)
+        for project in (self.project(rules), self.project(input_mappings={
+                'rows': {'$rule':'for-each', **loop}, **{key:{'$rule':'direct', 'source':value, 'customChild':True}
+                                                        for key,value in children.items()}})):
+            self.assert_studio(project, sample, expected)
+            self.assert_exports(project, sample, expected, test_zip=True)
+
+    def test_group_focus_is_available_without_a_target_loop(self):
+        for operation in ('mapper', 'basic'):
+            values = {'value': './name', 'current': 'current-element()/name', 'position': 'position()'}
+            if operation == 'mapper':
+                project = self.project([dict(target=key, source=source) for key, source in values.items()])
+            else:
+                project = self.project([])
+                project['tasks'][0]['activities'][1].update(type='basic', config={
+                    'operation':'assign', 'variable':'lastItem',
+                    'inputMappings':{'value.' + key:source for key, source in values.items()}})
+            task = project['tasks'][0]
+            task['groups'] = [dict(id='items', name='Items', type='for_each', member_activity_ids=['DataCompose'],
+                                   config={'source':'${input.items}', 'currentElementName':'item',
+                                           'accumulateOutput':True, 'accumulatorVariable':'results'})]
+            task['activities'][-1]['config']['inputMappings'] = {'items':'${vars.results}'}
+            sample = {'items':[{'name':'A'}, {'name':'B'}]}
+            items = [{'value':'A', 'current':'A', 'position':1}, {'value':'B', 'current':'B', 'position':2}]
+            if operation == 'basic':
+                items = [{'name':'lastItem', 'value':item} for item in items]
+            self.assert_studio(project, sample, {'items':items})
+            self.assert_exports(project, sample, {'items':items})
+
+    def test_nested_task_groups_with_shared_boundaries_resume_and_restore_focus(self):
+        project = self.project(input_mappings={'items':'${vars.results}', 'current':'${vars.currentElement}'})
+        task = project['tasks'][0]
+        task['activities'][1:1] = [
+            dict(id='seed',name='Seed',type='basic',config={'operation':'assign', 'variable':'currentElement', 'value':'root'}),
+            dict(id='probe',name='Probe',type='basic',config={'operation':'assign', 'variable':'probe', 'inputMappings':{
+                'value.id':'current-element()/id', 'value.position':'position()', 'value.group':'${vars.outer.name}'}}),
+        ]
+        task['transitions'] = [dict(id=f'edge-{index}',source=source,target=target) for index,(source,target) in
+                               enumerate(zip(('Start','seed','probe'), ('seed','probe','End')))]
+        task['groups'] = [
+            dict(id='outer',name='Outer',type='for_each',member_activity_ids=[],config={
+                'source':'${input.groups}', 'currentElementName':'outer', 'accumulateOutput':True, 'accumulatorVariable':'results'}),
+            dict(id='inner',name='Inner',type='for_each',parent_group_id='outer',member_activity_ids=['probe'],
+                 config={'source':'${vars.outer.items}'}),
+        ]
+        sample = {'groups':[{'name':'A', 'items':[{'id':1}, {'id':2}]}, {'name':'B', 'items':[{'id':3}]}]}
+        expected = {'items':[{'name':'probe','value':{'id':2,'position':2,'group':'A'}},
+                             {'name':'probe','value':{'id':3,'position':1,'group':'B'}}], 'current':'root'}
+        self.assert_studio(project, sample, expected)
+        self.assert_exports(project, sample, expected, test_zip=True)
+
+    def test_group_input_can_index_the_current_item_without_a_target_loop(self):
+        project = self.project(input_mappings={'outputs':'${vars.results}'})
+        task = project['tasks'][0]
+        task['activities'].insert(1, dict(id='probe',name='Probe',type='basic',config={
+            'operation':'assign', 'variable':'first', 'inputMappings':{'value':'  .[1]  '}}))
+        task['transitions'] = [dict(id='one', source='Start', target='probe'), dict(id='two', source='probe', target='End')]
+        task['groups'] = [dict(id='rows',name='Rows',type='for_each',member_activity_ids=['probe'],config={
+            'source':'${input.rows}', 'accumulateOutput':True, 'accumulatorVariable':'results'})]
+        sample = {'rows':[['A','B'], ['C','D']]}
+        expected = {'outputs':[{'name':'first','value':'A'}, {'name':'first','value':'C'}]}
+        self.assert_studio(project, sample, expected)
+        self.assert_exports(project, sample, expected, test_zip=True)
+
+    def test_scope_variables_shadow_process_values_and_restore_after_nested_scope(self):
+        project = self.project(input_mappings={'inner':'${Inner.value}', 'outer':'${Outer.value}',
+                                                'process':'${vars.token}', 'initial':'${Initial.value}'})
+        task = project['tasks'][0]
+        operations = [
+            ('Seed', {'operation':'assign','variable':'token','value':'process'}),
+            ('Anchor', {'operation':'empty'}),
+            ('Inner', {'operation':'get_process_variable','variable':'token'}),
+            ('Initial', {'operation':'get_process_variable','variable':'outerValue'}),
+            ('Outer', {'operation':'get_process_variable','variable':'token'}),
+        ]
+        task['activities'][1:1] = [dict(id=name,name=name,type='basic',config=config) for name,config in operations]
+        task['transitions'] = [dict(id=f'edge-{i}',source=a['id'],target=b['id']) for i,(a,b) in
+                               enumerate(zip(task['activities'], task['activities'][1:]))]
+        task['groups'] = [
+            dict(id='outer',name='Outer-Scope',type='scope',member_activity_ids=['Anchor','Outer'],config={
+                'localVariables':[{'name':'token','value':'outer'}]}),
+            dict(id='inner',name='Inner-Scope',type='scope',parent_group_id='outer',member_activity_ids=['Inner','Initial'],config={
+                'localVariables':[{'name':'token','value':'inner'},{'name':'outerValue','value':'${vars.token}'}]}),
+        ]
+        expected = {'inner':'inner', 'outer':'outer', 'process':'process', 'initial':'outer'}
+        self.assert_studio(project, {}, expected)
+        self.assert_exports(project, {}, expected, test_zip=True)
+
+    def test_resetting_a_retry_preserves_the_enclosing_loop_state(self):
+        project = self.project(input_mappings={'outputs':'${vars.results}'})
+        task = project['tasks'][0]
+        task['activities'][1:1] = [
+            dict(id='Retry',name='Retry',type='basic',config={'operation':'assign','variable':'attempt',
+                 'inputMappings':{'value':'integer(substring("x1", position(), 1))'}}),
+            dict(id='Attach',name='Attach',type='basic',config={'operation':'assign','variable':'item',
+                 'inputMappings':{'value.id':'./id', 'value.position':'position()', 'value.retry':'${vars.attempt}'}}),
+        ]
+        task['transitions'] = [dict(id=f'edge-{i}',source=a['id'],target=b['id']) for i,(a,b) in
+                               enumerate(zip(task['activities'], task['activities'][1:]))]
+        task['groups'] = [
+            dict(id='outer',name='Outer',type='for_each',member_activity_ids=['Attach'],config={
+                'source':'${input.rows}', 'accumulateOutput':True, 'accumulatorVariable':'results'}),
+            dict(id='retry',name='Retry-Scope',type='repeat_on_error',parent_group_id='outer',member_activity_ids=['Retry'],config={
+                'retryCount':1, 'resetOnRetry':True}),
+        ]
+        sample = {'rows':[{'id':'A'}, {'id':'B'}]}
+        expected = {'outputs':[{'name':'item','value':{'id':'A','position':1,'retry':1}},
+                               {'name':'item','value':{'id':'B','position':2,'retry':1}}]}
+        self.assert_studio(project, sample, expected, pause_on_error=False)
+        self.assert_exports(project, sample, expected, test_zip=True)
+
+    def test_group_sort_and_members_keep_focus_through_an_intervening_loop(self):
+        sample = {'rows':[{'kind':'B','code':'b1','parts':[{'id':2}]}, {'kind':'A','code':'a1','parts':[{'id':1}]},
+                          {'kind':'B','code':'b2','parts':[]}]}
+        rules = [
+            dict(target='groups', operator='for-each-group', source='${input.rows}', groupBy='./kind', sortBy='current-grouping-key()'),
+            dict(target='groups.kind', source='current-grouping-key()'),
+            dict(target='groups.position', source='position()'),
+            dict(target='groups.parts', operator='for-each', source='./parts'),
+            dict(target='groups.parts.id', source='current()/id'),
+            dict(target='groups.parts.members', operator='for-each', source='current-group()'),
+            dict(target='groups.parts.members.code', source='${input.rows.code}'),
+        ]
+        expected = {'groups':[{'kind':'A','position':1,'parts':[{'id':1,'members':[{'code':'a1'}]}]},
+                              {'kind':'B','position':2,'parts':[{'id':2,'members':[{'code':'b1'},{'code':'b2'}]}]}]}
+        direct = self.project(rules)
+        mappings = {rule['target']:{'$rule':rule['operator'],**rule} if 'operator' in rule else rule['source'] for rule in rules}
+        for project in (direct, self.project(input_mappings=mappings)):
+            self.assert_studio(project, sample, expected)
+            self.assert_exports(project, sample, expected)
+
+    def test_process_job_and_application_variable_scopes(self):
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        def basic(activity_id, operation, **config):
+            return dict(id=activity_id, name=activity_id, type='basic', config=dict(operation=operation, **config))
+
+        def task(task_id, kind, body, result):
+            nodes = [dict(id=task_id+'-start', name='Start', type='start', config={}), *body,
+                     dict(id=task_id+'-end', name='End', type='end', config={'inputMappings':result})]
+            return dict(id=task_id, name=task_id, kind=kind, activities=nodes,
+                        transitions=[dict(id=f'{task_id}-{i}', source=a['id'], target=b['id'])
+                                     for i,(a,b) in enumerate(zip(nodes,nodes[1:]))])
+
+        child = task('child', 'subtask', [basic('ReadLocal','get_process_variable', variable='code',
+                    inputMappings={'default':'"absent"'}, inputMappingTypes={'default':'object'}),
+                    basic('ReadJob','get_shared_variable', name='code', scope='job'),
+                    basic('SetChildLocal','assign', variable='code', value='child'),
+                    basic('SetChildJob','set_shared_variable', name='code', scope='job', value='updated')],
+                    {'local':'${ReadLocal.value}', 'job':'${ReadJob.value}'})
+        read = basic('ReadApplication','get_shared_variable', name='code', default='unset')
+        main = task('main', 'starter', [read, basic('SetLocal','assign', variable='code',
+                    inputMappings={'value':'"caller"'}, inputMappingTypes={'value':'object'}),
+                    basic('SetJob','set_shared_variable', name='code', scope='job', value='sent'),
+                    basic('SetApplication','set_shared_variable', name='code',
+                          inputMappings={'value':'"stored"'}, inputMappingTypes={'value':'object'}),
+                    dict(id='Call', name='Call', type='call_task', config={'taskId':'child'}),
+                    basic('ReadUpdated','get_shared_variable', name='code', scope='job')],
+                    {'child':'${Call}', 'local':'${vars.code}', 'job':'${ReadUpdated.value}', 'prior':'${ReadApplication.value}'})
+        project = dict(id='variables', name='Variables', resources=[], tasks=[main, child])
+        result = {'child':{'local':'absent','job':'sent'}, 'local':'caller','job':'updated','prior':'unset'}
+        self.assert_studio(project, {}, result, debug_output={**result,'prior':'stored'})
+        self.assert_exports(project, {}, result, test_zip=True)
+
+        async def multiple_runs():
+            runtime, model = WorkflowRuntime(), Project.model_validate(project)
+            async def run(env):
+                value = await runtime.run(model.tasks[0], {}, project=model, environment=env)
+                self.assertEqual(value.status, 'completed', value.logs)
+                return value.output
+            self.assertEqual(await run('dev'), result)
+            self.assertEqual(await run('dev'), {**result, 'prior':'stored'})
+            self.assertEqual(await run('qa'), result)
+            runtime.shared_variables.clear_application(model.id)
+            self.assertEqual(await run('dev'), result)
+        asyncio.run(multiple_runs())
 
     def test_whole_input_functions_and_nested_conditions_match_preview_and_runtime(self):
         from app.main import mapper_test

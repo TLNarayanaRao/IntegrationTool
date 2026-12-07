@@ -47,6 +47,10 @@ current item. Use `./quantity` or `current()/quantity` for one of its fields.
 loop, `..`, `../id`, and `current()/../id` refer to the enclosing loop item.
 In an outer loop with a source path such as `${input.order.lines}`, `..`
 refers to the object that owns that collection.
+You can select a nested collection with `./lines` or `current()/lines` and
+drag fields from either the line or its enclosing order. Each mapping reads
+the field from the active item at that level. Removing a loop with its **×**
+button clears its mappings and keeps separate sibling occurrences.
 Inside **For Each Group**, `current-group()` gives all items in the group,
 `current-group()/quantity` gives their quantities, and
 `current-group()[1]/quantity` gets the first item's quantity.
@@ -62,6 +66,39 @@ prefixes each input string with its position. Leave **Item value** blank
 to keep the existing copy or group behavior.
 If a schema change adds child fields to an existing loop, **Item value**
 stays editable. Clear it before mapping child fields in that loop.
+
+Right-click a target loop in DataCompose or an activity's **Input** tab to use
+**Sort**, **Add variable**, or **Add child**. **Sort** orders the items or groups
+by an expression such as `./amount` or `current-grouping-key()`. Equal keys
+keep their input order, missing keys sort last, and `position()` in the output
+reflects the new order. **Add variable** evaluates named expressions for each
+item or group, in the order shown. For example, define `label` as
+`upper-case(./name)` and use `${vars.label}` in child mappings. **Add child**
+maps a declared field or adds a named field to an open object. These actions
+apply to visual mappings. A separate XSLT stylesheet can define its own sort
+and variables.
+
+Within a task's repeating group, `current-element()`, `current()`, and `.`
+refer to the current item, and `position()` gives the one-based iteration.
+If the current item is a sequence, `.[1]` returns its first value.
+`current-group()` and `current-grouping-key()` refer to a **For Each Group**
+mapping and remain available to nested mappings inside it.
+
+Use **Assign** to set a process variable and **Get Process Variable** or
+`${vars.name}` to read it in the same task. Assigned values appear under
+**Process and Group Variables** in downstream Input tabs. Use **Set Shared
+Variable** and **Get Shared Variable** with the same name and scope when
+another task needs the value. **Job** scope is shared with synchronous subtasks
+and branches in the same job. **Application** scope shares values across jobs
+in a project, environment, and running runtime process. Shared values are
+in-memory. A restarted runtime or another worker starts with its own values.
+Get activities accept an optional default for an unset variable. Variable
+values and defaults can be strings, numbers, booleans, arrays, objects, or null.
+Use **Local variables** on a Scope group to initialize values when the group
+starts. A local variable with the same name as a process variable takes
+precedence inside that scope. The prior value is restored on exit. Both
+Python archives support local variables. Export scopes with fault handlers
+using the engine-backed format.
 
 XSD task interfaces use the selected root and resolve project imports and includes
 relative to the schema file. Studio shows the namespace beside same-named XML

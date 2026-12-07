@@ -549,6 +549,11 @@ details:not([open])>summary>.tree-disclosure:after {
 .mapping-context-menu > button.selected { background: color-mix(in srgb, var(--accent, #28c8ef) 24%, transparent); color: var(--accent, #28c8ef); }
 .mapping-context-menu button.danger { color: #ff7d8c; }
 .mapping-context-menu button:disabled { opacity: .38; }
+.mapping-context-menu { max-height: calc(100dvh - 16px); overflow: auto; }
+.runtime-modal.mapping-tools-dialog > main { grid-template-columns: minmax(0, 1fr); }
+.mapping-tools-dialog > main > p { grid-column: 1; overflow-wrap: anywhere; }
+.mapping-variable-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; align-items: end; }
+.mapping-variable-row > label { min-width: 0; }
 .field-condition-tree { width:100%; min-width:0; padding:10px; box-sizing:border-box; border:1px solid var(--line,#476174); border-radius:8px; background:var(--panel,#112635); color:var(--text,#e4f4fa); }
 .field-condition-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .field-condition-heading button { width:auto; padding:4px 8px; color:inherit; background:transparent; border:1px solid var(--line,#476174); border-radius:4px; }

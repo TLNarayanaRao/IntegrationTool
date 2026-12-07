@@ -107,6 +107,7 @@ EXTRA_REQUIREMENTS = {
     ('basic', 'asyncapi_validate'): {'asyncApiDocument': 'AsyncAPI document', 'operationId': 'AsyncAPI operation ID'},
     ('basic', 'cloudevent_encode'): {'eventAttributes': 'CloudEvents type and source attributes'},
     ('basic', 'assign'): {'variable': 'Process variable name'},
+    ('basic', 'get_process_variable'): {'variable': 'Process variable name'},
     ('basic', 's3_get'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
     ('basic', 's3_put'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
     ('basic', 'sqs_send'): {'queueUrl': 'SQS queue URL'},

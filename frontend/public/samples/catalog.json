@@ -1,5 +1,63 @@
 [
   {
+    "id": "variable-scopes",
+    "name": "Shared and Process Variables",
+    "category": "Orchestration",
+    "description": "Run twice to see how process, job-shared, and application-shared variables behave across a Subtask call and separate runs.",
+    "activities": [
+      "Timer",
+      "Set Process Variable",
+      "Get Process Variable",
+      "Set Shared Variable",
+      "Get Shared Variable",
+      "Call Sub Task"
+    ],
+    "file": "/samples/variable-scopes.json",
+    "ready": true
+  },
+  {
+    "id": "datacompose-iterations",
+    "name": "DataCompose Iterations and Groups",
+    "category": "Transformation",
+    "description": "Group order lines by region, sort the groups, and iterate each group with a fresh position.",
+    "activities": [
+      "Timer",
+      "Call Sub Task",
+      "DataCompose",
+      "For Each",
+      "For Each Group"
+    ],
+    "file": "/samples/datacompose-iterations.json",
+    "ready": true
+  },
+  {
+    "id": "datacompose-map-and-test",
+    "name": "DataCompose Map & Test",
+    "category": "Transformation",
+    "description": "Preview a JSON order-to-invoice mapping and run two saved positive cases plus a required-field failure.",
+    "activities": [
+      "Timer",
+      "Call Sub Task",
+      "DataCompose",
+      "Map & Test"
+    ],
+    "file": "/samples/datacompose-map-and-test.json",
+    "ready": true
+  },
+  {
+    "id": "rabbitmq-ems-topic",
+    "name": "RabbitMQ Receiver to EMS Topic",
+    "category": "Messaging",
+    "description": "Run the local demo without brokers, or configure and launch the live RabbitMQ Receiver. Confirmation follows the EMS publish.",
+    "activities": [
+      "RabbitMQ Receiver",
+      "EMS Topic Publisher",
+      "Confirm Message"
+    ],
+    "file": "/samples/rabbitmq-ems-topic.json",
+    "ready": true
+  },
+  {
     "id": "router-main-template",
     "name": "Router–Main Integration Template",
     "category": "MINA Templates",

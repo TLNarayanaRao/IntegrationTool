@@ -15,10 +15,12 @@ from pprint import pformat
 
 if __package__:
     from .flow_intake import graph_starters, starter_mode
+    from .group_execution import scope_variables
 else:
     from runpy import run_path
     _intake = run_path(str(Path(__file__).with_name('flow_intake.py')))
     graph_starters, starter_mode = _intake['graph_starters'], _intake['starter_mode']
+    scope_variables = run_path(str(Path(__file__).with_name('group_execution.py')))['scope_variables']
 
 
 def _normalize_transform_project(project):
@@ -73,7 +75,7 @@ def _finish_python_archive(files, project, kind, checks, external_files):
 SUPPORTED = {
     ('start', ''), ('end', ''), ('log', ''), ('mapper', ''), ('confirm', ''), ('confirm', 'acknowledge'),
     ('call_task', ''), ('catch', ''), ('throw', ''), ('rethrow', ''),
-    ('basic', 'empty'), ('basic', 'assign'), ('basic', 'sleep'), ('basic', 'checkpoint'),
+    ('basic', 'empty'), ('basic', 'assign'), ('basic', 'get_process_variable'), ('basic', 'sleep'), ('basic', 'checkpoint'),
     *((('basic', operation) for operation in ('deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'))),
     *((('basic', operation) for operation in ('s3_list', 's3_get', 's3_put', 's3_event', 'sqs_send', 'sqs_receive', 'sqs_ack', 'cdc_receive', 'cdc_ack'))),
     *((('basic', operation) for operation in ('asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'))),
@@ -493,9 +495,10 @@ def _simple_group_plans(task: dict) -> list[dict]:
         raise ValueError(f"{task['name']}: this group requires the engine-backed Python export")
     group = groups[0]
     cfg = group.get('config') or {}
-    if cfg.get('localVariables') or cfg.get('faultHandlers'):
-        raise ValueError(f"{task['name']}: local variables and scope fault handlers require the engine-backed Python export")
-    if group['type'] in {'scope', 'none'}:
+    if cfg.get('faultHandlers'):
+        raise ValueError(f"{task['name']}: scope fault handlers require the engine-backed Python export")
+    locals_ = scope_variables(cfg) if group['type'] in {'scope', 'none', 'transaction_jdbc'} else []
+    if group['type'] in {'scope', 'none'} and not locals_:
         return []
     members = set(group.get('member_activity_ids') or [])
     if not members: raise ValueError(f"{task['name']}: If group is empty")
@@ -538,8 +541,58 @@ def _simple_group_plans(task: dict) -> list[dict]:
         cfg = {**cfg, 'resourceId': configured}
     return [{'entry': next(iter(entries)), 'exit_source': exits[0]['source'],
              'exit_target': exits[0]['target'], 'expression': expression,
-             'type': group['type'], 'config': cfg, 'id': group['id'], 'members': members,
+             'type': group['type'], 'config': cfg, 'id': group['id'], 'members': members, 'locals': locals_,
              'parent_group_id': group.get('parent_group_id'), 'depth': 0}]
+
+
+def _direct_scope_names(plan):
+    cfg = plan['config']
+    if plan['type'] in {'for_each', 'iterate', 'while', 'repeat', 'repeat_on_error'}:
+        names = [str(cfg.get('indexVariable') or 'index'), 'currentIndex']
+        if plan['type'] in {'for_each', 'iterate'}:
+            names.extend((str(cfg.get('currentElementName') or cfg.get('itemVariable') or 'currentElement'), 'currentElement'))
+        return tuple(dict.fromkeys(names))
+    return tuple(variable['name'] for variable in plan['locals'])
+
+
+def _direct_restore_scope(plan):
+    names = _direct_scope_names(plan)
+    if not names:
+        return []
+    group_id = plan['id']
+    return [f'if {group_id!r} in group_variables:',
+            f'    for key in {names!r}: ctx.variables.pop(key, None)',
+            f'    ctx.variables.update(group_variables.pop({group_id!r}))']
+
+
+def _direct_group_exit_lines(plans, target):
+    """Close completed inner boundaries before advancing an enclosing loop."""
+    lines = []
+    for plan in sorted(plans, key=lambda item: item['depth'], reverse=True):
+        group_id, kind = plan['id'], plan['type']
+        if kind in {'for_each', 'iterate', 'while', 'repeat'}:
+            if kind in {'for_each', 'iterate'} and plan['config'].get('accumulateOutput'):
+                accumulator = str(plan['config'].get('accumulatorVariable') or f'{group_id}Results')
+                lines.append(f'ctx.variables[{accumulator!r}].append(ctx.last)')
+            return [*lines, f'next_group = {group_id!r}', f'current = {plan["entry"]!r}']
+        if kind == 'transaction_jdbc':
+            lines.extend([
+                f'transaction_conn = transaction_connections.pop({group_id!r})',
+                f'transaction_resource_id = transaction_resources.pop({group_id!r})',
+                'try: await asyncio.to_thread(transaction_conn.commit)',
+                'finally: await asyncio.to_thread(transaction_conn.close)',
+                'ctx.transactions.pop(transaction_resource_id, None)',
+            ])
+        elif kind == 'critical_section':
+            lines.append(f'critical_locks.pop({group_id!r}).release()')
+        elif kind == 'repeat_on_error':
+            lines.extend([
+                f'retry_remaining.pop({group_id!r}, None)',
+                f'retry_iterations.pop({group_id!r}, None)',
+                f'retry_snapshots.pop({group_id!r}, None)',
+            ])
+        lines.extend(_direct_restore_scope(plan))
+    return [*lines, f'current = {target!r}']
 
 
 def _direct_literal(value, indent: int = 0) -> str:
@@ -847,7 +900,14 @@ def validate_export_mappings(project: dict) -> None:
             else:
                 schema = task.get('input_schema') if activity.get('type') == 'start' else task.get('output_schema') if activity.get('type') == 'end' else None
                 schema = _selected_asset_schema(schemas.get(config.get('interfaceSchemaId')),config.get('interfaceSchemaText')) if schemas.get(config.get('interfaceSchemaId')) else config.get('interfaceSchemaText') or schema
-                errors = validator.validate_mapping_rules(config.get('inputMappings') or {}, schema, config.get('inputMappingTypes'), project.get('custom_functions'))
+                input_types = config.get('inputMappingTypes')
+                if activity.get('type') == 'basic':
+                    operation = config.get('operation')
+                    if operation in ('assign', 'set_shared_variable'):
+                        input_types = {**(input_types or {}), 'value': 'any'}
+                    elif operation in ('get_process_variable', 'get_shared_variable'):
+                        input_types = {**(input_types or {}), 'default': 'any'}
+                errors = validator.validate_mapping_rules(config.get('inputMappings') or {}, schema, input_types, project.get('custom_functions'))
             failures.extend(f'{task.get("name", task.get("id"))} / {activity.get("name", activity.get("id"))}: {error}' for error in errors)
     if failures: raise ValueError('Invalid input mappings:\n' + '\n'.join(failures))
 
@@ -971,7 +1031,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         files['application/main.py'] = (main_source[:start]
             + "    jobs = [run_starter(task_id) for task_id in ids]\n"
             + main_source[end:]).encode('utf-8')
-    native_modules = set()
+    native_modules = {'variable_state.py'} if 'shared_variable' in activity_roots else set()
     if 'file' in capabilities: native_modules.add('file_operations.py')
     if 'transfer' in capabilities: native_modules.update({'transfer.py','sftp.py','file_operations.py'})
     if 'http_response' in capabilities:native_modules.add('http_messages.py')
@@ -1143,24 +1203,46 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
             insertion = lines.index('    while current is not None:')
             lines[insertion:insertion] = [
                 '    group_items = {}', '    group_indices = {}',
+                '    group_variables = {}', '    next_group = None',
                 '    transaction_connections = {}', '    transaction_resources = {}',
                 '    critical_locks = {}', '    retry_remaining = {}', '    retry_iterations = {}',
                 '    group_payloads = {}', '    retry_snapshots = {}',
             ]
+            lines.insert(lines.index('    while current is not None:') + 1, '        resume_group, next_group = next_group, None')
         if project.get('custom_functions'):
             lines.insert(lines.index('    while current is not None:'), f'    ctx.attributes["customFunctions"] = {project["custom_functions"]!r}')
         for plan in group_plans:
+            enclosing = [candidate for candidate in group_plans if candidate['depth'] < plan['depth']
+                         and candidate['exit_source'] == plan['exit_source'] and plan['members'] <= candidate['members']]
+            finish = _direct_group_exit_lines(enclosing, plan['exit_target'])
+            inner_entries = tuple(candidate['id'] for candidate in group_plans if candidate['depth'] > plan['depth']
+                                  and candidate['entry'] == plan['entry'] and candidate['members'] <= plan['members'])
+            enter = f'current == {plan["entry"]!r}' + (f' and resume_group not in {inner_entries!r}' if inner_entries else '')
+            if plan['locals']:
+                names = _direct_scope_names(plan)
+                group_id = plan['id']
+                assignments = ', '.join(f'{item["name"]!r}: resolve({_direct_literal(item.get("value"))}, ctx)' for item in plan['locals'])
+                lines.extend([
+                    f'        if {enter} and {group_id!r} not in group_variables:',
+                    f'            group_variables[{group_id!r}] = {{key: ctx.variables[key] for key in {names!r} if key in ctx.variables}}',
+                    f'            ctx.variables.update({{{assignments}}})',
+                ])
             if plan['type'] == 'if':
                 lines.extend([
-                    f'        if current == {plan["entry"]!r} and not ({plan["expression"]}):',
-                    f'            current = {plan["exit_target"]!r}',
+                    f'        if {enter} and not ({plan["expression"]}):',
+                    *(f'            {line}' for line in finish),
                     '            continue',
                 ])
             elif plan['type'] in {'while', 'repeat'}:
                 cfg = plan['config']
                 group_id = plan['id']
                 index_name = str(cfg.get('indexVariable') or 'index')
-                lines.append(f'        if current == {plan["entry"]!r}:')
+                names = _direct_scope_names(plan)
+                lines.extend([
+                    f'        if {enter}:',
+                    f'            if {group_id!r} not in group_indices:',
+                    f'                group_variables[{group_id!r}] = {{key: ctx.variables[key] for key in {names!r} if key in ctx.variables}}',
+                ])
                 if plan['type'] == 'while':
                     lines.append(f'            if not ({plan["expression"]}):')
                 elif plan['expression']:
@@ -1169,7 +1251,9 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     lines.append(f'            if group_indices.get({group_id!r}, 0) >= int(resolve({_direct_literal(cfg.get("count", cfg.get("iterations")))}, ctx)):')
                 lines.extend([
                     f'                group_indices.pop({group_id!r}, None)',
-                    f'                current = {plan["exit_target"]!r}',
+                    f'                for key in {names!r}: ctx.variables.pop(key, None)',
+                    f'                ctx.variables.update(group_variables.pop({group_id!r}))',
+                    *(f'                {line}' for line in finish),
                     '                continue',
                     f'            if group_indices.get({group_id!r}, 0) >= int(resolve({_direct_literal(cfg.get("maxIterations", 10000))}, ctx)):',
                     f'                raise RuntimeError({plan["id"]!r} + " exceeded maxIterations")',
@@ -1203,9 +1287,11 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 cfg = plan['config']
                 group_id = plan['id']
                 index_name = str(cfg.get('indexVariable') or 'index')
+                names = _direct_scope_names(plan)
                 lines.extend([
                     f'        if current == {plan["entry"]!r} and {group_id!r} not in retry_remaining:',
                     *([f'            retry_snapshots[{group_id!r}] = deepcopy((ctx.last, ctx.variables))'] if cfg.get('resetOnRetry') is True else []),
+                    f'            group_variables[{group_id!r}] = {{key: ctx.variables[key] for key in {names!r} if key in ctx.variables}}',
                     f'            retry_remaining[{group_id!r}] = max(0, int(resolve({_direct_literal(cfg.get("retryCount", cfg.get("retries", 3)))}, ctx)))',
                     f'            retry_iterations[{group_id!r}] = 1',
                     f'            ctx.variables[{index_name!r}] = retry_iterations[{group_id!r}]',
@@ -1222,12 +1308,14 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     source_expr = f'resolve({_direct_literal(source)}, ctx)'
                 item_name = str(cfg.get('currentElementName') or cfg.get('itemVariable') or 'currentElement')
                 index_name = str(cfg.get('indexVariable') or 'index')
+                names = _direct_scope_names(plan)
                 accumulator = str(cfg.get('accumulatorVariable') or f'{plan["id"]}Results')
                 lines.extend([
-                    f'        if current == {plan["entry"]!r}:',
+                    f'        if {enter}:',
                     f'            if {group_id!r} not in group_items:',
                     f'                group_source = {source_expr}',
                     f'                group_items[{group_id!r}] = iteration_items(group_source, resolve({_direct_literal(cfg.get("batchSize", 1))}, ctx))',
+                    f'                group_variables[{group_id!r}] = {{key: ctx.variables[key] for key in {names!r} if key in ctx.variables}}',
                     *([f'                group_payloads[{group_id!r}] = deepcopy(ctx.last)'] if cfg.get('preservePayload') is True else []),
                     f'                group_indices[{group_id!r}] = 0',
                 ])
@@ -1237,8 +1325,10 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     f'            if group_indices[{group_id!r}] >= len(group_items[{group_id!r}]):',
                     f'                group_items.pop({group_id!r}, None)',
                     f'                group_indices.pop({group_id!r}, None)',
+                    f'                for key in {names!r}: ctx.variables.pop(key, None)',
+                    f'                ctx.variables.update(group_variables.pop({group_id!r}))',
                     *([f'                ctx.last = group_payloads.pop({group_id!r})'] if cfg.get('preservePayload') is True else []),
-                    f'                current = {plan["exit_target"]!r}',
+                    *(f'                {line}' for line in finish),
                     '                continue',
                     f'            if group_indices[{group_id!r}] >= int(resolve({_direct_literal(cfg.get("maxIterations", 10000))}, ctx)):',
                     f'                raise RuntimeError({plan["id"]!r} + " exceeded maxIterations")',
@@ -1291,6 +1381,9 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
             ])
             for plan in sorted(group_plans, key=lambda item: item.get('depth', 0), reverse=True):
                 if activity['id'] not in set(plan.get('members') or []): continue
+                if plan['type'] in {'for_each', 'iterate', 'while', 'repeat'}:
+                    group_id = plan['id']
+                    lines.extend(f'                {state}.pop({group_id!r}, None)' for state in ('group_indices', 'group_items', 'group_payloads'))
                 if plan['type'] == 'transaction_jdbc':
                     group_id = plan['id']
                     lines.extend([
@@ -1324,9 +1417,9 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     if cfg.get('resetOnRetry') is True:
                         lines.extend([
                             "                        group_error = {'type': getattr(error, 'fault_type', type(error).__name__), 'code': str(getattr(error, 'code', '') or ''), 'message': str(error), 'details': getattr(error, 'details', {})}",
-                            f'                        ctx.last, group_variables = deepcopy(retry_snapshots[{group_id!r}])',
+                            f'                        ctx.last, retry_variables = deepcopy(retry_snapshots[{group_id!r}])',
                             '                        ctx.variables.clear()',
-                            "                        ctx.variables.update(group_variables, error=group_error)",
+                            "                        ctx.variables.update(retry_variables, error=group_error)",
                             f'                        ctx.variables[{index_name!r}] = retry_iterations[{group_id!r}]',
                             f"                        ctx.variables['currentIndex'] = retry_iterations[{group_id!r}]",
                         ])
@@ -1334,9 +1427,11 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                         lines.append(f'                        ctx.outputs.pop({member!r}, None)')
                     lines.extend([
                         f'                        await asyncio.sleep(max(0.0, float(resolve({delay}, ctx))))',
+                        f'                        next_group = {group_id!r}',
                         f'                        current = {plan["entry"]!r}',
                         '                        continue',
                     ])
+                lines.extend(f'                {line}' for line in _direct_restore_scope(plan))
             lines.extend([
                 f'                current = {error_target!r}',
                 '                if current is None:',
@@ -1385,40 +1480,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 ])
             else:
                 exits = [plan for plan in group_plans if plan['exit_source'] == activity['id']]
-                boundary_exit = max(exits, key=lambda item: item.get('depth', 0), default=None)
-                collection_exit = boundary_exit if boundary_exit and boundary_exit['type'] in {'for_each', 'iterate', 'while', 'repeat'} else None
-                transaction_exit = boundary_exit if boundary_exit and boundary_exit['type'] == 'transaction_jdbc' else None
-                critical_exit = boundary_exit if boundary_exit and boundary_exit['type'] == 'critical_section' else None
-                retry_exit = boundary_exit if boundary_exit and boundary_exit['type'] == 'repeat_on_error' else None
-                if collection_exit:
-                    if collection_exit['config'].get('accumulateOutput'):
-                        accumulator = str(collection_exit['config'].get('accumulatorVariable') or f'{collection_exit["id"]}Results')
-                        lines.append(f'                ctx.variables[{accumulator!r}].append(ctx.last)')
-                    lines.append(f'                current = {collection_exit["entry"]!r}')
-                elif transaction_exit:
-                    group_id = transaction_exit['id']
-                    lines.extend([
-                        f'                transaction_conn = transaction_connections.pop({group_id!r})',
-                        f'                transaction_resource_id = transaction_resources.pop({group_id!r})',
-                        '                await asyncio.to_thread(transaction_conn.commit)',
-                        '                await asyncio.to_thread(transaction_conn.close)',
-                        '                ctx.transactions.pop(transaction_resource_id, None)',
-                        f'                current = {ordinary!r}',
-                    ])
-                elif critical_exit:
-                    group_id = critical_exit['id']
-                    lines.extend([
-                        f'                critical_lock = critical_locks.pop({group_id!r})',
-                        '                critical_lock.release()',
-                        f'                current = {ordinary!r}',
-                    ])
-                elif retry_exit:
-                    group_id = retry_exit['id']
-                    lines.extend([f'                retry_remaining.pop({group_id!r}, None)',
-                                  f'                retry_iterations.pop({group_id!r}, None)',
-                                  f'                retry_snapshots.pop({group_id!r}, None)', f'                current = {ordinary!r}'])
-                else:
-                    lines.append(f'                current = {ordinary!r}')
+                lines.extend(f'                {line}' for line in _direct_group_exit_lines(exits, ordinary))
         lines.extend([
             '        else:',
             '            raise RuntimeError(f"Unknown activity {current!r} in {TASK_NAME}")',

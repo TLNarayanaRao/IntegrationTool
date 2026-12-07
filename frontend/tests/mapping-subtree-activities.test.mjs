@@ -47,3 +47,24 @@ test('every palette activity clears a complex root through its actual editor act
  }
  assert.ok(covered.has('call_task'));assert.ok(covered.has('end'));assert.ok(covered.has('http_response'));
 });
+
+test('the loop remove button clears scoped rules in both mapping editors', () => {
+ const rules = [
+  {target:'orders.lines', operator:'for-each', source:'${input.orders.lines}', itemExpression:'current()'},
+  {target:'orders.lines.sku', source:'${input.orders.lines.sku}'},
+  {target:'orders.lines', operator:'for-each', source:'${input.other}', occurrenceId:'copy', duplicateOf:'primary'},
+  {target:'orders.id', source:'${input.orders.id}'},
+ ];
+ const row = {field:{path:'orders.lines'}};
+ for (const editorName of ['InputEditor', 'TransformInputEditor']) {
+  const editor = ast.statements.find(node => node.name?.text === editorName);
+  const loop = find(editor, node => ts.isJsxSelfClosingElement(node) && node.tagName.getText(ast) === 'LoopMappingRow');
+  const remove = loop.attributes.properties.find(node => node.name?.getText(ast) === 'remove').initializer.expression;
+  const deleteRule = find(editor, node => ts.isVariableDeclaration(node) && node.name.getText(ast) === 'deleteRule');
+  let saved;
+  const context = vm.createContext({...mappings, row, field:row.field, rules, mappings:rules,
+   set:value => saved = mappings.activityMappingRules(value), setMappings:value => saved = value});
+  vm.runInContext(compile(`${deleteRule ? `const ${deleteRule.getText(ast)};` : ''}\n(${remove.getText(ast)})();`), context);
+  assert.deepEqual(saved.map(rule => [rule.target, rule.occurrenceId]).sort(), [['orders.id', undefined], ['orders.lines', 'copy']], editorName);
+ }
+});

@@ -276,7 +276,7 @@ def get_path(value: Any, path: str, missing=None):
 # A focus is (item, group, grouping key, one-based position, source parent). An ordinary
 # nested loop inherits its enclosing group but establishes its own item focus.
 _FOCUS_PATH = re.compile(
-    r'(?P<head>current\(\)|current-group\(\)|current-grouping-key\(\)|parent-item\(\)|position\(\)|\.\.|\.)'
+    r'(?P<head>current\(\)|current-element\(\)|current-group\(\)|current-grouping-key\(\)|parent-item\(\)|position\(\)|\.\.|\.)'
     r'(?P<tail>(?:\[\d+\])*(?:/[\w@#%~.:-]+(?:\[\d+\])*)*)$'
 )
 
@@ -285,11 +285,24 @@ def is_loop_focus_expression(text):
     return isinstance(text, str) and _FOCUS_PATH.fullmatch(text.strip()) is not None
 
 
-def mapping_source_parent(expression):
-    match = re.fullmatch(r'\$\{([^}]+)\}', str(expression or '').strip())
-    if not match:
-        return None
-    path = match[1]
+def mapping_collection_path(expression, enclosing='', *, group_source='', allow_bare=False):
+    selection = str(expression or '').strip()
+    if selection == 'current-group()':
+        return group_source
+    match = _FOCUS_PATH.fullmatch(selection)
+    if match and enclosing and match['head'] in ('.', 'current()', 'current-element()'):
+        steps = match['tail'].split('/')
+        if not any(step in ('.', '..') for step in steps):
+            return enclosing + '.'.join(steps)
+    reference = re.fullmatch(r'\$\{([^}]+)\}', selection)
+    if reference:
+        return reference[1]
+    if allow_bare and re.fullmatch(r'[\w@#%~:-]+(?:\[\d+\]|\.[\w@#%~:-]+)*', selection):
+        return selection
+    return ''
+
+
+def mapping_source_parent(path):
     parent = re.sub(r'\[\d+\]$', '', path) if path.endswith(']') else path.rpartition('.')[0]
     if parent and parent != path:
         return '${' + parent + '}'
@@ -301,6 +314,59 @@ def mapping_group_identity(key):
         return type(key), json.dumps(key, sort_keys=True, default=str)
     kind = 'number' if type(key) in (int, float) else type(key)
     return kind, key if isinstance(key, (int, float, str, type(None))) else str(key)
+
+
+def activity_group_focus(variables):
+    position = variables.get('currentIndex')
+    if type(position) is int and position > 0:
+        return ((variables.get('currentElement'), None, None, position, None),)
+    return ()
+
+
+def mapping_group_source(frames, source_paths):
+    group = frames[-1][1] if frames else None
+    if group is not None:
+        return next((path for frame, path in zip(frames, source_paths) if frame[1] is group), '')
+    return ''
+
+
+def order_mapping_iterations(iterations, rule, evaluate_key):
+    expression = rule.get('sortBy')
+    if not expression:
+        return iterations
+    ranked, missing = [], []
+    for position, iteration in enumerate(iterations, 1):
+        key = evaluate_key(expression, iteration, position)
+        if key is None:
+            missing.append(iteration)
+            continue
+        if isinstance(key, bool):
+            rank = (0, key)
+        elif isinstance(key, (int, float)) and (isinstance(key, int) or math.isfinite(key)):
+            rank = (1, key)
+        elif isinstance(key, str):
+            rank = (2, key)
+        else:
+            raise ValueError(f"{rule['target']}: Sort key must be a finite number, string, boolean, or null")
+        ranked.append((rank, iteration))
+    ranked.sort(key=lambda entry: entry[0], reverse=rule.get('sortOrder') == 'descending')
+    return [iteration for _, iteration in ranked] + missing
+
+
+def mapping_loop_bindings(rule):
+    bindings = rule.get('loopVariables') or []
+    if not isinstance(bindings, list) or len(bindings) > 32:
+        raise ValueError('A loop accepts up to 32 mapping variables')
+    seen = {'current', 'currentGroup', 'groupKey', 'currentElement', 'currentIndex'}
+    for entry in bindings:
+        name = entry.get('name') if isinstance(entry, dict) else None
+        expression = entry.get('expression') if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][\w-]*', name) or name in seen:
+            raise ValueError(f'Invalid, duplicate, or reserved mapping variable name: {name!r}')
+        if not isinstance(expression, str) or not expression.strip():
+            raise ValueError(f'Mapping variable {name!r} needs a value expression')
+        seen.add(name)
+        yield name, expression
 
 
 def resolve_loop_focus(text, frames):
@@ -1280,7 +1346,7 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
     integer_types = {'integer', 'int', 'long', 'short', 'byte', 'nonnegativeinteger', 'positiveinteger'}
     import inspect
     function_tree = ast.parse(inspect.getsource(apply_function))
-    functions = {'true', 'false', 'current', 'currentgroup', 'currentgroupingkey', 'parentitem', 'position', 'xpath', 'xpath1', 'xpath2'}
+    functions = {'true', 'false', 'current', 'currentelement', 'currentgroup', 'currentgroupingkey', 'parentitem', 'position', 'xpath', 'xpath1', 'xpath2'}
     for node in ast.walk(function_tree):
         if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == 'key':
             for comparator in node.comparators:
@@ -1386,6 +1452,14 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
             if operator == 'for-each-group':
                 syntax(rule.get('groupBy'), f'{target} grouping key')
             syntax(rule.get('itemExpression'), f'{target} item value')
+            syntax(rule.get('sortBy'), f'{target} sort key')
+            if rule.get('sortOrder') not in (None, '', 'ascending', 'descending'):
+                errors.append(f'{target}: invalid sort order')
+            try:
+                for name, expression in mapping_loop_bindings(rule):
+                    syntax(expression, f'{target} variable {name}')
+            except ValueError as error:
+                errors.append(f'{target}: {error}')
             if rule.get('itemExpression') and any(
                     other['target'].startswith(target + '.')
                     and (other.get('parentOccurrenceId') if other.get('duplicateOf') else other.get('occurrenceId')) == rule.get('occurrenceId')
@@ -1550,6 +1624,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         return {root.tag.rsplit('}', 1)[-1]: element_value(root, local_names=True, shape=shape),
                 'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': value}
     loop_contexts = []
+    task_group_focus = activity_group_focus(document.get('vars') or {}) if isinstance(document, dict) else ()
     custom_functions = {item['name']: item for item in options.get('customFunctions', []) if item.get('name')}
     lookup_tables = options.get('lookupTables', {})
     error_behavior = str(options.get('onMappingError') or 'fail').lower()
@@ -1597,7 +1672,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if depth > 32: raise MappingExecutionLimit('Custom function recursion exceeded 32 calls')
             if bindings and text in bindings: return bindings[text]
             if not text: return None
-            focused, value = resolve_loop_focus(text, loop_contexts)
+            focused, value = resolve_loop_focus(text, loop_contexts or task_group_focus)
             if focused: return value
             if grouping_key and depth == 0 and re.fullmatch(r'[\w@#-]+', text):
                 return get_path(scope, text)
@@ -1648,19 +1723,28 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 return apply_function(call.group(1), values[0] if values else None, values[1:])
             source_path = _clean_path(text)
             if loop_contexts and (source_path == 'vars.currentGroup' or source_path.startswith(('vars.currentGroup.', 'vars.currentGroup['))):
-                current, group, _, _, _ = loop_contexts[-1]
+                current, group = loop_contexts[-1][:2]
                 return get_path(group if group is not None else [current], source_path[len('vars.currentGroup'):].lstrip('.'))
             if loop_contexts and (source_path == 'vars.current' or source_path.startswith(('vars.current.', 'vars.current['))):
                 return get_path(loop_contexts[-1][0], source_path[len('vars.current'):].lstrip('.'))
             if loop_contexts and source_path == 'vars.groupKey':
                 key = loop_contexts[-1][2]
                 return None if key is _OMIT else key
+            if source_path.startswith('vars.'):
+                name, _, path = source_path[5:].partition('.')
+                for frame in reversed(loop_contexts):
+                    if name in frame[6]:
+                        return get_path(frame[6][name], path)
             if rule.get('inputTemplate') and not re.fullmatch(r'\$\{[^}]+\}', text):
                 return re.sub(r'\$\{[^}]+\}', lambda match: str(evaluate_source(match[0], bindings, depth + 1)), text)
             relative = _relative_path(source_path, scope_source) if scope is not _OMIT else None
             missing = _OMIT if rule.get('omitMissing') and re.fullmatch(r'\$\{[^}]+\}', text) else None
             if relative is not None:
                 return typed_source(source_path, get_path(scope, relative, missing))
+            for outer_item, _, _, _, _, outer_source, _ in reversed(loop_contexts):
+                relative = _relative_path(source_path, outer_source) if outer_source else None
+                if relative is not None:
+                    return typed_source(source_path, get_path(outer_item, relative, missing))
             if source_path.startswith('coerced.'):
                 return typed_source(source_path, coercion_value(source_path))
             if grouping_key and source_path.split('.', 1)[0] not in {'input', 'last', 'activities', 'properties', 'vars', 'context', 'tasks'}:
@@ -1770,7 +1854,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             recover_field(error, rule, target, recoverable=False)
 
     def render_loop(loop: dict, scope: Any = _OMIT, scope_source: str = '', diagnostic_path=None) -> list[Any]:
-        loop_source = _clean_path(loop.get('select') or loop.get('source', ''))
+        selection = loop.get('select') or loop.get('source')
+        group_source = mapping_group_source(loop_contexts, (frame[5] for frame in loop_contexts)) if selection == 'current-group()' else ''
+        loop_source = mapping_collection_path(selection, scope_source, group_source=group_source, allow_bare=True)
         try:
             value = resolve_value(loop, scope, scope_source)
         except Exception as error:
@@ -1778,7 +1864,6 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             recover_field(error, loop, diagnostic_path, recoverable=False)
             return []
         if value is _OMIT: return _OMIT
-        if loop_source == 'current-group()': loop_source = scope_source
         values = value if isinstance(value, list) else ([] if value in (None, '') else [value])
         operator = str(loop.get('operator', '')).lower()
         if operator == 'copy-of':
@@ -1789,7 +1874,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 value = mapped_value(loop, item, collection_item=True, target=target)
                 if value is not _OMIT: copied.append(value)
             return copied
-        parent_ref = mapping_source_parent(loop.get('select') or loop.get('source')) if not loop_contexts else None
+        parent_ref = mapping_source_parent(loop_source) if not loop_contexts else None
         source_parent = resolve_value({'source': parent_ref}, scope, scope_source) if parent_ref else None
         iterations = [(item, None, _OMIT) for item in values]
         if operator == 'for-each-group':
@@ -1798,7 +1883,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             inherited_group, inherited_key = loop_contexts[-1][1:3] if loop_contexts else (None, _OMIT)
             for index, item in enumerate(values, start=1):
                 if group_by:
-                    loop_contexts.append((item, inherited_group, inherited_key, index, source_parent))
+                    loop_contexts.append((item, inherited_group, inherited_key, index, source_parent, loop_source, {}))
                     try:
                         key = resolve_value({'source': group_by}, item, loop_source, grouping_key=True)
                     except Exception as error:
@@ -1834,20 +1919,54 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         scalar_array = item_type.endswith('[]') and set(item_type[:-2].split('|')) <= {
             'string', 'boolean', 'bool', 'integer', 'int', 'long', 'short', 'byte', 'number', 'decimal', 'double', 'float',
         }
-        if options.get('inputMappingSemantics') and child_free and not item_expression:
+        def iteration_focus(iteration, position):
+            item, group, key = iteration
+            if group is None and loop_contexts:
+                group, key = loop_contexts[-1][1:3]
+            return item, group, key, position, source_parent, loop_source, {}
+
+        def sort_key(expression, iteration, position):
+            loop_contexts.append(iteration_focus(iteration, position))
+            try:
+                return resolve_value({'source': expression}, iteration[0], loop_source, grouping_key=True)
+            finally:
+                loop_contexts.pop()
+
+        try:
+            iterations = order_mapping_iterations(iterations, loop, sort_key)
+            bindings = tuple(mapping_loop_bindings(loop))
+        except Exception as error:
+            if not collect_errors: raise
+            recover_field(error, loop, diagnostic_path, recoverable=False)
+            return []
+        if options.get('inputMappingSemantics') and child_free and not item_expression and not bindings:
             if operator == 'for-each-group':
                 return [{'key': str(key), 'items': group} for _, group, key in iterations]
-            return values
+            return [item for item, _, _ in iterations]
         for index, (current, current_group, key) in enumerate(iterations, start=1):
             tick()
             item_path = f'{diagnostic_path}[{index}]' if collect_errors else None
-            if child_free and not item_expression and (loop.get('duplicateOf') or operator == 'for-each' and scalar_array):
+            if child_free and not item_expression and not bindings and (loop.get('duplicateOf') or operator == 'for-each' and scalar_array):
                 item = mapped_value(loop, current, collection_item=True, target=item_path)
                 if item is not _OMIT: output.append(item)
                 continue
-            if current_group is None and loop_contexts:
-                current_group, key = loop_contexts[-1][1:3]
-            loop_contexts.append((current, current_group, key, index, source_parent))
+            frame = iteration_focus((current, current_group, key), index)
+            loop_contexts.append(frame)
+            current_group = frame[1]
+            try:
+                for name, expression in bindings:
+                    frame[6][name] = resolve_value({'source': expression}, current, loop_source)
+            except Exception as error:
+                loop_contexts.pop()
+                if not collect_errors: raise
+                recover_field(error, loop, item_path, expression, recoverable=False)
+                continue
+            if child_free and not item_expression and (options.get('inputMappingSemantics') or loop.get('duplicateOf') or operator == 'for-each' and scalar_array):
+                loop_contexts.pop()
+                item = ({'key': str(key), 'items': current_group} if operator == 'for-each-group' and options.get('inputMappingSemantics')
+                        else mapped_value(loop, current, collection_item=True, target=item_path))
+                if item is not _OMIT: output.append(item)
+                continue
             if item_expression:
                 try:
                     item = map_field({**loop, 'select': None, 'source': item_expression}, current, loop_source,
