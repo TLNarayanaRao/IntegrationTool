@@ -5,12 +5,30 @@ export const isSharedVariableActivity = (node: {type: string; config?: Record<st
 
 export const sharedVariableKey = (variable: SharedVariable) => variable.id || `${variable.scope}:${variable.name}`;
 
+export function literalVariableBinding(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  let text = value.trim();
+  if (text.startsWith("__mina_constant__:") || text.startsWith('"')) {
+    try {
+      const decoded = JSON.parse(text.replace(/^__mina_constant__:/, ""));
+      if (typeof decoded !== "string") return undefined;
+      text = decoded.trim();
+    } catch { return undefined; }
+  } else if (text.startsWith("'") && text.endsWith("'")) {
+    text = text.slice(1, -1).trim();
+  } else if (["true", "false", "null"].includes(text)) {
+    return undefined;
+  }
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(text) ? text : undefined;
+}
+
 export function sharedVariableForConfig(config: Record<string, any>, variables: SharedVariable[]) {
   if (config.sharedVariableId) return variables.find(variable => sharedVariableKey(variable) === config.sharedVariableId);
-  if (config.inputMappings?.name || config.inputMappings?.scope) return undefined;
-  const name = String(config.name || "").trim();
-  const scope = String(config.scope || "application").toLowerCase();
-  return variables.find(variable => variable.name === name && variable.scope === scope);
+  const name = config.inputMappings?.name
+    ? literalVariableBinding(config.inputMappings.name) : String(config.name || "").trim();
+  const scope = config.inputMappings?.scope
+    ? literalVariableBinding(config.inputMappings.scope) : String(config.scope || "application");
+  return variables.find(variable => variable.name === name && variable.scope === scope?.toLowerCase());
 }
 
 export function bindSharedVariableConfig(config: Record<string, any>, variable: SharedVariable) {

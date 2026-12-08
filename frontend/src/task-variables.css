@@ -94,15 +94,17 @@
   color: var(--text);
 }
 .task-variable-fields button:enabled:hover { border-color: var(--accent); }
-.task-variable-fields :is(.task-variable-remove, .task-variable-add) {
+.task-variable-fields .task-variable-remove,
+.task-variables-dialog .task-variable-add {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   min-height: 32px;
 }
-.task-variable-fields .task-variable-add { justify-self: start; }
-.task-variable-fields button svg { width: 15px; height: 15px; }
+.task-variables-dialog .task-variable-add { margin-inline-end: auto; }
+.task-variable-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
+.task-variable-fields button svg, .task-variable-add svg { width: 15px; height: 15px; }
 @media (max-width: 570px) {
   .task-variable-metadata, .task-variable-metadata:has(> label:nth-child(3)) {
     position: relative;

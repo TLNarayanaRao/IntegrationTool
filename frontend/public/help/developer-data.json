@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "9e1470ed3890d2fd435c50aeb7c904a684eaf9aa25b8f52add9d4a1be9a6e447",
+  "fingerprint": "abda0ad96025127f939aaa4863486bc33a4794aace724db7af202e2a2495c2b5",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -70,13 +70,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -212,11 +212,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -361,13 +361,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -559,11 +559,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -704,13 +704,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -896,11 +896,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -1045,13 +1045,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -1243,11 +1243,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -1392,13 +1392,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -1590,11 +1590,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -1747,13 +1747,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -1957,11 +1957,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -2106,13 +2106,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -2304,11 +2304,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -2453,13 +2453,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -2651,11 +2651,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -2800,13 +2800,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -2998,11 +2998,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -3147,13 +3147,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -3345,11 +3345,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -3494,13 +3494,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -3692,11 +3692,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -3841,13 +3841,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -4039,11 +4039,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -4188,13 +4188,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -4386,11 +4386,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -4535,13 +4535,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -4733,11 +4733,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -4882,13 +4882,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -5080,11 +5080,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -5229,13 +5229,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -5427,11 +5427,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -5576,13 +5576,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -5774,11 +5774,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -5923,13 +5923,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -6121,11 +6121,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -6270,13 +6270,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -6468,11 +6468,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -6617,13 +6617,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -6815,11 +6815,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -6964,13 +6964,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -7162,11 +7162,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -7311,13 +7311,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -7509,11 +7509,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -7658,13 +7658,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -7856,11 +7856,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -8005,13 +8005,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -8203,11 +8203,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -8352,13 +8352,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -8550,11 +8550,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -8703,13 +8703,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -8907,11 +8907,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -9048,13 +9048,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -9234,11 +9234,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -9375,13 +9375,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -9561,11 +9561,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -9702,13 +9702,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -9888,11 +9888,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -10029,13 +10029,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -10215,11 +10215,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -10368,13 +10368,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -10572,11 +10572,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -10721,13 +10721,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -10919,11 +10919,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -11068,13 +11068,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -11266,11 +11266,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -11419,13 +11419,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -11623,11 +11623,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -11776,13 +11776,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -11980,11 +11980,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -12129,13 +12129,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -12327,11 +12327,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -12476,13 +12476,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -12674,11 +12674,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -12823,13 +12823,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -13021,11 +13021,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -13170,13 +13170,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -13368,11 +13368,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -13517,13 +13517,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -13715,11 +13715,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -13864,13 +13864,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -14062,11 +14062,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -14211,13 +14211,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -14409,11 +14409,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -14558,13 +14558,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -14756,11 +14756,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -14905,13 +14905,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -15103,11 +15103,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -15252,13 +15252,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -15450,11 +15450,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -15599,13 +15599,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -15797,11 +15797,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -15946,13 +15946,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -16144,11 +16144,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -16289,13 +16289,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -16481,11 +16481,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -16626,13 +16626,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -16818,11 +16818,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -16963,13 +16963,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -17155,11 +17155,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -17304,13 +17304,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -17502,11 +17502,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -17651,13 +17651,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -17849,11 +17849,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -18002,13 +18002,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -18206,11 +18206,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -18359,13 +18359,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -18563,11 +18563,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -18716,13 +18716,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -18920,11 +18920,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -19073,13 +19073,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -19277,11 +19277,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -19438,13 +19438,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -19654,11 +19654,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -19807,13 +19807,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -20011,11 +20011,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -20164,13 +20164,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -20368,11 +20368,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -20521,13 +20521,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -20725,11 +20725,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -20878,13 +20878,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -21082,11 +21082,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -21243,13 +21243,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -21459,11 +21459,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -21612,13 +21612,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -21816,11 +21816,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -21969,13 +21969,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -22173,11 +22173,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -22326,13 +22326,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -22530,11 +22530,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -22675,13 +22675,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -22867,11 +22867,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -23012,13 +23012,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -23204,11 +23204,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -23349,13 +23349,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -23541,11 +23541,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -23686,13 +23686,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -23878,11 +23878,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -24023,13 +24023,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -24215,11 +24215,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -24360,13 +24360,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -24552,11 +24552,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -24697,13 +24697,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -24889,11 +24889,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -25034,13 +25034,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -25226,11 +25226,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -25371,13 +25371,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -25563,11 +25563,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -25708,13 +25708,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -25900,11 +25900,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -26045,13 +26045,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -26237,11 +26237,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -26382,13 +26382,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -26574,11 +26574,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -26719,13 +26719,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -26911,11 +26911,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -27056,13 +27056,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -27248,11 +27248,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -27397,13 +27397,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -27595,11 +27595,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -27744,13 +27744,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -27942,11 +27942,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -28087,13 +28087,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -28279,11 +28279,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -28428,13 +28428,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -28626,11 +28626,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -28767,13 +28767,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -28953,11 +28953,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -29098,13 +29098,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -29290,11 +29290,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -29431,13 +29431,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -29617,11 +29617,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -29758,13 +29758,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -29944,11 +29944,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -30089,13 +30089,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -30281,11 +30281,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -30426,13 +30426,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -30618,11 +30618,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -30759,13 +30759,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -30945,11 +30945,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -31086,13 +31086,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -31272,11 +31272,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -31417,13 +31417,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -31609,11 +31609,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -31750,13 +31750,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -31936,11 +31936,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -32081,13 +32081,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -32273,11 +32273,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -32418,13 +32418,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -32610,11 +32610,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -32755,13 +32755,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -32947,11 +32947,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -33092,13 +33092,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -33284,11 +33284,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -33429,13 +33429,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -33621,11 +33621,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -33766,13 +33766,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -33958,11 +33958,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -34111,13 +34111,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -34315,11 +34315,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -34460,13 +34460,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -34652,11 +34652,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -34797,13 +34797,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -34989,11 +34989,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -35134,13 +35134,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -35326,11 +35326,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -35471,13 +35471,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -35663,11 +35663,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -35808,13 +35808,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -36000,11 +36000,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -36145,13 +36145,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -36337,11 +36337,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -36482,13 +36482,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -36674,11 +36674,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -36819,13 +36819,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -37011,11 +37011,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -37156,13 +37156,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -37348,11 +37348,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -37493,13 +37493,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -37685,11 +37685,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -37830,13 +37830,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -38022,11 +38022,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -38167,13 +38167,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -38359,11 +38359,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -38504,13 +38504,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -38696,11 +38696,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -38841,13 +38841,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -39033,11 +39033,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -39178,13 +39178,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -39370,11 +39370,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -39515,13 +39515,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -39707,11 +39707,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -39852,13 +39852,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -40044,11 +40044,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -40189,13 +40189,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -40381,11 +40381,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -40526,13 +40526,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -40718,11 +40718,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -40863,13 +40863,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -41055,11 +41055,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -41200,13 +41200,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -41392,11 +41392,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -41537,13 +41537,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -41729,11 +41729,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -41874,13 +41874,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -42066,11 +42066,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -42211,13 +42211,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -42403,11 +42403,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -42548,13 +42548,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -42740,11 +42740,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -42885,13 +42885,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -43077,11 +43077,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -43222,13 +43222,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -43414,11 +43414,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -43559,13 +43559,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -43751,11 +43751,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -43896,13 +43896,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -44088,11 +44088,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -44233,13 +44233,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -44425,11 +44425,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -44570,13 +44570,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -44762,11 +44762,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -44907,13 +44907,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -45099,11 +45099,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -45244,13 +45244,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -45436,11 +45436,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -45581,13 +45581,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -45773,11 +45773,11 @@
               "rows": [
                 [
                   "Palette labels, types, operations and icons",
-                  "frontend/src/main.tsx:416\nconst packs:"
+                  "frontend/src/main.tsx:424\nconst packs:"
                 ],
                 [
                   "Create a canvas activity and its initial config",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Configuration/Input/Output/Errors contract",
@@ -45918,13 +45918,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 416,
+          "line": 424,
           "symbol": "const packs:",
           "role": "Palette labels, types, operations and icons"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Create a canvas activity and its initial config"
         },
@@ -46106,11 +46106,11 @@
               "rows": [
                 [
                   "Loaded-project normalization",
-                  "frontend/src/main.tsx:1341\nconst normalizeProject ="
+                  "frontend/src/main.tsx:1349\nconst normalizeProject ="
                 ],
                 [
                   "Browser save API",
-                  "frontend/src/main.tsx:3079\nconst persistProject ="
+                  "frontend/src/main.tsx:3088\nconst persistProject ="
                 ],
                 [
                   "Task cloning",
@@ -46158,13 +46158,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 1341,
+          "line": 1349,
           "symbol": "const normalizeProject =",
           "role": "Loaded-project normalization"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 3079,
+          "line": 3088,
           "symbol": "const persistProject =",
           "role": "Browser save API"
         },
@@ -46236,7 +46236,7 @@
               "rows": [
                 [
                   "Run action",
-                  "frontend/src/main.tsx:3403\nconst run = async"
+                  "frontend/src/main.tsx:3412\nconst run = async"
                 ],
                 [
                   "Run API",
@@ -46292,7 +46292,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 3403,
+          "line": 3412,
           "symbol": "const run = async",
           "role": "Run action"
         },
@@ -46376,19 +46376,19 @@
               "rows": [
                 [
                   "Start debug request",
-                  "frontend/src/main.tsx:3443\ndebug = async"
+                  "frontend/src/main.tsx:3452\ndebug = async"
                 ],
                 [
                   "Debug action transport",
-                  "frontend/src/main.tsx:3502\ndebugAction = async"
+                  "frontend/src/main.tsx:3511\ndebugAction = async"
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:8945\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:8960\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
-                  "frontend/src/main.tsx:8793\nfunction DebugToolsDialog("
+                  "frontend/src/main.tsx:8808\nfunction DebugToolsDialog("
                 ],
                 [
                   "Input/output/variables viewer",
@@ -46476,25 +46476,25 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 3443,
+          "line": 3452,
           "symbol": "debug = async",
           "role": "Start debug request"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 3502,
+          "line": 3511,
           "symbol": "debugAction = async",
           "role": "Debug action transport"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8945,
+          "line": 8960,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 8793,
+          "line": 8808,
           "symbol": "function DebugToolsDialog(",
           "role": "Test bench/tools"
         },
@@ -47166,23 +47166,23 @@
               "rows": [
                 [
                   "Palette drag source",
-                  "frontend/src/main.tsx:4596\nonDragStart={(e) =>"
+                  "frontend/src/main.tsx:4607\nonDragStart={(e) =>"
                 ],
                 [
                   "Canvas drop target",
-                  "frontend/src/main.tsx:4670\nonDrop={(e) =>"
+                  "frontend/src/main.tsx:4681\nonDrop={(e) =>"
                 ],
                 [
                   "Activity creation",
-                  "frontend/src/main.tsx:2579\nconst addActivity ="
+                  "frontend/src/main.tsx:2588\nconst addActivity ="
                 ],
                 [
                   "Editable-control shortcut guard",
-                  "frontend/src/main.tsx:152\nfunction editableControlFromEvent("
+                  "frontend/src/main.tsx:153\nfunction editableControlFromEvent("
                 ],
                 [
                   "Transition geometry",
-                  "frontend/src/main.tsx:256\nfunction activityWireGeometry("
+                  "frontend/src/main.tsx:257\nfunction activityWireGeometry("
                 ],
                 [
                   "Picker insertion",
@@ -47198,7 +47198,7 @@
                 ],
                 [
                   "Group condition drop target",
-                  "frontend/src/main.tsx:5480\nfunction GroupExpressionTarget("
+                  "frontend/src/main.tsx:5491\nfunction GroupExpressionTarget("
                 ],
                 [
                   "Selection visuals",
@@ -47226,31 +47226,31 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 4596,
+          "line": 4607,
           "symbol": "onDragStart={(e) =>",
           "role": "Palette drag source"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 4670,
+          "line": 4681,
           "symbol": "onDrop={(e) =>",
           "role": "Canvas drop target"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 2579,
+          "line": 2588,
           "symbol": "const addActivity =",
           "role": "Activity creation"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 152,
+          "line": 153,
           "symbol": "function editableControlFromEvent(",
           "role": "Editable-control shortcut guard"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 256,
+          "line": 257,
           "symbol": "function activityWireGeometry(",
           "role": "Transition geometry"
         },
@@ -47274,7 +47274,7 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5480,
+          "line": 5491,
           "symbol": "function GroupExpressionTarget(",
           "role": "Group condition drop target"
         },
@@ -47316,15 +47316,15 @@
               "rows": [
                 [
                   "Create group",
-                  "frontend/src/main.tsx:2772\nconst addGroup ="
+                  "frontend/src/main.tsx:2781\nconst addGroup ="
                 ],
                 [
                   "Editor defaults",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group configuration",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Group rendering",
@@ -47396,19 +47396,19 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 2772,
+          "line": 2781,
           "symbol": "const addGroup =",
           "role": "Create group"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Editor defaults"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group configuration"
         },
@@ -47520,11 +47520,11 @@
               "rows": [
                 [
                   "If defaults; match group type if",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -47576,13 +47576,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "If defaults; match group type if"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -47670,11 +47670,11 @@
               "rows": [
                 [
                   "While True defaults; match group type while",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -47726,13 +47726,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "While True defaults; match group type while"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -47820,11 +47820,11 @@
               "rows": [
                 [
                   "For Each defaults; match group type for-each",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -47876,13 +47876,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "For Each defaults; match group type for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -47970,11 +47970,11 @@
               "rows": [
                 [
                   "Iterate defaults; match group type iterate",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48026,13 +48026,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Iterate defaults; match group type iterate"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48120,11 +48120,11 @@
               "rows": [
                 [
                   "Repeat Until True defaults; match group type repeat",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48176,13 +48176,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat Until True defaults; match group type repeat"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48270,11 +48270,11 @@
               "rows": [
                 [
                   "Repeat on Error Until True defaults; match group type repeat-on-error",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48326,13 +48326,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat on Error Until True defaults; match group type repeat-on-error"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48420,11 +48420,11 @@
               "rows": [
                 [
                   "Scope defaults; match group type scope",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48476,13 +48476,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Scope defaults; match group type scope"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48570,11 +48570,11 @@
               "rows": [
                 [
                   "None defaults; match group type none",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48626,13 +48626,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "None defaults; match group type none"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48720,11 +48720,11 @@
               "rows": [
                 [
                   "Critical Section defaults; match group type critical-section",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48776,13 +48776,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Critical Section defaults; match group type critical-section"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48870,11 +48870,11 @@
               "rows": [
                 [
                   "JDBC Transaction defaults; match group type transaction-jdbc",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48926,13 +48926,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "JDBC Transaction defaults; match group type transaction-jdbc"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49020,11 +49020,11 @@
               "rows": [
                 [
                   "Pick First defaults; match group type pick-first",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49076,13 +49076,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Pick First defaults; match group type pick-first"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49170,11 +49170,11 @@
               "rows": [
                 [
                   "Parallel For Each defaults; match group type parallel-for-each",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49226,13 +49226,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Parallel For Each defaults; match group type parallel-for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49320,11 +49320,11 @@
               "rows": [
                 [
                   "Scatter-Gather defaults; match group type scatter-gather",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49376,13 +49376,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Scatter-Gather defaults; match group type scatter-gather"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49470,11 +49470,11 @@
               "rows": [
                 [
                   "First Successful defaults; match group type first-successful",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49526,13 +49526,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "First Successful defaults; match group type first-successful"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49620,11 +49620,11 @@
               "rows": [
                 [
                   "Background Scope defaults; match group type async",
-                  "frontend/src/main.tsx:5494\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5505\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5502\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5513\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49676,13 +49676,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5494,
+          "line": 5505,
           "symbol": "function groupConfigDefaults(",
           "role": "Background Scope defaults; match group type async"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5502,
+          "line": 5513,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49766,7 +49766,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6419\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6430\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -49826,7 +49826,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6419,
+          "line": 6430,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },

@@ -5,6 +5,13 @@ const scenes = {
   "autumn-leaves": { count: 16, size: 11, duration: 19, drift: 95 },
   "winter-snowfall": { count: 22, size: 4, duration: 14, drift: 42 },
   "firefly-night": { count: 14, size: 3, duration: 23, drift: 90 },
+  "spring-petals": { count: 18, size: 9, duration: 17, drift: 104 },
+  "gentle-rain": { count: 20, size: 12, duration: 6, drift: 62 },
+  "rising-bubbles": { count: 15, size: 8, duration: 14, drift: 52 },
+  "northern-lights": { count: 3, size: 0, duration: 20, drift: 120 },
+  "meteor-shower": { count: 12, size: 36, duration: 12, drift: 0 },
+  "ocean-tides": { count: 4, size: 0, duration: 15, drift: 95 },
+  "lantern-glow": { count: 12, size: 8, duration: 20, drift: 65 },
 };
 
 type Scene = keyof typeof scenes;

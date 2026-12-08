@@ -6,7 +6,7 @@ import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
-import { bindSharedVariableConfig, isSharedVariableActivity, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
+import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
@@ -88,6 +88,7 @@ import {
   ShieldCheck,
   ShieldAlert,
   SkipForward,
+  Sparkles,
   Square,
   Ticket,
   Trash2,
@@ -242,7 +243,7 @@ function taskVariableReferenceOwners(task: Task, name: string): string[] {
     ...task.activities.filter(activity => {
       const config = activity.config || {};
       return (activity.type === "basic" && ["assign", "get_process_variable"].includes(config.operation) &&
-        config.variable === name) || uses(config);
+        (config.variable === name || literalVariableBinding(config.inputMappings?.variable) === name)) || uses(config);
     }).map(activity => activity.name),
     ...(task.groups || []).filter(group => uses(group.config)).map(group => group.name),
     ...task.transitions.filter(edge => uses(edge.condition)).map(edge => edge.label || edge.id),
@@ -353,6 +354,13 @@ const themeOptions = [
   { value: "autumn-leaves", label: "Autumn Leaves", detail: "Copper and amber leaves drift behind the canvas" },
   { value: "winter-snowfall", label: "Winter Snowfall", detail: "Soft snowflakes fall across a blue winter backdrop" },
   { value: "firefly-night", label: "Firefly Night", detail: "Fireflies drift and glow over a dusk-green backdrop" },
+  { value: "spring-petals", label: "Spring Petals", detail: "Blossom petals tumble slowly past the canvas" },
+  { value: "gentle-rain", label: "Gentle Rain", detail: "Thin blue raindrops fall diagonally" },
+  { value: "rising-bubbles", label: "Rising Bubbles", detail: "Translucent bubbles float up from below" },
+  { value: "northern-lights", label: "Northern Lights", detail: "Soft green and violet ribbons sweep across the background" },
+  { value: "meteor-shower", label: "Meteor Shower", detail: "Silvery meteors streak diagonally across a midnight sky" },
+  { value: "ocean-tides", label: "Ocean Tides", detail: "Layers of blue waves roll gently across the background" },
+  { value: "lantern-glow", label: "Lantern Glow", detail: "Warm paper lanterns rise and sway in the background" },
   { value: "compact-workbench", label: "Compact Workbench", detail: "Tight explorer rows, a slimmer ribbon, and small square controls" },
   { value: "blueprint-board", label: "Blueprint Board", detail: "Ruled canvas, framed activities, and drafting-style labels" },
   { value: "plain-reading-room", label: "Reading Room", detail: "Larger labels, spaced controls, and a paper-like workspace" },
@@ -1683,6 +1691,7 @@ type WorkspaceAppearance = ReturnType<typeof useFontPreferences> & {
   theme: string; setTheme: React.Dispatch<React.SetStateAction<string>>;
   plainMode: "light" | "dark"; setPlainMode: React.Dispatch<React.SetStateAction<"light" | "dark">>;
   themeMotion: boolean; setThemeMotion: React.Dispatch<React.SetStateAction<boolean>>;
+  animatedThemes: boolean; setAnimatedThemes: React.Dispatch<React.SetStateAction<boolean>>;
 };
 type WorkspaceActions = {
   open: (entry: WorkspaceEntry) => void;
@@ -1979,7 +1988,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const createGroup = () => addGroup("scope", undefined, true);
   const closed = !entry;
-  const { theme, setTheme, themeMotion, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
+  const { theme, setTheme, themeMotion, animatedThemes, setAnimatedThemes, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
   const projectSnapshot = useMemo(() => JSON.stringify(project), [project]);
   const projectDirty = projectSnapshot !== savedProjectSnapshot.current;
   const wireLanes = useMemo(() => transitionLanes(edges), [edges]);
@@ -4077,7 +4086,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Fit Task", detail: "Show the entire task in the designer", icon: Maximize, action: () => fitCanvas(false), disabled: !editorOpen || !canFitTask },
       { label: "Fit Selection", detail: "Frame the selected activities or transition", icon: Focus, action: () => fitCanvas(true), disabled: !editorOpen || !canFitSelection },
       { label: "Reset Canvas Zoom", detail: "Return designer to 100%", icon: Workflow, action: () => zoomCanvas(1), disabled: !editorOpen },
-      ...themeOptions.map((option) => ({ label: `Theme · ${option.label}`, detail: option.detail, icon: option.value === theme ? CheckCircle2 : Workflow, action: () => setTheme(option.value) })),
+      { label: animatedThemes ? "Disable animated themes" : "Enable animated themes", detail: "Show or hide dynamic themes for this user", icon: Sparkles, action: () => setAnimatedThemes(value => !value) },
+      ...themeOptions.filter(option => animatedThemes || !isDynamicTheme(option.value))
+        .map(option => ({ label: `Theme · ${option.label}`, detail: option.detail, icon: option.value === theme ? CheckCircle2 : Workflow, action: () => setTheme(option.value) })),
   ];
   const runCommands: StudioCommand[] = [
       { label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: executionActive },
@@ -7056,7 +7067,7 @@ function FileMenu({
   );
 }
 function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
-  const { theme, setTheme, plainMode, setPlainMode, themeMotion, setThemeMotion } = appearance;
+  const { theme, setTheme, plainMode, setPlainMode, themeMotion, setThemeMotion, animatedThemes, setAnimatedThemes } = appearance;
   const id = React.useId();
   const renderOption = (option: typeof themeOptions[number]) =>
     <option key={option.value} value={option.value}>{option.label}</option>;
@@ -7069,10 +7080,14 @@ function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
         value={theme}
         onChange={(e) => setTheme(e.target.value)}
       >
-        <optgroup label="Dynamic themes">{themeOptions.filter(option => isDynamicTheme(option.value)).map(renderOption)}</optgroup>
+        {animatedThemes && <optgroup label="Dynamic themes">{themeOptions.filter(option => isDynamicTheme(option.value)).map(renderOption)}</optgroup>}
         <optgroup label="Other themes">{themeOptions.filter(option => !isDynamicTheme(option.value)).map(renderOption)}</optgroup>
       </select>
-      {isDynamicTheme(theme) && <button className="theme-motion-toggle" type="button" aria-label="Theme motion"
+      <button className="theme-motion-toggle" type="button" aria-label="Animated themes" aria-pressed={animatedThemes}
+        title={animatedThemes ? "Disable animated themes" : "Enable animated themes"} onClick={() => setAnimatedThemes(value => !value)}>
+        <Sparkles aria-hidden="true"/>
+      </button>
+      {isDynamicTheme(theme) && <button className="theme-motion-toggle" type="button" data-motion-playback aria-label="Theme motion"
         aria-pressed={themeMotion} title={themeMotion ? "Pause theme motion" : "Resume theme motion"}
         onClick={() => setThemeMotion(current => !current)}>
         {themeMotion ? <Pause aria-hidden="true"/> : <CirclePlay aria-hidden="true"/>}
@@ -9012,17 +9027,20 @@ function StudioWorkspace() {
   const closing = useRef(false);
   const [error, setError] = useState("");
   const { screenFont, setScreenFont, configFont, setConfigFont } = useFontPreferences();
-  const [theme, setTheme] = useState(() => {
+  const [selectedTheme, setTheme] = useState(() => {
     const saved = localStorage.getItem("mina-theme");
     return saved === "plain-bw" ? "plain-system" : saved || "midnight";
   });
+  const [animatedThemes, setAnimatedThemes] = useState(() => localStorage.getItem("mina-animated-themes") !== "off");
+  const theme = animatedThemes || !isDynamicTheme(selectedTheme) ? selectedTheme : "midnight";
   const [plainMode, setPlainMode] = useState<"light" | "dark">(() =>
     localStorage.getItem("mina-plain-theme-mode") === "dark" ? "dark" : "light");
   const [themeMotion, setThemeMotion] = useState(() => localStorage.getItem("mina-theme-motion") !== "off");
   useEffect(() => { localStorage.setItem("mina-theme-motion", themeMotion ? "on" : "off"); }, [themeMotion]);
   useEffect(() => {
     document.body.dataset.theme = theme;
-    localStorage.setItem("mina-theme", theme);
+    localStorage.setItem("mina-theme", selectedTheme);
+    localStorage.setItem("mina-animated-themes", animatedThemes ? "on" : "off");
     localStorage.setItem("mina-plain-theme-mode", plainMode);
     if (theme !== "plain-system") { document.body.dataset.plainMode = plainMode; return; }
     const system = window.matchMedia("(prefers-color-scheme: dark)");
@@ -9030,9 +9048,9 @@ function StudioWorkspace() {
     update();
     system.addEventListener("change", update);
     return () => system.removeEventListener("change", update);
-  }, [theme,plainMode]);
-  const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode,themeMotion,setThemeMotion}),
-    [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode,themeMotion]);
+  }, [theme,selectedTheme,animatedThemes,plainMode]);
+  const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode,themeMotion,setThemeMotion,animatedThemes,setAnimatedThemes}),
+    [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode,themeMotion,animatedThemes]);
   const allowExit = useRef(false);
   const finishExit = async () => {
     allowExit.current = true;

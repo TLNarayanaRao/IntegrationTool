@@ -16,6 +16,45 @@ body[data-theme="firefly-night"] {
   --glow: #aacd7150;
 }
 
+body[data-theme="spring-petals"] {
+  --shell: #201726; --panel: #302238; --panel2: #402d4a; --surface: #271c30;
+  --line: #71577e; --text: #fff0fa; --muted: #d6b5d1; --accent: #faa7cb; --accent2: #cecfac;
+}
+
+body[data-theme="gentle-rain"] {
+  --shell: #141e25; --panel: #1c2c36; --panel2: #263b48; --surface: #172630;
+  --line: #4c6571; --text: #eff8fa; --muted: #a9c3ce; --accent: #8ed3e2; --accent2: #d0dee9;
+}
+
+body[data-theme="rising-bubbles"] {
+  --shell: #0e202d; --panel: #153243; --panel2: #1d4256; --surface: #102a3a;
+  --line: #3d6b81; --text: #e9f9ff; --muted: #a6c9d9; --accent: #79dcdf; --accent2: #9bbcf7;
+}
+
+body[data-theme="northern-lights"] {
+  --shell: #101b27; --panel: #172938; --panel2: #213549; --surface: #122330;
+  --line: #415e71; --text: #edf9f7; --muted: #acc7cb; --accent: #8cf0c8; --accent2: #cbaff8;
+  --glow: #8cf0c84a;
+}
+
+body[data-theme="meteor-shower"] {
+  --shell: #151728; --panel: #20243b; --panel2: #2c314b; --surface: #191d31;
+  --line: #4b5677; --text: #f4f5ff; --muted: #b8bdd8; --accent: #b1bdfa; --accent2: #f2ceac;
+  --glow: #acb9ff45;
+}
+
+body[data-theme="ocean-tides"] {
+  --shell: #101f2a; --panel: #152f3f; --panel2: #1d3e50; --surface: #112a39;
+  --line: #3c647a; --text: #eefbff; --muted: #accad7; --accent: #81d9e4; --accent2: #a2c6fd;
+  --glow: #81d9e447;
+}
+
+body[data-theme="lantern-glow"] {
+  --shell: #251b22; --panel: #372831; --panel2: #493340; --surface: #2d212b;
+  --line: #77585f; --text: #fff3eb; --muted: #d2b5b6; --accent: #ffc896; --accent2: #efa7ad;
+  --glow: #ffc89647;
+}
+
 .ambient-anchor {
   position: absolute;
   inset: 0;
@@ -88,6 +127,85 @@ body[data-theme="firefly-night"] {
   animation-timing-function: ease-in-out;
 }
 
+.ambient-spring-petals > i {
+  block-size: calc(var(--size) * .7);
+  border-radius: 60% 25% 65% 45%;
+  background: linear-gradient(125deg, #ffd1e0, #c768a0);
+  --particle-opacity: .54;
+  --turn: 142deg;
+  animation-timing-function: ease-in-out;
+}
+.ambient-spring-petals > i:nth-child(even) { background: linear-gradient(120deg, #fff2ed, #e9a0ba); }
+
+.ambient-gentle-rain > i {
+  inline-size: 2px;
+  border-radius: 100%;
+  background: linear-gradient(transparent, #95c9dc);
+  animation-name: ambient-rain;
+}
+
+.ambient-rising-bubbles > i {
+  inset-block-start: auto;
+  inset-block-end: -24px;
+  border: 1px solid #83d9ec;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #d6faffb5 6%, transparent 30%);
+  animation-name: ambient-bubble;
+  animation-timing-function: ease-in-out;
+}
+
+.ambient-northern-lights > i {
+  inset-inline-start: -18%;
+  inset-block-start: calc(var(--top) - 10%);
+  inline-size: 136%;
+  block-size: 28cqh;
+  border-radius: 43% 57% 56% 44%;
+  background:
+    radial-gradient(ellipse at 42% 45%, #66dfaf57, transparent 66%),
+    radial-gradient(ellipse at 65% 55%, #848cf449, transparent 68%);
+  animation-name: ambient-aurora;
+  animation-timing-function: ease-in-out;
+}
+.ambient-northern-lights > i:nth-child(2) {
+  background: radial-gradient(ellipse at 56% 48%, #bb95f549, transparent 70%);
+}
+
+.ambient-meteor-shower > i {
+  inset-block-start: calc(var(--top) - 25%);
+  block-size: 2px;
+  border-radius: 50%;
+  background: linear-gradient(90deg, transparent, #9eb8fc68 68%, #f2e8ff);
+  animation-name: ambient-meteor;
+}
+
+.ambient-ocean-tides > i {
+  inset-inline-start: -25%;
+  inset-block-start: var(--top);
+  inline-size: 150%;
+  block-size: 18cqh;
+  border-radius: 48% 52% 46% 54%;
+  background: radial-gradient(ellipse at 51% 4%, #71d8e940, transparent 73%);
+  animation-name: ambient-swell;
+  animation-timing-function: ease-in-out;
+}
+
+.ambient-lantern-glow > i {
+  inset-block-start: auto;
+  inset-block-end: -28px;
+  block-size: calc(var(--size) * 1.25);
+  border-radius: 32% 32% 26% 26%;
+  background: radial-gradient(ellipse at 50% 64%, #ffe6a6, #d88656 75%, #b75f63);
+  box-shadow: 0 0 8px #ffc88380;
+  animation-name: ambient-lantern;
+}
+.ambient-lantern-glow > i::before {
+  content: "";
+  position: absolute;
+  inset: 0 20% auto;
+  block-size: 2px;
+  background: #e5b58d;
+}
+
 @keyframes ambient-fall {
   0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(-25deg); }
   14%, 86% { opacity: var(--particle-opacity); }
@@ -100,6 +218,42 @@ body[data-theme="firefly-night"] {
   30% { opacity: .64; }
   52% { opacity: .23; transform: translate3d(var(--drift), -28px, 0) scale(1); }
   75% { opacity: .7; }
+}
+
+@keyframes ambient-rain {
+  0% { transform: translate3d(0, 0, 0) rotate(-11deg); opacity: 0; }
+  16%, 84% { opacity: .46; }
+  100% { transform: translate3d(62px, calc(100cqh + 26px), 0) rotate(-11deg); opacity: 0; }
+}
+
+@keyframes ambient-bubble {
+  0% { transform: translate3d(0, 0, 0) scale(.75); opacity: 0; }
+  18%, 80% { opacity: .45; }
+  48% { transform: translate3d(var(--drift), -50cqh, 0) scale(1); }
+  100% { transform: translate3d(calc(var(--drift) * -.5), calc(-100cqh - 28px), 0) scale(1.12); opacity: 0; }
+}
+
+@keyframes ambient-aurora {
+  0%, 100% { transform: translate3d(-3%, 0, 0) rotate(-6deg) scaleY(.8); opacity: .54; }
+  50% { transform: translate3d(4%, -12cqh, 0) rotate(5deg) scaleY(1.18); opacity: .82; }
+}
+
+@keyframes ambient-meteor {
+  0%, 55% { transform: translate3d(-14cqw, -14cqh, 0) rotate(33deg) scaleX(.8); opacity: 0; }
+  66% { opacity: .65; }
+  83%, 100% { transform: translate3d(24cqw, 40cqh, 0) rotate(33deg) scaleX(1.35); opacity: 0; }
+}
+
+@keyframes ambient-swell {
+  0%, 100% { transform: translate3d(calc(var(--drift) * -.5), -3cqh, 0) rotate(-3deg) scaleY(.85); opacity: .44; }
+  50% { transform: translate3d(var(--drift), 3cqh, 0) rotate(3deg) scaleY(1.1); opacity: .78; }
+}
+
+@keyframes ambient-lantern {
+  0% { transform: translate3d(0, 0, 0) rotate(-8deg); opacity: 0; }
+  15%, 82% { opacity: .63; }
+  47% { transform: translate3d(calc(var(--drift) * .7), -48cqh, 0) rotate(8deg); }
+  100% { transform: translate3d(var(--drift), calc(-100cqh - 33px), 0) rotate(-5deg); opacity: 0; }
 }
 
 .theme-picker .theme-motion-toggle {
@@ -116,8 +270,9 @@ body[data-theme="firefly-night"] {
   cursor: pointer;
 }
 .theme-picker .theme-motion-toggle:hover { border-color: var(--accent); }
+.theme-picker .theme-motion-toggle[aria-pressed="false"] { color: var(--muted); }
 .theme-motion-toggle > svg { width: 14px; height: 14px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ambient-anchor, .theme-picker .theme-motion-toggle { display: none; }
+  .ambient-anchor, .theme-picker .theme-motion-toggle[data-motion-playback] { display: none; }
 }

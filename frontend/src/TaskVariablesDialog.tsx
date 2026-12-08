@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { isXsdSchema } from "./schemaAssets";
@@ -45,6 +45,7 @@ function initialValueType(value: JSONValue, selected: VariableType) {
 export default function TaskVariablesDialog({ taskName, variables, schemas, referenceOwners, onSave, onClose, readOnly, shared, taskOwner }: EditorProps) {
   const title = `${shared ? "Shared Variables" : "Task Variables"} · ${taskName}`;
   const [draft, setDraft] = useState(() => variables.map(({ id, name, value, data_type, schema_id, schema_root, scope }) => ({
+    rowKey: newStudioId(),
     name, dataType: data_type ?? "any" as VariableType, schemaId: schema_id || "", schemaRoot: schema_root || "",
     id: id || (shared ? `${scope || "application"}:${name}` : ""),
     scope: scope ?? "application" as SharedVariableScope,
@@ -54,6 +55,13 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
   const [busy, setBusy] = useState(false);
   const [edited, setEdited] = useState(false);
   const validation = useRef<AbortController | null>(null);
+  const pendingFocus = useRef("");
+  const newNameInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return;
+    pendingFocus.current = "";
+    newNameInput.current?.focus();
+  }, [draft]);
   const close = () => {
     validation.current?.abort();
     onClose();
@@ -62,6 +70,12 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
   const changeDraft = (rows: typeof draft) => {setDraft(rows); setError(""); setEdited(true);};
   const edit = (index: number, change: Partial<typeof draft[number]>) => {
     changeDraft(draft.map((row, i) => i === index ? { ...row, ...change } : row));
+  };
+  const add = () => {
+    const rowKey = newStudioId();
+    pendingFocus.current = rowKey;
+    changeDraft([...draft, {rowKey, id: shared ? `shared-variable-${rowKey}` : "", name: "", dataType: "any",
+      text: "null", schemaId: "", schemaRoot: "", scope: "application"}]);
   };
   const save = async () => {
     if (busy || readOnly) return;
@@ -148,9 +162,10 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
             const xml = xmlSchema(schema);
             const roots = schema ? xsdStructures(schema.content).filter(item => item.kind === "Element") : [];
             const rootValue = roots.some(root => root.id === `element|{}${row.schemaRoot}`) ? `{}${row.schemaRoot}` : row.schemaRoot;
-            return <div className="task-variable-row" key={index}>
+            return <div className="task-variable-row" key={row.rowKey}>
               <div className="task-variable-metadata">
-                <label>Variable name<input value={row.name} onChange={event => edit(index, { name: event.target.value })}/></label>
+                <label>Variable name<input ref={row.rowKey === pendingFocus.current ? newNameInput : undefined}
+                  value={row.name} onChange={event => edit(index, { name: event.target.value })}/></label>
                 <label>Data type<select value={row.dataType} disabled={xml} onChange={event => edit(index, {dataType: event.target.value as VariableType})}>
                   {dataTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select></label>
@@ -186,13 +201,15 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
               </label>
             </div>;
           })}
-          <button className="task-variable-add" type="button" onClick={() => changeDraft([...draft, { id: shared ? `shared-variable-${newStudioId()}` : "", name: "", dataType: "any", text: "null", schemaId: "", schemaRoot: "", scope: "application" }])}><Plus aria-hidden="true"/> Add variable</button>
         </fieldset>
       </main>
       <footer>
         {error && <span role="alert">{error}</span>}
-        <button type="button" onClick={close}>Cancel</button>
-        <button className="primary" type="submit" disabled={busy || readOnly}>{busy ? "Validating…" : "Save variables"}</button>
+        {!readOnly && <button type="button" className="task-variable-add" onClick={add} disabled={busy}><Plus aria-hidden="true"/> Add variable</button>}
+        <div className="task-variable-actions">
+          <button type="button" onClick={close}>Cancel</button>
+          <button className="primary" type="submit" disabled={busy || readOnly}>{busy ? "Validating…" : "Save variables"}</button>
+        </div>
       </footer>
     </form></ModalLayer>;
 }

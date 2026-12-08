@@ -93,6 +93,7 @@ In Project Explorer, go to **Resources → Task Variables → Manage task variab
 and select the **Owning task**. The task toolbar and the Configuration pane for a
 blank canvas also open this editor with the current task selected.
 Each declaration has its own section with a full-width initial value editor.
+**Add variable** stays in the footer and focuses the new variable's name.
 Click **Add variable**, enter a name, select a **Data type**, and enter an
 initial JSON value such as `"new"`, `0`, or `{"count": 0}`. The initial value
 must match the selected type. **Any JSON value** also accepts `null`.
@@ -157,6 +158,9 @@ The initial value applies when the scope has no assigned value. Set validates
 the new value before storing it. Names can be reused across the two scopes.
 Get Shared Variable returns the value in **Output**. Existing name-and-scope
 bindings still execute, including flows that resolve a name at runtime.
+Studio checks legacy literal bindings before removing a declaration. Saving
+Shared Variables links matching literal bindings to the resource ID so those
+activities follow later changes to the resource.
 Get Task Variable also accepts an
 optional default in its Input tab. Variable values and defaults can be
 strings, numbers, booleans, arrays, objects, or null.
@@ -232,10 +236,14 @@ discard it.
 
 Use the **Theme** selector to change how Studio looks and feels. **Compact Workbench** uses a shorter ribbon and denser explorer rows. **Blueprint Board** uses a drafting grid and framed canvas activities. **Reading Room** uses larger labels, wider spacing, and a paper-like canvas. Existing themes are still available, and Studio remembers your choice.
 
-Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**, or
-**Firefly Night** to animate the background of the home screen and task canvas.
-Use the **Theme motion** button beside the selector to pause or resume the
-effects. Studio remembers this preference and respects your system's
+Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**,
+**Firefly Night**, **Spring Petals**, **Gentle Rain**, **Rising Bubbles**,
+**Northern Lights**, **Meteor Shower**, **Ocean Tides**, or **Lantern Glow**
+to animate the background of the home screen and task canvas. Use **Theme motion**
+to pause an active theme. Use **Animated themes** beside the selector, or
+**View → Disable animated themes**, to hide the animated choices and switch an
+active animated theme to Midnight Studio. Re-enable the options from the same
+control. Studio saves these preferences for the user and respects the system's
 reduced-motion setting.
 
 The bottom-right **Runtime status** shows startup stages, current Studio operations, and the activities running in the active project. Click it for the designer and runtime details, including parallel activities and the latest detected slow UI operation on supported browsers. Startup progress counts completed stages; an animated bar means the operation has no reliable percentage. The Windows startup screen also shows the current stage before the designer is ready.
