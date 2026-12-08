@@ -92,6 +92,7 @@ mapping and remain available to nested mappings inside it.
 In Project Explorer, go to **Resources → Task Variables → Manage task variables**
 and select the **Owning task**. The task toolbar and the Configuration pane for a
 blank canvas also open this editor with the current task selected.
+Each declaration has its own section with a full-width initial value editor.
 Click **Add variable**, enter a name, select a **Data type**, and enter an
 initial JSON value such as `"new"`, `0`, or `{"count": 0}`. The initial value
 must match the selected type. **Any JSON value** also accepts `null`.
@@ -145,6 +146,8 @@ shared variables**. Choose **Application** or **Job**, then select **Constant
 (no schema)** or a project JSON, XML, or XSD asset. For an XSD, choose the
 document root. Enter the initial value as JSON, or as XML text for XML and XSD
 assets. **Use sample value** fills the initial value from a sample asset.
+Scroll through the declarations while keeping **Cancel** and **Save variables**
+in the footer.
 Keep any XSD imports and includes in the workspace. Both Python archives
 carry the offline schema dependencies used by Task and Shared Variables.
 Choose the declaration in the **Shared variable resource** dropdown on Set
@@ -228,6 +231,12 @@ earlier records keyed by activity ID, each with an `output` member. Select
 discard it.
 
 Use the **Theme** selector to change how Studio looks and feels. **Compact Workbench** uses a shorter ribbon and denser explorer rows. **Blueprint Board** uses a drafting grid and framed canvas activities. **Reading Room** uses larger labels, wider spacing, and a paper-like canvas. Existing themes are still available, and Studio remembers your choice.
+
+Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**, or
+**Firefly Night** to animate the background of the home screen and task canvas.
+Use the **Theme motion** button beside the selector to pause or resume the
+effects. Studio remembers this preference and respects your system's
+reduced-motion setting.
 
 The bottom-right **Runtime status** shows startup stages, current Studio operations, and the activities running in the active project. Click it for the designer and runtime details, including parallel activities and the latest detected slow UI operation on supported browsers. Startup progress counts completed stages; an animated bar means the operation has no reliable percentage. The Windows startup screen also shows the current stage before the designer is ready.
 

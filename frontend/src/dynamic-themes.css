@@ -1,0 +1,123 @@
+body[data-theme="autumn-leaves"] {
+  --shell: #211613; --panel: #30221d; --panel2: #3c2922; --surface: #271a16;
+  --line: #785443; --text: #fff1e2; --muted: #d1af9b; --accent: #ffa365; --accent2: #e1c27b;
+  --glow: #f38a4c55;
+}
+
+body[data-theme="winter-snowfall"] {
+  --shell: #101c2b; --panel: #192a3c; --panel2: #22374b; --surface: #132237;
+  --line: #4d6781; --text: #eff8ff; --muted: #acc4db; --accent: #93dbff; --accent2: #c3d4f7;
+  --glow: #7cccf64a;
+}
+
+body[data-theme="firefly-night"] {
+  --shell: #101f1c; --panel: #1a2c28; --panel2: #243935; --surface: #142420;
+  --line: #4a675e; --text: #edf8ea; --muted: #acc8b9; --accent: #a9e2ae; --accent2: #f1dc81;
+  --glow: #aacd7150;
+}
+
+.ambient-anchor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ambient-anchor.ambient-canvas {
+  position: sticky;
+  inset: 0 auto auto 0;
+  inline-size: 100%;
+  block-size: 0;
+}
+
+.ambient-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  container-type: size;
+  contain: paint;
+}
+
+.ambient-canvas .ambient-backdrop {
+  inset-block-end: auto;
+  block-size: var(--ambient-height, 0px);
+}
+
+.ambient-backdrop > i {
+  position: absolute;
+  inset-inline-start: var(--left);
+  inset-block-start: -26px;
+  inline-size: var(--size);
+  block-size: var(--size);
+  animation: ambient-fall var(--duration) linear var(--delay) infinite;
+}
+
+.ambient-autumn-leaves > i {
+  background: linear-gradient(125deg, #ffbf71, #ae462d);
+  clip-path: polygon(50% 0, 62% 26%, 78% 17%, 75% 43%, 100% 40%, 88% 66%, 57% 79%, 55% 100%, 46% 100%, 45% 80%, 18% 73%, 0 51%, 25% 49%, 21% 25%, 39% 32%);
+  --particle-opacity: .52;
+  --turn: 225deg;
+}
+
+.ambient-autumn-leaves > i:nth-child(3n) { background: linear-gradient(125deg, #e9c36c, #a87236); }
+.ambient-autumn-leaves > i:nth-child(3n + 1) { background: linear-gradient(125deg, #e19369, #963b3c); }
+
+.ambient-winter-snowfall > i {
+  --crystal: linear-gradient(#d2efff, #d2efff) center / 1px 95% no-repeat;
+  --particle-opacity: .58;
+  --turn: 105deg;
+  background: var(--crystal);
+}
+
+.ambient-winter-snowfall > i::before,
+.ambient-winter-snowfall > i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--crystal);
+  transform: rotate(60deg);
+}
+
+.ambient-winter-snowfall > i::after { transform: rotate(120deg); }
+
+.ambient-firefly-night > i {
+  inset-block-start: var(--top);
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff4ae 0 24%, #d4ed6cb5 35%, #9edd6800 73%);
+  animation-name: ambient-firefly;
+  animation-timing-function: ease-in-out;
+}
+
+@keyframes ambient-fall {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(-25deg); }
+  14%, 86% { opacity: var(--particle-opacity); }
+  50% { transform: translate3d(calc(var(--drift) * .25), 50cqh, 0) rotate(var(--turn)); }
+  100% { opacity: 0; transform: translate3d(var(--drift), calc(100cqh + 28px), 0) rotate(calc(var(--turn) * 2)); }
+}
+
+@keyframes ambient-firefly {
+  0%, 100% { opacity: 0; transform: translate3d(0, 18px, 0) scale(.72); }
+  30% { opacity: .64; }
+  52% { opacity: .23; transform: translate3d(var(--drift), -28px, 0) scale(1); }
+  75% { opacity: .7; }
+}
+
+.theme-picker .theme-motion-toggle {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  margin-inline-start: 4px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.theme-picker .theme-motion-toggle:hover { border-color: var(--accent); }
+.theme-motion-toggle > svg { width: 14px; height: 14px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-anchor, .theme-picker .theme-motion-toggle { display: none; }
+}

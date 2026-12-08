@@ -3,7 +3,10 @@ param(
     [ValidateSet('nsis', 'dir')]
     [string]$Target = 'nsis',
     [switch]$PublicRelease,
-    [string]$ComplianceReview = $env:MINA_COMPLIANCE_REVIEW
+    [string]$ComplianceReview = $env:MINA_COMPLIANCE_REVIEW,
+    [switch]$OneTimeKey,
+    [string]$TargetMachineFingerprint,
+    [string]$InstallKeyFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,11 +21,19 @@ $Version = $Version.Trim()
 if ($Version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
     throw "Version '$Version' is not valid semantic versioning. Use a value such as 2.4.0 or 2.4.0-rc.1."
 }
+if (($OneTimeKey -and $Target -ne 'nsis') -or (($TargetMachineFingerprint -or $InstallKeyFile) -and -not $OneTimeKey)) {
+    throw 'Install key options require -Target nsis -OneTimeKey.'
+}
+$installKey = if ($OneTimeKey) {
+    & (Join-Path $PSScriptRoot 'new-studio-install-key.ps1') -TargetMachineFingerprint $TargetMachineFingerprint -InstallKeyFile $InstallKeyFile
+}
 
 Push-Location $frontend
 $previousVersion = $env:MINA_VERSION
+$previousKeyHash = $env:MINA_BUILD_INSTALL_KEY_HASH
 try {
     $env:MINA_VERSION = $Version
+    $env:MINA_BUILD_INSTALL_KEY_HASH = if ($installKey) { $installKey.Hash } else { $null }
     Write-Host "Building MINA Studio version $Version ($Target)"
     & npm.cmd run desktop:prepare
     if ($LASTEXITCODE -ne 0) { throw "Studio preparation failed with exit code $LASTEXITCODE." }
@@ -65,11 +76,19 @@ try {
     & $buildPython "$root\scripts\artifact-sbom.py" $payload --output $manifest --version $Version @inventoryArgs --verify
     if ($LASTEXITCODE -ne 0) { throw 'Packaged payload changed after SBOM generation.' }
     if ($Target -eq 'nsis') {
-        & $buildPython "$root\scripts\verify-studio-installer.py" (Join-Path $frontend "release\MINAStudio-$Version-Setup.exe")
+        $verifyArgs = @((Join-Path $frontend "release\MINAStudio-$Version-Setup.exe"))
+        if ($installKey) { $verifyArgs += '--expect-key-gate' }
+        & $buildPython "$root\scripts\verify-studio-installer.py" @verifyArgs
         if ($LASTEXITCODE -ne 0) { throw 'Extracted installer verification failed.' }
+    }
+    if ($installKey -and -not $InstallKeyFile) {
+        $keyFile = Join-Path $frontend "release\MINAStudio-$Version-Install-Key.txt"
+        [IO.File]::WriteAllText($keyFile, $installKey.Key + [Environment]::NewLine, [Text.Encoding]::ASCII)
+        Write-Host "One-time key saved to $keyFile"
     }
     Write-Host "Studio version $Version ready under $frontend\release"
 } finally {
     $env:MINA_VERSION = $previousVersion
+    $env:MINA_BUILD_INSTALL_KEY_HASH = $previousKeyHash
     Pop-Location
 }

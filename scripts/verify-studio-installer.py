@@ -13,7 +13,10 @@ def run(*arguments,**options):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('installer');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('installer')
+    parser.add_argument('--expect-key-gate', action='store_true')
+    args=parser.parse_args()
     installer=Path(args.installer).resolve()
     # The full 7-Zip binary can read the outer NSIS archive as well as its 7z payload.
     seven = run(
@@ -24,6 +27,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='mina-install-') as folder:
         folder=Path(folder)
         run(seven,'x','-tNsis',installer,'-o'+str(folder/'outer'),'-y',timeout=180)
+        if args.expect_key_gate:
+            verifier = ROOT/'frontend/build/installer-key-hash.ps1'
+            embedded = list((folder/'outer').rglob(verifier.name))
+            if len(embedded) != 1 or embedded[0].read_bytes() != verifier.read_bytes():
+                raise ValueError('The protected installer is missing its expected key validator')
         packages=list((folder/'outer').rglob('app-64.7z'))
         if len(packages)!=1:raise ValueError('Expected one x64 application payload inside NSIS')
         target=folder/'payload';run(seven,'x',packages[0],'-o'+str(target),'-y',timeout=180)

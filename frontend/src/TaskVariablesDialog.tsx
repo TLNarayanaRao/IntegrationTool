@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Plus, Trash2 } from "lucide-react";
 import ModalLayer from "./ModalLayer";
 import { isXsdSchema } from "./schemaAssets";
 import { xsdStructures } from "./xsdSelection";
@@ -140,43 +141,54 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
           </select>
           {edited && <small>Save or cancel to switch tasks.</small>}
         </label>}
-      <fieldset disabled={busy || readOnly}>
-        <p>{shared ? "Choose the variable’s scope and initial value here. Get and Set Shared Variable use the scope of the selected resource." : "Each invocation of the owning task gets its own initial values. Use Assign to update a variable."}</p>
-        {draft.map((row, index) => {
-          const schema = choices.find(choice => choice.id === row.schemaId);
-          const xml = xmlSchema(schema);
-          const roots = schema ? xsdStructures(schema.content).filter(item => item.kind === "Element") : [];
-          return <div className="task-variable-row" key={index}>
-          <label>Variable name<input value={row.name} onChange={event => edit(index, { name: event.target.value })}/></label>
-          {shared && <label>Scope<select value={row.scope} onChange={event => edit(index, {scope: event.target.value as SharedVariableScope})}>
-            <option value="application">Application</option><option value="job">Job</option>
-          </select></label>}
-          <label>Data type<select value={row.dataType} disabled={xml} onChange={event => edit(index, {dataType: event.target.value as VariableType})}>
-            {dataTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></label>
-          <label>Initial value ({xml ? "XML" : "JSON"})<textarea rows={2} value={row.text} onChange={event => edit(index, { text: event.target.value })}/></label>
-          <button type="button" aria-label={row.name ? `Remove ${row.name}` : "Remove variable"}
-            onClick={() => changeDraft(draft.filter((_, i) => i !== index))}>Remove</button>
-          <label>{shared ? "Value source" : "Schema"}<select value={row.schemaId} onChange={event => {
-            const selected = choices.find(choice => choice.id === event.target.value);
-            const selectedRoot = selected && xsdStructures(selected.content).find(root => root.kind === "Element");
-            const useXml = xmlSchema(selected);
-            edit(index, {schemaId: event.target.value, schemaRoot: selectedRoot?.id.slice("element|".length) || "",
-              ...(useXml ? {dataType: "string" as const, text: xml ? row.text : ""} : xml ? {text: JSON.stringify(row.text)} : {})});
-          }}>
-            <option value="">{shared ? "Constant (no schema)" : "No schema"}</option>
-            {row.schemaId && !schema && <option value={row.schemaId}>{row.schemaId} (missing)</option>}
-            {choices.map(choice => <option key={choice.id} value={choice.id}>{schemaPath(choice)}</option>)}
-          </select></label>
-          {schema && (schema.sample || /\.xml$/i.test(schemaPath(schema))) && !isXsdSchema(schema.content) &&
-            <button type="button" onClick={() => edit(index, {text: schema.content})}>Use sample value</button>}
-          {!!roots.length && <label>XSD root<select value={row.schemaRoot || roots[0].id.slice("element|".length)}
-            onChange={event => edit(index, {schemaRoot: event.target.value})}>
-            {roots.map(root => <option key={root.id} value={root.id.slice("element|".length)}>{root.name}</option>)}
-          </select></label>}
-        </div>;})}
-        <button type="button" onClick={() => changeDraft([...draft, { id: shared ? `shared-variable-${newStudioId()}` : "", name: "", dataType: "any", text: "null", schemaId: "", schemaRoot: "", scope: "application" }])}>Add variable</button>
-      </fieldset></main>
+        <fieldset className="task-variable-list" disabled={busy || readOnly}>
+          <p className="task-variable-intro">{shared ? "Get and Set Shared Variable use the scope chosen here." : "Each invocation of the owning task gets its own initial values. Use Assign to update a variable."}</p>
+          {draft.map((row, index) => {
+            const schema = choices.find(choice => choice.id === row.schemaId);
+            const xml = xmlSchema(schema);
+            const roots = schema ? xsdStructures(schema.content).filter(item => item.kind === "Element") : [];
+            const rootValue = roots.some(root => root.id === `element|{}${row.schemaRoot}`) ? `{}${row.schemaRoot}` : row.schemaRoot;
+            return <div className="task-variable-row" key={index}>
+              <div className="task-variable-metadata">
+                <label>Variable name<input value={row.name} onChange={event => edit(index, { name: event.target.value })}/></label>
+                <label>Data type<select value={row.dataType} disabled={xml} onChange={event => edit(index, {dataType: event.target.value as VariableType})}>
+                  {dataTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select></label>
+                {shared && <label>Scope<select value={row.scope} onChange={event => edit(index, {scope: event.target.value as SharedVariableScope})}>
+                  <option value="application">Application</option><option value="job">Job</option>
+                </select></label>}
+                <button className="task-variable-remove" type="button" title="Remove variable" aria-label={row.name ? `Remove ${row.name}` : "Remove variable"}
+                  onClick={() => changeDraft(draft.filter((_, i) => i !== index))}><Trash2 aria-hidden="true"/></button>
+              </div>
+              <div className="task-variable-source">
+                <label>{shared ? "Value source" : "Schema"}<select value={row.schemaId} onChange={event => {
+                  const selected = choices.find(choice => choice.id === event.target.value);
+                  const selectedRoot = selected && xsdStructures(selected.content).find(root => root.kind === "Element");
+                  const useXml = xmlSchema(selected);
+                  edit(index, {schemaId: event.target.value, schemaRoot: selectedRoot?.id.slice("element|".length) || "",
+                    ...(useXml ? {dataType: "string" as const, text: xml ? row.text : ""} : xml ? {text: JSON.stringify(row.text)} : {})});
+                }}>
+                  <option value="">{shared ? "Constant (no schema)" : "No schema"}</option>
+                  {row.schemaId && !schema && <option value={row.schemaId}>{row.schemaId} (missing)</option>}
+                  {choices.map(choice => <option key={choice.id} value={choice.id}>{schemaPath(choice)}</option>)}
+                </select></label>
+                {schema && (schema.sample || /\.xml$/i.test(schemaPath(schema))) && !isXsdSchema(schema.content) &&
+                  <button type="button" onClick={() => edit(index, {text: schema.content})}>Use sample value</button>}
+                {!!roots.length && <label>XSD root<select value={rootValue || roots[0].id.slice("element|".length)}
+                  onChange={event => edit(index, {schemaRoot: event.target.value})}>
+                  {rootValue && !roots.some(root => root.id === `element|${rootValue}`) &&
+                    <option value={rootValue}>{rootValue} (missing)</option>}
+                  {roots.map(root => <option key={root.id} value={root.id.slice("element|".length)}>{root.name}</option>)}
+                </select></label>}
+              </div>
+              <label className="task-variable-initial">Initial value ({xml ? "XML" : "JSON"})
+                <textarea rows={3} spellCheck={false} value={row.text} onChange={event => edit(index, { text: event.target.value })}/>
+              </label>
+            </div>;
+          })}
+          <button className="task-variable-add" type="button" onClick={() => changeDraft([...draft, { id: shared ? `shared-variable-${newStudioId()}` : "", name: "", dataType: "any", text: "null", schemaId: "", schemaRoot: "", scope: "application" }])}><Plus aria-hidden="true"/> Add variable</button>
+        </fieldset>
+      </main>
       <footer>
         {error && <span role="alert">{error}</span>}
         <button type="button" onClick={close}>Cancel</button>

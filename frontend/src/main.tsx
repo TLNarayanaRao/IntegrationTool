@@ -108,6 +108,7 @@ import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, 
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
 import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, artifactNamePattern, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
 import HomeRoutes from "./HomeRoutes";
+import ThemeBackdrop, { isDynamicTheme } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
 import { centeredCanvasScroll, fitCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
@@ -349,6 +350,9 @@ class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Er
 type Def = { type: Kind; operation?: string; label: string; asset: string };
 type ActivityPlacement = { x: number; y: number; connectFrom?: string };
 const themeOptions = [
+  { value: "autumn-leaves", label: "Autumn Leaves", detail: "Copper and amber leaves drift behind the canvas" },
+  { value: "winter-snowfall", label: "Winter Snowfall", detail: "Soft snowflakes fall across a blue winter backdrop" },
+  { value: "firefly-night", label: "Firefly Night", detail: "Fireflies drift and glow over a dusk-green backdrop" },
   { value: "compact-workbench", label: "Compact Workbench", detail: "Tight explorer rows, a slimmer ribbon, and small square controls" },
   { value: "blueprint-board", label: "Blueprint Board", detail: "Ruled canvas, framed activities, and drafting-style labels" },
   { value: "plain-reading-room", label: "Reading Room", detail: "Larger labels, spaced controls, and a paper-like workspace" },
@@ -1678,6 +1682,7 @@ type WorkspaceStatus = { name: string; dirty: boolean; active: boolean; isDirty:
 type WorkspaceAppearance = ReturnType<typeof useFontPreferences> & {
   theme: string; setTheme: React.Dispatch<React.SetStateAction<string>>;
   plainMode: "light" | "dark"; setPlainMode: React.Dispatch<React.SetStateAction<"light" | "dark">>;
+  themeMotion: boolean; setThemeMotion: React.Dispatch<React.SetStateAction<boolean>>;
 };
 type WorkspaceActions = {
   open: (entry: WorkspaceEntry) => void;
@@ -1974,7 +1979,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const createGroup = () => addGroup("scope", undefined, true);
   const closed = !entry;
-  const { theme, setTheme, plainMode, setPlainMode, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
+  const { theme, setTheme, themeMotion, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
   const projectSnapshot = useMemo(() => JSON.stringify(project), [project]);
   const projectDirty = projectSnapshot !== savedProjectSnapshot.current;
   const wireLanes = useMemo(() => transitionLanes(edges), [edges]);
@@ -4226,10 +4231,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         importProjectFolder={importProjectFolder}
         openSavedProjects={workspace.savedProjects}
         openDeployments={workspace.deployments}
-        theme={theme}
-        setTheme={setTheme}
-        plainMode={plainMode}
-        setPlainMode={setPlainMode}
+        appearance={appearance}
         runtimeWork={workStatus}
       />
       {homeBuildOpen && <HomeProjectBuildDialog onClose={() => setHomeBuildOpen(false)} onDownload={browserDownload}
@@ -4265,7 +4267,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+P Meta+Shift+P" onClick={() => setCommandsOpen(true)}><Search aria-hidden="true"/><span>Commands</span></button>
         <span className="menu-spacer" />
         <FontControl scope="Screen" value={screenFont} onChange={setScreenFont} />
-        <ThemePicker theme={theme} setTheme={setTheme} plainMode={plainMode} setPlainMode={setPlainMode} />
+        <ThemePicker appearance={appearance} />
       </nav>
       <div className="studio-ribbon-stack">
       {executionActive && <div className="studio-execution-indicator">
@@ -4731,6 +4733,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             setSelectionBox(null);
           }}
         >
+          <ThemeBackdrop theme={theme} enabled={themeMotion} canvas />
           <div
             className="canvas-content"
             style={{ transform: `scale(${zoom})`, width: Math.max(1400, ...nodes.map((n) => n.position.x + 260)), height: Math.max(750, ...nodes.map((n) => n.position.y + 150)) }}
@@ -7052,18 +7055,28 @@ function FileMenu({
     </>
   );
 }
-function ThemePicker({ theme, setTheme, plainMode, setPlainMode }: any) {
+function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
+  const { theme, setTheme, plainMode, setPlainMode, themeMotion, setThemeMotion } = appearance;
+  const id = React.useId();
+  const renderOption = (option: typeof themeOptions[number]) =>
+    <option key={option.value} value={option.value}>{option.label}</option>;
   return (
     <div className="theme-picker">
-      <label htmlFor="studio-theme">THEME</label>
+      <label htmlFor={id}>THEME</label>
       <select
-        id="studio-theme"
+        id={id}
         aria-label="Theme"
         value={theme}
         onChange={(e) => setTheme(e.target.value)}
       >
-        {themeOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        <optgroup label="Dynamic themes">{themeOptions.filter(option => isDynamicTheme(option.value)).map(renderOption)}</optgroup>
+        <optgroup label="Other themes">{themeOptions.filter(option => !isDynamicTheme(option.value)).map(renderOption)}</optgroup>
       </select>
+      {isDynamicTheme(theme) && <button className="theme-motion-toggle" type="button" aria-label="Theme motion"
+        aria-pressed={themeMotion} title={themeMotion ? "Pause theme motion" : "Resume theme motion"}
+        onClick={() => setThemeMotion(current => !current)}>
+        {themeMotion ? <Pause aria-hidden="true"/> : <CirclePlay aria-hidden="true"/>}
+      </button>}
       {(theme === "plain-classic" || theme === "plain-studio") &&
         <div className="plain-mode-toggle" role="group" aria-label="Theme appearance">
           {(["light", "dark"] as const).map(mode => <button key={mode} type="button"
@@ -7155,7 +7168,7 @@ function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
     </svg>
   </div>;
 }
-function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, theme, setTheme, plainMode, setPlainMode, runtimeWork }: any) {
+function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, appearance, runtimeWork }: any) {
   const input = useRef<HTMLInputElement>(null), [createOpen, setCreateOpen] = useState(false), [samplesOpen, setSamplesOpen] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [name, setName] = useState("New Integration Application"), [importing, setImporting] = useState(false);
   const beginImport = async () => {
     if (!window.minaDesktop && !(window as any).showOpenFilePicker) { input.current?.click(); return; }
@@ -7174,10 +7187,11 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
     if (value) { setCreateOpen(false); createProject(value); }
   };
   return <div className="project-home mina-launch-home">
+     <ThemeBackdrop theme={appearance.theme} enabled={appearance.themeMotion}/>
      <header><IntegrationBrandArtwork className="home-brand-art"/><div className="workspace-home-actions">
        <button type="button" onClick={openSavedProjects}>Saved projects</button>
        <button type="button" onClick={openDeployments}>Deployment Explorer</button>
-       <ThemePicker theme={theme} setTheme={setTheme} plainMode={plainMode} setPlainMode={setPlainMode}/>
+       <ThemePicker appearance={appearance}/>
      </div></header>
      <main>
       <section className="mina-live-map" aria-label="System integration map">
@@ -9004,6 +9018,8 @@ function StudioWorkspace() {
   });
   const [plainMode, setPlainMode] = useState<"light" | "dark">(() =>
     localStorage.getItem("mina-plain-theme-mode") === "dark" ? "dark" : "light");
+  const [themeMotion, setThemeMotion] = useState(() => localStorage.getItem("mina-theme-motion") !== "off");
+  useEffect(() => { localStorage.setItem("mina-theme-motion", themeMotion ? "on" : "off"); }, [themeMotion]);
   useEffect(() => {
     document.body.dataset.theme = theme;
     localStorage.setItem("mina-theme", theme);
@@ -9015,8 +9031,8 @@ function StudioWorkspace() {
     system.addEventListener("change", update);
     return () => system.removeEventListener("change", update);
   }, [theme,plainMode]);
-  const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode}),
-    [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode]);
+  const appearance = useMemo(() => ({screenFont,setScreenFont,configFont,setConfigFont,theme,setTheme,plainMode,setPlainMode,themeMotion,setThemeMotion}),
+    [screenFont,setScreenFont,configFont,setConfigFont,theme,plainMode,themeMotion]);
   const allowExit = useRef(false);
   const finishExit = async () => {
     allowExit.current = true;

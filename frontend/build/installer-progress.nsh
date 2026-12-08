@@ -1,8 +1,24 @@
 ; Assisted electron-builder installer. Use its real extraction/registration
 ; hooks; the compressed payload does not report separate component progress.
 !if "${PRODUCT_NAME}" == "MINA Studio"
+  ; An unset environment variable remains a literal $%...% in the preprocessor.
+  !define MINA_INSTALL_KEY_VALUE "$%MINA_BUILD_INSTALL_KEY_HASH%"
+  !searchreplace MINA_INSTALL_KEY_STRIPPED "${MINA_INSTALL_KEY_VALUE}" "%" ""
+  !if "${MINA_INSTALL_KEY_VALUE}" == "${MINA_INSTALL_KEY_STRIPPED}"
+    !if "${MINA_INSTALL_KEY_VALUE}" != ""
+      !define MINA_INSTALL_KEY_HASH "${MINA_INSTALL_KEY_VALUE}"
+    !endif
+  !endif
+  !define MINA_INSTALLER_HOOK_DIR "${__FILEDIR__}"
   !ifndef BUILD_UNINSTALLER
     !macro customInit
+      !ifdef MINA_INSTALL_KEY_HASH
+        ${If} ${Silent}
+          MessageBox MB_OK|MB_ICONSTOP "This installer requires interactive installation key entry." /SD IDOK
+          SetErrorLevel 1603
+          Quit
+        ${EndIf}
+      !endif
       ; Electron Builder's normal mutex is scoped to the Windows session.
       ; This installation updates one shared copy across all RDS sessions.
       System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\MINAStudio.Install.${APP_GUID}") p.r0 ?e'
@@ -56,10 +72,20 @@
   !endif
 
   !macro customPageAfterChangeDir
+    !if "${PRODUCT_NAME}" == "MINA Studio"
+      !ifdef MINA_INSTALL_KEY_HASH
+        Page custom MinaShowKeyPage MinaRedeemKey
+      !endif
+    !endif
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW MinaShowSetupChecklist
   !macroend
 
   !macro customHeader
+    !if "${PRODUCT_NAME}" == "MINA Studio"
+      !ifdef MINA_INSTALL_KEY_HASH
+        !include "${MINA_INSTALLER_HOOK_DIR}\installer-key.nsh"
+      !endif
+    !endif
     Function MinaShowSetupChecklist
       StrCpy $MinaSetupChecklist 0
       FindWindow $0 "#32770" "" $HWNDPARENT
