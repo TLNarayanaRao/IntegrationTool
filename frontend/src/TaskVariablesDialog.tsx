@@ -1,0 +1,183 @@
+import { useState } from "react";
+import ModalLayer from "./ModalLayer";
+import { isXsdSchema } from "./schemaAssets";
+import { xsdStructures } from "./xsdSelection";
+import { newStudioId } from "./studioObjectName";
+import "./task-variables.css";
+
+type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
+const dataTypes = [
+  ["any", "Any JSON value"], ["string", "String"], ["integer", "Integer"], ["number", "Number"],
+  ["boolean", "Boolean"], ["object", "Object"], ["array", "Array"],
+] as const;
+type VariableType = (typeof dataTypes)[number][0];
+export type TaskVariable = { name: string; value: JSONValue; data_type?: VariableType; schema_id?: string; schema_root?: string };
+export type SharedVariableScope = "application" | "job";
+export type SharedVariable = TaskVariable & { id?: string; scope: SharedVariableScope };
+type SchemaChoice = { id: string; name: string; source_path?: string; content: string; sample?: boolean };
+type EditorProps = {
+  taskName: string;
+  variables: (TaskVariable & Partial<Pick<SharedVariable, "id" | "scope">>)[];
+  schemas: SchemaChoice[];
+  referenceOwners?: (name: string, scope?: SharedVariableScope, id?: string) => string[];
+  onSave: (variables: EditorProps["variables"]) => void;
+  onClose: () => void;
+  readOnly?: boolean;
+  shared?: boolean;
+  taskOwner?: {
+    id: string;
+    choices: {id: string; label: string}[];
+    onChange: (id: string) => void;
+  };
+};
+const schemaPath = (schema: SchemaChoice) => schema.source_path || schema.name;
+const xmlSchema = (schema?: SchemaChoice) => !!schema && (/\.(xml|xsd)$/i.test(schemaPath(schema)) || isXsdSchema(schema.content));
+
+function initialValueType(value: JSONValue, selected: VariableType) {
+  if (selected === "any") return true;
+  if (selected === "object") return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (selected === "array") return Array.isArray(value);
+  if (selected === "integer") return typeof value === "number" && Number.isSafeInteger(value);
+  return typeof value === selected;
+}
+
+export default function TaskVariablesDialog(props: EditorProps) {
+  return <ModalLayer onKeyDown={event => {
+    event.stopPropagation();
+    if (event.key === "Escape") props.onClose();
+  }}><TaskVariablesEditor {...props}/></ModalLayer>;
+}
+
+function TaskVariablesEditor({ taskName, variables, schemas, referenceOwners, onSave, onClose, readOnly, shared, taskOwner }: EditorProps) {
+  const title = `${shared ? "Shared Variables" : "Task Variables"} · ${taskName}`;
+  const [draft, setDraft] = useState(() => variables.map(({ id, name, value, data_type, schema_id, schema_root, scope }) => ({
+    name, dataType: data_type ?? "any" as VariableType, schemaId: schema_id || "", schemaRoot: schema_root || "",
+    id: id || (shared ? `${scope || "application"}:${name}` : ""),
+    scope: scope ?? "application" as SharedVariableScope,
+    text: xmlSchema(schemas.find(schema => schema.id === schema_id)) && typeof value === "string" ? value : JSON.stringify(value, null, 2),
+  })));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [edited, setEdited] = useState(false);
+  const choices = schemas.filter(schema => /\.(json|xml|xsd|schema)$/i.test(schemaPath(schema)));
+  const changeDraft = (rows: typeof draft) => {setDraft(rows); setError(""); setEdited(true);};
+  const edit = (index: number, change: Partial<typeof draft[number]>) => {
+    changeDraft(draft.map((row, i) => i === index ? { ...row, ...change } : row));
+  };
+  const save = async () => {
+    if (busy || readOnly) return;
+    const names = new Set<string>();
+    const entries: EditorProps["variables"] = [];
+    const variableKey = (name: string, scope?: SharedVariableScope) => shared ? `${scope || "application"}:${name}` : name;
+    for (const { id, name, text, dataType, schemaId, schemaRoot, scope } of draft) {
+      const key = name.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        setError("Variable names must start with a letter or underscore and contain only letters, digits, and underscores.");
+        return;
+      }
+      if (names.has(variableKey(key, scope))) {
+        setError(`A variable named "${key}" already exists in ${shared ? `the ${scope} scope` : "this task"}.`);
+        return;
+      }
+      names.add(variableKey(key, scope));
+      try {
+        const value = xmlSchema(choices.find(schema => schema.id === schemaId)) ? text : JSON.parse(text, (_key, item) => {
+          if (typeof item === "number" && !Number.isFinite(item)) throw new Error();
+          return item;
+        });
+        if (!initialValueType(value, dataType)) {
+          setError(`Initial value for "${key}" must match the selected type (${dataType}).`);
+          return;
+        }
+        entries.push({ name: key, value, data_type: dataType,
+          ...(shared ? {id, scope} : {}),
+          ...(schemaId ? {schema_id: schemaId, schema_root: schemaRoot} : {}) });
+      } catch {
+        setError(`Enter a valid JSON initial value for "${key}". Put text in double quotes.`);
+        return;
+      }
+    }
+    for (const variable of variables) {
+      const id = variable.id || (shared ? variableKey(variable.name, variable.scope) : undefined);
+      if (shared ? entries.some(entry => entry.id === id) : names.has(variableKey(variable.name))) continue;
+      const references = referenceOwners?.(variable.name, variable.scope, id) || [];
+      if (references.length) {
+        setError(`"${variable.name}" is used by ${references.join(", ")}. Update those references before changing or removing its declaration.`);
+        return;
+      }
+    }
+    setError("");
+    setBusy(true);
+    try {
+      if (shared || entries.some(variable => variable.schema_id)) {
+        const response = await fetch(shared ? "/api/shared-variables/validate" : "/api/task-variables/validate", {method: "POST", headers: {"content-type": "application/json"},
+          body: JSON.stringify({variables: entries, schemas: choices})});
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(typeof result.detail === "string" ? result.detail : "Could not validate the selected schemas.");
+        }
+      }
+      onSave(entries);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not validate task variables.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <form className="runtime-modal task-variables-dialog" role="dialog" aria-modal="true" aria-label={title}
+      onSubmit={event => { event.preventDefault(); void save(); }}>
+      <header><b>{title}</b>
+        <button type="button" aria-label={shared ? "Close shared variables" : "Close task variables"} onClick={onClose}>×</button></header>
+      <main className="task-variable-fields">
+        {taskOwner && <label className="task-variable-owner">
+          Owning task
+          <select value={taskOwner.id} disabled={busy || edited} onChange={event => taskOwner.onChange(event.target.value)}>
+            {taskOwner.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+          </select>
+          {edited && <small>Save or cancel to switch tasks.</small>}
+        </label>}
+      <fieldset disabled={busy || readOnly}>
+        <p>{shared ? "Choose the variable’s scope and initial value here. Get and Set Shared Variable use the scope of the selected resource." : "Each invocation of the owning task gets its own initial values. Use Assign to update a variable."}</p>
+        {draft.map((row, index) => {
+          const schema = choices.find(choice => choice.id === row.schemaId);
+          const xml = xmlSchema(schema);
+          const roots = schema ? xsdStructures(schema.content).filter(item => item.kind === "Element") : [];
+          return <div className="task-variable-row" key={index}>
+          <label>Variable name<input value={row.name} onChange={event => edit(index, { name: event.target.value })}/></label>
+          {shared && <label>Scope<select value={row.scope} onChange={event => edit(index, {scope: event.target.value as SharedVariableScope})}>
+            <option value="application">Application</option><option value="job">Job</option>
+          </select></label>}
+          <label>Data type<select value={row.dataType} disabled={xml} onChange={event => edit(index, {dataType: event.target.value as VariableType})}>
+            {dataTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label>Initial value ({xml ? "XML" : "JSON"})<textarea rows={2} value={row.text} onChange={event => edit(index, { text: event.target.value })}/></label>
+          <button type="button" aria-label={row.name ? `Remove ${row.name}` : "Remove variable"}
+            onClick={() => changeDraft(draft.filter((_, i) => i !== index))}>Remove</button>
+          <label>{shared ? "Value source" : "Schema"}<select value={row.schemaId} onChange={event => {
+            const selected = choices.find(choice => choice.id === event.target.value);
+            const selectedRoot = selected && xsdStructures(selected.content).find(root => root.kind === "Element");
+            const useXml = xmlSchema(selected);
+            edit(index, {schemaId: event.target.value, schemaRoot: selectedRoot?.id.slice("element|".length) || "",
+              ...(useXml ? {dataType: "string" as const, text: xml ? row.text : ""} : xml ? {text: JSON.stringify(row.text)} : {})});
+          }}>
+            <option value="">{shared ? "Constant (no schema)" : "No schema"}</option>
+            {row.schemaId && !schema && <option value={row.schemaId}>{row.schemaId} (missing)</option>}
+            {choices.map(choice => <option key={choice.id} value={choice.id}>{schemaPath(choice)}</option>)}
+          </select></label>
+          {shared && schema && (schema.sample || /\.xml$/i.test(schemaPath(schema))) && !isXsdSchema(schema.content) &&
+            <button type="button" onClick={() => edit(index, {text: schema.content})}>Use sample value</button>}
+          {!!roots.length && <label>XSD root<select value={row.schemaRoot || roots[0].id.slice("element|".length)}
+            onChange={event => edit(index, {schemaRoot: event.target.value})}>
+            {roots.map(root => <option key={root.id} value={root.id.slice("element|".length)}>{root.name}</option>)}
+          </select></label>}
+        </div>;})}
+        <button type="button" onClick={() => changeDraft([...draft, { id: shared ? `shared-variable-${newStudioId()}` : "", name: "", dataType: "any", text: "null", schemaId: "", schemaRoot: "", scope: "application" }])}>Add variable</button>
+      </fieldset></main>
+      <footer>
+        {error && <span role="alert">{error}</span>}
+        <button type="button" onClick={onClose}>Cancel</button>
+        <button className="primary" type="submit" disabled={busy || readOnly}>{busy ? "Validating…" : "Save variables"}</button>
+      </footer>
+    </form>;
+}

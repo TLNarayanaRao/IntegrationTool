@@ -5,6 +5,8 @@ import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
+import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
+import { bindSharedVariableConfig, isSharedVariableActivity, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
@@ -24,7 +26,7 @@ import { appendAiDraftTasks, reuseAiDraftSchemas } from "./aiDraftTasks";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, starterMode, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
-import { configureRouterSample } from "./routerSample";
+import { configureRouterSample, isRouterSample, routerTemplateFile } from "./routerSample";
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
@@ -222,11 +224,29 @@ export type Task = {
   transitions: Edge[];
   input_schema?: Record<string, any>;
   output_schema?: Record<string, any>;
+  task_variables?: TaskVariable[];
   library_contract?: {input: string | Record<string, any>; output: string | Record<string, any>};
   groups?: GroupDefinition[];
   library_origin?: LibraryOrigin | null;
 };
 type GroupDefinition = { id: string; type: GroupType; name: string; member_activity_ids: string[]; config: Record<string, any>; position: { x: number; y: number }; size?: { width: number; height: number }; parent_group_id?: string | null };
+
+function taskVariableReferenceOwners(task: Task, name: string): string[] {
+  const reference = new RegExp(`\\$\\{vars\\.${name}(?=[.\\[}])`);
+  const uses = (value: unknown): boolean => {
+    if (typeof value === "string") return !value.startsWith("__mina_constant__:") && reference.test(value);
+    return !!value && typeof value === "object" && Object.values(value).some(uses);
+  };
+  return [...new Set([
+    ...task.activities.filter(activity => {
+      const config = activity.config || {};
+      return (activity.type === "basic" && ["assign", "get_process_variable"].includes(config.operation) &&
+        config.variable === name) || uses(config);
+    }).map(activity => activity.name),
+    ...(task.groups || []).filter(group => uses(group.config)).map(group => group.name),
+    ...task.transitions.filter(edge => uses(edge.condition)).map(edge => edge.label || edge.id),
+  ])];
+}
 
 // Route transitions from the nearest facing sides of each activity. For a
 // diagonal connection, the final Bézier tangent follows the overall approach
@@ -289,6 +309,7 @@ export type Project = {
   resources: Resource[];
   packaging: Record<string, any>;
   schemas: SchemaDoc[];
+  shared_variables?: SharedVariable[];
   object_packages?: PackageCatalog;
   custom_functions: Array<{ id: string; name: string; parameters: string[]; expression: string; description?: string }>;
   properties: Record<string, Property[]>;
@@ -673,7 +694,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "python", operation: "invoke", label: "Python Invoke", asset: "python-invoke.svg" },
       { type: "basic", operation: "external_command", label: "External Command", asset: "external-command.svg" },
       { type: "basic", operation: "assign", label: "Assign", asset: "general-assign.svg" },
-      { type: "basic", operation: "get_process_variable", label: "Get Process Variable", asset: "general-assign.svg" },
+      { type: "basic", operation: "get_process_variable", label: "Get Task Variable", asset: "general-assign.svg" },
       { type: "basic", operation: "checkpoint", label: "Checkpoint", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "deduplicate", label: "Deduplicate Message", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "message_receipt", label: "Message Receipt", asset: "general-checkpoint.svg" },
@@ -720,6 +741,9 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
     ],
   },
 ];
+const routerStarterChoices = packs.flatMap(pack => pack.items)
+  .filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
+const routerStarterKey = (starter: Def) => `${starter.type}:${starter.operation ?? ""}`;
 const canvasDefinitions = new Map<string, Def[]>();
 for (const item of packs.flatMap(pack => pack.items)) {
   const items = canvasDefinitions.get(item.type) || [];
@@ -1380,6 +1404,8 @@ const normalizeProject = (value: any): Project => {
     ? source.active_task_id : next.tasks.find(task => !task.library_origin)?.id || "";
   next.resources = Array.isArray(source.resources) ? source.resources : [];
   next.schemas = Array.isArray(source.schemas) ? source.schemas : [];
+  next.shared_variables = Array.isArray(source.shared_variables) ? source.shared_variables.map((variable: SharedVariable) =>
+    ({...variable, id: sharedVariableKey(variable)})) : undefined;
   next.custom_functions = Array.isArray(source.custom_functions) ? source.custom_functions : [];
   next.properties = source.properties && typeof source.properties === "object" ? source.properties : structuredClone(envs);
   return normalizeObjectNames(next);
@@ -1474,7 +1500,14 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   task.activities.forEach((item) => {
     const operation = item.config.operation || "";
     const connectionId = configuredConnectionId(item.config.resourceId);
-    for (const issue of activityMappingIssues(item,task,project.tasks,project.schemas,project.resources)) {
+    if (isSharedVariableActivity(item)) {
+      const config = item.config || {};
+      if (config.sharedVariableId ? !sharedVariableForConfig(config, project.shared_variables || []) : !(String(config.name || "").trim() || config.inputMappings?.name)) {
+        add("error", "Shared Variable", `${item.name} needs a shared variable resource.`,
+          "Declare it under Resources → Shared Variables and select it in Configuration.", item.id);
+      }
+    }
+    for (const issue of activityMappingIssues(item,task,project.tasks,project.schemas,project.resources, false, project.shared_variables)) {
       add('error','Input mapping',`${item.name} / ${issue.path}: ${issue.error}`,'Review this field in the Input tab before exporting or deploying.',item.id,{kind:"input",field:issue.target});
     }
     if (item.type === "timer") {
@@ -1652,6 +1685,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       Tasks: true,
       Resources: true,
       Connections: true,
+      SharedVariables: true,
+      TaskVariables: true,
       Packaging: true,
       Schemas: true,
       Properties: true,
@@ -1715,6 +1750,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [utilityMode, setUtilityMode] = useState<UtilityMode | null>(null);
   const breakpointRules = useMemo(() => breakpointProfile?.projectId === project.id ? breakpointProfile.rules : [], [breakpointProfile, project.id]);
   const [executionPanelOpen, setExecutionPanelOpen] = useState(false);
+  const [taskVariablesFor, setTaskVariablesFor] = useState<string | null>(null);
+  const [launchingExecutionMode, setLaunchingExecutionMode] = useState<"run" | "debug">("run");
   const [autoExecutionPanel, setAutoExecutionPanel] = useState(false);
   const [keepExecutionPanelOpen, setKeepExecutionPanelOpen] = useState(false);
   const executionAttempt = useRef(0);
@@ -1886,6 +1923,20 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       tasks: p.tasks.map((t) => (t.id === p.active_task_id ? fn(t) : t)),
       process: undefined,
     }));
+  const saveTaskVariables = (taskId: string, variables: TaskVariable[]) =>
+    setProject(current => ({
+      ...current, process: undefined,
+      tasks: current.tasks.map(item => item.id === taskId && !item.library_origin ? {...item, task_variables: variables} : item),
+    }));
+  const taskVariableOwners = project.tasks.filter(item => !item.library_origin);
+  const taskVariableOwner = taskVariableOwners.find(item => item.id === taskVariablesFor);
+  const openTaskVariables = (taskId = task.id) => {
+    const owner = taskVariableOwners.find(item => item.id === taskId) ?? taskVariableOwners[0];
+    if (!owner) return;
+    setOpen(current => ({...current, Resources: true, TaskVariables: true}));
+    setTaskVariablesFor(owner.id);
+  };
+  const [sharedVariablesOpen, setSharedVariablesOpen] = useState(false);
   const upsertSapIdocSchema = (idoc: any) => {
     if (!idoc?.schema || !idoc?.idocType) return "";
     const suffix = [idoc.extensionType, idoc.release].filter(Boolean).join("-");
@@ -1929,6 +1980,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }, 700);
     return () => { if (autosaveTimer.current !== null) { window.clearTimeout(autosaveTimer.current); autosaveTimer.current = null; } };
   }, [project, projectSnapshot, closed]);
+  const hideActivityInput = node?.type === "basic" && node.config?.operation === "get_shared_variable";
+  const visibleActivityTab = hideActivityInput && activeTab === "input" ? "configuration" : activeTab;
   const split = useRef<{ y: number; height: number } | null>(null),
     configSplit = useRef<{ y: number; height: number } | null>(null),
     explorerSplit = useRef<{ x: number; width: number } | null>(null),
@@ -2975,6 +3028,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const hostApiBlueprint = async (taskId:string, warnings: string[] = []) => {
     const attempt = ++executionAttempt.current;
+    setLaunchingExecutionMode("run");
     selectedBatchTask.current = ""; setExecutionBatch(null);
     selectTask(taskId); setAutoExecutionPanel(true); setExecutionPanelOpen(true); setMonitorMode("normal");
     setDebugState(null); setRuntimeState({status:"starting"}); setBusy(true);
@@ -3197,7 +3251,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       // as the project's default archive format, or normal Export would
       // unexpectedly create another Python archive.
       const regularFormat = regularPackageFormat(requestedFormat);
-      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
+      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(detail.detail || `Unable to save packaging configuration (HTTP ${saved.status}).`); }
       setProject(normalizeProject(await saved.json()));
@@ -3228,7 +3282,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (!secrets || Array.isArray(secrets) || typeof secrets !== "object") throw new Error("Deployment secrets must be a JSON object.");
       const { credential, secretsText, controlPlaneUrl, caCertificatePath, format: requestedFormat, ...persistedSettings } = settings;
       const regularFormat = regularPackageFormat(requestedFormat);
-      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
+      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) throw new Error("Unable to save packaging configuration.");
       setProject(normalizeProject(await saved.json()));
@@ -3288,6 +3342,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const attempt = ++executionAttempt.current;
     const first = launches[0];
     const mode = first.mode === "debug" ? "debug" : "run";
+    setLaunchingExecutionMode(mode);
     setExecutionBatch(null);
     focusBatchTask(first.taskId);
     setAutoExecutionPanel(false); setExecutionEnvironment(first.options.environment); setBusy(true);
@@ -3331,6 +3386,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       selectedBatchTask.current = ""; setExecutionBatch(null);
       setExecutionEnvironment(environment);
       if (!editorOpen || project.active_task_id !== taskId) selectTask(taskId);
+      setLaunchingExecutionMode("run");
       setAutoExecutionPanel(!launch?.testSubtask); setExecutionPanelOpen(true); setMonitorMode("normal");
       setDebugState(null); setEndpoints([]); setExecutionOutputs({});
       const startingLogs = [{level:"INFO",kind:"runtime",message:`Starting ${target?.name || taskId}…`}];
@@ -3368,6 +3424,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setAutoExecutionPanel(true); setExecutionPanelOpen(true); setMonitorMode("normal");
       setDebugState(null); setExecutionOutputs({});
       setDebugCommandError("");
+      setLaunchingExecutionMode("debug");
       const startingLogs = [{level:"INFO",kind:"debug",message:"Starting debugger…"}];
       setLogs(startingLogs); setRuntimeState({status:"starting",logs:startingLogs});
       setBusy(true);
@@ -3481,6 +3538,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const executionActive = busy || (executionBatch ? executionBatch.active : debugState
     ? !["completed", "failed", "stopped"].includes(debugState.status)
     : endpoints.length > 0 || ["running", "listening", "paused"].includes(runtimeState?.status));
+  const executionMode = executionBatch?.mode ?? (debugState ? "debug" : busy ? launchingExecutionMode : "run");
+  const executionStatus = executionBatch?.view?.status ?? debugState?.status ?? runtimeState?.status;
+  const executionStatusLabel = executionStatus === "paused" ? "Paused" : executionStatus === "listening" ? "Listening"
+    : busy || executionStatus === "starting" ? "Starting" : "Execution in progress";
   const traceSessionId = debugReview?.projectId === project.id ? debugReview.sessionId : null;
   useEffect(() => {
     if (autoExecutionPanel && !busy && ["completed","failed","stopped"].includes(debugState?.status || runtimeState?.status)) {
@@ -3791,6 +3852,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const renamedObject = renamedCategory ? project[renamedCategory].find(item => item.id === renameExplorerItem?.id) : null;
   const explorerRemove = (type: string, id?: string) => {
     if (type === "application") { void deleteCurrent(); return; }
+    if (type === "schema" && id) {
+      const sharedReference = project.shared_variables?.some(variable => variable.schema_id === id);
+      const taskReference = project.tasks.some(item => item.task_variables?.some(variable => variable.schema_id === id));
+      if (sharedReference || taskReference) {
+        setLogs([{level: "WARN", message: "This schema is used by a variable. Update its declaration in Resources before removing the schema."}]);
+        setExecutionPanelOpen(true);
+        return;
+      }
+    }
     if (!confirm(`Remove this ${type} from ${project.name}?`)) return;
     if (type === "task" && id) { if (project.tasks.length === 1) { setLogs([{ level: "WARN", message: "A project must keep at least one Task." }]); return; } const remaining = project.tasks.filter((item) => item.id !== id); setProject((current) => ({ ...current, tasks: remaining, active_task_id: current.active_task_id === id ? remaining[0].id : current.active_task_id })); }
     if (type === "resource") setProject((current) => ({ ...current, resources: current.resources.filter((item) => item.id !== id) }));
@@ -4176,6 +4246,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         <ThemePicker theme={theme} setTheme={setTheme} plainMode={plainMode} setPlainMode={setPlainMode} />
       </nav>
       <div className="studio-ribbon-stack">
+      {executionActive && <div className="studio-execution-indicator">
+        <span role="status">{executionMode === "debug" ? "Debug mode" : "Run mode"} · {executionStatusLabel}</span>
+        <button type="button" className="active-execution-stop" onClick={stopExecution} title="Stop execution"><Square aria-hidden="true"/> Stop</button>
+      </div>}
       <StudioRibbon
         selectedCount={selectedIds.length}
         newProject={newProject}
@@ -4354,6 +4428,35 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <small>{r.type}</small>
                   </button>
                 )}/>}
+              <button className="tree-row indent2" aria-expanded={!!open.SharedVariables}
+                onClick={() => setOpen(current => ({...current, SharedVariables: !current.SharedVariables}))}>
+                {open.SharedVariables ? <ChevronDown/> : <ChevronRight/>}<Braces/> Shared Variables
+              </button>
+              {open.SharedVariables && <>
+                <button type="button" className="tree-row indent3" onClick={() => setSharedVariablesOpen(true)}>
+                  <Settings2/> Manage shared variables
+                </button>
+                {(project.shared_variables || []).map(variable => <button type="button" className="tree-row indent3"
+                  key={sharedVariableKey(variable)} onClick={() => setSharedVariablesOpen(true)}>
+                  <Braces/><span className="explorer-item-name" title={variable.name}>{variable.name}</span>
+                  <small>{variable.scope === "job" ? "Job" : "Application"}</small>
+                </button>)}
+              </>}
+              <button type="button" className="tree-row indent2" aria-expanded={!!open.TaskVariables}
+                onClick={() => setOpen(current => ({...current, TaskVariables: !current.TaskVariables}))}>
+                {open.TaskVariables ? <ChevronDown/> : <ChevronRight/>}<Braces/> Task Variables
+              </button>
+              {open.TaskVariables && <>
+                <button type="button" className="tree-row indent3" disabled={!taskVariableOwners.length} onClick={() => openTaskVariables()}>
+                  <Settings2/> Manage task variables
+                </button>
+                {taskVariableOwners.flatMap(owner => (owner.task_variables || []).map((variable, index) => (
+                  <button type="button" className="tree-row indent3" key={`${owner.id}:${index}`}
+                    title={`${packagePath(owner.package_path)}/${owner.name} · ${variable.name}`} onClick={() => openTaskVariables(owner.id)}>
+                    <Braces/><span className="explorer-item-name">{variable.name}</span><small className="task-variable-owner-name">{owner.name}</small>
+                  </button>
+                )))}
+              </>}
             </>
           )}
           <button
@@ -4516,6 +4619,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               {taskEntryDescriptions[entryMode]}
             </small>
           </span>
+          {!task.library_origin && <button type="button" className="group-selected-button"
+            onClick={() => openTaskVariables(task.id)} title="Open Task Variables in Resources"><Braces/> Task Variables</button>}
           <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable group from the selected activities"><Workflow/> Group selected</button>
           <span className="zoom canvas-view-tools" role="group" aria-label="Canvas view">
             <CanvasMagnifier canvas={canvas} zoom={zoom} taskId={task.id} />
@@ -4590,6 +4695,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
           onPointerUp={(event) => {
             if (!selectionBox || selectionBox.pointerId !== event.pointerId) return;
+            if (!selectionBox.baseIds.length && Math.hypot(selectionBox.x - selectionBox.startX, selectionBox.y - selectionBox.startY) * zoom < 4) {
+              setExecutionPanelOpen(false); setMonitorMode("normal"); setActiveTab("configuration");
+            }
             if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
             canvasSelectionPointer.current = null;
             setSelectionBox(null);
@@ -4781,13 +4889,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         {executionPanelOpen ? executionConsole : <section className="config" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
           <div className="tabs">
             <b>
-              <Settings2 /> {edge ? "Transition" : resource ? "Connection" : "Activity"}
+              <Settings2 /> {edge ? "Transition" : resource ? "Connection" : node ? "Activity" : "Task"}
             </b>
-            {node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) => tab !== "map_test" || ["mapper", "transform", "ai_transform", "script_transform"].includes(node.type)).map(
+            {node ? (["configuration", "input", "map_test", "output", "advanced", "errors", "documentation"] as const).filter((tab) =>
+              (tab !== "input" || !hideActivityInput) &&
+              (tab !== "map_test" || ["mapper", "transform", "ai_transform", "script_transform"].includes(node.type)),
+            ).map(
               (tab) => (
                 <button
                   key={tab}
-                  className={activeTab === tab ? "active" : ""}
+                  className={visibleActivityTab === tab ? "active" : ""}
                   onClick={() => setActiveTab(tab)}
                 >
                   {tab === "configuration" ? "Configuration" : tab === "map_test" ? "Map & Test" : tab[0].toUpperCase() + tab.slice(1)}
@@ -4809,10 +4920,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               resources={project.resources.filter(item => !item.library_origin || item.library_origin.public)}
               tasks={project.tasks.filter(item => !item.library_origin || item.library_origin.public)}
               schemas={project.schemas.filter(item => !item.library_origin || item.library_origin.public)}
+              sharedVariables={task.library_origin ? undefined : project.shared_variables}
+              manageSharedVariables={task.library_origin ? undefined : () => {setOpen(current => ({...current, Resources: true, SharedVariables: true})); setSharedVariablesOpen(true);}}
               customFunctions={project.custom_functions || []}
               updateCustomFunctions={(customFunctions: any[]) => setProject((current) => ({ ...current, custom_functions: customFunctions }))}
               properties={project.properties[project.active_environment] || []}
-              tab={activeTab}
+              tab={visibleActivityTab}
               update={(c: any) => {
                 const renamed = c.name !== undefined, nextSelected = renamed ? activityReferenceName(c.name) : selected;
                 if (renamed) { setSelected(nextSelected); setSelectedIds((ids) => ids.map((id) => id === selected ? nextSelected : id)); }
@@ -4867,6 +4980,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 }))
               }
             />
+          ) : !task.library_origin ? (
+            <div className="task-variable-config">
+              <b>Task Variables</b>
+              <button type="button" onClick={() => openTaskVariables(task.id)}>Manage in Resources</button>
+            </div>
           ) : (
             <div className="empty">
               Select an activity, transition, or shared connection.
@@ -5109,6 +5227,44 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
         />
       )}
+      {taskVariableOwner && <TaskVariablesDialog key={taskVariableOwner.id}
+        taskName={taskVariableOwner.name} variables={taskVariableOwner.task_variables || []}
+        taskOwner={{
+          id: taskVariableOwner.id,
+          choices: taskVariableOwners.map(owner => ({id: owner.id, label: `${packagePath(owner.package_path)}/${owner.name}`})),
+          onChange: setTaskVariablesFor,
+        }}
+        schemas={project.schemas.filter(asset => !asset.library_origin || asset.library_origin.public)} readOnly={executionActive}
+        referenceOwners={name => taskVariableReferenceOwners(taskVariableOwner, name)}
+        onClose={() => setTaskVariablesFor(null)}
+        onSave={variables => {saveTaskVariables(taskVariableOwner.id, variables); setTaskVariablesFor(null);}}/>}
+      {sharedVariablesOpen && <TaskVariablesDialog shared taskName={project.name} variables={project.shared_variables || []}
+        schemas={project.schemas.filter(asset => !asset.library_origin || asset.library_origin.public)} readOnly={executionActive}
+        referenceOwners={(_name, _scope, id) => project.tasks.filter(task => !task.library_origin).flatMap(task => task.activities
+          .filter(activity => {
+            if (!isSharedVariableActivity(activity)) return false;
+            const declaration = sharedVariableForConfig(activity.config || {}, project.shared_variables || []);
+            return declaration && sharedVariableKey(declaration) === id;
+          })
+          .map(activity => `${task.name} / ${activity.name}`))}
+        onClose={() => setSharedVariablesOpen(false)}
+        onSave={variables => {
+          setProject(current => {
+            const declared: SharedVariable[] = variables.map(variable => ({...variable, scope: variable.scope || "application"}));
+            const tasks = current.tasks.map(task => {
+              if (task.library_origin) return task;
+              const activities = task.activities.map(activity => {
+                if (!isSharedVariableActivity(activity) || activity.config.sharedVariableId) return activity;
+                const declaration = sharedVariableForConfig(activity.config, current.shared_variables || []) ||
+                  sharedVariableForConfig(activity.config, declared);
+                return declaration ? {...activity, config: bindSharedVariableConfig(activity.config, declaration)} : activity;
+              });
+              return activities.some((activity, index) => activity !== task.activities[index]) ? {...task, activities} : task;
+            });
+            return {...current, shared_variables: declared, tasks};
+          });
+          setSharedVariablesOpen(false);
+        }}/>}
       {schemaEditor && (
         <SchemaStudio
           key={schemaEditor === "new" ? "new" : schemaEditor.id}
@@ -5750,6 +5906,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const newProject = !!createTemplate || !!jiraSeed;
   const [projectName, setProjectName] = useState(jiraSeed?.name ?? "");
   const [buildMethod, setBuildMethod] = useState<"requirement" | "template">("requirement");
+  const [templateStarter, setTemplateStarter] = useState("");
   const templateMode = buildMethod === "template";
   const name = studioObjectName(projectName);
   const [requirement, setRequirement] = useState(jiraSeed?.story ?? "");
@@ -5812,17 +5969,21 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
     return () => controller.abort();
   }, [designFiles, needsInspection, project.id, contextProjectId]);
   const loadTemplate = async () => {
-    if (!createTemplate || !name || busy) return;
+    if (!createTemplate || !name || !templateStarter || busy) return;
+    const starter = routerStarterChoices.find(item => routerStarterKey(item) === templateStarter);
+    if (!starter && templateStarter !== "as-is") return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/samples/router-main-template.json", { signal: controller.signal, cache: "no-store" });
+      const response = await fetch(routerTemplateFile, { signal: controller.signal, cache: "no-store" });
       if (!response.ok) throw new Error("The installed MINA template could not be loaded.");
       const template: Project = await response.json();
       if (!Array.isArray(template.tasks) || !template.tasks.length) throw new Error("The installed MINA template contains no tasks.");
-      if (!controller.signal.aborted) createTemplate(template, name);
+      if (!controller.signal.aborted) {
+        createTemplate(starter ? configureRouterSample(template, starter, connectionDefaults) : template, name);
+      }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The MINA template could not be opened.");
     } finally {
@@ -5965,6 +6126,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             {createTemplate && <label>Create project from
               <select value={buildMethod} disabled={busy} onChange={event => {
                 setBuildMethod(event.target.value as typeof buildMethod);
+                setTemplateStarter("");
                 setError("");
               }}>
                 <option value="requirement">Integration requirements</option>
@@ -5975,6 +6137,13 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           {templateMode ? <div className="home-build-template">
             <h3>Router–Main Integration Template</h3>
             <p>Router parses JSON, calls Main, and confirms when a delivery handle is available. Main runs Filters, Validation, Enrichment, Transformation, and Publication.</p>
+            <label>Router starter
+              <select required value={templateStarter} disabled={busy} onChange={event => {setTemplateStarter(event.target.value); setError("");}}>
+                <option value="" disabled>Choose a task starter</option>
+                {routerStarterChoices.map(starter => <option key={routerStarterKey(starter)} value={routerStarterKey(starter)}>{starter.label}</option>)}
+                <option value="as-is">Import as is (callable Subtask)</option>
+              </select>
+            </label>
             {error && <p className="ai-builder-error" role="alert">{error}</p>}
           </div> : <>
           <div className="ai-scope">
@@ -6196,7 +6365,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           scope === "task" ? "Applying replaces the current task’s flow." : "Applying replaces the current project design."}</span>}
         <button onClick={onClose}>Cancel</button>
         {templateMode
-          ? <button className="primary" disabled={!name || busy} onClick={() => void loadTemplate()}>{busy ? "Loading template…" : "Create project"}</button>
+          ? <button className="primary" disabled={!name || !templateStarter || busy} onClick={() => void loadTemplate()}>{busy ? "Loading template…" : "Create project"}</button>
           : <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures}
               onClick={() => preview && onApply(preview.draft)}>{newProject ? "Create project" : "Apply draft"}</button>}
       </footer>
@@ -6887,7 +7056,6 @@ type SampleProject = { id: string; name: string; category: string; description: 
 function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (file: File) => Promise<any> }) {
   const [samples, setSamples] = useState<SampleProject[]>([]), [search, setSearch] = useState(""), [loading, setLoading] = useState(true), [opening, setOpening] = useState(""), [error, setError] = useState("");
   const [routerSample, setRouterSample] = useState<SampleProject | null>(null);
-  const starterChoices = packs.flatMap(pack => pack.items).filter(item => ["http", "schedule", "listener"].includes(starterMode(item) || ""));
   useEffect(() => {
     let active = true;
     fetch(`/samples/catalog.json?v=${encodeURIComponent(String(import.meta.env.VITE_APP_VERSION || "current"))}`, { cache: "no-store" }).then((response) => {
@@ -6919,8 +7087,8 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
     <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed sample projects"}</b><small>{routerSample ? routerSample.name : "Learn with editable projects bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={onClose} disabled={!!opening}>×</button></div>
     {routerSample ? <>
       <p className="router-starter-description">Choose an activity to import Router as a Starter Task. Use Import as is to keep Router callable as a Subtask.</p>
-      <div className="sample-gallery-content router-starter-options">{starterChoices.map((starter, index) =>
-        <button type="button" key={`${starter.type}:${starter.operation}`} autoFocus={index === 0} disabled={!!opening} onClick={() => void open(routerSample, starter)}>{starter.label}</button>)}
+      <div className="sample-gallery-content router-starter-options">{routerStarterChoices.map((starter, index) =>
+        <button type="button" key={routerStarterKey(starter)} autoFocus={index === 0} disabled={!!opening} onClick={() => void open(routerSample, starter)}>{starter.label}</button>)}
       </div>
       <div className="sample-gallery-footer"><span role="status">{opening ? "Importing Router…" : "Configure the selected transport before running."}</span><button type="button" onClick={back} disabled={!!opening}>Back</button><button type="button" onClick={() => void open(routerSample)} disabled={!!opening}>Import as is</button></div>
     </> : <>
@@ -6929,7 +7097,7 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
       <div className="sample-card-heading"><span><Package/></span><div><em>{sample.category}</em><h3>{sample.name}</h3></div><i className={sample.ready ? "ready" : "setup"}>{sample.ready ? "READY TO RUN" : "CONNECTION SETUP"}</i></div>
       <p>{sample.description}</p>
       <div className="sample-activities">{sample.activities.map((activity) => <code key={activity}>{activity}</code>)}</div>
-      <button disabled={!!opening} onClick={() => {setError(""); if (sample.id === "router-main-template") setRouterSample(sample); else void open(sample);}}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> Open editable sample</>}</button>
+      <button disabled={!!opening} onClick={() => {setError(""); if (isRouterSample(sample)) setRouterSample(sample); else void open(sample);}}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> {isRouterSample(sample) ? "Choose Router starter" : "Open editable sample"}</>}</button>
       {sample.kit && <a className="sample-kit-download" href={sample.kit} download>Download sample kit</a>}
     </article>)}{!loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
     <div className="sample-gallery-footer"><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a><button onClick={onClose} disabled={!!opening}>Close</button></div></>}{error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
@@ -8690,9 +8858,27 @@ function DebugToolsDialog({ state, tasks, activities, rules, watches, pauseOnErr
         }) : <p>Add a breakpoint from an activity’s context menu. Use Log only to record a match without pausing.</p>}
       </section>
       {!offline && <><section className="debug-tool-section"><h3>WATCH EXPRESSIONS</h3><textarea value={watchText} onChange={(event) => setWatchText(event.target.value)} placeholder={'One expression per line\n${last.orderId}\n${vars.retryCount}'}/><div className="debug-watch-results">{(state.watchValues || []).map((item: any) => <article key={item.expression}><code>{item.expression}</code><pre>{item.error || formatted(item.value)}</pre></article>)}</div></section>
-      <section className="debug-tool-section"><h3>LIVE VARIABLES</h3><div className="debug-variable-grid"><DebugPayloadEditor title="INPUT" value={state.variables?.input}/><DebugPayloadEditor title="LAST OUTPUT" value={state.variables?.last}/><DebugPayloadEditor title="VARIABLES" value={state.variables?.vars}/><DebugPayloadEditor title="PROCESS CONTEXT" value={state.variables?.context}/></div></section>
+      <section className="debug-tool-section"><h3>LIVE VARIABLES</h3>
+        <div className="debug-task-variables">
+          <h4>Task Variables</h4>
+          {state.currentTaskId && ["paused", "running"].includes(state.status) &&
+            <p>{tasks.find((item: Task) => item.id === state.currentTaskId)?.name || state.currentTaskId}
+              {state.activeThreadId ? ` · Thread ${state.activeThreadId}` : ""}</p>}
+          {state.taskVariables?.length ? state.taskVariables.map((variable: any) =>
+            <DebugPayloadEditor key={variable.name} title={`${variable.name} · ${variable.dataType}`} value={variable.value}/>)
+            : <p>No declared Task Variables in the active scope.</p>}
+        </div>
+        <div className="debug-task-variables">
+          <h4>Shared Variables</h4>
+          <div className="debug-variable-grid">
+            <article><h5>Application Shared Variables</h5><pre>{formatted(state.sharedVariables?.application ?? {})}</pre></article>
+            <article><h5>Job Shared Variables</h5><pre>{formatted(state.sharedVariables?.job ?? {})}</pre></article>
+          </div>
+        </div>
+        <div className="debug-variable-grid"><DebugPayloadEditor title="INPUT" value={state.variables?.input}/><DebugPayloadEditor title="LAST OUTPUT" value={state.variables?.last}/><DebugPayloadEditor title="VARIABLES" value={state.variables?.vars}/><DebugPayloadEditor title="PROCESS CONTEXT" value={state.variables?.context}/></div>
+      </section>
       <section className="debug-tool-section debug-evaluate"><h3>EVALUATE</h3><div><input value={expression} onChange={(event) => setExpression(event.target.value)} placeholder="${last.customer.id}"/><button onClick={() => act("evaluate", { expression })}>Evaluate</button></div>{state.lastEvaluation && <pre>{state.lastEvaluation.error || formatted(state.lastEvaluation.value)}</pre>}</section>
-      <section className="debug-tool-section debug-edit"><h3>EDIT PAUSED VALUE</h3><p>Replace input or last with an object, array, text, or null. Use vars.name or input.field to change a child value. Input and last are separate values.</p><div><input aria-label="Debug value path" value={editPath} onChange={(event) => setEditPath(event.target.value)} placeholder="input, last, or vars.retryCount"/><input aria-label="Debug value" value={editValue} onChange={(event) => setEditValue(event.target.value)} placeholder='JSON or text value'/><button disabled={state.status !== "paused" || toolBusy} onClick={setRuntimeValue}>Set value</button></div></section>
+      <section className="debug-tool-section debug-edit"><h3>EDIT PAUSED VALUE</h3><p>Replace input or last with an object, array, text, or null. Use Assign to update declared Task Variables.</p><div><input aria-label="Debug value path" value={editPath} onChange={(event) => setEditPath(event.target.value)} placeholder="input, last, or input.field"/><input aria-label="Debug value" value={editValue} onChange={(event) => setEditValue(event.target.value)} placeholder='JSON or text value'/><button disabled={state.status !== "paused" || toolBusy} onClick={setRuntimeValue}>Set value</button></div></section>
       <section className="debug-tool-section debug-activity-test"><h3>ACTIVITY TEST BENCH</h3><p>Pause first. Preview resolves mappings without executing. Run once uses isolated test data and leaves the paused flow in place. Real connector, file, and script actions can change external systems. Work already started can continue after the timeout.</p>
         <div className="debug-test-workspace">
         <DebugActivityTree tasks={tasks} taskId={testTask} activityId={testActivity} busy={toolBusy} onSelect={selectTestTarget}/>

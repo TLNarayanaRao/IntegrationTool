@@ -172,5 +172,7 @@ async def python_invoke(cfg: dict, payload: Any) -> dict:
 
 
 def shared_variable(operation: str, cfg: dict, ctx, library_alias: str | None) -> dict:
+    from .config import SCHEMAS, SHARED_VARIABLES
     return _SHARED_VARIABLES.access(operation, cfg, ctx.last,
-                                    application=(None, ctx.environment_name, library_alias), job=ctx.job_variables)
+                                    application=(None, ctx.environment_name, library_alias), job=ctx.job_variables,
+                                    declarations=() if library_alias else SHARED_VARIABLES, assets=SCHEMAS)

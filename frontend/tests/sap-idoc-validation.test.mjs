@@ -9,6 +9,7 @@ const source = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8
 const ast = ts.createSourceFile('main.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const setupSource = await readFile(new URL('../src/executionSetup.ts', import.meta.url), 'utf8');
 const namingSource = await readFile(new URL('../src/studioObjectName.ts', import.meta.url), 'utf8');
+const sharedVariableSource = await readFile(new URL('../src/sharedVariableResources.ts', import.meta.url), 'utf8');
 const packageSource = await readFile(new URL('../src/ProjectPackages.tsx', import.meta.url), 'utf8');
 const packageAst = ts.createSourceFile('packages.tsx', packageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const packageNames = new Set(['DEFAULT_PACKAGE','packagePattern','packagePath']);
@@ -18,7 +19,8 @@ const names = new Set(['isTaskTerminal', 'propertyBindingKey', 'validateTaskDefi
 const declarations = ast.statements.filter(statement => ts.isVariableStatement(statement)
   && statement.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))));
 assert.equal(declarations.length, names.size);
-const compiled = ts.transpileModule([entrySource, setupSource.replace(/^import[^\n]+\n/, ''), namingSource, ...packageHelpers.map(statement => statement.getText(packageAst)),
+const compiled = ts.transpileModule([entrySource, setupSource.replace(/^import[^\n]+\n/, ''), namingSource, sharedVariableSource,
+  ...packageHelpers.map(statement => statement.getText(packageAst)),
   'const activityMappingIssues = () => [];', ...declarations.map(statement => statement.getText(ast))].join('\n')
   + '\nexport { validateTaskDefinition, validateProjectDefinition };',
   { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
@@ -38,6 +40,22 @@ test('task validation resolves connection selection using the requested profile'
   project.properties.qa = [{key: 'sap.id', value: 'sap'}];
   project.tasks[0].activities[0].config.resourceId = '${properties.sap.id}';
   assert.deepEqual(validateTaskDefinition(project, project.tasks[0], 'qa'), []);
+});
+
+test('Shared Variable activities validate the selected resource and accept old bindings', () => {
+  const project = fixture();
+  const task = project.tasks[0];
+  task.kind = 'subtask';
+  task.activities[0] = {id: 'listener', name: 'Start', type: 'start', config: {}};
+  task.activities[1] = {id: 'parser', name: 'Read shared value', type: 'basic', config: {operation: 'get_shared_variable'}};
+  const issues = () => validateTaskDefinition(project, task).filter(issue => issue.category === 'Shared Variable');
+  assert.equal(issues().length, 1);
+  task.activities[1].config.sharedVariableId = 'resource-1';
+  assert.equal(issues().length, 1);
+  project.shared_variables = [{id: 'resource-1', name: 'example', scope: 'job', value: 1}];
+  assert.equal(issues().length, 0);
+  task.activities[1].config = {operation: 'get_shared_variable', name: 'old-name', scope: 'application'};
+  assert.equal(issues().length, 0);
 });
 
 for (const [scope, validate] of [

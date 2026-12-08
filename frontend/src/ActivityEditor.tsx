@@ -11,6 +11,8 @@ import EndpointSchemaPicker, { savedSchemaChoice, schemaChoiceName } from "./End
 import HttpContentTypePicker, { HttpContentTypeCheckboxes, savedContentTypes } from "./HttpContentTypePicker";
 import HttpRequestParameters, { type RequestParameter } from "./HttpRequestParameters";
 import SharedConnectionSelect, { type SharedConnection } from "./SharedConnectionSelect";
+import type { SharedVariable } from "./TaskVariablesDialog";
+import { bindSharedVariableConfig, isSharedVariableActivity, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import TransformationTools from "./TransformationTools";
 import TransformerFeatures, {TransformStreamEditor} from "./TransformerFeatures";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -78,6 +80,7 @@ type Field = {
     | "artifact"
     | "idoc"
     | "snowflake_entity"
+    | "taskVariable"
     | "task";
   options?: string[];
   resourceType?: string;
@@ -1665,8 +1668,8 @@ export function activityContract(n: any): Contract {
       cdc_receive: {configuration:[channel,visibility,interval], input:[], output:[d("received", "Change available", "boolean"),d("changeId", "Change ID", "integer"),d("table", "Source table"),d("operation", "Database operation"),d("before", "Previous row", "object"),d("after", "New row", "object"),d("leaseToken", "Receipt token")], errors:cloudErrors},
       cdc_ack: {configuration:[channel], input:[d("changeId", "Change ID", "integer"),d("leaseToken", "Receipt token")], output:[d("acknowledged", "Acknowledged", "boolean")], errors:cloudErrors},
       empty: { configuration: [], input: [], output: [d("payload", "Unchanged payload", "object")], errors: [] },
-      assign: { configuration: [f("variable", "Process variable", "text", "Name stored in process variables.")], input: [d("value", "Assigned value", "any", true)], output: [d("name", "Variable name"), d("value", "Assigned value", "any")], errors: commonErrors.slice(2) },
-      get_process_variable: { configuration: [f("variable", "Process variable", "text", "Name assigned in the current task execution.")], input: [d("default", "Default value", "any")], output: [d("name", "Variable name"), d("value", "Process variable value", "any")], errors: commonErrors.slice(2) },
+      assign: { configuration: [f("variable", "Variable", "taskVariable", "Select a Task Variable or a local variable in an enclosing group.")], input: [d("value", "Assigned value", "any", true)], output: [d("name", "Variable name"), d("value", "Assigned value", "any")], errors: commonErrors.slice(2) },
+      get_process_variable: { configuration: [f("variable", "Variable", "taskVariable", "Select a variable in the activity’s current scope.")], input: [d("default", "Default value", "any")], output: [d("name", "Variable name"), d("value", "Variable value", "any")], errors: commonErrors.slice(2) },
       split_records: {configuration:[f("batchSize", "Records per batch", "number")], input:[d("payload", "Records", "array")], output:[d("batches", "Record batches", "array"),d("count", "Record count", "integer")], errors:[{type:"InvalidInputException",description:"Records or batch size are invalid."}]},
       deduplicate: {configuration:[f("stateFile", "Durable state file", "text"), {...f("namespace", "Message namespace", "text", "Use the same namespace for claims, receipts and replay."), required:true}, f("maxStateSizeMb", "State capacity (MB)", "number"), f("leaseSeconds", "Claim lease (seconds)", "number")], input:[d("messageKey", "Stable message key", "string"),d("payload", "Message payload", "any")], output:[d("accepted", "Claim accepted", "boolean"),d("duplicate", "Duplicate delivery", "boolean"),d("messageKey", "Message key", "string"),d("claimToken", "Claim token", "string"),d("status", "Claim status", "string"),d("payload", "Message payload", "any")], errors:[{type:"MessageStateException",description:"Durable state could not be read or written."}]},
       message_receipt: {configuration:[f("stateFile", "Durable state file", "text"), {...f("namespace", "Message namespace", "text", "Use the same namespace for claims, receipts and replay."), required:true}, f("maxStateSizeMb", "State capacity (MB)", "number"), {...f("action", "Receipt action", "select", "Complete after downstream work; fail retains the message for explicit replay."), options:["complete","fail"]},f("retentionSeconds", "Completed-key retention (seconds)", "number")], input:[d("messageKey", "Message key", "string"),d("claimToken", "Claim token", "string"),d("error", "Failure reason", "string")], output:[d("messageKey", "Message key", "string"),d("status", "Receipt status", "string")], errors:[{type:"MessageStateException",description:"Claim token is missing, stale or expired."}]},
@@ -1676,8 +1679,8 @@ export function activityContract(n: any): Contract {
       sleep: { configuration: [f("duration", "Duration", "number"), { ...f("unit", "Unit", "select"), options: ["milliseconds", "seconds", "minutes"] }], input: [d("duration", "Dynamic duration", "number")], output: [d("sleptMilliseconds", "Elapsed delay", "integer")], errors: [{ type: "INTERRUPTED", description: "The wait was interrupted or cancelled." }] },
       get_context: { configuration: [], input: [], output: [d("taskId", "Task ID"), d("activityId", "Activity ID"), d("environment", "Environment"), d("correlationId", "Correlation ID")], errors: [] },
       set_context: { configuration: [], input: [d("values", "Context values", "object", true)], output: [d("context", "Updated process context", "object")], errors: commonErrors.slice(2) },
-      get_shared_variable: { configuration: [f("name", "Shared variable name", "text", "Use the same name and scope as Set Shared Variable."), {...f("scope", "Scope", "select", "Application persists across jobs in one runtime and environment. Job is shared by the caller and synchronous subtasks."), options:["application", "job"]}], input: [d("default", "Default value", "any")], output: [d("name", "Variable name"), d("value", "Shared value", "any")], errors: [] },
-      set_shared_variable: { configuration: [f("name", "Shared variable name", "text", "Use the same name and scope as Get Shared Variable."), {...f("scope", "Scope", "select", "Application persists across jobs in one runtime and environment. Job is shared by the caller and synchronous subtasks."), options:["application", "job"]}], input: [d("value", "Shared value", "any", true)], output: [d("name", "Variable name"), d("value", "Shared value", "any")], errors: [] },
+      get_shared_variable: { configuration: [], input: [], output: [d("name", "Variable name"), d("value", "Shared value", "any")], errors: [] },
+      set_shared_variable: { configuration: [], input: [d("value", "Shared value", "any", true)], output: [d("name", "Variable name"), d("value", "Shared value", "any")], errors: [] },
       external_command: { configuration: [f("command", "Command to execute", "textarea", "Executable and arguments. Shell pipes are intentionally not evaluated."), f("provideCommandOutput", "Provide command output", "boolean"), f("removeParameterQuotes", "Remove parameter quotes", "boolean"), f("outputFile", "Output filename"), { ...f("outputLineSplitting", "Output line splitting", "select"), options: ["None", "AtOperatingSystemLineEnd", "AtSpecifiedToken"] }, f("splitToken", "Specified split token"), f("workingDirectory", "Working directory"), f("environment", "Environment variables [NAME=value,...]"), f("replaceEnvironment", "Replace inherited environment", "boolean"), f("timeoutSeconds", "Timeout seconds", "number"), f("encoding", "Output encoding")], input: [d("command", "Dynamic command", "string"), d("input", "Standard input", "string"), d("outputFile", "Dynamic output file", "string"), d("environment", "Dynamic environment", "object|string"), d("workingDirectory", "Dynamic working directory", "string"), d("splitToken", "Dynamic split token", "string")], output: [d("returnCode", "Process return code", "integer"), d("output", "Standard output", "string|array"), d("error", "Standard error", "string|array"), d("outputFile", "Written output file")], errors: [{ type: "CommandExecutionError", description: "The operating system command could not start or timed out." }, { type: "FileIOError", description: "Command output could not be written to the configured file." }, { type: "InvalidInputException", description: "The command or line-splitting configuration is invalid." }] },
     };
     const selected = basic[op];
@@ -1743,8 +1746,33 @@ function boundaryFields(task: any, boundaryType: "start" | "end", schemas: any[]
   return schemaDataFields(configured || modelSchema, selected?.source_path || selected?.name, schemas);
 }
 
-function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: any[], resources: any[] = []): Contract {
+const noSharedVariableResources: SharedVariable[] = [];
+function selectedSharedVariable(node: any, variables: SharedVariable[]) {
+  return isSharedVariableActivity(node) ? sharedVariableForConfig(node.config || {}, variables) : undefined;
+}
+
+function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: any[], resources: any[] = [], sharedVariables: SharedVariable[] = []): Contract {
   const contract = activityContract(node);
+  const shared = sharedVariables.length ? selectedSharedVariable(node, sharedVariables) : undefined;
+  if (shared) {
+    const schema = schemas.find(asset => asset.id === shared.schema_id);
+    const xml = schema && (/\.(xml|xsd)$/i.test(schema.source_path || schema.name) || isXsdSchema(schema.content));
+    const fields = schema && !xml ? schemaDataFields(schema.content, schema.source_path || schema.name, schemas) : [];
+    const type = xml ? "string" : shared.data_type && shared.data_type !== "any" ? shared.data_type : fields.length ? "object" : "any";
+    const typed = (value: DataField) => ({...value, type, ...(type === "array" ? {repeating: true} : {})});
+    const structured = (value: DataField) => [typed(value), ...fields.map(field => ({...field, key: `${value.key}.${field.key}`}))];
+    return {...contract,
+      input: node.config.operation === "set_shared_variable" ? contract.input.flatMap(field => field.key === "value" ? structured(field) : [field]) : [],
+      output: contract.output.flatMap(field => field.key === "value" ? structured(field) : [field])};
+  }
+  if (contract.configuration.some(field => field.type === "taskVariable") && !node.config?.inputMappings?.variable) {
+    const variable = activityGroupVariables(node, task, [], [], [], false).find(entry => entry.name === node.config?.variable);
+    if (variable?.type && variable.type !== "any") {
+      const type = variable.type;
+      return {...contract, input: contract.input.map(field => ({...field, type})),
+        output: contract.output.map(field => field.key === "value" ? {...field, type} : field)};
+    }
+  }
   if (node.type === "http_listener" || (node.type === "rest" && node.config?.operation === "receiver")) {
     const declarations: RequestParameter[] = Array.isArray(node.config?.requestParameters) ? node.config.requestParameters : [];
     const groups = {pathParameters: "path", query: "query", headers: "header"};
@@ -1893,6 +1921,13 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
   }
   if (node.type === "end") {
     const fields = boundaryFields(task, "end", schemas);
+    const mappings = node.config?.inputMappings;
+    if (mappings && Object.keys(mappings).length === 1 && Object.prototype.hasOwnProperty.call(mappings, "result") &&
+        !fields.some(field => field.key === "result")) {
+      const type = task?.output_schema?.type;
+      return {...contract, input: [d("result", "Complete result", typeof type === "string" ? type : "any")],
+        output: fields.length ? fields : contract.output};
+    }
     return fields.length ? { ...contract, input: fields, output: fields } : contract;
   }
   if (node.type === "call_task") {
@@ -1946,7 +1981,7 @@ function runtimeMappableInputs(node: any, contract: Contract): DataField[] {
   const existing = new Set(contract.input.map((field) => field.key));
   const inferred = (field: Field) => field.type === "number" ? "number" : field.type === "boolean" ? "boolean" : "string";
   const dynamic = contract.configuration
-    .filter((field) => !existing.has(field.key) && !["resource", "task", "idoc", "snowflake_entity"].includes(field.type || "text"))
+    .filter((field) => !existing.has(field.key) && !["resource", "task", "taskVariable", "idoc", "snowflake_entity"].includes(field.type || "text"))
     .map((field) => d(field.key, field.label, inferred(field), !!field.required, field.help));
   const configuredJdbcParameters = Array.isArray(node.config?.preparedParameters) ? node.config.preparedParameters : [];
   const jdbcParameters = node.type === "jdbc"
@@ -2064,8 +2099,8 @@ function ActivityEditorGuidance({ type }: { type: string }) {
   return <section className="activity-editor-guidance"><h3>Editor guidance</h3>{wording.map(text => <p key={text}>{text}</p>)}</section>;
 }
 
-export function activityInputMappingTypes(node:any, task:any, tasks:any[], schemas:any[], resources:any[]) {
-  const fields = runtimeMappableInputs(node, resolvedActivityContract(node, task, tasks, schemas, resources));
+export function activityInputMappingTypes(node:any, task:any, tasks:any[], schemas:any[], resources:any[], sharedVariables:SharedVariable[] = []) {
+  const fields = runtimeMappableInputs(node, resolvedActivityContract(node, task, tasks, schemas, resources, sharedVariables));
   return Object.fromEntries(dataTreeRows(fields).map(field => [field.path, field.validationType || field.type || 'any']));
 }
 
@@ -2133,10 +2168,10 @@ function requiredInputDefaults(
   return { fields, defaults };
 }
 
-export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:any[], resources:any[], requiredOnly = false) {
+export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:any[], resources:any[], requiredOnly = false, sharedVariables:SharedVariable[] = []) {
   const config = node.config || {}, issues: Array<{ path: string; error: string; target?: InputTarget }> = [];
   const mapper = isMapperActivity(node.type);
-  const contract = mapper ? undefined : resolvedActivityContract(node, task, tasks, schemas, resources);
+  const contract = mapper ? undefined : resolvedActivityContract(node, task, tasks, schemas, resources, sharedVariables);
   const fields = contract ? dataTreeRows(runtimeMappableInputs(node, contract)) : mapperSchemaFields(config, schemas);
   const types = Object.fromEntries(fields.map(field => [field.path, ("validationType" in field && field.validationType) || field.type || "any"]));
   const rules = mapper ? activeDataComposeRules(dataComposeRuleList(config.mappings)) : activityMappingRules(config.inputMappings || {});
@@ -2150,7 +2185,7 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
   }
   if (requiredOnly || !rules.length) return issues;
   const initialPaths = node.type === "start" ? boundaryFields(task, "start", schemas).map(field => `input.${field.key}`) : [];
-  const paths = mappingCompletionPaths(upstreamActivitySources(node, task, tasks, schemas, resources), initialPaths);
+  const paths = mappingCompletionPaths(upstreamActivitySources(node, task, tasks, schemas, resources, false, sharedVariables), initialPaths);
   const check = (target: InputTarget, value:any, constant = false) => {
     const expression = constant || value && typeof value === 'object' ? JSON.stringify(value)
       : typeof value === 'string' ? value.replace(/^__mina_constant__:/, '') : value;
@@ -2212,6 +2247,8 @@ export default function ActivityEditor({
   tasks,
   properties,
   schemas,
+  sharedVariables = noSharedVariableResources,
+  manageSharedVariables,
   customFunctions = [],
   updateCustomFunctions,
   handleExceptions,
@@ -2222,10 +2259,11 @@ export default function ActivityEditor({
   tab,
   update,
 }: any) {
-  const mappingSources = useActivityMappingSources(node, task, tasks, schemas, resources);
-  const contract = useMemo(() => resolvedActivityContract(node, task, tasks, schemas || [], resources || []),
-    [node, task, tasks, schemas, resources]),
+  const mappingSources = useActivityMappingSources(node, task, tasks, schemas, resources, sharedVariables);
+  const contract = useMemo(() => resolvedActivityContract(node, task, tasks, schemas || [], resources || [], sharedVariables),
+    [node, task, tasks, schemas, resources, sharedVariables]),
     storedConfig = node.config || {},
+    sharedVariableResource = selectedSharedVariable(node, sharedVariables),
     selectedTargetSchema = isMapperActivity(node.type) && storedConfig.targetSchemaId ? (schemas || []).find((schema: any) => schema.id === storedConfig.targetSchemaId || schema.name === storedConfig.targetSchemaId) : undefined,
     cfg = selectedTargetSchema ? { ...storedConfig, targetSchemaId: selectedTargetSchema.id, targetSchema: {}, targetSchemaText: selectedSchemaText(selectedTargetSchema.content, storedConfig.targetSchemaText) } : storedConfig,
     selectedSapConnection = node.type === "sap" ? resources.find((resource: any) => resource.id === cfg.resourceId) : null,
@@ -2241,6 +2279,7 @@ export default function ActivityEditor({
     } : cfg,
     upstreamSources = mappingSources.sources,
     groupVariables = mappingSources.variables,
+    selectableVariables = cfg.operation === "assign" ? groupVariables.filter(variable => variable.assignable) : groupVariables,
     [mapperOpen, setMapperOpen] = useState(false),
     set = (key: string, value: any, createdResource?: SharedConnection) => {
       if (node.type === "sap" && cfg.operation === "idoc_listener" && key === "messagingSource") {
@@ -2277,6 +2316,27 @@ export default function ActivityEditor({
         </div>
         <div className="contract-grid">
           {isParseRender(node) ? <div className="activity-display-name"><small>Display name</small><strong>{node.name}</strong></div> : nameField}
+          {isSharedVariableActivity(node) && <label>Shared variable resource
+            <select value={sharedVariableResource ? sharedVariableKey(sharedVariableResource) : ""}
+              onChange={event => {
+                const selected = (sharedVariables as SharedVariable[]).find(variable => sharedVariableKey(variable) === event.target.value);
+                if (!selected) return;
+                const next = bindSharedVariableConfig(cfg, selected);
+                update({config: {...next, inputMappingTypes: activityInputMappingTypes(
+                  {...node, config: next}, task, tasks, schemas || [], resources || [], sharedVariables,
+                )}});
+              }}>
+              <option value="" disabled>Select a shared variable</option>
+              {(sharedVariables as SharedVariable[]).map(variable => <option key={sharedVariableKey(variable)} value={sharedVariableKey(variable)}>
+                {variable.name} · {variable.scope === "job" ? "Job" : "Application"}
+              </option>)}
+            </select>
+            {sharedVariableResource && <small>Scope is set in the resource.</small>}
+            {!sharedVariableResource && cfg.sharedVariableId && <small role="alert">The selected resource is missing.</small>}
+            {!sharedVariableResource && !cfg.sharedVariableId && (cfg.name || cfg.inputMappings?.name) &&
+              <small>Existing binding · {cfg.inputMappings?.name || cfg.name} · {cfg.inputMappings?.scope || cfg.scope || "application"}</small>}
+            {manageSharedVariables && <button type="button" onClick={manageSharedVariables}>Manage shared variables</button>}
+          </label>}
           {node.type !== "timer" && contract.configuration.filter((field) => !(node.type === "call_task" && field.key === "dynamicTaskId") && (!field.when || field.when(derivedConfiguration))).map((field) => field.type === "dataFormat" ? (
             <label key={field.key}>{field.label}
               <select value={cfg.dataFormatId || ""} onChange={event => {
@@ -2332,6 +2392,27 @@ export default function ActivityEditor({
                 delete next[field.key === "requestContentTypes" ? "contentType" : "responseType"];
                 update({ config: next });
               }}/>
+          ) : field.type === "taskVariable" ? (
+            <label key={field.key}>{field.label}
+              <select value={cfg.variable || ""} onChange={event => {
+                const variable = event.target.value;
+                const inputMappings = {...cfg.inputMappings};
+                const inputMappingTypes = {...cfg.inputMappingTypes};
+                delete inputMappings.variable;
+                delete inputMappingTypes.variable;
+                const next = {...cfg, variable, inputMappings, inputMappingTypes};
+                update({config: {...next, inputMappingTypes: activityInputMappingTypes(
+                  {...node, config: next}, task, tasks, schemas || [], resources || [],
+                )}});
+              }}>
+                <option value="" disabled>{cfg.inputMappings?.variable ? "Existing name mapping" : "Select a variable"}</option>
+                {!!cfg.variable && !selectableVariables.some(variable => variable.name === cfg.variable) &&
+                  <option value={cfg.variable}>{cfg.variable} (existing)</option>}
+                {selectableVariables.map(variable =>
+                  <option key={variable.name} value={variable.name}>{variable.name} · {variable.scope}</option>)}
+              </select>
+              {!selectableVariables.length && <small>Declare variables in Resources → Task Variables and select this task as the owner.</small>}
+            </label>
           ) : field.type === "mediaType" ? (
             <HttpContentTypePicker key={`${node.id}:${field.key}`} label={field.label}
               value={String(cfg[field.key] ?? "")} onChange={value => set(field.key, value)}/>
@@ -2401,7 +2482,7 @@ export default function ActivityEditor({
         fields={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? contract.input : runtimeMappableInputs(node, contract)}
         mappings={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? httpInputMappings(cfg) : isParseRender(node) ? formatInputMappings(cfg, contract).values : cfg.inputMappings || {}}
         set={(v: any) => {
-          const config = {...cfg,inputMappings:v,inputMappingTypes:activityInputMappingTypes({...node,config:{...cfg,inputMappings:v}},task,tasks,schemas || [],resources || [])};
+          const config = {...cfg,inputMappings:v,inputMappingTypes:activityInputMappingTypes({...node,config:{...cfg,inputMappings:v}},task,tasks,schemas || [],resources || [],sharedVariables)};
           if (isParseRender(node)) for (const [key] of formatInputMappings(cfg, contract).legacy) delete config[key];
           if (node.type === "http" || (node.type === "rest" && cfg.operation === "invoke")) {
             for (const key of ["host","port","scheme","url","method","body","bodyType","query","pathParameters","headers","accept","contentType","timeout","socketTimeoutMs","activityTimeoutSeconds","followRedirects","requestEntityProcessing","sendBodyMode","successStatusCodes","raiseForStatus"]) delete config[key];
@@ -3018,18 +3099,18 @@ function useSourcePaneWidth(initial = 250) {
   return { width, begin: (event: React.PointerEvent) => { const box = event.currentTarget.parentElement!.getBoundingClientRect(); drag.current = box.left; event.preventDefault(); } };
 }
 type ActivitySource = { activity: any; distance: number; fields: DataField[]; inputFields?: DataField[]; scope?: string; reference?: string };
-function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas:any[] = [], resources:any[] = []) {
+function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas:any[] = [], resources:any[] = [], sharedVariables?:SharedVariable[]) {
   const cache = useRef<{keys:any[]; sources:ActivitySource[]; variables:any[]} | null>(null);
-  const keys = [node.id, task.id, task.transitions, task.groups, task.input_schema, task.output_schema, schemas, resources,
+  const keys = [node.id, task.id, task.transitions, task.groups, task.task_variables, task.input_schema, task.output_schema, schemas, resources, sharedVariables,
     ...tasks.filter(item => item.id !== task.id), ...(task.activities || []).filter((item:any) => item.id !== node.id)];
   if (!cache.current || cache.current.keys.length !== keys.length || keys.some((key,index) => key !== cache.current!.keys[index])) {
-    const sources = upstreamActivitySources(node,task,tasks,schemas,resources);
+    const sources = upstreamActivitySources(node,task,tasks,schemas,resources,false,sharedVariables);
     const variables = activityGroupVariables(node,task,tasks,schemas,resources);
     const names = new Set(variables.map(entry => entry.name));
     for (const {activity} of sources) {
       const name = String(activity.config?.variable || '').trim();
       if (activity.type !== 'basic' || activity.config?.operation !== 'assign' || !name || names.has(name)) continue;
-      variables.push({name, label:name, type:'any', scope:'Process variable'});
+      variables.push({name, label:name, type:'any', scope:'Task variable'});
       names.add(name);
     }
     cache.current = {keys, sources, variables};
@@ -3052,7 +3133,7 @@ export function upstreamActivityDistances(node: any, task: any) {
   }
   return distance;
 }
-export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeSource = false): ActivitySource[] {
+export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeSource = false, sharedVariables:SharedVariable[] = []): ActivitySource[] {
   const distance = upstreamActivityDistances(node, task);
   if (includeSource && node) distance.set(node.id, 0);
   return [...distance.entries()].map(([id, pathDistance]) => {
@@ -3060,7 +3141,7 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
     if (!activity) return null;
     const fields = isMapperActivity(activity.type)
       ? mapperOutputFields(activity.config || {}, schemas).map((field) => ({ key: field.path, label: field.name, type: field.type, repeating: field.repeating, minOccurs: field.minOccurs, maxOccurs: field.maxOccurs, xmlName: field.xmlName, xmlNamespace: field.xmlNamespace, xmlChoices: field.xmlChoices }))
-      : resolvedActivityContract(activity, task, tasks, schemas, resources).output;
+      : resolvedActivityContract(activity, task, tasks, schemas, resources, sharedVariables).output;
     const sourceReference = includeSource ? (pathDistance === 0 ? "last" : `activities.${activity.id}.output`) : undefined;
     return { activity, distance: pathDistance, fields, reference: sourceReference,
       ...(activity.type === "start" ? { inputFields: boundaryFields(task, "start", schemas) } : {}),
@@ -3068,37 +3149,45 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
   }).filter(Boolean).sort((a: any, b: any) => a.distance - b.distance) as ActivitySource[];
 }
 
-export function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = []) {
-  const groups = task?.groups || [], byId = new Map<string, any>(groups.map((group: any) => [group.id, group])), direct = groups.find((group: any) => group.member_activity_ids?.includes(node.id));
+export function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeFields = true) {
+  const groups = task?.groups || [], byId = new Map<string, any>(groups.map((group: any) => [group.id, group]));
   const active: any[] = [];
   const visited = new Set<string>();
-  let current: any = direct;
-  while (current && !visited.has(current.id)) {
-    visited.add(current.id);
-    active.unshift(current);
-    current = current.parent_group_id ? byId.get(current.parent_group_id) : null;
-  }
+  const include = (group: any) => {
+    if (!group || visited.has(group.id)) return;
+    visited.add(group.id);
+    include(byId.get(group.parent_group_id));
+    active.push(group);
+  };
+  groups.filter((group: any) => group.member_activity_ids?.includes(node.id)).forEach(include);
   const variables: any[] = [];
   const add = (variable: any) => {
     const index = variables.findIndex(item => item.name === variable.name);
     if (index < 0) variables.push(variable);
     else variables[index] = variable;
   };
+  for (const variable of task?.task_variables || []) {
+    add({name: variable.name, label: variable.name, type: variable.data_type || "any", scope: "Task variable", assignable: true});
+  }
   active.forEach((group) => {
     const config = group.config || {}, looping = ["iterate", "for_each", "parallel_for_each", "while", "repeat", "repeat_on_error"].includes(group.type);
     if (["scope", "none", "transaction_jdbc"].includes(group.type) && Array.isArray(config.localVariables)) {
-      for (const variable of config.localVariables) if (variable?.name) add({ name: variable.name, label: `${group.name} · local variable`, type: "any", scope: group.name });
+      for (const variable of config.localVariables) if (variable?.name) add({ name: variable.name, label: `${group.name} · local variable`, type: "any", scope: group.name, assignable: true });
     }
-    if (looping) add({ name: config.indexVariable || "index", label: `${group.name} · iteration index`, type: "integer", scope: group.name, iterationIndex: true });
+    if (looping) {
+      for (const name of new Set([config.indexVariable || "index", "currentIndex"])) {
+        add({ name, label: `${group.name} · iteration index`, type: "integer", scope: group.name, iterationIndex: true });
+      }
+    }
     if (["iterate", "for_each", "parallel_for_each"].includes(group.type)) {
       const name = config.currentElementName || config.itemVariable || "currentElement", source = String(config.source || config.collection || ""), match = source.match(/^\$\{activities\.([^.}]+)\.output(?:\.([^}]+))?\}$/) || source.match(/^\$\{([^.}]+)(?:\.([^}]+))?\}$/);
       let fields: any[] = [];
-      if (match) {
+      if (includeFields && match) {
         const sourceActivity = (task.activities || []).find((item: any) => item.id === match[1] || activityReferenceName(item.name) === match[1]), root = match[2] || "";
         if (sourceActivity) fields = resolvedActivityContract(sourceActivity, task, tasks, schemas, resources).output.filter((field: any) => !root || field.key.startsWith(`${root}.`)).map((field: any) => ({ ...field, key: root ? field.key.slice(root.length + 1) : field.key })).filter((field: any) => field.key);
       }
-      add({ name, label: `${group.name} · current element`, type: "object", scope: group.name, fields });
-      if (name !== "currentElement") add({ name: "currentElement", label: `${group.name} · current element alias`, type: "object", scope: group.name, fields });
+      add({ name, label: `${group.name} · current element`, type: fields.length ? "object" : "any", scope: group.name, fields, iterationItem: true });
+      if (name !== "currentElement") add({ name: "currentElement", label: `${group.name} · current element alias`, type: fields.length ? "object" : "any", scope: group.name, fields, iterationItem: true });
       if (config.accumulateOutput) add({ name: config.accumulatorVariable || `${group.id}Results`, label: `${group.name} · accumulated output`, type: "array", scope: group.name });
     }
     if (group.type === "repeat_on_error") add({ name: "error", label: `${group.name} · current error`, type: "object", scope: group.name });
@@ -3228,7 +3317,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
       </details>;
     })}
     {!visibleSources.length && <p className="source-empty">No connected upstream activity matches this search.</p>}
-    {runtimeVariables.length > 0 && <><h4>PROCESS AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/><Braces/><span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
+    {runtimeVariables.length > 0 && <><h4>TASK AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/><Braces/><span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
     <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}
     <h4>GLOBAL VARIABLES</h4>{dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
@@ -3423,7 +3512,7 @@ function mappingFocusPaths(row: MappingTreeRow, scopes: Map<string, any>, proces
   const grouping = row.kind === "grouping";
   const ownScope = row.loopKey || `${row.occurrenceId || "primary"}:${row.field.path}`;
   const loops = row.ancestors.filter(key => !grouping || key !== ownScope).map(key => scopes.get(key)).filter(Boolean);
-  const processItem = processVariables.some(variable => variable.name === "currentElement" && variable.scope !== "Process variable");
+  const processItem = processVariables.some(variable => variable.iterationItem);
   if (!loops.length && !grouping && !processItem) {
     return processVariables.some(variable => variable.iterationIndex) ? ["position()"] : [];
   }

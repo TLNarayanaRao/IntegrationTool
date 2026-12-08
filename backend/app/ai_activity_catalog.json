@@ -101,7 +101,7 @@
   {"type":"python","operation":"invoke","label":"Python Invoke","category":"General","required":{}},
   {"type":"basic","operation":"external_command","label":"External Command","category":"General","required":{}},
   {"type":"basic","operation":"assign","label":"Assign","category":"General","required":{"value":"Assigned value"}},
-  {"type":"basic","operation":"get_process_variable","label":"Get Process Variable","category":"General","required":{}},
+  {"type":"basic","operation":"get_process_variable","label":"Get Task Variable","category":"General","required":{}},
   {"type":"basic","operation":"checkpoint","label":"Checkpoint","category":"General","required":{}},
   {"type":"basic","operation":"deduplicate","label":"Deduplicate Message","category":"General","required":{"namespace":"Message namespace"}},
   {"type":"basic","operation":"message_receipt","label":"Message Receipt","category":"General","required":{"namespace":"Message namespace"}},

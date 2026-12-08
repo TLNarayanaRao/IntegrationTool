@@ -6,6 +6,22 @@ from app.execution_analytics import activity_timings
 
 
 class ExecutionAnalyticsTests(unittest.TestCase):
+    def test_live_output_cleanup_keeps_completed_execution_history(self):
+        from app.main import _publish_runtime_state
+        result = SimpleNamespace(run_id='previous-run', correlation_id='correlation', status='completed',
+                                 started_at='start', ended_at='end', duration_ms=15,
+                                 activity_outputs={'a': {'output': 7}}, task_outputs={'task': {'output': 7}}, logs=[])
+        with patch('app.main.runtime_states', {}):
+            _publish_runtime_state('cleanup-test', status='completed', logs=[], result=result)
+            for status in ('listening', 'running', 'stopped'):
+                state = _publish_runtime_state('cleanup-test', status=status, logs=[], clear_outputs=status != 'stopped')
+                self.assertEqual(state['activityOutputs'], {})
+                self.assertEqual(state['taskOutputs'], {})
+                self.assertEqual(state['lastExecution']['runId'], 'previous-run')
+                self.assertEqual(state['executions'][0]['activityOutputs'], result.activity_outputs)
+                if status != 'stopped':
+                    _publish_runtime_state('cleanup-test', status='completed', logs=[], result=result)
+
     def test_completed_run_history_captures_its_own_timing_logs(self):
         from app.main import _publish_runtime_state
         result = SimpleNamespace(run_id='run', correlation_id='correlation', status='completed', started_at='start', ended_at='end', duration_ms=15, activity_outputs={}, task_outputs={}, logs=[{'kind': 'activity', 'activityId': 'a', 'durationMs': 10}])

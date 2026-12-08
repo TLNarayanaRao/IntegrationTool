@@ -15,6 +15,7 @@ from .runtime import WorkflowRuntime
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
 from .time_utils import log_timestamp
+from .variable_state import declared_task_variables, initial_task_variables, shadowed_task_variables
 
 _activity_log_context = ContextVar('debug_activity_log_context', default=None)
 
@@ -58,7 +59,8 @@ class DebugManager:
     @staticmethod
     def _branch_context(ctx):
         return {**ctx, 'input': deepcopy(ctx['input']), 'last': deepcopy(ctx['last']),
-                'vars': deepcopy(ctx['vars']), 'context': dict(ctx['context'])}
+                'vars': deepcopy(ctx['vars']), 'context': dict(ctx['context']),
+                '_iterationFocus': dict(ctx.get('_iterationFocus', {}))}
 
     def _schedule_branches(self, state, frame, task, edges, target=None):
         trace = state['trace']
@@ -137,7 +139,7 @@ class DebugManager:
         state['trace'].event(frame, 'redirect', activityId=frame['activityId'], targetActivityId=target, reason=reason)
         frame['activityId'] = target
 
-    def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True, *, breakpoint_rules=None):
+    def start(self, project: Project, task_id: str, initial: dict, resources: dict, properties: dict, breakpoints: list[str], environment: str = 'local', breakpoint_conditions: dict[str, str] | None = None, watches: list[str] | None = None, pause_on_error: bool = True, capture_trace: bool = True, *, breakpoint_rules=None, test_mode=False):
         task = next((item for item in project.tasks if item.id == task_id), None)
         if not task: raise ValueError('Task not found')
         if task.library_origin: raise ValueError('Debug a project task that calls this library subtask.')
@@ -152,9 +154,13 @@ class DebugManager:
         logs=_DebugLogs(logs,self.log_limit,session_id)
         group_plans = self.runtime.compile_groups(task)
         deliveries = set()
-        context = {'input': initial, 'vars': {}, 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
+        context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
+        context['_applicationVariables'] = self.runtime.shared_variables.bind_application(project.id)
+        context['_variableEnvironment'] = environment or 'local'
         operation = starters[0].config.get('operation')
-        continuous_listener = operation in CONTINUOUS_EVENT_OPERATIONS.get(starters[0].type, ())
+        continuous_listener = not test_mode and operation in CONTINUOUS_EVENT_OPERATIONS.get(starters[0].type, ())
+        if continuous_listener:
+            context['vars'].clear()
         self.sessions[session_id] = {
             'id': session_id, 'project': project, 'environment': environment, 'executionState': execution_state,
             'frames': [{'taskId': task.id, 'activityId': starters[0].id, 'context': context}],
@@ -167,6 +173,7 @@ class DebugManager:
             'trace': DebugTrace(self.trace_limit, capture_trace),
             'entryTaskId': task.id,
             'deliveryScope': deliveries,
+            'applicationVariables': context['_applicationVariables'],
             'stopRequested': False,
         }
         if continuous_listener:
@@ -273,6 +280,8 @@ class DebugManager:
             'tasks': execution_state['tasks'],
             'context': {'taskId': task.id, 'activityId': activity_id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']},
             '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': state['deliveryScope'], '_jobVariables': {},
+            '_applicationVariables': state['applicationVariables'],
+            '_variableEnvironment': state['environment'] or 'local',
         }
         state['frames'] = [{'taskId': task.id, 'activityId': activity_id, 'context': context}]
         state['status'] = 'listening'
@@ -290,7 +299,16 @@ class DebugManager:
         activity = next(item for item in task.activities if item.id == frame['activityId'])
         self.runtime.track_delivery(state['deliveryScope'], output, managed=bool(activity.config.get('confirmOnSuccess')))
         intake_started = perf_counter()
-        ctx = frame['context']; ctx['input'] = output; ctx['last'] = output; ctx['context']['activityId'] = activity.id
+        ctx = frame['context']
+        execution_state = {'activities': {}, 'tasks': {}}
+        state['executionState'] = execution_state
+        ctx.update(activities=execution_state['activities'], tasks=execution_state['tasks'])
+        self.runtime.begin_task_outputs(task, output, ctx['activities'], ctx['tasks'])
+        for key in ('output', 'lastException', 'lastEvaluation', 'lastActivityTest'):
+            state.pop(key, None)
+        ctx.update(vars=initial_task_variables(task, state['project'].schemas), input=output, last=output)
+        ctx['_jobVariables'] = {}
+        ctx['context']['activityId'] = activity.id
         state['_brokerTraceCarrier'] = messaging_carrier(output)
         trace = state['trace']
         trace.open_job(frame, task)
@@ -375,8 +393,10 @@ class DebugManager:
                     state.pop('_mockActivityId', None)
             source = frame['context']
             ctx = {**source, **{key: deepcopy(source.get(key, {})) for key in
-                               ('input', 'last', 'vars', 'context', 'activities', 'tasks', 'properties')},
+                               ('input', 'last', 'vars', 'context', 'activities', 'tasks', 'properties', '_jobVariables')},
                    'logs': [], 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': set()}
+            ctx['_applicationVariables'] = self.runtime.shared_variables.copy_application(
+                source['_applicationVariables'], source['_variableEnvironment'])
             if 'value' in options:
                 ctx['input'] = deepcopy(options['value'])
                 ctx['last'] = deepcopy(options['value'])
@@ -384,8 +404,12 @@ class DebugManager:
             ctx['context']['taskId'] = task.id
             ctx['_process'] = task
             if task.id != frame['taskId']:
-                ctx['vars'] = {}
+                ctx['vars'] = initial_task_variables(task, state['project'].schemas)
+                ctx['_iterationFocus'] = {}
+                ctx['_shadowedTaskVariables'] = set()
                 ctx['activities'] = deepcopy(source.get('tasks', {}).get(task.id, {}).get('activities', {}))
+            else:
+                ctx['_shadowedTaskVariables'] = shadowed_task_variables(source)
             ctx['_debugInputOverrides'] = {activity.id: deepcopy(options.get('fields') or {})}
             result = {'activityId': activity.id, 'activityName': activity.name, 'taskId': task.id,
                       'mode': action, 'input': ctx['input'], 'status': 'preview'}
@@ -451,6 +475,11 @@ class DebugManager:
             path = str(options.get('path') or '').strip()
             root, _, child = path.partition('.')
             if not frame or root not in ('input', 'last', 'vars'): raise ValueError('Editable paths are input, last, vars, or their dotted child paths')
+            if root == 'vars':
+                context = frame['context']
+                names = declared_task_variables(context.get('_process')) - shadowed_task_variables(context)
+                if names and (not child or child.split('.', 1)[0].split('[', 1)[0] in names):
+                    raise ValueError('Use Assign to update a declared Task Variable')
             value = deepcopy(options.get('value'))
             if not child:
                 if root == 'vars' and not isinstance(value, dict): raise ValueError('vars must be a JSON object')
@@ -561,8 +590,18 @@ class DebugManager:
             if state['status'] in ('completed', 'failed'):
                 await self.runtime.release_delivery_scope(state['deliveryScope'])
                 trace.finish_job(state['status'])
+            if state['status'] == 'failed':
+                for frame in state['frames']:
+                    context = frame['context']
+                    context.pop('_jobVariables', None)
+                    context.pop('_applicationVariables', None)
+                    for name in declared_task_variables(context.get('_process')):
+                        context['vars'].pop(name, None)
+                    frame.pop('parallelStack', None)
             if state.get('listenerMode') and state['status'] == 'completed':
                 self.rearm_listener(state)
+            if state['status'] in ('failed', 'completed'):
+                state.pop('applicationVariables', None)
         return self.view(state)
 
     async def stop(self, session_id: str):
@@ -592,6 +631,11 @@ class DebugManager:
                     state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'lifecycle', 'message': f'Resource cleanup warning: {exc}', 'sessionId': session_id})
             frame['context'].get('jdbcTransactions', {}).clear()
             frame.pop('parallelQueue', None)
+        state['frames'].clear()
+        state.pop('applicationVariables', None)
+        state['executionState'] = {'activities': {}, 'tasks': {}}
+        for key in ('output', 'lastException', 'lastEvaluation', 'lastActivityTest'):
+            state.pop(key, None)
         state['status'] = 'stopped'
         state['trace'].finish_job('stopped')
         message = f'Debug session stopped: {state["project"].name}'
@@ -662,10 +706,14 @@ class DebugManager:
                     values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
                     fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
                     mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
-                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': {}, 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], 'jdbcTransactions': {}, 'formatCursors': {}}
-                    ctx['tasks'].setdefault(target.id, {'name': target.name, 'activities': {}})
+                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': {}, 'formatCursors': {}}
+                    child_context['_iterationFocus'] = {}
+                    call_state, baseline = self.runtime.fork_call_outputs(ctx)
+                    child_context.update(call_state)
+                    self.runtime.begin_task_outputs(target, mapped, child_context['activities'], child_context['tasks'])
+                    child_context['_resolvedActivityInputs'] = {}
+                    child_context.pop('_activityMetadata', None)
                     state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'call', 'message': f'Entering Sub Task: {target.name}', **location, 'calledTaskId': target.id})
-                    ctx['tasks'][target.id]['input'] = mapped
                     child_thread = trace.new_thread('subtask', target, starter.id, frame.get('threadId'))
                     trace.event(frame, 'call', activityId=activity.id, targetTaskId=target.id,
                                 targetActivityId=starter.id, targetThreadId=child_thread)
@@ -673,6 +721,7 @@ class DebugManager:
                     trace.set_thread(child_thread, 'active')
                     state['frames'].append({'taskId': target.id, 'activityId': starter.id, 'context': child_context,
                                             'threadId': child_thread, 'callInput': mapped,
+                                            'callBaseline': baseline,
                                             'callSetupMs': (perf_counter() - activity_started) * 1000})
                     if enter_subtask:
                         state.update(status='paused', pauseReason='step-in')
@@ -697,6 +746,7 @@ class DebugManager:
                 failed = state['frames'].pop()
                 self._fail_frame_threads(trace, failed)
                 frame = state['frames'][-1]
+                self.runtime.publish_call_outputs(frame['context'], failed['context'], failed['callBaseline'])
                 trace.set_thread(frame.get('threadId'), 'active')
                 task = next(item for item in project.tasks if item.id == frame['taskId'])
                 activity = next(item for item in task.activities if item.id == frame['activityId'])
@@ -721,12 +771,11 @@ class DebugManager:
         trace.activity(frame, activity, 'failed', duration)
         state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {error}', **self._log_location(state, frame, activity), 'activityType': activity.type, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
         ctx = frame['context']
+        self.runtime.forget_activity_output(activity.id, ctx)
         plans = state['groupPlans'][task.id]
         fault = self.runtime.fault_payload(error, activity.id)
         state['lastException'] = fault
-        ctx['last'] = fault
-        ctx['context']['error'] = fault
-        ctx['vars']['error'] = fault
+        self.runtime.record_execution_fault(ctx, fault)
         edge = next((edge for edge in task.transitions if edge.source == activity.id and edge.type == 'error'), None)
         target = await self.runtime.leave_group_boundaries(activity.id, edge.target, ctx, plans, success=False) if edge else None
         if target:
@@ -792,6 +841,7 @@ class DebugManager:
             state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}', **self._log_location(state, completed)})
             return
         parent = state['frames'][-1]
+        self.runtime.publish_call_outputs(parent['context'], completed['context'], completed['callBaseline'])
         parent['context']['last'] = output
         parent_task = next(item for item in project.tasks if item.id == parent['taskId'])
         call = next(item for item in parent_task.activities if item.id == parent['activityId'])
@@ -822,7 +872,7 @@ class DebugManager:
             state['logEntriesDropped']=state.get('logEntriesDropped',0)+excess
         self._prune_history(state.get('id'))
         current = self.current_activity(state)
-        execution_state = state.get('executionState', {})
+        execution_state = state['frames'][-1]['context'] if state.get('frames') else state.get('executionState', {})
         group_stack = state['frames'][-1]['context'].get('groupStack', []) if state.get('frames') else []
         active_ids = []
         for frame in state.get('frames', []):
@@ -836,12 +886,29 @@ class DebugManager:
                     else: pending.extend(part['branches'])
         frame = state['frames'][-1] if state.get('frames') else None
         ctx = frame.get('context', {}) if frame else {}
+        task_variables = []
+        shared_variables = {'application': {}, 'job': {}}
+        if frame and state['status'] in ('paused', 'running', 'listening'):
+            origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
+            if not origin:
+                shared_variables = self.runtime.shared_variables.snapshot(
+                    ctx['_applicationVariables'], ctx['_variableEnvironment'], None,
+                    ctx['_jobVariables'] if state['status'] in ('paused', 'running') else None,
+                    state['project'].shared_variables)
+        if frame and state['status'] in ('paused', 'running'):
+            shadowed = shadowed_task_variables(ctx)
+            task_variables = [
+                {'name': variable.name, 'dataType': variable.data_type, 'schemaId': variable.schema_id,
+                 'schemaRoot': variable.schema_root, 'value': deepcopy(ctx['vars'][variable.name])}
+                for variable in getattr(ctx.get('_process'), 'task_variables', ())
+                if variable.name in ctx['vars'] and variable.name not in shadowed
+            ]
         watch_values = []
         # Keep testing results separate from the actual workflow outputs.
         for expression in state.get('watches', []):
             try: watch_values.append({'expression': expression, 'value': self._evaluate(expression, ctx)})
             except Exception as exc: watch_values.append({'expression': expression, 'error': str(exc)})
-        return {'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
+        return {'taskVariables': task_variables, 'sharedVariables': shared_variables, 'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
                 'pausePhase': 'after' if frame and frame.get('pendingSuccess') else 'before' if state['status'] == 'paused' else None,
                 'breakpointHits': [{'task_id': task_id, 'activity_id': activity_id, 'phase': phase, 'count': count}
                                    for (task_id, activity_id, phase), count in state.get('breakpointHits', {}).items()],

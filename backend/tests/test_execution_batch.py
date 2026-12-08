@@ -46,6 +46,30 @@ class ExecutionBatchTests(unittest.IsolatedAsyncioTestCase):
                     return view
                 await asyncio.sleep(0.025)
 
+    async def test_deleting_a_project_clears_application_values_before_reusing_its_id(self):
+        task = self.subtask('variables')
+        task['activities'][1:2] = [
+            {'id': 'read', 'name': 'Read', 'type': 'basic', 'config': {
+                'operation': 'get_shared_variable', 'name': 'code', 'default': 'empty'}},
+            {'id': 'save', 'name': 'Save', 'type': 'basic', 'config': {
+                'operation': 'set_shared_variable', 'name': 'code', 'value': 'saved'}},
+        ]
+        task['activities'][-1]['config']['inputMappings'] = {'prior': '${read.value}'}
+        task['transitions'] = [{'id': f'e{i}', 'source': a['id'], 'target': b['id']}
+                               for i, (a, b) in enumerate(zip(task['activities'], task['activities'][1:]))]
+
+        async def run():
+            response = await self.client.post(f'{self.url}/run', json={'task_id': 'variables', 'test_subtask': True})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()['output']
+
+        await self.create([task])
+        self.assertEqual(await run(), {'prior': 'empty'})
+        self.assertEqual(await run(), {'prior': 'saved'})
+        self.assertEqual((await self.client.delete(self.url)).status_code, 200)
+        await self.create([task])
+        self.assertEqual(await run(), {'prior': 'empty'})
+
     async def test_run_overlaps_tasks_and_keeps_inputs_outputs_and_history_separate(self):
         await self.create([self.subtask('first', 1.0), self.subtask('second', 1.0)])
         url = await self.launch('run', {'task_id': 'first', 'test_subtask': True, 'input': {'marker': 'A'}},

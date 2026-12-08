@@ -316,11 +316,9 @@ def mapping_group_identity(key):
     return kind, key if isinstance(key, (int, float, str, type(None))) else str(key)
 
 
-def activity_group_focus(variables):
-    position = variables.get('currentIndex')
-    if type(position) is int and position > 0:
-        return ((variables.get('currentElement'), None, None, position, None),)
-    return ()
+def activity_group_focus(context):
+    focus = context.get('_iterationFocus')
+    return tuple(frame for frame in focus.values() if isinstance(frame, tuple) and len(frame) == 5) if isinstance(focus, dict) else ()
 
 
 def mapping_group_source(frames, source_paths):
@@ -1624,7 +1622,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         return {root.tag.rsplit('}', 1)[-1]: element_value(root, local_names=True, shape=shape),
                 'xmlString': xml, 'xml': xml, 'root': root.tag, 'value': value}
     loop_contexts = []
-    task_group_focus = activity_group_focus(document.get('vars') or {}) if isinstance(document, dict) else ()
+    task_group_focus = activity_group_focus(document) if isinstance(document, dict) else ()
     custom_functions = {item['name']: item for item in options.get('customFunctions', []) if item.get('name')}
     lookup_tables = options.get('lookupTables', {})
     error_behavior = str(options.get('onMappingError') or 'fail').lower()

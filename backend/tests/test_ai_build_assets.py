@@ -606,7 +606,7 @@ class AIBuildAssetsTests(unittest.TestCase):
             child = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
             self.assertEqual([item['type'] for item in router['activities']], ['ems', 'json', 'call_task', 'confirm', 'end'])
             self.assertEqual([item['type'] for item in main['activities']], ['start', *['call_task'] * 5, 'end'])
-            self.assertEqual(main['activities'][4]['config']['inputMappings']['value'], '${input.request}')
+            self.assertEqual(main['activities'][4]['config']['inputMappings'], {'payload': '${input}'})
             self.assertEqual([item['type'] for item in child['activities']], ['start', 'mapper', 'end'])
             parsers = [(task['name'], activity) for task in draft['project']['tasks'] for activity in task['activities']
                        if activity['config'].get('operation') == 'parse']
@@ -668,7 +668,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         exported['active_task_id'] = 'main'
         for compiler in (engine_python_files, raw_python_files):
             with self.subTest(archive=compiler.__name__):
-                result = PythonMapperParityTests().exported_result(compiler, exported, {'value': json.loads(event['body'])})
+                result = PythonMapperParityTests().exported_result(compiler, exported, {'request': json.loads(event['body'])})
                 self.assertEqual(result['value']['document'], expected)
 
     def test_optimizer_preserves_parsers_with_explicit_settings_and_rejects_generated_cycles(self):
@@ -763,7 +763,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         transformation = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
         mapping = next(item for item in calls if item['config']['taskId'] == transformation['id'])
         self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
-        self.assertEqual(mapping['config']['inputMappings']['value'], '${input.request}')
+        self.assertEqual(mapping['config']['inputMappings'], {'payload': '${input}'})
         self.assertTrue(publisher['config']['waitForDelivery'])
         self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
         self.assertEqual(confirm['type'], 'confirm')
@@ -1016,8 +1016,11 @@ class AIBuildAssetsTests(unittest.TestCase):
             self.assertEqual(result.status, 'completed', result.logs)
             requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication')
             for name in requests:
-                actual = result.activity_outputs[name]['input']['request']
-                self.assertEqual(actual, {'Order': {'item': ' bolts '}}, name)
+                mapped = result.activity_outputs[name]['input']
+                if name in ('Filters', 'Validation', 'Enrichment', 'Transformation'):
+                    self.assertEqual(set(mapped), {'payload'}, name)
+                    mapped = mapped['payload']
+                self.assertEqual(mapped['request'], {'Order': {'item': ' bolts '}}, name)
             self.assertEqual(result.activity_outputs['Publication']['input']['value'],
                              {'document': {'Delivery': {'product': 'bolts'}}})
             source_id = next(item.id for item in model.schemas if item.name == 'order.xsd')

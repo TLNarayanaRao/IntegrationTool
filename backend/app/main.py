@@ -320,9 +320,11 @@ async def _start_http_listener(item,task,event,environment,debug_handler=None):
     key = _execution_key(item.id)
     previous=active_runs.pop(key,None)
     if previous:await _cancel_and_wait(previous)
+    application_variables = runtime.shared_variables.bind_application(item.id)
     async def handle(metadata,payload):
         task_id,event_id=metadata
-        result=await runtime.run(by_task[task_id],payload,resources,properties,event_id,item,environment=environment)
+        result=await runtime.run(by_task[task_id],payload,resources,properties,event_id,item,environment=environment,
+                                 application_variables=application_variables)
         await _write_runtime_logs(item, environment, result.logs)
         _publish_runtime_state(item.id,status='listening',logs=(runtime_states.get(key,{}).get('logs',[])+result.logs)[-500:],result=result,environment=environment)
         await _record_execution(execution_history.save_run, item, by_task[task_id], environment, result)
@@ -434,7 +436,7 @@ def _connector_endpoint(connector_type: str, config: dict) -> dict:
     return {'protocol': kind}
 
 def _publish_runtime_state(project_id: str, *, status: str, logs: list[dict], endpoints=None, result=None,
-                           environment: str | None = None, detached_task: str | None = None):
+                           environment: str | None = None, detached_task: str | None = None, clear_outputs: bool = False):
     from .execution_analytics import activity_timings
     key = _execution_key(project_id)
     previous = runtime_states.get(key, {})
@@ -457,12 +459,13 @@ def _publish_runtime_state(project_id: str, *, status: str, logs: list[dict], en
             last_execution = execution
         executions = ([execution] + executions)[:(100 if key == project_id else 10)]
     update_outputs = result is not None and detached_task is None
+    clear_outputs = clear_outputs or status == 'stopped'
     state = {
         'status': status, 'updatedAt': log_timestamp(),
         'environment': environment or previous.get('environment', 'local'),
         'logs': logs, 'endpoints': endpoints if endpoints is not None else previous.get('endpoints', []),
-        'activityOutputs': result.activity_outputs if update_outputs else previous.get('activityOutputs', {}),
-        'taskOutputs': result.task_outputs if update_outputs else previous.get('taskOutputs', {}),
+        'activityOutputs': {} if clear_outputs else result.activity_outputs if update_outputs else previous.get('activityOutputs', {}),
+        'taskOutputs': {} if clear_outputs else result.task_outputs if update_outputs else previous.get('taskOutputs', {}),
         'lastExecution': last_execution, 'executions': executions,
     }
     runtime_states[key] = state
@@ -524,6 +527,7 @@ def _listener_context(item: Project, task, resources: dict, properties: dict, en
     }
 
 async def _continuous_event_loop(item: Project, task, activity, environment: str, debug_session_id: str | None = None):
+    application_variables = runtime.shared_variables.bind_application(item.id)
     project_id = item.id
     state_key = _execution_key(project_id)
     resources = {resource.id: resource for resource in item.resources}
@@ -615,7 +619,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 try:
                     result = await runtime.run(task, output, resources, properties, activity.id, item, event_output=output,
                                                transport={'sapIntakeMs': sap_intake_ms} if sap_intake_ms else None,
-                                               environment=environment)
+                                               environment=environment, application_variables=application_variables)
                     if sap_delivery_id and sap_listener_key:
                         sap_adapter.acknowledge_idoc(sap_listener_key, sap_delivery_id, result.status == 'completed')
                 except Exception:
@@ -661,6 +665,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
         if active_runs.get(state_key) is current: active_runs.pop(state_key, None)
 
 async def _continuous_sap_event_loop(item: Project, task, activity, environment: str):
+    application_variables = runtime.shared_variables.bind_application(item.id)
     """Process SAP IDocs concurrently while keeping one TID per workflow.
 
     JCo invokes callbacks concurrently.  The old deployment loop consumed one
@@ -724,7 +729,8 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
                     'operation': activity.config.get('operation'),
                     'invocationProtocol': output.get('invocationProtocol') if isinstance(output, dict) else None,
                 }
-                result = await runtime.run(task, output, resources, properties, activity.id, item, event_output=output, transport=transport, environment=environment)
+                result = await runtime.run(task, output, resources, properties, activity.id, item, event_output=output,
+                                           transport=transport, environment=environment, application_variables=application_variables)
                 request_reply = activity.config.get('operation') == 'rfc_bapi_listener' and str(transport.get('invocationProtocol') or 'Request/Reply').lower().replace('-', '').replace('/', '') in ('requestreply', 'srfc')
                 if delivery_id and listener_key and request_reply and result.status == 'completed' and not transport.get('completed'):
                     result.status = 'failed'
@@ -895,7 +901,7 @@ async def runtime_state(project_id: str):
             for execution in runtime_states.get(row['key'], {}).get('executions', [])
         ]
         state = {**state, 'executions': sorted(executions, key=lambda execution: execution['startedAt'] or '', reverse=True)[:100]}
-    snapshot = runtime.execution_snapshot(project_id)
+    snapshot = runtime.execution_snapshot(project_id) if state['status'] != 'stopped' else None
     return {**state, **snapshot} if snapshot else state
 
 @app.get('/api/projects/{project_id}/logs')
@@ -1128,6 +1134,7 @@ async def remove_project(project_id: str):
     if _batch_active(project_id):
         raise HTTPException(409, 'Stop the current execution batch before deleting the project.')
     if not await asyncio.to_thread(delete_project, project_id): raise HTTPException(404, 'Project not found')
+    runtime.shared_variables.clear_application(project_id)
     _discard_batch(project_id)
     await _record_execution(execution_history.delete_project_history, project_id)
     return {'deleted': True, 'projectId': project_id}
@@ -1212,20 +1219,20 @@ async def run(project_id: str, http_request: Request, request: SubtaskRunRequest
         except Exception as error:raise HTTPException(400,f'HTTP listener startup failed: {error}')
         lifecycle = diagnostics + _lifecycle_logs(item, endpoints)
         await _write_runtime_logs(item, request.environment, lifecycle)
-        _publish_runtime_state(project_id, status='listening', logs=lifecycle, endpoints=endpoints, environment=request.environment)
+        _publish_runtime_state(project_id, status='listening', logs=lifecycle, endpoints=endpoints, environment=request.environment, clear_outputs=True)
         return {'status': 'listening', 'output': {}, 'logs': lifecycle,
                 'activity_outputs': {}, 'task_outputs': {}, 'endpoints': endpoints, 'executions': []}
     if _is_continuous_event(event):
         subscriptions = [_event_subscription(item, task, event, request.environment)]
         lifecycle = diagnostics + _lifecycle_logs(item, subscriptions)
         append_project_logs(project_id, item.name, lifecycle, _project_log_directory(item, request.environment))
-        _publish_runtime_state(project_id, status='listening', logs=lifecycle, endpoints=subscriptions, environment=request.environment)
+        _publish_runtime_state(project_id, status='listening', logs=lifecycle, endpoints=subscriptions, environment=request.environment, clear_outputs=True)
         _start_continuous_listener(item, task, event, request.environment)
         return {'status': 'listening', 'output': {}, 'logs': lifecycle,
                 'activity_outputs': {}, 'task_outputs': {}, 'endpoints': subscriptions, 'executions': []}
     current_run = asyncio.current_task()
     if current_run: active_runs[key] = current_run
-    runtime_states.setdefault(key, {})['environment'] = request.environment
+    _publish_runtime_state(project_id, status='running', logs=[], endpoints=[], environment=request.environment, clear_outputs=True)
     replay = execution_history.replay_input(request.input, enabled=request.retain_history_input,
                                             testSubtask=request.test_subtask, inputFormat=getattr(request, 'input_format', 'json'))
     execution_capture = {}
@@ -1253,6 +1260,7 @@ async def run(project_id: str, http_request: Request, request: SubtaskRunRequest
 async def stop_project(project_id: str):
     item = get_project(project_id)
     if not item: raise HTTPException(404, 'Project not found')
+    runtime.shared_variables.clear_application(project_id)
     batch = execution_batches.get(project_id)
     if batch and _batch_active(project_id):
         batch['stopping'] = True
@@ -2331,6 +2339,39 @@ async def import_project(response: Response, file: UploadFile = File(...), open_
         raise
     except Exception as exc: raise HTTPException(400, f'Invalid MINA project: {exc}')
 
+@app.post('/api/task-variables/validate')
+def validate_task_variable_declarations(payload: dict):
+    from types import SimpleNamespace
+    from .models import SchemaAsset, TaskVariable
+    from .variable_state import initial_task_variables
+    try:
+        variables = [TaskVariable.model_validate(item) for item in payload.get('variables', [])]
+        schemas = [SchemaAsset.model_validate(item) for item in payload.get('schemas', [])]
+        initial_task_variables(SimpleNamespace(task_variables=variables), schemas)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(422, str(error)) from None
+    return {'valid': True}
+
+
+@app.post('/api/shared-variables/validate')
+def validate_shared_variable_declarations(payload: dict):
+    from .models import SchemaAsset, SharedVariable
+    from .variable_state import validate_shared_variable_value
+    try:
+        variables = [SharedVariable.model_validate(item) for item in payload.get('variables', [])]
+        schemas = [SchemaAsset.model_validate(item) for item in payload.get('schemas', [])]
+        if len({(item.scope, item.name) for item in variables}) != len(variables):
+            raise ValueError('Shared variable names must be unique within each scope')
+        if len({item.id for item in variables}) != len(variables):
+            raise ValueError('Shared variable resource IDs must be unique within a project')
+        assets = {item.id: item for item in schemas}
+        for variable in variables:
+            validate_shared_variable_value(variable, variable.value, assets)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(422, str(error)) from None
+    return {'valid': True}
+
+
 @app.post('/api/schemas/import-format-assets')
 async def import_format_assets(file: UploadFile = File(...), mode: str = 'auto', retain_document: bool = False):
     from .project_import import BW_DATA_FORMAT_SUFFIXES
@@ -2814,7 +2855,7 @@ async def start_debug(project_id: str, http_request: Request, request: DebugRequ
     properties = {prop.key: prop.value for prop in item.properties.get(request.environment, [])}
     try:
         view = debugger.start(item, task_id, request.input, {resource.id:resource for resource in item.resources}, properties, request.breakpoints, request.environment, request.breakpoint_conditions, request.watches, request.pause_on_error, request.capture_trace,
-                              breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules])
+                              breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules], test_mode=request.test_mode)
         debugger.sessions[view['sessionId']].update(_executionKey=key, _retainForBatch=key != project_id)
         if request.test_mode:
             test_state = debugger.sessions[view['sessionId']]
@@ -2833,9 +2874,10 @@ async def start_debug(project_id: str, http_request: Request, request: DebugRequ
         state = debugger.sessions[view['sessionId']]
         state['historyReplay'] = execution_history.replay_input(request.input, enabled=request.retain_history_input,
                                                                capture=request.capture_trace, debugTestMode=request.test_mode)
-        runtime_states.setdefault(key, {})['environment'] = request.environment
         state['endpoints'] = endpoints
         state['logs'][:] = diagnostics + _lifecycle_logs(item, endpoints) + state['logs']
+        _publish_runtime_state(project_id, status=state['status'], logs=state['logs'], endpoints=endpoints,
+                               environment=request.environment, clear_outputs=True)
         await _persist_debug_logs(state)
         if http_debug:
             from .debug_http import HTTPDebugBridge

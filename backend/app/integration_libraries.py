@@ -114,6 +114,7 @@ def configs(tasks, resources):
     for task in tasks:
         yield task.input_schema
         yield task.output_schema
+        yield from ({'schemaId': variable.schema_id} for variable in task.task_variables if variable.schema_id)
         yield from (activity.config for activity in task.activities)
         yield from (group.config for group in task.groups)
         yield from (edge.condition for edge in task.transitions)
@@ -704,6 +705,9 @@ def materialize(project: Project) -> None:
                             }
                     asset.input_schema = rewrite(asset.input_schema, aliases)
                     asset.output_schema = rewrite(asset.output_schema, aliases)
+                    for variable in asset.task_variables:
+                        if variable.schema_id:
+                            variable.schema_id = rewrite(variable.schema_id, aliases, 'schemaId')
                 elif category == 'resources':
                     asset.config = rewrite(asset.config, {})
                 else:

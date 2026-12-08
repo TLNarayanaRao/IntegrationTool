@@ -433,9 +433,10 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             cfg = parsed['config']
             field = 'jsonString' if parsed['type'] == 'json' else 'xmlString'
             inputs = cfg.get('inputMappings') or {}
-            if inputs.get(field) in (None, '${last}') and not (set(inputs) - {field} or
-                    any(key in cfg for key in ('source', 'value', 'jsonString', 'xmlString', 'xmlBinary'))):
-                cfg['inputMappings'] = {field: _ref(source['id'], source_field)}
+            payload_keys = {'source', 'value', 'jsonString', 'xmlString', 'xmlBinary'}
+            if inputs.get(field) in (None, '${last}', '${last.' + source_field + '}') and not (
+                    (payload_keys - {field}).intersection(inputs) or payload_keys.intersection(cfg)):
+                cfg['inputMappings'] = {**inputs, field: _ref(source['id'], source_field)}
             if parsed['type'] == 'json' and field in cfg.get('inputMappings', {}):
                 cfg.setdefault('unwrapDocumentEnvelope', False)
         request = _ref(parsed['id'], 'value' if parsed['type'] == 'avro' else '') if parsed else _ref(source['id'], source_field)
@@ -557,7 +558,8 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             schema_id = source_asset
             if name == 'Publication' and not passthrough and producing:
                 schema_id = target_asset if document_wrapper else None
-            start = node(f'{name}-Start', 'start', start_config(working, '${input.value}', schema_id))
+            document_input = '${input.value}' if name == 'Publication' else '${input.request}'
+            start = node(f'{name}-Start', 'start', start_config(working, document_input, schema_id))
             output_contract = {'value': working}
             if name == 'Transformation' and mapping_call:
                 finish = mapping_task['activities'][-1]
@@ -570,7 +572,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             else:
                 outputs = {'value': '${last}'}
                 if name == 'Enrichment' and stages[name]:
-                    outputs = {'value': '${input.value}', 'data': '${last}'}
+                    outputs = {'value': document_input, 'data': '${last}'}
                     output_contract['data'] = {}
                 if name == 'Transformation' and producing:
                     if rendered or passthrough:
@@ -610,18 +612,23 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             position(steps)
             stage_task = {'id': call['config']['taskId'], 'name': labels.get(name, name), 'kind': 'subtask', 'package_path': package,
                           'activities': steps, 'transitions': stage_edges,
-                          'input_schema': interface({**contract, 'value': {
-                              **working, 'description': 'Transformed data for publication.' if name == 'Publication' else 'Parsed working data.'}}),
+                          'input_schema': interface({**contract, **({'value': {
+                              **working, 'description': 'Transformed data for publication.'}} if name == 'Publication' else {})}),
                           'output_schema': interface(output_contract)}
             project['tasks'].append(stage_task)
             if early_rules.get(name) and policy_tasks is not None:
                 policy_tasks.append(stage_task)
-            value = _ref(transformation['id'], 'value') if name == 'Publication' else '${input.request}'
-            call['config']['inputMappings'] = {'value': value, 'original': '${input.original}',
-                                               'request': '${input.request}', 'transactionId': '${input.transactionId}'}
-            if name in ('Transformation', 'Publication') and stages['Enrichment']:
+            with_enrichment = name in ('Transformation', 'Publication') and bool(stages['Enrichment'])
+            bindings = {'payload': '${input}'}
+            if name == 'Publication' or with_enrichment:
+                bindings = {'request': '${input.request}', 'original': '${input.original}',
+                            'transactionId': '${input.transactionId}'}
+            if name == 'Publication':
+                bindings['value'] = _ref(transformation['id'], 'value')
+            if with_enrichment:
                 stage_task['input_schema']['properties']['enrichment'] = {'description': 'Result of the enrichment lookup.'}
-                call['config']['inputMappings']['enrichment'] = _ref(enrichment['id'], 'data')
+                bindings['enrichment'] = _ref(enrichment['id'], 'data')
+            call['config']['inputMappings'] = bindings
 
         if policy_tasks is not None:
             for name in STAGES:

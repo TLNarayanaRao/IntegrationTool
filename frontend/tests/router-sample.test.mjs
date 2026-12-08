@@ -5,10 +5,16 @@ import ts from "typescript";
 
 const read = name => readFile(new URL(name, import.meta.url), "utf8");
 const source = ts.transpileModule(await read("../src/routerSample.ts"), {compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText;
-const {configureRouterSample} = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const {configureRouterSample, isRouterSample, routerTemplateFile} = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 const sample = JSON.parse(await read("../public/samples/router-main-template.json"));
 const registry = JSON.parse(await read("../src/starterOperations.json"));
 const configure = (type, operation, label = type) => configureRouterSample(sample, {type,operation,label}, () => ({}));
+
+test("the gallery recognizes the Router template even under a different catalog ID", () => {
+  assert.equal(isRouterSample({id:"renamed-template",file:routerTemplateFile + "?version=2"}),true);
+  assert.equal(isRouterSample({id:"router-main-template",file:"/samples/moved.json"}),true);
+  assert.equal(isRouterSample({id:"unrelated",file:"/samples/variable-scopes.json"}),false);
+});
 
 test("every continuous and web starter replaces only the Router entry flow", () => {
   const original = structuredClone(sample);

@@ -1,16 +1,17 @@
 [
   {
     "id": "variable-scopes",
-    "name": "Shared and Process Variables",
+    "name": "Shared and Task Variables",
     "category": "Orchestration",
-    "description": "Run twice to see how process, job-shared, and application-shared variables behave across a Subtask call and separate runs.",
+    "description": "Run two jobs at once. Each calls the same subtask in parallel and maps nested batches and lines while demonstrating Task, Job and Application variable scopes.",
     "activities": [
       "Timer",
-      "Set Process Variable",
-      "Get Process Variable",
+      "Assign",
+      "Get Task Variable",
       "Set Shared Variable",
       "Get Shared Variable",
-      "Call Sub Task"
+      "Call Sub Task",
+      "DataCompose"
     ],
     "file": "/samples/variable-scopes.json",
     "ready": true
@@ -220,7 +221,7 @@
     "id": "general-activities",
     "name": "Variables and Process Context",
     "category": "General",
-    "description": "Assign a process variable, update process context, create a checkpoint, and inspect structured execution output.",
+    "description": "Assign a task variable, update process context, create a checkpoint, and inspect structured execution output.",
     "activities": [
       "Start",
       "Assign",

@@ -28,7 +28,7 @@ from .time_utils import log_timestamp
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .flow_graph import parallel_plan, execute_parallel
-from .variable_state import SharedVariables
+from .variable_state import SharedVariables, access_task_variable, declared_task_variables, initial_task_variables, shadowed_task_variables
 
 class RuntimeErrorWithLogs(Exception): pass
 _NO_EVENT_OUTPUT = object()
@@ -73,7 +73,6 @@ class WorkflowRuntime(DataFormats):
         return f'mina-run:{self._jms_scope_id}:{project_id}'
 
     def close_application_senders(self, project_id: str):
-        self.shared_variables.clear_application(project_id)
         from .http_transport import close_clients
         close_clients(project_id)
         if self._jms_executor is not None or self._jms_receivers_used:
@@ -347,6 +346,9 @@ class WorkflowRuntime(DataFormats):
     def _publish_group_context(state: dict, group: GroupDefinition, ctx: dict, current_element=None) -> None:
         details = {'id': group.id, 'name': group.name, 'type': group.type, 'iteration': state.get('iteration', 0) + 1}
         if current_element is not None: details['currentElement'] = current_element
+        if group.type in ('while', 'repeat', 'for_each', 'iterate', 'repeat_on_error'):
+            item = current_element if group.type in ('for_each', 'iterate') else ctx['vars'].get('currentElement')
+            ctx.setdefault('_iterationFocus', {})[group.id] = (item, None, None, details['iteration'], None)
         ctx['context']['group'] = details
 
     async def _begin_group(self, plan: dict, ctx: dict) -> tuple[dict, bool]:
@@ -385,8 +387,12 @@ class WorkflowRuntime(DataFormats):
                 state['currentElementName'] = current_name
             if self.as_bool(cfg.get('accumulateOutput', False)):
                 state['accumulatedOutput'] = []
-                state['accumulatorVariable'] = str(cfg.get('accumulatorVariable') or f'{group.id}Results')
-                ctx['vars'][state['accumulatorVariable']] = state['accumulatedOutput']
+                accumulator = str(cfg.get('accumulatorVariable') or f'{group.id}Results')
+                state['accumulatorVariable'] = accumulator
+                if accumulator in declared_task_variables(ctx.get('_process')) or accumulator in shadowed_task_variables(ctx):
+                    self._set_group_variable(state, ctx, accumulator, state['accumulatedOutput'])
+                else:
+                    ctx['vars'][accumulator] = state['accumulatedOutput']
         elif kind == 'repeat':
             state['count'] = max(0, int(self.resolve(cfg.get('count', cfg.get('iterations', 1)), ctx) or 0)); should_run = True if cfg.get('condition') else state['count'] > 0
             self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), 1)
@@ -431,6 +437,7 @@ class WorkflowRuntime(DataFormats):
             ctx.setdefault('jdbcTransactions', {}).pop(state.get('resourceId'), None)
         if plan['group'].type == 'critical_section' and state.get('lock') and state['lock'].locked(): state['lock'].release()
         self._restore_group_variables(state, ctx)
+        ctx.get('_iterationFocus', {}).pop(plan['group'].id, None)
         if state.get('previousGroup') is None: ctx['context'].pop('group', None)
         else: ctx['context']['group'] = state['previousGroup']
         self.log(ctx['logs'], 'DEBUG', f'Group {"completed" if success else "failed"}: {plan["group"].name}', kind='group', groupId=plan['group'].id, groupType=plan['group'].type, iteration=state.get('iteration', 0))
@@ -448,6 +455,9 @@ class WorkflowRuntime(DataFormats):
                 return await self.leave_group_boundaries(source, plan['continuation'], ctx, plans)
             state, should_run = await self._begin_group(plan, ctx)
             ctx['groupStack'].append(state)
+            if plan['group'].type in ('while', 'repeat', 'for_each', 'iterate', 'repeat_on_error'):
+                for activity in plan['members']:
+                    self.forget_activity_output(activity, ctx)
             if not should_run:
                 await self._finish_group(state, plan, ctx, True); ctx['groupStack'].pop()
                 edges = plan['exitEdges']
@@ -471,6 +481,7 @@ class WorkflowRuntime(DataFormats):
                 'groups': nested,
             })))
         snapshot = copy.deepcopy({key: ctx[key] for key in ('input', 'last', 'vars', 'context', 'activities', 'tasks')})
+        snapshot['_shadowedTaskVariables'] = shadowed_task_variables(ctx)
         resources, properties, project = ctx['resources'], ctx['properties'], ctx.get('project')
         logs = None if kind == 'async' else ctx['logs']
         timeout = float(self.resolve(cfg.get('routeTimeoutSeconds', 0), ctx))
@@ -478,11 +489,16 @@ class WorkflowRuntime(DataFormats):
             raise MinaFault(f'{group.name}: route timeout must be finite and nonnegative', fault_type='GROUP_VALIDATION')
 
         async def run_route(entry, body, payload, index, item=False):
-            branch = {**snapshot, 'vars': {**snapshot['vars']}, '_jobVariables': ctx.get('_jobVariables')}
+            branch = {**snapshot, 'vars': {**snapshot['vars']}, '_jobVariables': ctx.get('_jobVariables'),
+                      '_applicationVariables': ctx.get('_applicationVariables'), '_variableEnvironment': ctx.get('_variableEnvironment')}
+            branch['_iterationFocus'] = dict(ctx.get('_iterationFocus', {}))
             if item:
-                branch['vars'].update(currentElement=payload, currentIndex=index + 1)
-                branch['vars'][str(cfg.get('currentElementName') or 'currentElement')] = payload
-                branch['vars'][str(cfg.get('indexVariable') or 'index')] = index + 1
+                elements = {'currentElement': payload, 'currentIndex': index + 1,
+                            str(cfg.get('currentElementName') or 'currentElement'): payload,
+                            str(cfg.get('indexVariable') or 'index'): index + 1}
+                branch['vars'].update(elements)
+                branch['_shadowedTaskVariables'] = snapshot['_shadowedTaskVariables'].union(elements)
+                branch['_iterationFocus'][group.id] = (payload, None, None, index + 1, None)
             branch['context'] = {**snapshot['context'], 'group': {'id': group.id, 'name': group.name, 'type': kind, 'iteration': index + 1}}
             output = {}
             execution = self.run(body, copy.deepcopy(payload), resources=resources, properties=properties,
@@ -543,13 +559,16 @@ class WorkflowRuntime(DataFormats):
             work = [(entry, body, snapshot['last']) for entry, body in route_processes]
 
         if kind == 'first_successful':
+            declared = declared_task_variables(process)
             results = []
             for index, (entry, body, payload) in enumerate(work):
                 route, _ = await run_route(entry, body, payload, index)
                 if 'error' not in route:
                     ctx['last'] = route['output']
+                    retained = {name: ctx['vars'][name] for name in declared if name in ctx['vars']}
                     ctx['vars'].clear()
-                    ctx['vars'].update(route['variables'])
+                    ctx['vars'].update({name: value for name, value in route['variables'].items() if name not in declared})
+                    ctx['vars'].update(retained)
                     return
                 results.append(route)
         else:
@@ -566,9 +585,10 @@ class WorkflowRuntime(DataFormats):
                 ctx['last'] = [route['output'] for route in results]
                 if kind == 'scatter_gather':
                     changes = {}
+                    declared = declared_task_variables(process)
                     for route in results:
                         for name, value in route['variables'].items():
-                            if name not in snapshot['vars'] or snapshot['vars'][name] != value:
+                            if name not in declared and (name not in snapshot['vars'] or snapshot['vars'][name] != value):
                                 changes.setdefault(name, []).append(value)
                     ctx['vars'].update({name: values[0] if len(values) == 1 else values for name, values in changes.items()})
                 return
@@ -599,6 +619,8 @@ class WorkflowRuntime(DataFormats):
                         self._set_group_variable(state, ctx, 'currentIndex', state['iteration'] + 1)
                     maximum = max(1, int(self.resolve(cfg.get('maxIterations', 10000), ctx) or 10000))
                     if state['iteration'] >= maximum: raise MinaFault(f'{group.name} exceeded maxIterations={maximum}', fault_type='GROUP_ITERATION_LIMIT')
+                    for activity in plan['members']:
+                        self.forget_activity_output(activity, ctx)
                     self._publish_group_context(state, group, ctx, state['items'][state['iteration']] if group.type in ('for_each', 'iterate') else None)
                     self.log(ctx['logs'], 'DEBUG', f'Group iteration: {group.name} #{state["iteration"] + 1}', kind='group', groupId=group.id, groupType=group.type, iteration=state['iteration'])
                     return plan['entry']
@@ -633,15 +655,15 @@ class WorkflowRuntime(DataFormats):
         if 'retryVars' in state:
             ctx['last'], values = copy.deepcopy((state['retryInput'], state['retryVars']))
             ctx['vars'].clear()
-            ctx['vars'].update(values, error=fault)
+            ctx['vars'].update(values)
+            if 'error' not in declared_task_variables(ctx.get('_process')):
+                ctx['vars']['error'] = fault
         self._set_group_variable(state, ctx, str(state['config'].get('indexVariable') or 'index'), state['iteration'] + 1)
         self._set_group_variable(state, ctx, 'currentIndex', state['iteration'] + 1)
         group = plan['group']
         self._publish_group_context(state, group, ctx)
         for activity_id in plan['members']:
-            ctx.get('activities', {}).pop(activity_id, None)
-            task_id = ctx.get('context', {}).get('taskId')
-            if task_id: ctx.get('tasks', {}).get(task_id, {}).get('activities', {}).pop(activity_id, None)
+            self.forget_activity_output(activity_id, ctx)
         delay = float(self.resolve(state['config'].get('retryIntervalSeconds', state['config'].get('retryDelaySeconds', 0)), ctx) or 0)
         self.log(ctx['logs'], 'WARN', f'Group retry: {group.name}; {state["retriesRemaining"]} retries remain', kind='group', groupId=state['id'], iteration=state['iteration'])
         if delay: await asyncio.sleep(delay)
@@ -649,7 +671,7 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
@@ -663,13 +685,19 @@ class WorkflowRuntime(DataFormats):
                 delivery_scope = branch_context.get('_deliveryScope')
             if job_variables is None:
                 job_variables = branch_context.get('_jobVariables')
+            if application_variables is None:
+                application_variables = branch_context.get('_applicationVariables')
+        if application_variables is None:
+            application_variables = self.shared_variables.bind_application(getattr(project, 'id', None))
+        variable_environment = variable_environment or (branch_context or {}).get('_variableEnvironment') or environment or getattr(project, 'active_environment', '') or 'local'
         owns_deliveries = delivery_scope is None
         if owns_deliveries:
             delivery_scope = set()
         execution_state = execution_state or {'activities': {}, 'tasks': {}}
         activity_outputs = execution_state.setdefault('activities', {})
         task_outputs = execution_state.setdefault('tasks', {})
-        task_state = task_outputs.setdefault(process.id, {'name': process.name, 'activities': {}})
+        task_state = (self.begin_task_outputs(process, initial, activity_outputs, task_outputs)
+                      if branch_context is None else task_outputs.setdefault(process.id, {'name': process.name, 'activities': {}}))
         context = {
             'input': initial, 'vars': {}, 'last': initial, 'resources': resources or {},
             'properties': properties or {}, 'project': project, 'runtime': self, 'logs': logs,
@@ -679,6 +707,7 @@ class WorkflowRuntime(DataFormats):
             'transport': transport or {},
             '_process': process, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': delivery_scope,
             '_jobVariables': {} if job_variables is None else job_variables,
+            '_applicationVariables': application_variables, '_variableEnvironment': variable_environment,
         }
         if debug_session_id:
             context['context']['debugSessionId'] = debug_session_id
@@ -686,6 +715,8 @@ class WorkflowRuntime(DataFormats):
             context['input'] = copy.deepcopy(branch_context['input'])
             context['vars'] = copy.deepcopy(branch_context['vars'])
             context['context'].update(branch_context['context'])
+            context['_shadowedTaskVariables'] = shadowed_task_variables(branch_context)
+            context['_iterationFocus'] = dict(branch_context.get('_iterationFocus', {}))
         if project and not protected:
             self._active_execution[run_id] = {'projectId':project.id,'taskId':process.id,'logs':logs,'activities':activity_outputs,'tasks':task_outputs}
         self.log(logs, 'INFO', f'Job started: {process.name}', kind='lifecycle', correlationId=correlation_id, runId=run_id, startedAt=log_timestamp(started))
@@ -707,7 +738,10 @@ class WorkflowRuntime(DataFormats):
         if event_output is not _NO_EVENT_OUTPUT:
             entry = activity_by_id.get(entry_activity_id)
             self.track_delivery(delivery_scope, event_output, managed=bool(entry and entry.config.get('confirmOnSuccess')))
-        try: group_plans = self.compile_groups(process)
+        try:
+            if branch_context is None:
+                context['vars'] = initial_task_variables(process, getattr(project, 'schemas', ()))
+            group_plans = self.compile_groups(process)
         except Exception as exc:
             if owns_deliveries:
                 await self.release_delivery_scope(delivery_scope)
@@ -764,7 +798,9 @@ class WorkflowRuntime(DataFormats):
                     if current is starts[0] and current.config.get('confirmOnSuccess'):
                         self.track_delivery(delivery_scope, context['last'], managed=True)
                     self.record_activity_output(current, context['last'], context, activity_input)
-                except Exception as exc: error = exc
+                except Exception as exc:
+                    self.forget_activity_output(current.id, context)
+                    error = exc
                 finally: self._active_activity.pop(run_id, None)
                 activity_duration = (perf_counter() - activity_started) * 1000
                 timing_scope = {'timingScope': 'event_handoff'} if event_handoff else {}
@@ -782,7 +818,7 @@ class WorkflowRuntime(DataFormats):
                 if error:
                     chosen = next((t for t in outgoing if t.type == 'error'), None)
                     fault = self.fault_payload(error, current.id)
-                    context['last'] = fault; context['context']['error'] = fault; context['vars']['error'] = fault
+                    self.record_execution_fault(context, fault)
                     if not chosen:
                         retry_target = await self.recover_group_fault(context, group_plans, fault)
                         if retry_target:
@@ -921,6 +957,50 @@ class WorkflowRuntime(DataFormats):
         return result
 
     @staticmethod
+    def begin_task_outputs(task, initial, activities, tasks):
+        WorkflowRuntime.clear_task_outputs(task.id, activities, tasks)
+        state = {'name': task.name, 'input': copy.deepcopy(initial), 'activities': {}}
+        tasks[task.id] = state
+        return state
+
+    @staticmethod
+    def clear_task_outputs(task_id, activities, tasks):
+        for activity_id, record in tasks.get(task_id, {}).get('activities', {}).items():
+            if activities.get(activity_id) is record:
+                activities.pop(activity_id)
+
+    @staticmethod
+    def fork_call_outputs(ctx):
+        baseline = dict(ctx.get('tasks', {}))
+        return {'activities': dict(ctx.get('activities', {})), 'tasks': dict(baseline)}, baseline
+
+    @staticmethod
+    def publish_call_outputs(ctx, call_state, baseline):
+        activities = ctx.setdefault('activities', {})
+        tasks = ctx.setdefault('tasks', {})
+        caller_id = ctx.get('context', {}).get('taskId')
+        caller_records = tasks.get(caller_id, {}).get('activities', {})
+        for task_id, record in call_state['tasks'].items():
+            if task_id == caller_id or record is baseline.get(task_id):
+                continue
+            WorkflowRuntime.clear_task_outputs(task_id, activities, tasks)
+            # Match activity records by identity when a nested task shares an activity ID.
+            activities.update({key: value for key, value in record.get('activities', {}).items()
+                               if key not in caller_records and call_state['activities'].get(key) is value})
+            tasks[task_id] = record
+
+    @staticmethod
+    def forget_activity_output(activity_id, ctx):
+        task_id = ctx.get('context', {}).get('taskId')
+        task_records = ctx.get('tasks', {}).get(task_id, {}).get('activities', {})
+        record = task_records.pop(activity_id, None)
+        activities = ctx.get('activities', {})
+        if record is not None and activities.get(activity_id) is record:
+            activities.pop(activity_id)
+        ctx.get('_resolvedActivityInputs', {}).pop(activity_id, None)
+        ctx.pop('_activityMetadata', None)
+
+    @staticmethod
     def record_activity_output(activity: Activity, result, ctx: dict, input_value: Any = _NO_EVENT_OUTPUT):
         """Retain every executed activity result for downstream mappings and debugging."""
         record = {'activityId': activity.id, 'name': activity.name, 'type': activity.type, 'output': copy.deepcopy(result)}
@@ -935,6 +1015,12 @@ class WorkflowRuntime(DataFormats):
         if task_id:
             task = ctx.setdefault('tasks', {}).setdefault(task_id, {'activities': {}})
             task.setdefault('activities', {})[activity.id] = record
+
+    @staticmethod
+    def record_execution_fault(ctx, fault):
+        ctx['last'] = ctx['context']['error'] = fault
+        if 'error' not in declared_task_variables(ctx.get('_process')):
+            ctx['vars']['error'] = fault
 
     @staticmethod
     def fault_payload(error: Exception, activity_id: str) -> dict:
@@ -1017,9 +1103,12 @@ class WorkflowRuntime(DataFormats):
         for attempt in range(retry.count + 1):
             ticket = None
             try:
+                output_name = activity.config.get('outputName')
+                if output_name and output_name in declared_task_variables(ctx.get('_process')) - shadowed_task_variables(ctx):
+                    raise ValueError('Use Assign to update a declared Task Variable')
                 with self.activity_circuits.attempt(key, circuit, circuit_event) if circuit.enabled else nullcontext() as ticket:
                     result = await self.execute(activity, ctx)
-                if activity.config.get('outputName'): ctx['vars'][activity.config['outputName']] = result
+                if output_name: ctx['vars'][output_name] = result
                 if log_payload:
                     self.log(ctx.setdefault('logs', []), 'INFO', f'{activity.name} output payload: {self.payload_text(result)}', activity.id)
                 return result
@@ -1172,11 +1261,13 @@ class WorkflowRuntime(DataFormats):
                 return await asyncio.to_thread(mediation_operation, operation, cfg, cfg.get('payload', ctx['last']))
             if operation == 'empty': return ctx['last']
             if operation in {'assign', 'get_process_variable'}:
-                name = str(cfg.get('variable') or '').strip()
-                if not name: raise ValueError('A process variable name is required')
-                if operation == 'assign':
-                    ctx['vars'][name] = copy.deepcopy(cfg.get('value', ctx['last']))
-                return {'name': name, 'value': copy.deepcopy(ctx['vars'].get(name, cfg.get('default')))}
+                shadowed = shadowed_task_variables(ctx)
+                variables = [variable for variable in getattr(ctx.get('_process'), 'task_variables', ())
+                             if variable.name not in shadowed]
+                declared = {variable.name: variable.data_type for variable in variables}
+                bindings = {variable.name: (variable.schema_id, variable.schema_root) for variable in variables if variable.schema_id}
+                assets = {item.id: item for item in getattr(ctx.get('project'), 'schemas', ())} if bindings else {}
+                return access_task_variable(operation, cfg, ctx['vars'], ctx['last'], declared, bindings, assets)
             if operation == 'checkpoint':
                 checkpoint_id, created = str(uuid.uuid4()), log_timestamp()
                 checkpoint = {'checkpointId': checkpoint_id, 'name': str(cfg.get('checkpointName') or activity.name), 'timestamp': created, 'activityId': activity.id}
@@ -1196,10 +1287,14 @@ class WorkflowRuntime(DataFormats):
                 ctx['context'].update(values); return {'context': dict(ctx['context'])}
             if operation in {'get_shared_variable', 'set_shared_variable'}:
                 origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
-                application = (getattr(ctx.get('project'), 'id', None),
-                               ctx.get('context', {}).get('environment') or 'local', origin.get('alias'))
+                project = ctx.get('project')
+                application = (getattr(project, 'id', None),
+                               ctx.get('_variableEnvironment') or ctx.get('context', {}).get('environment') or 'local', origin.get('alias'))
                 return self.shared_variables.access(operation, cfg, ctx['last'], application=application,
-                                                    job=ctx.setdefault('_jobVariables', {}))
+                                                    job=ctx.setdefault('_jobVariables', {}),
+                                                    application_state=ctx.get('_applicationVariables'),
+                                                    declarations=() if origin else getattr(project, 'shared_variables', ()),
+                                                    assets=getattr(project, 'schemas', ()))
             if operation == 'external_command':
                 command = str(cfg.get('command') or cfg.get('commandToExecute') or '').strip()
                 if not command: raise MinaFault('External Command requires a command to execute', fault_type='InvalidInputException')
@@ -1316,7 +1411,7 @@ class WorkflowRuntime(DataFormats):
             return await self.confirm_messages(handles)
         if activity.type in ('mapper', 'transform', 'ai_transform'):
             if self.as_bool(cfg.get('streamEnabled', False)):
-                plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()), kind='mapper', mapping_context={key: ctx.get(key, {}) for key in ('properties', 'activities', 'context', 'tasks', 'attributes')})
+                plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()), kind='mapper', mapping_context={key: ctx.get(key, {}) for key in ('properties', 'activities', 'context', 'tasks', 'attributes', '_iterationFocus')})
                 return plan['output']
             if (cfg.get('xmlStylesheet') or cfg.get('generatedXmlBinding') or cfg.get('sourceCoercions') or cfg.get('nativeXmlOutput')
                     or has_linked_xsd(cfg.get('targetSchema') or cfg.get('targetSchemaText'))):
@@ -1328,12 +1423,15 @@ class WorkflowRuntime(DataFormats):
                 'last': ctx.get('last'), 'input': ctx.get('input'),
                 'properties': ctx.get('properties', {}), 'vars': ctx.get('vars', {}),
                 'context': ctx.get('context', {}), 'activities': ctx.get('activities', {}),
+                '_iterationFocus': ctx.get('_iterationFocus', {}),
             }
             functions = list({item['name']: item for item in [*cfg.get('customFunctions', []), *[item.model_dump() for item in getattr(ctx.get('project'), 'custom_functions', [])]]}.values())
             return await execute_mapping_async(source, activity.config.get('mappings'), {**cfg, 'customFunctions': functions})
         if activity.type == 'script_transform':
             try:
                 plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()))
+                if plan['variables'].keys() & (declared_task_variables(ctx.get('_process')) - shadowed_task_variables(ctx)):
+                    raise ValueError('Use Assign to update a declared Task Variable')
                 if plan['attributesChanged']: ctx['attributes'] = plan['attributes']
                 ctx.setdefault('vars', {}).update(plan['variables'])
                 return plan['output']
@@ -1500,13 +1598,14 @@ class WorkflowRuntime(DataFormats):
             mapped = mapped_boundary(mapped_values, 'payload', fallback, cfg.get('inputMappings'))
             caller_origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
             protected_call = bool(task.library_origin and caller_origin.get('alias') != task.library_origin.get('alias'))
-            execution_state = None if protected_call else {'activities': ctx.setdefault('activities', {}), 'tasks': ctx.setdefault('tasks', {})}
+            execution_state, baseline = (None, None) if protected_call or cfg.get('spawn') else self.fork_call_outputs(ctx)
             metadata = ctx.get('context', {})
             invocation = self.run(task, mapped, ctx['resources'], ctx['properties'], project=project, execution_state=execution_state,
                                   jms_sender_scope=metadata.get('debugSessionId') or metadata.get('jmsSenderScope'),
                                   environment=metadata.get('environment'), debug_session_id=metadata.get('debugSessionId'),
                                   delivery_scope=None if cfg.get('spawn') else ctx.get('_deliveryScope'),
-                                  job_variables=None if cfg.get('spawn') else ctx.setdefault('_jobVariables', {}))
+                                  job_variables=None if cfg.get('spawn') else ctx.setdefault('_jobVariables', {}),
+                                  application_variables=ctx.get('_applicationVariables'), variable_environment=ctx.get('_variableEnvironment'))
             if cfg.get('spawn'):
                 async def run_detached():
                     result = await invocation
@@ -1528,6 +1627,8 @@ class WorkflowRuntime(DataFormats):
                 ctx['_activityMetadata'] = {'calledTaskId': task.id}
             else:
                 ctx.setdefault('logs', []).extend(result.logs)
+                self.publish_call_outputs(ctx, execution_state, baseline)
+                ctx['_activityMetadata'] = {'calledTaskId': task.id}
             if result.status == 'failed': raise RuntimeError(result.logs[-1]['message'] if result.logs else f'Sub Task {task.name} failed')
             return result.output
         if activity.type in ('ems', 'jms', 'kafka', 'pubsub'):
@@ -2155,7 +2256,7 @@ class WorkflowRuntime(DataFormats):
         variables = variables or {}
         text = expression.strip()
         if text in variables: return variables[text]
-        focused, value = resolve_loop_focus(text, ctx.get('_mappingFocus') or activity_group_focus(ctx.get('vars', {})))
+        focused, value = resolve_loop_focus(text, ctx.get('_mappingFocus') or activity_group_focus(ctx))
         if focused: return value
         if condition_paths and (reference := re.fullmatch(r'\$\{([^}]+)\}', text)):
             path = reference.group(1)
@@ -2210,7 +2311,7 @@ class WorkflowRuntime(DataFormats):
 
     def resolve(self, value, ctx):
         if isinstance(value, str) and not ctx.get('_mappingFocus'):
-            frames = activity_group_focus(ctx.get('vars', {}))
+            frames = activity_group_focus(ctx)
             if frames:
                 focused, item = resolve_loop_focus(value.strip(), frames)
                 if focused: return item

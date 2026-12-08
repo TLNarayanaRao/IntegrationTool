@@ -3,6 +3,7 @@ from unicodedata import normalize
 from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, JsonValue, model_validator
 from .transform_compat import normalize_transform_activity
+from .variable_state import matches_task_variable_type
 from .flow_intake import CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
 
 ActivityKind = Literal[
@@ -112,15 +113,46 @@ def effective_event_activities(activities: list[Activity], transitions: list[Tra
     return graph_starters(activities, (edge.target for edge in transitions or ()),
                           lambda activity: activity.id, lambda activity: activity.type == 'start', is_event_activity)
 
+class TaskVariable(BaseModel):
+    name: str = Field(pattern=r'^[A-Za-z_][A-Za-z0-9_]*$')
+    value: JsonValue = None
+    data_type: Literal['any', 'string', 'integer', 'number', 'boolean', 'object', 'array'] = Field(
+        default='any', exclude_if=lambda value: value == 'any')
+    schema_id: str = Field(default='', exclude_if=lambda value: not value)
+    schema_root: str = Field(default='', exclude_if=lambda value: not value)
+
+    @model_validator(mode='after')
+    def check_initial_type(self):
+        if not matches_task_variable_type(self.value, self.data_type):
+            raise ValueError(f'Task variable "{self.name}" requires a {self.data_type} initial value')
+        return self
+
+
+class SharedVariable(TaskVariable):
+    id: str = ''
+    scope: Literal['application', 'job'] = 'application'
+
+    @model_validator(mode='after')
+    def check_initial_type(self):
+        if not matches_task_variable_type(self.value, self.data_type):
+            raise ValueError(f'Shared variable "{self.name}" requires a {self.data_type} initial value')
+        if not self.id:
+            self.id = f'{self.scope}:{self.name}'
+        return self
+
+
 class ProcessDefinition(BaseModel):
     id: str = 'main'
     name: str = 'Main Process'
     activities: list[Activity] = Field(default_factory=list)
     transitions: list[Transition] = Field(default_factory=list)
     groups: list[GroupDefinition] = Field(default_factory=list)
+    task_variables: list[TaskVariable] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode='after')
     def enforce_single_event_activity(self):
+        if len({variable.name for variable in self.task_variables}) != len(self.task_variables):
+            raise ValueError('Task variable names must be unique within a task')
         events = effective_event_activities(self.activities, self.transitions)
         if len(events) > 1:
             raise ValueError(f'A Task can contain only one event activity; found: {", ".join(activity.name for activity in events)}')
@@ -210,6 +242,7 @@ class Project(BaseModel):
         'target': 'on-prem', 'environment': 'production'
     })
     schemas: list[SchemaAsset] = Field(default_factory=list)
+    shared_variables: list[SharedVariable] = Field(default_factory=list, exclude_if=lambda value: not value)
     object_packages: dict[PackageCategory, list[PackagePath]] = Field(default_factory=dict)
     custom_functions: list[CustomFunction] = Field(default_factory=list)
     libraries: list[LibraryPin] = Field(default_factory=list, max_length=32)
@@ -224,6 +257,10 @@ class Project(BaseModel):
 
     @model_validator(mode='after')
     def migrate_process_to_tasks(self):
+        if len({(variable.scope, variable.name) for variable in self.shared_variables}) != len(self.shared_variables):
+            raise ValueError('Shared variable names must be unique within each scope')
+        if len({variable.id for variable in self.shared_variables}) != len(self.shared_variables):
+            raise ValueError('Shared variable resource IDs must be unique within a project')
         defaults = default_environment_properties()
         for environment in ('local', 'dev', 'qa', 'pre', 'production'):
             current = self.properties.setdefault(environment, [])

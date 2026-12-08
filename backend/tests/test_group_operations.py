@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from app.debugger import DebugManager
-from app.models import Project
+from app.models import Project, TaskVariable
 from app.runtime import WorkflowRuntime
 from app.raw_python import engine_python_files, raw_python_files
 
@@ -26,6 +26,33 @@ def project_for(kind, config=None, parallel_routes=False):
 
 
 class GroupOperationsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_routes_do_not_publish_task_variable_writes(self):
+        class Observed(WorkflowRuntime):
+            def __init__(self):
+                super().__init__()
+                self.initial_values = []
+
+            async def execute(self, activity, ctx):
+                if activity.id in ('first', 'second'):
+                    self.initial_values.append(ctx['vars']['count'])
+                return await super().execute(activity, ctx)
+
+        for kind, expected in [('scatter_gather', [10, 20]), ('first_successful', 10)]:
+            project = project_for(kind, parallel_routes=True)
+            task = project.tasks[0]
+            task.task_variables = [TaskVariable(name='count', data_type='integer', value=5)]
+            for activity, value in zip(task.activities[1:3], (10, 20)):
+                activity.config = {'operation': 'assign', 'variable': 'count', 'value': value}
+            task.activities[-1].config['inputMappings'] = {'count': '${vars.count}', 'routes': '${last}'}
+            runtime = Observed()
+            for _ in range(2):
+                result = await runtime.run(task, {}, project=project)
+                self.assertEqual(result.status, 'completed', result.logs)
+                self.assertEqual(result.output['count'], 5)
+                routes = result.output['routes']
+                self.assertEqual([route['value'] for route in routes] if isinstance(routes, list) else routes['value'], expected)
+            self.assertEqual(runtime.initial_values, [5, 5, 5, 5] if isinstance(expected, list) else [5, 5])
+
     async def test_parallel_items_are_batched_and_ordered_in_run_and_debug(self):
         class Observed(WorkflowRuntime):
             active = 0

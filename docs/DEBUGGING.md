@@ -40,6 +40,15 @@ current view in place. Click the zoom percentage to return to 100%.
 
 MINA Studio supports interactive debugging for ordinary tasks and continuous event starters.
 
+Open **Variables → Shared Variables** to inspect Application and Job values.
+Application values remain visible between events in the same environment.
+Job values belong to the active event or task execution and clear before the
+next job. When **Run once** tests a Set or Get Shared Variable, including inside
+a called subtask, it reads and writes a copy of the current values.
+When you step into a synchronous Call Sub Task, the activity outputs and loop
+focus follow that invocation. Job Shared Variables still belong to the calling
+job. In a batch, use the **Execution task** selector to inspect each job.
+
 ## Executable groups
 
 Select activities and choose **Group selected**, or pick a type from the
@@ -104,6 +113,12 @@ applied. Use **Revalidate** to rerun the checks while the list is open.
 ## Execution and logs pane
 
 Click **Run** or **Debug** to open **Execution / Debug** automatically in the lower pane, replacing the activity Configuration and Input tabs. The canvas remains visible above it. Run logs update while the task executes; debug logs update as you step or continue. Listener endpoints and generated outputs appear beside the logs.
+
+Live activity values start fresh for each Run, Debug, and listener job. When a
+Subtask is called again, its live output reflects the latest invocation. An
+activity skipped by that invocation does not display its earlier value. **Stop**
+clears the live input and output views. Execution History retains past paths
+and timing information.
 
 The pane stays open while Debug is paused or a receiver is listening. It closes when execution completes, fails, or is stopped, restoring the selected activity tab. Its splitter resizes the lower pane; the expand and full-screen controls provide more space. To inspect retained logs after a session ends, choose **Window → Execution & Debug**.
 
@@ -193,7 +208,7 @@ Open **Debug Tools** from the debug bar to use the following features:
 - Open **Debug Breakpoints** before starting a session or **Breakpoints** in the Debug ribbon to configure the rules. Conditions use transition expressions such as `${last.amount} > 100`. **Every N matches** acts on each Nth condition match and shows the running count for the session. Changing a rule resets its count. **Log only** records a brief value from the optional log expression in the execution log while the flow continues. An After logpoint can read the activity output through `${last}`.
 - Enable or disable pause-on-error for handled error and retry paths.
 - Add watch expressions such as `${input.orderId}`, `${last.customer.id}`, or `${vars.retryCount}`.
-- Inspect the current input, previous output, process variables, process context, call stack, group iterations, and last exception.
+- Inspect the current input, previous output, task variables, process context, call stack, group iterations, and last exception.
 - Evaluate an expression without modifying the running task.
 - While paused, change a value under `input.*`, `last.*`, or `vars.*`. JSON values are typed; other input is stored as text.
 - Set the Run-once timeout from 0.1 to 60 seconds in the Activity Test Bench. Preview and mock actions leave external connectors untouched.

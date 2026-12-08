@@ -8,7 +8,7 @@ import logging
 import os
 
 from .config import DEFAULT_ENVIRONMENT, environment
-from .core import Context, execute_with_policy, resolve
+from .core import Context, execute_with_policy, resolve, release_broker_deliveries, settle_background_calls
 from .flow_intake import event_available, timer_repeat
 # CONNECTOR_IMPORT
 from .registry import EVENT_STARTERS, STARTERS, TASKS
@@ -22,15 +22,7 @@ async def run_task(task_id: str, payload=None, environment_name: str = DEFAULT_E
     try:
         return await TASKS[task_id](context)
     finally:
-        await _release_broker_delivery(context)
-
-
-async def _release_broker_delivery(context):
-    for settle in context.transport.pop('brokerDeliveries', {}).values():
-        try:
-            await settle(False)
-        except Exception:
-            logging.exception('Could not release an unconfirmed broker delivery')
+        await release_broker_deliveries(context)
 
 
 async def _run_starter_jobs(jobs):
@@ -115,13 +107,13 @@ async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
                 elif kind == 'file':
                     await asyncio.sleep(max(.1, float(file_options.get('pollInterval') or 1)))
             except asyncio.CancelledError:
-                await _release_broker_delivery(context)
+                await release_broker_deliveries(context)
                 if delivery_id and listener_key and not context.transport.get('completed'):
                     try: await acknowledge_delivery(technology, context.transport, False)
                     except Exception: logging.exception('%s delivery rejection failed', technology)
                 raise
             except Exception:
-                await _release_broker_delivery(context)
+                await release_broker_deliveries(context)
                 if delivery_id and listener_key and not context.transport.get('completed'):
                     try: await acknowledge_delivery(technology, context.transport, False)
                     except Exception: logging.exception('%s delivery rejection failed', technology)
@@ -129,7 +121,7 @@ async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
                 await asyncio.sleep(delay)
                 delay = min(30.0, delay * 2)
             finally:
-                await _release_broker_delivery(context)
+                await release_broker_deliveries(context)
 
     async def run_starter(task_id: str):
         if task_id not in EVENT_STARTERS:
@@ -166,8 +158,11 @@ async def run_application(environment_name: str = DEFAULT_ENVIRONMENT):
 async def managed_run(awaitable):
     """Keep async connector shutdown on the loop that owns the clients."""
     try:
-        return await awaitable
+        result = await awaitable
+        await settle_background_calls()
+        return result
     finally:
+        await settle_background_calls(cancel=True)
         # ASYNC_CONNECTOR_CLOSE_START
         pass
         # ASYNC_CONNECTOR_CLOSE_END

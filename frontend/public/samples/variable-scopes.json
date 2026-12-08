@@ -1,61 +1,216 @@
 {
   "id": "sample-variable-scopes",
-  "name": "Shared and Process Variables",
-  "description": "Run twice to see how process, job-shared, and application-shared variables behave across a Subtask call and separate runs.",
+  "name": "Shared and Task Variables",
+  "description": "Run the North and South jobs together. Each job calls the same subtask twice in parallel and maps batches and line items with independent Task Variables, shared Job Variables, and cross-job Application status.",
   "active_environment": "local",
-  "active_task_id": "main",
+  "active_task_id": "job-north",
   "properties": {
     "local": []
   },
   "resources": [],
+  "shared_variables": [
+    {"name": "demoCode", "scope": "job", "data_type": "string", "value": "unset"},
+    {"name": "Left", "scope": "job", "data_type": "string", "value": "unset"},
+    {"name": "Right", "scope": "job", "data_type": "string", "value": "unset"},
+    {"name": "North_status", "scope": "application", "data_type": "string", "value": "peer-not-published"},
+    {"name": "South_status", "scope": "application", "data_type": "string", "value": "peer-not-published"}
+  ],
   "tasks": [
     {
-      "id": "main",
-      "name": "Run-Variable-Scopes",
+      "id": "job-north",
+      "name": "Run-North-Job",
       "kind": "starter",
       "package_path": "Demo",
+      "description": "Runs once with North batches, then calls the same subtask in two parallel branches.",
+      "task_variables": [
+        {
+          "name": "demoCode",
+          "data_type": "string",
+          "value": "North-initial"
+        }
+      ],
       "output_schema": {
         "type": "object",
         "properties": {
-          "previousApplicationCode": {
+          "initialTaskCode": {
             "type": "string"
           },
-          "parentProcessCode": {
+          "finalTaskCode": {
             "type": "string"
           },
-          "jobCodeAfterCall": {
+          "leftJobCode": {
             "type": "string"
           },
-          "child": {
+          "rightJobCode": {
+            "type": "string"
+          },
+          "left": {
             "type": "object",
             "properties": {
-              "processCode": {
+              "initialTaskCode": {
+                "type": "string"
+              },
+              "finalTaskCode": {
                 "type": "string"
               },
               "jobCode": {
                 "type": "string"
               },
-              "applicationCode": {
+              "peerApplicationStatus": {
                 "type": "string"
+              },
+              "batches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "batchId": {
+                      "type": "string"
+                    },
+                    "batchPosition": {
+                      "type": "integer"
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "batchId": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "integer"
+                          },
+                          "linePosition": {
+                            "type": "integer"
+                          },
+                          "taskCode": {
+                            "type": "string"
+                          },
+                          "callActivityCode": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "batchId",
+                          "sku",
+                          "quantity",
+                          "linePosition",
+                          "taskCode",
+                          "callActivityCode"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "batchId",
+                    "batchPosition",
+                    "lines"
+                  ]
+                }
               }
             },
             "required": [
-              "processCode",
+              "initialTaskCode",
+              "finalTaskCode",
               "jobCode",
-              "applicationCode"
+              "peerApplicationStatus",
+              "batches"
+            ]
+          },
+          "right": {
+            "type": "object",
+            "properties": {
+              "initialTaskCode": {
+                "type": "string"
+              },
+              "finalTaskCode": {
+                "type": "string"
+              },
+              "jobCode": {
+                "type": "string"
+              },
+              "peerApplicationStatus": {
+                "type": "string"
+              },
+              "batches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "batchId": {
+                      "type": "string"
+                    },
+                    "batchPosition": {
+                      "type": "integer"
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "batchId": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "integer"
+                          },
+                          "linePosition": {
+                            "type": "integer"
+                          },
+                          "taskCode": {
+                            "type": "string"
+                          },
+                          "callActivityCode": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "batchId",
+                          "sku",
+                          "quantity",
+                          "linePosition",
+                          "taskCode",
+                          "callActivityCode"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "batchId",
+                    "batchPosition",
+                    "lines"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "initialTaskCode",
+              "finalTaskCode",
+              "jobCode",
+              "peerApplicationStatus",
+              "batches"
             ]
           }
         },
         "required": [
-          "previousApplicationCode",
-          "parentProcessCode",
-          "jobCodeAfterCall",
-          "child"
+          "initialTaskCode",
+          "finalTaskCode",
+          "leftJobCode",
+          "rightJobCode",
+          "left",
+          "right"
         ]
       },
       "activities": [
         {
-          "id": "timer",
+          "id": "Start-Demo",
           "type": "timer",
           "name": "Start-Demo",
           "config": {
@@ -67,298 +222,1183 @@
           },
           "position": {
             "x": 80,
-            "y": 150
+            "y": 180
           }
         },
         {
-          "id": "previous-app",
+          "id": "Read-Initial-Task-Code",
           "type": "basic",
-          "name": "Read-Previous-Application",
+          "name": "Read-Initial-Task-Code",
           "config": {
-            "operation": "get_shared_variable",
-            "name": "demoCode",
-            "scope": "application",
-            "default": "unset"
+            "operation": "get_process_variable",
+            "variable": "demoCode"
           },
           "position": {
-            "x": 285,
-            "y": 150
+            "x": 260,
+            "y": 180
           }
         },
         {
-          "id": "set-process",
+          "id": "Set-Starter-Task-Code",
           "type": "basic",
-          "name": "Set-Parent-Process",
+          "name": "Set-Starter-Task-Code",
           "config": {
             "operation": "assign",
             "variable": "demoCode",
-            "value": "parent-only"
+            "inputMappings": {
+              "value": "\"North-task\""
+            }
           },
           "position": {
-            "x": 490,
-            "y": 150
+            "x": 440,
+            "y": 180
           }
         },
         {
-          "id": "set-job",
+          "id": "Set-Job-Code",
           "type": "basic",
-          "name": "Set-Shared-Job",
+          "name": "Set-Job-Code",
           "config": {
             "operation": "set_shared_variable",
             "name": "demoCode",
             "scope": "job",
-            "value": "visible-to-child"
+            "inputMappings": {
+              "value": "\"North-job\""
+            }
           },
           "position": {
-            "x": 695,
-            "y": 150
+            "x": 620,
+            "y": 180
           }
         },
         {
-          "id": "set-app",
+          "id": "Publish-Application-Status",
           "type": "basic",
-          "name": "Set-Shared-Application",
+          "name": "Publish-Application-Status",
           "config": {
             "operation": "set_shared_variable",
-            "name": "demoCode",
+            "name": "North_status",
             "scope": "application",
-            "value": "shared-across-runs"
+            "inputMappings": {
+              "value": "\"North-ready\""
+            }
           },
           "position": {
-            "x": 900,
-            "y": 150
+            "x": 800,
+            "y": 180
           }
         },
         {
-          "id": "call",
-          "type": "call_task",
-          "name": "Inspect-Variable-Scopes",
-          "config": {
-            "taskId": "worker"
-          },
-          "position": {
-            "x": 1105,
-            "y": 150
-          }
-        },
-        {
-          "id": "read-updated",
+          "id": "Allow-Other-Job-To-Start",
           "type": "basic",
-          "name": "Read-Updated-Job",
+          "name": "Allow-Other-Job-To-Start",
+          "config": {
+            "operation": "sleep",
+            "duration": 650,
+            "unit": "milliseconds"
+          },
+          "position": {
+            "x": 980,
+            "y": 180
+          }
+        },
+        {
+          "id": "Call-Left",
+          "type": "call_task",
+          "name": "Call-Left",
+          "config": {
+            "taskId": "inspect-batches",
+            "inputMappings": {
+              "payload.lane": "\"Left\"",
+              "payload.peerKey": "\"South_status\"",
+              "payload.batches": "__mina_constant__:[{\"batchId\":\"N-101\",\"items\":[{\"sku\":\"N-RED\",\"quantity\":2},{\"sku\":\"N-BLUE\",\"quantity\":5}]},{\"batchId\":\"N-102\",\"items\":[{\"sku\":\"N-GREEN\",\"quantity\":1}]}]"
+            }
+          },
+          "position": {
+            "x": 1180,
+            "y": 100
+          }
+        },
+        {
+          "id": "Call-Right",
+          "type": "call_task",
+          "name": "Call-Right",
+          "config": {
+            "taskId": "inspect-batches",
+            "inputMappings": {
+              "payload.lane": "\"Right\"",
+              "payload.peerKey": "\"South_status\"",
+              "payload.batches": "__mina_constant__:[{\"batchId\":\"N-101\",\"items\":[{\"sku\":\"N-RED\",\"quantity\":2},{\"sku\":\"N-BLUE\",\"quantity\":5}]},{\"batchId\":\"N-102\",\"items\":[{\"sku\":\"N-GREEN\",\"quantity\":1}]}]"
+            }
+          },
+          "position": {
+            "x": 1180,
+            "y": 260
+          }
+        },
+        {
+          "id": "Read-Left-Job-Code",
+          "type": "basic",
+          "name": "Read-Left-Job-Code",
           "config": {
             "operation": "get_shared_variable",
-            "name": "demoCode",
+            "name": "Left",
             "scope": "job",
-            "default": null
+            "default": "unset"
           },
           "position": {
-            "x": 1310,
-            "y": 150
+            "x": 1380,
+            "y": 180
           }
         },
         {
-          "id": "end",
+          "id": "Read-Right-Job-Code",
+          "type": "basic",
+          "name": "Read-Right-Job-Code",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "Right",
+            "scope": "job",
+            "default": "unset"
+          },
+          "position": {
+            "x": 1560,
+            "y": 180
+          }
+        },
+        {
+          "id": "End",
           "type": "end",
           "name": "End",
           "config": {
             "inputMappings": {
-              "previousApplicationCode": "${activities.previous-app.output.value}",
-              "parentProcessCode": "${vars.demoCode}",
-              "jobCodeAfterCall": "${activities.read-updated.output.value}",
-              "child": "${activities.call.output}"
+              "initialTaskCode": "${activities.Read-Initial-Task-Code.output.value}",
+              "finalTaskCode": "${vars.demoCode}",
+              "leftJobCode": "${activities.Read-Left-Job-Code.output.value}",
+              "rightJobCode": "${activities.Read-Right-Job-Code.output.value}",
+              "left": "${activities.Call-Left.output}",
+              "right": "${activities.Call-Right.output}"
             }
           },
           "position": {
-            "x": 1515,
-            "y": 150
+            "x": 1740,
+            "y": 180
           }
         }
       ],
       "transitions": [
         {
-          "id": "main-1",
-          "source": "timer",
-          "target": "previous-app",
+          "id": "Start-Demo-to-Read-Initial-Task-Code",
+          "source": "Start-Demo",
+          "target": "Read-Initial-Task-Code",
           "type": "success"
         },
         {
-          "id": "main-2",
-          "source": "previous-app",
-          "target": "set-process",
+          "id": "Read-Initial-Task-Code-to-Set-Starter-Task-Code",
+          "source": "Read-Initial-Task-Code",
+          "target": "Set-Starter-Task-Code",
           "type": "success"
         },
         {
-          "id": "main-3",
-          "source": "set-process",
-          "target": "set-job",
+          "id": "Set-Starter-Task-Code-to-Set-Job-Code",
+          "source": "Set-Starter-Task-Code",
+          "target": "Set-Job-Code",
           "type": "success"
         },
         {
-          "id": "main-4",
-          "source": "set-job",
-          "target": "set-app",
+          "id": "Set-Job-Code-to-Publish-Application-Status",
+          "source": "Set-Job-Code",
+          "target": "Publish-Application-Status",
           "type": "success"
         },
         {
-          "id": "main-5",
-          "source": "set-app",
-          "target": "call",
+          "id": "Publish-Application-Status-to-Allow-Other-Job-To-Start",
+          "source": "Publish-Application-Status",
+          "target": "Allow-Other-Job-To-Start",
           "type": "success"
         },
         {
-          "id": "main-6",
-          "source": "call",
-          "target": "read-updated",
+          "id": "Allow-Other-Job-To-Start-to-Call-Left",
+          "source": "Allow-Other-Job-To-Start",
+          "target": "Call-Left",
           "type": "success"
         },
         {
-          "id": "main-7",
-          "source": "read-updated",
-          "target": "end",
+          "id": "Call-Left-to-Read-Left-Job-Code",
+          "source": "Call-Left",
+          "target": "Read-Left-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Allow-Other-Job-To-Start-to-Call-Right",
+          "source": "Allow-Other-Job-To-Start",
+          "target": "Call-Right",
+          "type": "success"
+        },
+        {
+          "id": "Call-Right-to-Read-Left-Job-Code",
+          "source": "Call-Right",
+          "target": "Read-Left-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Read-Left-Job-Code-to-Read-Right-Job-Code",
+          "source": "Read-Left-Job-Code",
+          "target": "Read-Right-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Read-Right-Job-Code-to-End",
+          "source": "Read-Right-Job-Code",
+          "target": "End",
           "type": "success"
         }
       ]
     },
     {
-      "id": "worker",
-      "name": "Inspect-Variable-Scopes",
-      "kind": "subtask",
+      "id": "job-south",
+      "name": "Run-South-Job",
+      "kind": "starter",
       "package_path": "Demo",
+      "description": "Runs once with South batches, then calls the same subtask in two parallel branches.",
+      "task_variables": [
+        {
+          "name": "demoCode",
+          "data_type": "string",
+          "value": "South-initial"
+        }
+      ],
       "output_schema": {
         "type": "object",
         "properties": {
-          "processCode": {
+          "initialTaskCode": {
             "type": "string"
           },
-          "jobCode": {
+          "finalTaskCode": {
             "type": "string"
           },
-          "applicationCode": {
+          "leftJobCode": {
             "type": "string"
+          },
+          "rightJobCode": {
+            "type": "string"
+          },
+          "left": {
+            "type": "object",
+            "properties": {
+              "initialTaskCode": {
+                "type": "string"
+              },
+              "finalTaskCode": {
+                "type": "string"
+              },
+              "jobCode": {
+                "type": "string"
+              },
+              "peerApplicationStatus": {
+                "type": "string"
+              },
+              "batches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "batchId": {
+                      "type": "string"
+                    },
+                    "batchPosition": {
+                      "type": "integer"
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "batchId": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "integer"
+                          },
+                          "linePosition": {
+                            "type": "integer"
+                          },
+                          "taskCode": {
+                            "type": "string"
+                          },
+                          "callActivityCode": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "batchId",
+                          "sku",
+                          "quantity",
+                          "linePosition",
+                          "taskCode",
+                          "callActivityCode"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "batchId",
+                    "batchPosition",
+                    "lines"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "initialTaskCode",
+              "finalTaskCode",
+              "jobCode",
+              "peerApplicationStatus",
+              "batches"
+            ]
+          },
+          "right": {
+            "type": "object",
+            "properties": {
+              "initialTaskCode": {
+                "type": "string"
+              },
+              "finalTaskCode": {
+                "type": "string"
+              },
+              "jobCode": {
+                "type": "string"
+              },
+              "peerApplicationStatus": {
+                "type": "string"
+              },
+              "batches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "batchId": {
+                      "type": "string"
+                    },
+                    "batchPosition": {
+                      "type": "integer"
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "batchId": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "integer"
+                          },
+                          "linePosition": {
+                            "type": "integer"
+                          },
+                          "taskCode": {
+                            "type": "string"
+                          },
+                          "callActivityCode": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "batchId",
+                          "sku",
+                          "quantity",
+                          "linePosition",
+                          "taskCode",
+                          "callActivityCode"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "batchId",
+                    "batchPosition",
+                    "lines"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "initialTaskCode",
+              "finalTaskCode",
+              "jobCode",
+              "peerApplicationStatus",
+              "batches"
+            ]
           }
         },
         "required": [
-          "processCode",
-          "jobCode",
-          "applicationCode"
+          "initialTaskCode",
+          "finalTaskCode",
+          "leftJobCode",
+          "rightJobCode",
+          "left",
+          "right"
         ]
       },
       "activities": [
         {
-          "id": "start",
-          "type": "start",
-          "name": "Start",
-          "config": {},
+          "id": "Start-Demo",
+          "type": "timer",
+          "name": "Start-Demo",
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          },
           "position": {
             "x": 80,
-            "y": 150
+            "y": 180
           }
         },
         {
-          "id": "read-process",
+          "id": "Read-Initial-Task-Code",
           "type": "basic",
-          "name": "Read-Child-Process",
+          "name": "Read-Initial-Task-Code",
           "config": {
             "operation": "get_process_variable",
+            "variable": "demoCode"
+          },
+          "position": {
+            "x": 260,
+            "y": 180
+          }
+        },
+        {
+          "id": "Set-Starter-Task-Code",
+          "type": "basic",
+          "name": "Set-Starter-Task-Code",
+          "config": {
+            "operation": "assign",
             "variable": "demoCode",
-            "default": "not-inherited"
+            "inputMappings": {
+              "value": "\"South-task\""
+            }
           },
           "position": {
-            "x": 285,
-            "y": 150
+            "x": 440,
+            "y": 180
           }
         },
         {
-          "id": "read-job",
+          "id": "Set-Job-Code",
           "type": "basic",
-          "name": "Read-Shared-Job",
-          "config": {
-            "operation": "get_shared_variable",
-            "name": "demoCode",
-            "scope": "job",
-            "default": null
-          },
-          "position": {
-            "x": 490,
-            "y": 150
-          }
-        },
-        {
-          "id": "read-app",
-          "type": "basic",
-          "name": "Read-Shared-Application",
-          "config": {
-            "operation": "get_shared_variable",
-            "name": "demoCode",
-            "scope": "application",
-            "default": null
-          },
-          "position": {
-            "x": 695,
-            "y": 150
-          }
-        },
-        {
-          "id": "update-job",
-          "type": "basic",
-          "name": "Update-Shared-Job",
+          "name": "Set-Job-Code",
           "config": {
             "operation": "set_shared_variable",
             "name": "demoCode",
             "scope": "job",
-            "value": "updated-by-child"
+            "inputMappings": {
+              "value": "\"South-job\""
+            }
           },
           "position": {
-            "x": 900,
-            "y": 150
+            "x": 620,
+            "y": 180
           }
         },
         {
-          "id": "end",
+          "id": "Publish-Application-Status",
+          "type": "basic",
+          "name": "Publish-Application-Status",
+          "config": {
+            "operation": "set_shared_variable",
+            "name": "South_status",
+            "scope": "application",
+            "inputMappings": {
+              "value": "\"South-ready\""
+            }
+          },
+          "position": {
+            "x": 800,
+            "y": 180
+          }
+        },
+        {
+          "id": "Allow-Other-Job-To-Start",
+          "type": "basic",
+          "name": "Allow-Other-Job-To-Start",
+          "config": {
+            "operation": "sleep",
+            "duration": 650,
+            "unit": "milliseconds"
+          },
+          "position": {
+            "x": 980,
+            "y": 180
+          }
+        },
+        {
+          "id": "Call-Left",
+          "type": "call_task",
+          "name": "Call-Left",
+          "config": {
+            "taskId": "inspect-batches",
+            "inputMappings": {
+              "payload.lane": "\"Left\"",
+              "payload.peerKey": "\"North_status\"",
+              "payload.batches": "__mina_constant__:[{\"batchId\":\"S-201\",\"items\":[{\"sku\":\"S-GOLD\",\"quantity\":3}]},{\"batchId\":\"S-202\",\"items\":[{\"sku\":\"S-WHITE\",\"quantity\":7},{\"sku\":\"S-BLACK\",\"quantity\":4}]}]"
+            }
+          },
+          "position": {
+            "x": 1180,
+            "y": 100
+          }
+        },
+        {
+          "id": "Call-Right",
+          "type": "call_task",
+          "name": "Call-Right",
+          "config": {
+            "taskId": "inspect-batches",
+            "inputMappings": {
+              "payload.lane": "\"Right\"",
+              "payload.peerKey": "\"North_status\"",
+              "payload.batches": "__mina_constant__:[{\"batchId\":\"S-201\",\"items\":[{\"sku\":\"S-GOLD\",\"quantity\":3}]},{\"batchId\":\"S-202\",\"items\":[{\"sku\":\"S-WHITE\",\"quantity\":7},{\"sku\":\"S-BLACK\",\"quantity\":4}]}]"
+            }
+          },
+          "position": {
+            "x": 1180,
+            "y": 260
+          }
+        },
+        {
+          "id": "Read-Left-Job-Code",
+          "type": "basic",
+          "name": "Read-Left-Job-Code",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "Left",
+            "scope": "job",
+            "default": "unset"
+          },
+          "position": {
+            "x": 1380,
+            "y": 180
+          }
+        },
+        {
+          "id": "Read-Right-Job-Code",
+          "type": "basic",
+          "name": "Read-Right-Job-Code",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "Right",
+            "scope": "job",
+            "default": "unset"
+          },
+          "position": {
+            "x": 1560,
+            "y": 180
+          }
+        },
+        {
+          "id": "End",
           "type": "end",
           "name": "End",
           "config": {
             "inputMappings": {
-              "processCode": "${activities.read-process.output.value}",
-              "jobCode": "${activities.read-job.output.value}",
-              "applicationCode": "${activities.read-app.output.value}"
+              "initialTaskCode": "${activities.Read-Initial-Task-Code.output.value}",
+              "finalTaskCode": "${vars.demoCode}",
+              "leftJobCode": "${activities.Read-Left-Job-Code.output.value}",
+              "rightJobCode": "${activities.Read-Right-Job-Code.output.value}",
+              "left": "${activities.Call-Left.output}",
+              "right": "${activities.Call-Right.output}"
             }
           },
           "position": {
-            "x": 1105,
-            "y": 150
+            "x": 1740,
+            "y": 180
           }
         }
       ],
       "transitions": [
         {
-          "id": "worker-1",
-          "source": "start",
-          "target": "read-process",
+          "id": "Start-Demo-to-Read-Initial-Task-Code",
+          "source": "Start-Demo",
+          "target": "Read-Initial-Task-Code",
           "type": "success"
         },
         {
-          "id": "worker-2",
-          "source": "read-process",
-          "target": "read-job",
+          "id": "Read-Initial-Task-Code-to-Set-Starter-Task-Code",
+          "source": "Read-Initial-Task-Code",
+          "target": "Set-Starter-Task-Code",
           "type": "success"
         },
         {
-          "id": "worker-3",
-          "source": "read-job",
-          "target": "read-app",
+          "id": "Set-Starter-Task-Code-to-Set-Job-Code",
+          "source": "Set-Starter-Task-Code",
+          "target": "Set-Job-Code",
           "type": "success"
         },
         {
-          "id": "worker-4",
-          "source": "read-app",
-          "target": "update-job",
+          "id": "Set-Job-Code-to-Publish-Application-Status",
+          "source": "Set-Job-Code",
+          "target": "Publish-Application-Status",
           "type": "success"
         },
         {
-          "id": "worker-5",
-          "source": "update-job",
-          "target": "end",
+          "id": "Publish-Application-Status-to-Allow-Other-Job-To-Start",
+          "source": "Publish-Application-Status",
+          "target": "Allow-Other-Job-To-Start",
+          "type": "success"
+        },
+        {
+          "id": "Allow-Other-Job-To-Start-to-Call-Left",
+          "source": "Allow-Other-Job-To-Start",
+          "target": "Call-Left",
+          "type": "success"
+        },
+        {
+          "id": "Call-Left-to-Read-Left-Job-Code",
+          "source": "Call-Left",
+          "target": "Read-Left-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Allow-Other-Job-To-Start-to-Call-Right",
+          "source": "Allow-Other-Job-To-Start",
+          "target": "Call-Right",
+          "type": "success"
+        },
+        {
+          "id": "Call-Right-to-Read-Left-Job-Code",
+          "source": "Call-Right",
+          "target": "Read-Left-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Read-Left-Job-Code-to-Read-Right-Job-Code",
+          "source": "Read-Left-Job-Code",
+          "target": "Read-Right-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Read-Right-Job-Code-to-End",
+          "source": "Read-Right-Job-Code",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "inspect-batches",
+      "name": "Inspect-Batches",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "description": "Maps the outer batch and its nested line items for one call. Returns the caller's Job code and the peer job's Application status.",
+      "task_variables": [
+        {
+          "name": "demoCode",
+          "data_type": "string",
+          "value": "child-initial"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "lane": {
+            "type": "string"
+          },
+          "peerKey": {
+            "type": "string"
+          },
+          "batches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "sku": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "sku",
+                      "quantity"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "batchId",
+                "items"
+              ]
+            }
+          }
+        },
+        "required": [
+          "lane",
+          "peerKey",
+          "batches"
+        ]
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "initialTaskCode": {
+            "type": "string"
+          },
+          "finalTaskCode": {
+            "type": "string"
+          },
+          "jobCode": {
+            "type": "string"
+          },
+          "peerApplicationStatus": {
+            "type": "string"
+          },
+          "batches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "batchPosition": {
+                  "type": "integer"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "batchId": {
+                        "type": "string"
+                      },
+                      "sku": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      },
+                      "linePosition": {
+                        "type": "integer"
+                      },
+                      "taskCode": {
+                        "type": "string"
+                      },
+                      "callActivityCode": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "batchId",
+                      "sku",
+                      "quantity",
+                      "linePosition",
+                      "taskCode",
+                      "callActivityCode"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "batchId",
+                "batchPosition",
+                "lines"
+              ]
+            }
+          }
+        },
+        "required": [
+          "initialTaskCode",
+          "finalTaskCode",
+          "jobCode",
+          "peerApplicationStatus",
+          "batches"
+        ]
+      },
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "name": "Start",
+          "config": {},
+          "position": {
+            "x": 80,
+            "y": 180
+          }
+        },
+        {
+          "id": "Read-Initial-Task-Code",
+          "type": "basic",
+          "name": "Read-Initial-Task-Code",
+          "config": {
+            "operation": "get_process_variable",
+            "variable": "demoCode"
+          },
+          "position": {
+            "x": 260,
+            "y": 180
+          }
+        },
+        {
+          "id": "Set-Child-Task-Code",
+          "type": "basic",
+          "name": "Set-Child-Task-Code",
+          "config": {
+            "operation": "assign",
+            "variable": "demoCode",
+            "inputMappings": {
+              "value": "${input.lane}"
+            }
+          },
+          "position": {
+            "x": 440,
+            "y": 180
+          }
+        },
+        {
+          "id": "Read-Caller-Job-Code",
+          "type": "basic",
+          "name": "Read-Caller-Job-Code",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "demoCode",
+            "scope": "job",
+            "default": "unset"
+          },
+          "position": {
+            "x": 620,
+            "y": 180
+          }
+        },
+        {
+          "id": "Read-Peer-Application-Status",
+          "type": "basic",
+          "name": "Read-Peer-Application-Status",
+          "config": {
+            "operation": "get_shared_variable",
+            "name": "${input.peerKey}",
+            "scope": "application",
+            "default": "peer-not-published"
+          },
+          "position": {
+            "x": 800,
+            "y": 180
+          }
+        },
+        {
+          "id": "Write-Branch-Job-Code",
+          "type": "basic",
+          "name": "Write-Branch-Job-Code",
+          "config": {
+            "operation": "set_shared_variable",
+            "name": "${input.lane}",
+            "scope": "job",
+            "inputMappings": {
+              "value": "${activities.Read-Caller-Job-Code.output.value}"
+            }
+          },
+          "position": {
+            "x": 980,
+            "y": 180
+          }
+        },
+        {
+          "id": "Yield-In-Line-Loop",
+          "type": "basic",
+          "name": "Yield-In-Line-Loop",
+          "config": {
+            "operation": "sleep",
+            "duration": 20,
+            "unit": "milliseconds"
+          },
+          "position": {
+            "x": 1160,
+            "y": 180
+          }
+        },
+        {
+          "id": "Build-Line-Result",
+          "type": "mapper",
+          "name": "Build-Line-Result",
+          "config": {
+            "mappings": [
+              {
+                "target": "batchId",
+                "source": "parent-item()/batchId"
+              },
+              {
+                "target": "sku",
+                "source": "current()/sku"
+              },
+              {
+                "target": "quantity",
+                "source": "current-element()/quantity"
+              },
+              {
+                "target": "linePosition",
+                "source": "position()"
+              },
+              {
+                "target": "taskCode",
+                "source": "${vars.demoCode}"
+              },
+              {
+                "target": "callActivityCode",
+                "source": "${activities.Set-Child-Task-Code.output.value}"
+              }
+            ],
+            "targetSchema": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "sku": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "linePosition": {
+                  "type": "integer"
+                },
+                "taskCode": {
+                  "type": "string"
+                },
+                "callActivityCode": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "batchId",
+                "sku",
+                "quantity",
+                "linePosition",
+                "taskCode",
+                "callActivityCode"
+              ]
+            }
+          },
+          "position": {
+            "x": 1340,
+            "y": 180
+          }
+        },
+        {
+          "id": "Build-Batch-Result",
+          "type": "mapper",
+          "name": "Build-Batch-Result",
+          "config": {
+            "mappings": [
+              {
+                "target": "batchId",
+                "source": "current()/batchId"
+              },
+              {
+                "target": "batchPosition",
+                "source": "position()"
+              },
+              {
+                "target": "lines",
+                "source": "${vars.lines}"
+              }
+            ],
+            "targetSchema": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "batchPosition": {
+                  "type": "integer"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "batchId": {
+                        "type": "string"
+                      },
+                      "sku": {
+                        "type": "string"
+                      },
+                      "quantity": {
+                        "type": "integer"
+                      },
+                      "linePosition": {
+                        "type": "integer"
+                      },
+                      "taskCode": {
+                        "type": "string"
+                      },
+                      "callActivityCode": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "batchId",
+                      "sku",
+                      "quantity",
+                      "linePosition",
+                      "taskCode",
+                      "callActivityCode"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "batchId",
+                "batchPosition",
+                "lines"
+              ]
+            }
+          },
+          "position": {
+            "x": 1520,
+            "y": 180
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "config": {
+            "inputMappings": {
+              "initialTaskCode": "${activities.Read-Initial-Task-Code.output.value}",
+              "finalTaskCode": "${vars.demoCode}",
+              "jobCode": "${activities.Read-Caller-Job-Code.output.value}",
+              "peerApplicationStatus": "${activities.Read-Peer-Application-Status.output.value}",
+              "batches": "${vars.batchResults}"
+            }
+          },
+          "position": {
+            "x": 1740,
+            "y": 180
+          }
+        }
+      ],
+      "groups": [
+        {
+          "id": "Batches",
+          "name": "For-Each-Batch",
+          "type": "for_each",
+          "member_activity_ids": [
+            "Build-Batch-Result"
+          ],
+          "config": {
+            "source": "${input.batches}",
+            "currentElementName": "batch",
+            "indexVariable": "batchIndex",
+            "accumulateOutput": true,
+            "accumulatorVariable": "batchResults"
+          },
+          "position": {
+            "x": 1120,
+            "y": 75
+          },
+          "size": {
+            "width": 565,
+            "height": 250
+          }
+        },
+        {
+          "id": "Lines",
+          "name": "For-Each-Line",
+          "type": "for_each",
+          "parent_group_id": "Batches",
+          "member_activity_ids": [
+            "Yield-In-Line-Loop",
+            "Build-Line-Result"
+          ],
+          "config": {
+            "source": "${vars.batch.items}",
+            "currentElementName": "line",
+            "indexVariable": "lineIndex",
+            "accumulateOutput": true,
+            "accumulatorVariable": "lines"
+          },
+          "position": {
+            "x": 1140,
+            "y": 120
+          },
+          "size": {
+            "width": 320,
+            "height": 165
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Read-Initial-Task-Code",
+          "source": "Start",
+          "target": "Read-Initial-Task-Code",
+          "type": "success"
+        },
+        {
+          "id": "Read-Initial-Task-Code-to-Set-Child-Task-Code",
+          "source": "Read-Initial-Task-Code",
+          "target": "Set-Child-Task-Code",
+          "type": "success"
+        },
+        {
+          "id": "Set-Child-Task-Code-to-Read-Caller-Job-Code",
+          "source": "Set-Child-Task-Code",
+          "target": "Read-Caller-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Read-Caller-Job-Code-to-Read-Peer-Application-Status",
+          "source": "Read-Caller-Job-Code",
+          "target": "Read-Peer-Application-Status",
+          "type": "success"
+        },
+        {
+          "id": "Read-Peer-Application-Status-to-Write-Branch-Job-Code",
+          "source": "Read-Peer-Application-Status",
+          "target": "Write-Branch-Job-Code",
+          "type": "success"
+        },
+        {
+          "id": "Write-Branch-Job-Code-to-Yield-In-Line-Loop",
+          "source": "Write-Branch-Job-Code",
+          "target": "Yield-In-Line-Loop",
+          "type": "success"
+        },
+        {
+          "id": "Yield-In-Line-Loop-to-Build-Line-Result",
+          "source": "Yield-In-Line-Loop",
+          "target": "Build-Line-Result",
+          "type": "success"
+        },
+        {
+          "id": "Build-Line-Result-to-Build-Batch-Result",
+          "source": "Build-Line-Result",
+          "target": "Build-Batch-Result",
+          "type": "success"
+        },
+        {
+          "id": "Build-Batch-Result-to-End",
+          "source": "Build-Batch-Result",
+          "target": "End",
           "type": "success"
         }
       ]

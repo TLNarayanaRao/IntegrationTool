@@ -20,7 +20,32 @@ body[data-theme="contrast"]{--shell:#000;--panel:#050505;--panel2:#090909;--surf
  .catch-ai-dialog{width:min(650px,92vw)}.catch-ai-dialog main{display:block!important}.catch-ai-dialog main>p{grid-column:auto;margin:0 0 12px}.catch-ai-modal-list{display:grid;grid-template-columns:1fr 1fr;gap:7px}.catch-ai-modal-list label{display:flex;align-items:center;gap:8px;padding:9px;border:1px solid var(--line);border-radius:7px;background:color-mix(in srgb,var(--surface) 85%,transparent);cursor:pointer}.catch-ai-modal-list label.selected{border-color:var(--accent2);background:color-mix(in srgb,var(--accent2) 12%,var(--surface))}.catch-ai-modal-list input{width:auto;margin:0}.catch-ai-modal-list svg{width:15px;color:var(--accent)}.catch-ai-modal-list span{display:flex;flex-direction:column;gap:3px}.catch-ai-modal-list small{color:var(--muted);font-size:9px}
 .app > .studio-ribbon-stack{grid-column:1/-1;grid-row:2;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .studio-ribbon-stack > .studio-ribbon{flex:1 1 0;min-height:0}
-.app:has(> .studio-ribbon-stack > .debug-ribbon){grid-template-rows:30px 164px 54px minmax(0,1fr) 25px!important}
+.app:has(> .studio-ribbon-stack > .studio-execution-indicator){grid-template-rows:30px 112px 54px minmax(0,1fr) 25px!important}
+.app:has(> .studio-ribbon-stack > .debug-ribbon){grid-template-rows:30px 198px 54px minmax(0,1fr) 25px!important}
+.studio-execution-indicator {
+  display: flex;
+  flex: 0 0 34px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-inline: 10px;
+  color: var(--text);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.studio-execution-indicator .active-execution-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid #a63444;
+  border-radius: 4px;
+  background: #8b2535;
+  color: white;
+}
+.studio-execution-indicator .active-execution-stop:hover { background: #a63444; }
+.studio-execution-indicator .active-execution-stop svg { width: 12px; height: 12px; fill: currentColor; }
 .studio-ribbon-stack > .debug-ribbon{border-top:2px solid var(--accent);box-shadow:none}
 .debug-ribbon .ribbon-commands button span{max-width:none}
 .debug-ribbon-status{flex:0 0 min(115px,18vw);min-width:0;display:flex;flex-wrap:wrap;align-content:center;align-items:center;justify-content:center;gap:5px;color:var(--accent)}

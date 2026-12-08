@@ -23,10 +23,42 @@ from uuid import uuid4
 REFERENCE = re.compile(r'^\$\{([^}]+)\}$')
 _GROUP_LOCKS: dict[str, asyncio.Lock] = {}
 _ACTIVITY_CIRCUITS = ActivityCircuits()
+_BACKGROUND_CALLS: dict[asyncio.AbstractEventLoop, set[asyncio.Task]] = {}
 
 
 def group_lock(name: str) -> asyncio.Lock:
     return _GROUP_LOCKS.setdefault(name, asyncio.Lock())
+
+
+async def release_broker_deliveries(ctx):
+    for settle in ctx.transport.pop('brokerDeliveries', {}).values():
+        try:
+            await settle(False)
+        except Exception:
+            logging.exception('Could not release an unconfirmed broker delivery')
+
+
+async def settle_background_calls(*, cancel=False):
+    loop = asyncio.get_running_loop()
+    while pending := tuple(_BACKGROUND_CALLS.get(loop, ())):
+        if cancel:
+            for task in pending:
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+def start_background_call(awaitable):
+    loop = asyncio.get_running_loop()
+    pending = _BACKGROUND_CALLS.setdefault(loop, set())
+    task = loop.create_task(awaitable)
+    pending.add(task)
+
+    def forget(completed):
+        pending.discard(completed)
+        if not pending:
+            _BACKGROUND_CALLS.pop(loop, None)
+
+    task.add_done_callback(forget)
 
 
 @dataclass(frozen=True)
@@ -48,11 +80,15 @@ class Context:
     variables: dict[str, Any] = field(default_factory=dict)
     job_variables: dict[str, Any] = field(default_factory=dict)
     outputs: dict[str, Any] = field(default_factory=dict)
+    output_owners: dict[str, str] = field(default_factory=dict)
     transactions: dict[str, Any] = field(default_factory=dict)
     transport: dict[str, Any] = field(default_factory=dict)
     attributes: dict[str, Any] = field(default_factory=dict)
     environment_name: str = 'local'
     error: Exception | None = None
+    fault: dict | None = None
+    task_variable_names: frozenset[str] = field(default_factory=frozenset)
+    iteration_focus: dict = field(default_factory=dict)
     format_cursors: dict[str, Any] = field(default_factory=dict)
     task_id: str = ''
     activity_id: str = ''
@@ -65,8 +101,31 @@ class Context:
         self.activity_id = activity_id
         self.last = result
         self.outputs[activity_id] = {'output': result}
+        self.output_owners[activity_id] = self.task_id
+
+    def forget_output(self, activity_id: str) -> None:
+        if self.output_owners.get(activity_id) == self.task_id:
+            self.outputs.pop(activity_id, None)
+            self.output_owners.pop(activity_id, None)
+
+    def begin_task_outputs(self, activity_ids: tuple[str, ...]) -> None:
+        if self.output_owners:
+            for activity_id in activity_ids:
+                self.forget_output(activity_id)
+
+    def publish_call_outputs(self, child: 'Context', baseline: dict) -> None:
+        changes = {key: record for key, record in child.outputs.items() if record is not baseline.get(key)
+                   and child.output_owners[key] != self.task_id and self.output_owners.get(key) != self.task_id}
+        touched = {child.task_id, *(child.output_owners[key] for key in changes)} - {self.task_id}
+        for key, owner in tuple(self.output_owners.items()):
+            if owner in touched:
+                self.outputs.pop(key, None)
+                self.output_owners.pop(key)
+        self.outputs.update(changes)
+        self.output_owners.update({key: child.output_owners[key] for key in changes})
 
     def record_fault(self, activity_id: str, error: Exception) -> None:
+        self.forget_output(activity_id)
         self.activity_id = activity_id
         self.error = error
         fault = {'type': getattr(error, 'fault_type', type(error).__name__),
@@ -74,7 +133,9 @@ class Context:
                  'activityId': activity_id, 'details': getattr(error, 'details', {}) or {},
                  'stackTrace': ''.join(format_exception(type(error), error, error.__traceback__)),
                  'cause': getattr(error, 'cause', None)}
-        self.last = self.variables['error'] = fault
+        self.last = self.fault = fault
+        if 'error' not in self.task_variable_names:
+            self.variables['error'] = fault
 
     def fork(self) -> 'Context':
         """Give a parallel branch its own flow values and shared output index."""
@@ -83,6 +144,7 @@ class Context:
         child.variables = copy.deepcopy(self.variables)
         child.job_variables = self.job_variables
         child.outputs = self.outputs
+        child.output_owners = self.output_owners
         child.timing_run_id = self.timing_run_id
         child.transactions = self.transactions
         child.transport = self.transport
@@ -91,6 +153,9 @@ class Context:
         child.task_id = self.task_id
         child.activity_id = self.activity_id
         child.error = self.error
+        child.fault = self.fault
+        child.task_variable_names = self.task_variable_names
+        child.iteration_focus = dict(self.iteration_focus)
         return child
 
 
@@ -107,7 +172,7 @@ def lookup(path: str, ctx: Context) -> Any:
         return ctx.properties[rest]
     values = {'input': ctx.input, 'last': ctx.last, 'properties': ctx.properties,
               'vars': ctx.variables, 'activities': ctx.outputs, 'attributes': ctx.attributes,
-              'context': {'error': ctx.variables.get('error')}}
+              'context': {'error': ctx.fault}}
     value = values.get(head)
     if head not in values:
         if head in ctx.outputs: value = ctx.outputs[head].get('output')
@@ -150,7 +215,7 @@ def mapping_expression(value: Any) -> Any:
 def mapping_document(ctx: Context) -> dict:
     return {**(ctx.last if isinstance(ctx.last, dict) else {}), 'input': ctx.input,
             'last': ctx.last, 'properties': ctx.properties, 'vars': ctx.variables, 'activities': ctx.outputs,
-            'attributes': ctx.attributes, 'context': {'error': ctx.variables.get('error'),
+            'attributes': ctx.attributes, '_iterationFocus': ctx.iteration_focus, 'context': {'error': ctx.fault,
                 'taskId': ctx.task_id, 'activityId': ctx.activity_id, 'environment': ctx.environment_name}}
 
 
@@ -208,7 +273,7 @@ def mapped(config: dict, ctx: Context) -> dict:
     has_active_copy = isinstance(occurrences, list) and any(
         isinstance(rule, dict) and rule.get('duplicateOf') and rule.get('enabled', True)
         and (rule.get('select') or rule.get('source')) for rule in occurrences)
-    group_focus = 'currentIndex' in ctx.variables
+    group_focus = bool(ctx.iteration_focus)
     if has_active_copy or any(group_focus and isinstance(value, str) and re.match(r'^\.{1,2}(?:[/\[]|$)', value.strip()) or
            isinstance(value, dict) and '$rule' in value or
            isinstance(value, (str, Template)) and re.match(r'[\w:-]+\(', str(mapping_expression(value)).strip())
@@ -309,6 +374,8 @@ async def _execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: 
     for attempt in range(retry.count + 1):
         ticket = None
         try:
+            if raw.get('outputName') in raw.get('_protectedTaskVariables', ()):
+                raise ValueError('Use Assign to update a declared Task Variable')
             with _ACTIVITY_CIRCUITS.attempt(key, circuit, circuit_event) if circuit.enabled else nullcontext() as ticket:
                 result = await execute(kind, raw, ctx, activity_id, name)
             if raw.get('outputName'): ctx.variables[str(raw['outputName'])] = result
@@ -363,7 +430,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     if kind in ('start', 'end'):
         if kind == 'start': return mapped_boundary(resolved_input, 'payload', ctx.input, input_mappings)
         return mapped_boundary(resolved_input, 'result', ctx.last, input_mappings)
-    if kind == 'catch': return ctx.variables.get('error') or ctx.last
+    if kind == 'catch': return ctx.fault or ctx.last
     # CAPABILITY timer START
     if kind == 'timer':
         now = datetime.now(timezone.utc)
@@ -449,11 +516,10 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
             return await asyncio.to_thread(operate, operation, cfg, cfg.get('payload', ctx.last))
         if operation == 'empty': return ctx.last
         if operation in {'assign', 'get_process_variable'}:
-            key = str(cfg.get('variable') or '').strip()
-            if not key: raise ValueError('A process variable name is required')
-            if operation == 'assign':
-                ctx.variables[key] = copy.deepcopy(cfg.get('value', ctx.last))
-            return {'name': key, 'value': copy.deepcopy(ctx.variables.get(key, cfg.get('default')))}
+            from .native.variable_state import access_task_variable
+            from .config import SCHEMAS
+            return access_task_variable(operation, cfg, ctx.variables, ctx.last, raw.get('_taskVariableTypes', {}),
+                                        raw.get('_taskVariableSchemas'), SCHEMAS)
         if operation == 'sleep':
             duration = float(cfg.get('duration') or 0)
             unit = str(cfg.get('unit') or 'milliseconds')
@@ -509,13 +575,30 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         child = Context(mapped_boundary(resolved_input, 'payload', fallback, input_mappings), ctx.properties, ctx.resources)
         child.timing_run_id = ctx.timing_run_id
         child.environment_name = ctx.environment_name
+        if cfg.get('spawn'):
+            async def run_detached():
+                try:
+                    await TASKS[target](child)
+                except Exception:
+                    logging.exception('Spawned subtask %s failed', target)
+                finally:
+                    await release_broker_deliveries(child)
+
+            start_background_call(run_detached())
+            return {'spawned': True, 'taskId': target}
         child.transport['brokerDeliveries'] = ctx.transport.setdefault('brokerDeliveries', {})
         target_origin = TASK_DETAILS[target][3]
-        if not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias'):
-            child.outputs = ctx.outputs
-        if not cfg.get('spawn'):
-            child.job_variables = ctx.job_variables
-        return await TASKS[target](child)
+        expose_outputs = not target_origin or caller_origin and caller_origin.get('alias') == target_origin.get('alias')
+        if expose_outputs:
+            baseline = dict(ctx.outputs)
+            child.outputs = dict(baseline)
+            child.output_owners = dict(ctx.output_owners)
+        child.job_variables = ctx.job_variables
+        try:
+            return await TASKS[target](child)
+        finally:
+            if expose_outputs:
+                ctx.publish_call_outputs(child, baseline)
     # CAPABILITY call_task END
     # CAPABILITY file START
     if kind == 'file':
@@ -577,6 +660,8 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         from .native.transform_engine import execute_activity_async
         from .config import SCHEMAS
         plan = await execute_activity_async(cfg, ctx.last, ctx.attributes, ctx.variables, [vars(a) | {'id': key} for key, a in SCHEMAS.items()])
+        if plan['variables'].keys() & set(raw.get('_protectedTaskVariables', ())):
+            raise ValueError('Use Assign to update a declared Task Variable')
         if plan['attributesChanged']: ctx.attributes = plan['attributes']
         ctx.variables.update(plan['variables'])
         return plan['output']

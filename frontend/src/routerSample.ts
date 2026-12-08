@@ -1,15 +1,21 @@
 type Starter = {type: string; operation?: string; label: string};
 type Config = Record<string, unknown>;
 type Activity = {id: string; name: string; type: string; config: Config; position: {x: number; y: number}};
-type Task = {id: string; kind: string; activities: Activity[]; transitions: {id: string; source: string; target: string; type: string}[]; input_schema?: unknown};
+type Task = {id: string; kind: string; activities: Activity[]; transitions: {id: string; source: string; target: string; type?: string}[]; input_schema?: unknown};
 type Sample = {tasks: Task[]; resources: {id: string; type: string; name: string; config: Config; package_path?: string}[];
   properties: Record<string, {key: string; value: unknown; data_type?: string}[]>; active_task_id?: string; process?: unknown; packaging?: Config};
 
 const reference = (id: string, field = "") => `\${activities.${id}.output${field ? `.${field}` : ""}}`;
 const brokerTypes = new Set(["ems", "jms", "kafka", "pubsub", "amqp"]);
 const webTypes = new Set(["http_listener", "rest", "soap"]);
+const templateId = "router-main-template";
+export const routerTemplateFile = `/samples/${templateId}.json`;
 
-export function configureRouterSample(sample: Sample, starter: Starter, connectionDefaults: (type: string) => Config) {
+export function isRouterSample(sample: {id: string; file: string}) {
+  return sample.id === templateId || sample.file.split(/[?#]/, 1)[0] === routerTemplateFile;
+}
+
+export function configureRouterSample<T extends Sample>(sample: T, starter: Starter, connectionDefaults: (type: string) => Config): T {
   const project = structuredClone(sample);
   const router = project.tasks.find(task => task.id === "router");
   const start = router?.activities.find(activity => activity.type === "start");

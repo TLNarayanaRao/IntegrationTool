@@ -81,24 +81,85 @@ and variables.
 Within a task's repeating group, `current-element()`, `current()`, and `.`
 refer to the current item, and `position()` gives the one-based iteration.
 If the current item is a sequence, `.[1]` returns its first value.
+In nested task loops, `..` and `parent-item()` refer to the enclosing
+iteration's item. Each pass starts with fresh activity outputs inside the
+loop. Use Task Variables or accumulated output to carry values across passes.
+An inner accumulator with the same name as an outer one is local to the inner
+loop. The outer accumulator is restored when the inner loop exits.
 `current-group()` and `current-grouping-key()` refer to a **For Each Group**
 mapping and remain available to nested mappings inside it.
 
-Use **Assign** to set a process variable and **Get Process Variable** or
-`${vars.name}` to read it in the same task. Assigned values appear under
-**Process and Group Variables** in downstream Input tabs. Use **Set Shared
+In Project Explorer, go to **Resources → Task Variables → Manage task variables**
+and select the **Owning task**. The task toolbar and the Configuration pane for a
+blank canvas also open this editor with the current task selected.
+Click **Add variable**, enter a name, select a **Data type**, and enter an
+initial JSON value such as `"new"`, `0`, or `{"count": 0}`. The initial value
+must match the selected type. **Any JSON value** also accepts `null`.
+Optionally select a file from **Schemas**. JSON schemas and samples use JSON
+values. XML and XSD use XML text, and an XSD with multiple document roots
+lets you choose which root to validate. The selected schema validates the
+initial value and each Assign update. Click **Save variables** and save the project.
+
+Each starter job and subtask call initializes its own values. Parallel
+branches within a task start with separate copies of the values at the fork.
+Branch-local changes end with the branch. Pass values through task inputs
+and outputs when another task needs them.
+Update the task's mappings before removing or renaming a variable they use.
+When a loop accumulator has the same name as a task variable, the task value
+is restored when the loop exits.
+In **Assign** and **Get Task Variable**, choose the variable from the **Task
+variable** dropdown in **Configuration**. The list shows declarations on the
+current task. **Assign** rejects values of the wrong type before it changes the
+variable. For example, an Integer accepts `7` and rejects `"7"` and `true`.
+**Get Task Variable** returns the stored JSON value in its declared type.
+**Number** accepts both integers and decimals. Existing bindings remain
+available, and variables declared as **Any JSON value** retain flexible typing.
+You can also read a variable
+with `${vars.name}`. Declarations and assignments appear under
+**Task and Group Variables** in Input tabs. In Debug, open **Variables**
+to inspect the active task and thread under **Task Variables**. Use **Set Shared
 Variable** and **Get Shared Variable** with the same name and scope when
 another task needs the value. **Job** scope is shared with synchronous subtasks
-and branches in the same job. **Application** scope shares values across jobs
-in a project, environment, and running runtime process. Shared values are
-in-memory. A restarted runtime or another worker starts with its own values.
-Get activities accept an optional default for an unset variable. Variable
-values and defaults can be strings, numbers, booleans, arrays, objects, or null.
+and branches in the same job. A new listener event, Run, or spawned subtask
+starts with empty Job scope. Each call starts with its own Task Variables,
+activity outputs, and iteration focus. If parallel branches call the same task,
+map downstream values from each **Call Sub Task** activity's output to select
+the intended invocation. **Spawn** returns an acknowledgement while the
+subtask runs independently. **Application** scope shares values across jobs
+in a project, environment, and running runtime process. Stopping the application
+or deleting the project clears those values. A restarted runtime or another
+worker starts with its own values.
+In Debug, **Variables → Shared Variables** shows both scopes. The Activity
+Test Bench uses an isolated copy of the two scopes.
+To declare a reusable value, open **Resources → Shared Variables → Manage
+shared variables**. Choose **Application** or **Job**, then select **Constant
+(no schema)** or a project JSON, XML, or XSD asset. For an XSD, choose the
+document root. Enter the initial value as JSON, or as XML text for XML and XSD
+assets. **Use sample value** fills the initial value from a sample asset.
+Choose the declaration in the **Shared variable resource** dropdown on Set
+and Get Shared Variable. The declaration determines the scope for all linked
+activities. Edit the scope in Resources to change those activities together.
+The initial value applies when the scope has no assigned value. Set validates
+the new value before storing it. Names can be reused across the two scopes.
+Get Shared Variable returns the value in **Output**. Existing name-and-scope
+bindings still execute, including flows that resolve a name at runtime.
+Get Task Variable also accepts an
+optional default in its Input tab. Variable values and defaults can be
+strings, numbers, booleans, arrays, objects, or null.
 Use **Local variables** on a Scope group to initialize values when the group
-starts. A local variable with the same name as a process variable takes
-precedence inside that scope. The prior value is restored on exit. Both
+starts. A local variable with the same name as a task variable takes
+precedence inside that scope. Assign and Get Task Variable show the variable
+available at the activity. The prior value is restored on exit. Fault details
+are available through `${context.error}`. If you declare a Task Variable
+named `error`, `${vars.error}` still refers to that variable. Both
 Python archives support local variables. Export scopes with fault handlers
 using the engine-backed format.
+
+In Studio **Samples**, open **Shared and Task Variables** and select both
+**Run-North-Job** and **Run-South-Job** in Run or Debug. The two timers fire once
+in **local** with built-in inputs. Each job calls **Inspect-Batches** twice in
+parallel. Check each job's End output for the caller's Job code, the other
+job's Application status, and the positions of lines inside their batches.
 
 XSD task interfaces use the selected root and resolve project imports and includes
 relative to the schema file. Studio shows the namespace beside same-named XML
@@ -204,8 +265,10 @@ The guide is local to the Studio host. Making it reachable on a shared enterpris
 To start a new project from the welcome screen, select **AI Build or Jira Story**.
 In the **AI Build** tab, enter a project name. Choose **Integration requirements**
 to generate and review a design, or choose **MINA template** to open an editable
-copy of the Router–Main Integration Template. Select **Create project** and save
-the draft from Studio. In the **Jira** tab, paste a story or read a Jira Cloud
+copy of the Router–Main Integration Template. Choose a **Router starter** to
+create Router as a Starter Task, or choose **Import as is** to keep it as a
+callable Subtask. Select **Create project** and save the draft from Studio.
+In the **Jira** tab, paste a story or read a Jira Cloud
 issue, then choose **Continue to AI Build**. The same builder opens with the
 story and issue title filled in. The design records the Jira issue key when
 available. File roles, root elements, mapping worksheets, and sample tests are
@@ -538,10 +601,11 @@ tests before applying the draft. Expected files stay in the local preview.
 **Planning decisions** shows the chosen contracts, workbook inputs, and
 structural checks. In projects generated by AI Build or Jira Build, Router
 parses the inbound request and applies the selected source contract there.
-Main passes the same parsed request to Filters, Validation, Enrichment,
-Transformation, and Publication through their subtask inputs. When the flow already
-specifies a parser for that format, Router uses its input binding and format
-options with the selected contract.
+Main passes the parsed document as one structured value. Filters, Validation,
+Enrichment, and Transformation receive the whole request, and Publication receives
+the transformed document along with the original request context. When the flow
+already specifies a parser for that format, Router retains explicit source field
+bindings and format options with the selected contract.
 
 Generated EMS, JMS, Kafka, Pub/Sub, and AMQP starters receive one message
 at a time with manual acknowledgement. Router runs **Confirm Message**

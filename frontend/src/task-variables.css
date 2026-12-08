@@ -1,0 +1,32 @@
+.viewport-modal-layer > .task-variables-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100%);
+  overflow: hidden;
+}
+.task-variables-dialog > :is(header, footer) { flex: 0 0 auto; }
+.task-variables-dialog > main { display: block; flex: 1 1 auto; min-height: 0; overflow: auto; }
+.task-variables-dialog > footer { flex-wrap: wrap; }
+.task-variables-dialog footer [role="alert"] { max-height: 20vh; overflow: auto; overflow-wrap: anywhere; }
+@media (min-height: 281px) {
+  .viewport-modal-layer > .task-variables-dialog { overflow-y: hidden !important; }
+}
+.task-variable-fields fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.task-variable-owner { display: grid; gap: 4px; }
+.task-variable-owner select { width: 100%; }
+.task-variable-owner-name { max-width: 45%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.task-variable-config { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 14px; }
+.task-variable-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  align-items: start;
+  margin-block: 10px;
+}
+.task-variable-row label { min-width: 0; }
+.task-variable-row :is(input, select, textarea) { width: 100%; box-sizing: border-box; }
+.task-variables-dialog footer [role="alert"] { color: var(--text); margin-inline-end: auto; }
+@media (max-width: 530px) {
+  .task-variable-row { grid-template-columns: minmax(0, 1fr); }
+  .task-variable-row > button { justify-self: start; }
+}

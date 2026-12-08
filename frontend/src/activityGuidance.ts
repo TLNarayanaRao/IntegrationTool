@@ -20,7 +20,7 @@ export const activityGuidance: Record<string, string[]> = {
   ],
   "CallTaskRoutingEditor": [
     "Resolved at runtime for every call; the selected Sub Task supplies the fallback contract.",
-    "Accepts a literal Sub Task ID/name, an environment property, task input, process variable, or previous activity output.",
+    "Accepts a literal Sub Task ID/name, an environment property, task input, task variable, or previous activity output.",
     "The expression is resolved using the active design-time or runtime environment."
   ],
   "CatchAIEditor": [

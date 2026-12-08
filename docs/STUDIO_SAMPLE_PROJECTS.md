@@ -1,16 +1,34 @@
 # Four runnable Studio sample projects
 
-Open **Samples** from the Studio home screen and select a project by name, or use **Import existing project** with the linked JSON file. In the **local** environment, click **Run**, select the starter listed below, and click **Start schedule**. The starter fires once with its built-in example data. Inspect the **End** activity output in the execution panel, then stop the execution before starting another run.
+Open **Samples** from the Studio home screen and select a project by name, or use **Import existing project** with the linked JSON file. In **local**, click **Run** or **Debug** and select the tasks listed for the sample. Each demo timer fires once with built-in example data. Inspect the **End** activity output in the execution panel. While the execution is active, the ribbon shows its mode and a red **Stop** button.
 
-## Shared and Process Variables
+## Shared and Task Variables
 
-Import [Shared and Process Variables](../frontend/public/samples/variable-scopes.json) and run **Run-Variable-Scopes**. The parent and its Subtask use the same variable name in three different scopes:
+In Project Explorer, open **Resources → Task Variables** to see each
+declaration and its owning task.
 
-| Scope | What to look for in the output |
+Open [Shared and Task Variables](../frontend/public/samples/variable-scopes.json)
+from **Samples**. In **local**, click **Run** or **Debug**, select both
+**Run-North-Job** and **Run-South-Job**, then click **Run 2 tasks** or
+**Debug 2 tasks**. Both timers fire once. The sample supplies all inputs and
+mappings, and it runs without external connections.
+
+Use the **Execution task** selector to switch between the jobs and open the
+selected job's **End → Output**. Each result contains `left` and `right` from
+two parallel calls to **Inspect-Batches**. Open **Resources → Shared Variables**
+to see the declared Job codes and Application statuses used by both tasks.
+
+| What to inspect | Expected result |
 | --- | --- |
-| Process | The caller retains `parent-only`, and the Subtask reads its fallback `not-inherited`. |
-| Job-shared | The Subtask reads `visible-to-child`. Its update, `updated-by-child`, is visible to the caller. |
-| Application-shared | The Subtask reads `shared-across-runs`. On a fresh import, `previousApplicationCode` changes from `unset` on the first run to `shared-across-runs` on the second run in the same runtime and environment. |
+| Task Variables | North changes `North-initial` to `North-task`, and South changes `South-initial` to `South-task`. Each call initializes its own `child-initial` and changes it to `Left` or `Right`. |
+| Job Shared Variables | Both calls in a job read and return that job's `North-job` or `South-job`. The caller sees those same values in `leftJobCode` and `rightJobCode`. |
+| Application Shared Variables | North reads `South-ready`, and South reads `North-ready`. If a job runs alone or its peer is paused before publishing, the value can be `peer-not-published` on a fresh runtime. |
+| Nested iterations | `batchPosition` is 1 and 2. In North batch `N-101`, `N-RED` and `N-BLUE` have line positions 1 and 2. In `N-102`, `N-GREEN` starts again at 1. Every line carries its parent batch ID and the `Left` or `Right` call code. |
+
+To inspect the mappings, open **Inspect-Batches** and select **Build-Line-Result → Input**.
+Set a breakpoint there if you want to step through a call. In Debug, choose
+**Variables** to inspect the active call's Task Variables and its Job and
+Application Shared Variables.
 
 ## DataCompose Iterations and Groups
 

@@ -31,7 +31,7 @@ test('every palette activity clears a complex root through its actual editor act
    {target:'root.keep.value',source:'"keep"'},{target:'rootSibling.value',source:'"sibling"'}];
   const cfg={operation:def.operation,inputMappings:mappings.activityMappingsFromRules(rules),mappings:rules};
   let saved;
-  const context=vm.createContext({...mappings,cfg,node:{type:def.type},task:{},tasks:[],schemas:[],resources:[],
+  const context=vm.createContext({...mappings,cfg,node:{type:def.type},task:{},tasks:[],schemas:[],resources:[],sharedVariables:[],
    contract:{input:[],configuration:[]},isParseRender:node=>['xml','json','flat'].includes(node.type),
    formatInputMappings:()=>({legacy:new Map()}),activityInputMappingTypes:()=>({}),update:patch=>saved=patch.config,
    contextMenu:{path:'root.clear'},rules,mappings:rules,setMappings:value=>saved={...cfg,mappings:value}});

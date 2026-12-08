@@ -69,7 +69,11 @@
           "id": "end",
           "type": "end",
           "name": "End",
-          "config": {},
+          "config": {
+            "inputMappings": {
+              "result": "${activities.call.output}"
+            }
+          },
           "position": {
             "x": 490,
             "y": 150
@@ -143,7 +147,34 @@
           "id": "start",
           "type": "start",
           "name": "Start",
-          "config": {},
+          "config": {
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "orderId": {
+                  "type": "string"
+                },
+                "customer": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "unitPrice": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "orderId",
+                "customer",
+                "quantity",
+                "unitPrice"
+              ]
+            },
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          },
           "position": {
             "x": 80,
             "y": 150
@@ -266,7 +297,11 @@
           "id": "end",
           "type": "end",
           "name": "End",
-          "config": {},
+          "config": {
+            "inputMappings": {
+              "result": "${activities.compose.output}"
+            }
+          },
           "position": {
             "x": 490,
             "y": 150

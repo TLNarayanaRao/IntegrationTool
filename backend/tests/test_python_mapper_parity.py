@@ -287,18 +287,40 @@ class PythonMapperParityTests(unittest.TestCase):
                     basic('SetChildJob','set_shared_variable', name='code', scope='job', value='updated')],
                     {'local':'${ReadLocal.value}', 'job':'${ReadJob.value}'})
         read = basic('ReadApplication','get_shared_variable', name='code', default='unset')
-        main = task('main', 'starter', [read, basic('SetLocal','assign', variable='code',
+        read_job = basic('ReadPreviousJob', 'get_shared_variable', name='code', scope='job', default='unset')
+        main = task('main', 'starter', [read, read_job, basic('SetLocal','assign', variable='code',
                     inputMappings={'value':'"caller"'}, inputMappingTypes={'value':'object'}),
                     basic('SetJob','set_shared_variable', name='code', scope='job', value='sent'),
                     basic('SetApplication','set_shared_variable', name='code',
                           inputMappings={'value':'"stored"'}, inputMappingTypes={'value':'object'}),
                     dict(id='Call', name='Call', type='call_task', config={'taskId':'child'}),
                     basic('ReadUpdated','get_shared_variable', name='code', scope='job')],
-                    {'child':'${Call}', 'local':'${vars.code}', 'job':'${ReadUpdated.value}', 'prior':'${ReadApplication.value}'})
+                    {'child':'${Call}', 'local':'${vars.code}', 'job':'${ReadUpdated.value}',
+                     'prior':'${ReadApplication.value}', 'priorJob':'${ReadPreviousJob.value}'})
         project = dict(id='variables', name='Variables', resources=[], tasks=[main, child])
-        result = {'child':{'local':'absent','job':'sent'}, 'local':'caller','job':'updated','prior':'unset'}
+        result = {'child':{'local':'absent','job':'sent'}, 'local':'caller','job':'updated','prior':'unset','priorJob':'unset'}
         self.assert_studio(project, {}, result, debug_output={**result,'prior':'stored'})
         self.assert_exports(project, {}, result, test_zip=True)
+
+        script = '''
+import asyncio, json
+from application.main import run_task
+
+async def main():
+    print(json.dumps([await run_task('main', {}, env) for env in ('dev', 'dev', 'qa')]))
+
+asyncio.run(main())
+'''
+        for compiler in (raw_python_files, engine_python_files):
+            with self.subTest(repeated_jobs=compiler.__name__), tempfile.TemporaryDirectory() as directory:
+                archive = Path(directory) / 'application.pympkg'
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    for name, body in compiler(project, {'dev': [], 'qa': []}).items():
+                        bundle.writestr(name, body)
+                command = [sys.executable, '-c', f'import sys; sys.path.insert(0, {str(archive)!r})\n{script}']
+                launched = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=30)
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                self.assertEqual(json.loads(launched.stdout), [result, {**result, 'prior':'stored'}, result])
 
         async def multiple_runs():
             runtime, model = WorkflowRuntime(), Project.model_validate(project)
@@ -312,6 +334,269 @@ class PythonMapperParityTests(unittest.TestCase):
             runtime.shared_variables.clear_application(model.id)
             self.assertEqual(await run('dev'), result)
         asyncio.run(multiple_runs())
+
+    def test_task_variable_declarations_validate_initial_types(self):
+        from pydantic import ValidationError
+        from app.models import TaskVariable
+
+        self.assertIs(TaskVariable(name='flag', data_type='boolean', value=False).value, False)
+        self.assertEqual(TaskVariable(name='legacy', value={'count': 1}).data_type, 'any')
+        for data_type, value in [('integer', False), ('integer', 1.5), ('number', '3'), ('object', []), ('array', None)]:
+            with self.subTest(data_type=data_type, value=value), self.assertRaisesRegex(ValidationError, 'initial value'):
+                TaskVariable(name='invalid', data_type=data_type, value=value)
+
+    def test_typed_assign_rejects_wrong_types_and_keeps_previous_value(self):
+        project = self.project()
+        task = project['tasks'][0]
+        task['task_variables'] = [{'name': 'count', 'data_type': 'integer', 'value': 11}]
+        task['activities'] = [
+            dict(id='Start', name='Start', type='start', config={}),
+            dict(id='Assign', name='Assign', type='basic', config={'operation': 'assign', 'variable': 'count',
+                 'inputMappings': {'value': '${input.value}'}, 'inputMappingTypes': {'value': 'integer'}}),
+            dict(id='Read', name='Read', type='basic', config={'operation': 'get_process_variable', 'variable': 'count'}),
+            dict(id='Read-After-Rejection', name='Read-After-Rejection', type='basic',
+                 config={'operation': 'get_process_variable', 'variable': 'count'}),
+            dict(id='Accepted', name='Accepted', type='end', config={'inputMappings': {'value': '${Read.value}'}}),
+            dict(id='Rejected', name='Rejected', type='end', config={'inputMappings': {
+                'value': '${Read-After-Rejection.value}', 'message': '${vars.error.message}'}}),
+        ]
+        task['transitions'] = [
+            dict(id=f'e{index}', source=source, target=target, type=kind)
+            for index, (source, target, kind) in enumerate([
+                ('Start', 'Assign', 'success'), ('Assign', 'Read', 'success'),
+                ('Assign', 'Read-After-Rejection', 'error'), ('Read', 'Accepted', 'success'),
+                ('Read-After-Rejection', 'Rejected', 'success'),
+            ])
+        ]
+        for supplied, expected in [(7, {'value': 7}),
+                                   ('7', {'value': 11, 'message': 'Task variable "count" expects integer but received string'}),
+                                   (True, {'value': 11, 'message': 'Task variable "count" expects integer but received boolean'})]:
+            with self.subTest(supplied=supplied):
+                self.assert_studio(project, {'value': supplied}, expected, pause_on_error=False)
+                self.assert_exports(project, {'value': supplied}, expected, test_zip=True)
+
+    def test_group_local_can_shadow_typed_task_variable(self):
+        project = self.project()
+        task = project['tasks'][0]
+        task['task_variables'] = [{'name': 'count', 'data_type': 'integer', 'value': 11}]
+        task['activities'][1:1] = [
+            dict(id='AssignLocal', name='AssignLocal', type='basic',
+                 config={'operation': 'assign', 'variable': 'count', 'value': 'local'}),
+            dict(id='ReadLocal', name='ReadLocal', type='basic',
+                 config={'operation': 'get_process_variable', 'variable': 'count'}),
+            dict(id='ReadTask', name='ReadTask', type='basic',
+                 config={'operation': 'get_process_variable', 'variable': 'count'}),
+        ]
+        task['activities'][-1]['config']['inputMappings'] = {'local': '${ReadLocal.value}', 'task': '${ReadTask.value}'}
+        task['transitions'] = [
+            dict(id=f'e{index}', source=left['id'], target=right['id'])
+            for index, (left, right) in enumerate(zip(task['activities'], task['activities'][1:]))
+        ]
+        task['groups'] = [dict(id='scope', name='Scope', type='scope', member_activity_ids=['AssignLocal', 'ReadLocal'],
+                               config={'localVariables': [{'name': 'count', 'value': 'initial-local'}]})]
+        expected = {'local': 'local', 'task': 11}
+        self.assert_studio(project, {}, expected)
+        self.assert_exports(project, {}, expected, test_zip=True)
+
+    def test_loop_accumulator_restores_a_declared_task_variable(self):
+        project = self.project()
+        task = project['tasks'][0]
+        task['task_variables'] = [dict(name='results', data_type='integer', value=5)]
+        task['activities'][1:1] = [
+            dict(id='Collect', name='Collect', type='basic',
+                 config={'operation': 'get_process_variable', 'variable': 'results'}),
+            dict(id='ReadTask', name='ReadTask', type='basic',
+                 config={'operation': 'get_process_variable', 'variable': 'results'}),
+        ]
+        task['groups'] = [dict(id='loop', name='Loop', type='for_each', member_activity_ids=['Collect'],
+                               config={'source': '${input.items}', 'accumulateOutput': True, 'accumulatorVariable': 'results'})]
+        task['activities'][-1]['config']['inputMappings'] = {'restored': '${ReadTask.value}'}
+        task['transitions'] = [
+            dict(id=f'e{index}', source=left['id'], target=right['id'])
+            for index, (left, right) in enumerate(zip(task['activities'], task['activities'][1:]))
+        ]
+        for items in ([], ['first', 'second']):
+            self.assert_studio(project, {'items': items}, {'restored': 5})
+            self.assert_exports(project, {'items': items}, {'restored': 5})
+
+    def test_nested_iterations_clear_previous_outputs_and_restore_the_outer_accumulator(self):
+        project = self.project(input_mappings={'items': '${vars.results}', 'declaredIndex': '${vars.currentIndex}',
+                                               'outside': 'coalesce(position(), "outside")'})
+        task = project['tasks'][0]
+        task['task_variables'] = [dict(name='currentIndex', data_type='integer', value=99)]
+        task['activities'][1:1] = [
+            dict(id='Probe', name='Probe', type='basic', config={'operation': 'assign', 'variable': 'value',
+                 'inputMappings': {'value.current': 'current()',
+                                   'value.parent': '..', 'value.position': 'position()',
+                                   'value.previous': 'coalesce(${activities.Finish.output.value}, "fresh")'}}),
+            dict(id='Finish', name='Finish', type='basic', config={'operation': 'assign', 'variable': 'value',
+                 'inputMappings': {'value': '${activities.Probe.output.value}'}}),
+        ]
+        task['transitions'] = [dict(id=f'nested-{i}', source=a['id'], target=b['id'])
+                               for i, (a, b) in enumerate(zip(task['activities'], task['activities'][1:]))]
+        task['groups'] = [
+            dict(id='outer', name='Outer', type='for_each', member_activity_ids=[], config={
+                'source': '${input.groups}', 'currentElementName': 'outerItem', 'accumulateOutput': True,
+                'accumulatorVariable': 'results'}),
+            dict(id='inner', name='Inner', type='for_each', parent_group_id='outer',
+                 member_activity_ids=['Probe', 'Finish'], config={
+                     'source': '${vars.outerItem}', 'accumulateOutput': True, 'accumulatorVariable': 'results'}),
+        ]
+        payload = {'groups': [['a', 'b'], ['c', 'd']]}
+        expected = {'items': [
+            {'name': 'value', 'value': {'current': group[-1], 'parent': group, 'position': 2, 'previous': 'fresh'}}
+            for group in payload['groups']
+        ], 'declaredIndex': 99, 'outside': 'outside'}
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_activity_failure_keeps_a_task_variable_named_error(self):
+        project = self.project(input_mappings={'declared': '${vars.error}', 'message': '${context.error.message}'})
+        task = project['tasks'][0]
+        task['task_variables'] = [dict(name='error', data_type='string', value='task value')]
+        task['activities'].insert(1, dict(id='Assign', name='Assign', type='basic', config={
+            'operation': 'assign', 'variable': 'error', 'value': 123,
+        }))
+        task['transitions'] = [dict(id='attempt', source='Start', target='Assign'),
+                               dict(id='failure', source='Assign', target='End', type='error')]
+        expected = {'declared': 'task value', 'message': 'Task variable "error" expects string but received integer'}
+        self.assert_studio(project, {}, expected, pause_on_error=False)
+        self.assert_exports(project, {}, expected, test_zip=True)
+
+    def test_debugging_a_different_task_loads_its_initial_variables(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        project = self.project()
+        project['tasks'].append(dict(id='child', name='Child', kind='subtask',
+            task_variables=[dict(name='enabled', data_type='boolean', value=False)],
+            activities=[dict(id='Read', name='Read', type='basic',
+                             config={'operation': 'get_process_variable', 'variable': 'enabled'})]))
+        debugger = DebugManager(WorkflowRuntime())
+        session = debugger.start(Project.model_validate(project), 'main', {}, {}, {}, [])['sessionId']
+
+        snapshot = asyncio.run(debugger.action(session, 'test_activity', {'task_id': 'child', 'activity_id': 'Read'}))
+        self.assertEqual(snapshot['lastActivityTest']['status'], 'passed')
+        self.assertIs(snapshot['lastActivityTest']['output']['value'], False)
+
+    def test_schema_bound_task_variables_in_run_debug_and_exports(self):
+        project = self.project()
+        project['schemas'] = [
+            {'id': 'json', 'name': 'order.json', 'content': '{"quantity":1}', 'sample': True},
+            {'id': 'xml', 'name': 'note.xml', 'content': '<note><title>Example</title></note>', 'sample': True},
+            {'id': 'xsd', 'name': 'orders.xsd', 'content': '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+             'targetNamespace="urn:orders"><xs:element name="cancel" type="xs:string"/>'
+             '<xs:element name="order" type="xs:string"/></xs:schema>'},
+        ]
+        task = project['tasks'][0]
+        task['task_variables'] = [
+            {'name': 'order', 'schema_id': 'json', 'value': {'quantity': 1}},
+            {'name': 'note', 'schema_id': 'xml', 'value': '<note><title>Initial</title></note>'},
+            {'name': 'document', 'schema_id': 'xsd', 'schema_root': '{urn:orders}order',
+             'value': '<order xmlns="urn:orders">Initial</order>'},
+        ]
+        for index, name in enumerate(('order', 'note', 'document'), 1):
+            task['activities'].insert(index, dict(id=f'Assign-{name}', name=f'Assign-{name}', type='basic',
+                config={'operation': 'assign', 'variable': name, 'inputMappings': {'value': '${input.' + name + '}'}}))
+        task['activities'][-1]['config']['inputMappings'] = {key: '${vars.' + key + '}' for key in ('order', 'note', 'document')}
+        task['transitions'] = [dict(id=f'e{i}', source=a['id'], target=b['id'])
+                               for i, (a, b) in enumerate(zip(task['activities'], task['activities'][1:]))]
+        sample = {'order': {'quantity': 2}, 'note': '<note><title>Updated</title></note>',
+                  'document': '<order xmlns="urn:orders">Updated</order>'}
+        self.assert_studio(project, sample, sample)
+        self.assert_exports(project, sample, sample, test_zip=True)
+        for compiler in (engine_python_files, raw_python_files):
+            self.exported_result(compiler, project, {**sample, 'document': '<cancel xmlns="urn:orders">Wrong</cancel>'},
+                                 error='Expected selected XSD root')
+
+    def test_live_task_variables_are_read_only_and_disposed_after_debug_stops(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        project = self.project()
+        project['tasks'][0]['task_variables'] = [{'name': 'count', 'data_type': 'integer', 'value': 5}]
+        manager = DebugManager(WorkflowRuntime())
+        start = manager.start(Project.model_validate(project), 'main', {}, {}, {}, [])
+        self.assertEqual(start['taskVariables'][0]['value'], 5)
+
+        async def check():
+            with self.assertRaisesRegex(ValueError, 'Use Assign'):
+                await manager.action(start['sessionId'], 'set_value', {'path': 'vars.count', 'value': 8})
+            stopped = await manager.stop(start['sessionId'])
+            self.assertFalse(stopped['taskVariables'])
+            self.assertFalse(stopped['variables']['vars'])
+
+        asyncio.run(check())
+
+    def test_debug_listener_resets_values_and_activity_outputs_for_each_job(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        project = self.project()
+        task = project['tasks'][0]
+        task['task_variables'] = [dict(name='count', data_type='integer', value=5)]
+        task['activities'][0].update(type='timer', config={'operation': 'schedule'})
+        task['activities'][1:1] = [
+            dict(id='Read', name='Read', type='basic', config={'operation': 'get_process_variable', 'variable': 'count'}),
+            dict(id='Optional', name='Optional', type='basic', config={'operation': 'empty'}),
+            dict(id='Assign', name='Assign', type='basic', config={'operation': 'assign', 'variable': 'count',
+                 'inputMappings': {'value': '${input.count}'}}),
+        ]
+        task['activities'][-1]['config']['inputMappings'] = {'before': '${Read.value}', 'after': '${vars.count}'}
+        task['transitions'] = [
+            dict(id='start', source='Start', target='Read'),
+            dict(id='optional', source='Read', target='Optional', type='success_condition', condition='${input.count} = 12'),
+            dict(id='skip', source='Read', target='Assign', type='success_no_match'),
+            dict(id='join', source='Optional', target='Assign'),
+            dict(id='finish', source='Assign', target='End'),
+        ]
+        manager = DebugManager(WorkflowRuntime())
+        start = manager.start(Project.model_validate(project), 'main', {}, {}, {}, [])
+        self.assertEqual(start['status'], 'listening')
+        self.assertFalse(start['taskVariables'])
+
+        async def check():
+            for count in (12, 19):
+                view = await manager.trigger_event(start['sessionId'], {'count': count})
+                self.assertEqual(view['status'], 'listening')
+                self.assertEqual(view['output'], {'before': 5, 'after': count})
+                self.assertFalse(view['variables']['vars'])
+                self.assertEqual('Optional' in view['activityOutputs'], count == 12)
+                self.assertEqual('Optional' in view['taskOutputs']['main']['activities'], count == 12)
+                self.assertEqual(view['taskOutputs']['main']['input'], {'count': count})
+            stopped = await manager.stop(start['sessionId'])
+            self.assertEqual(stopped['activityOutputs'], {})
+            self.assertEqual(stopped['taskOutputs'], {})
+
+        asyncio.run(check())
+
+    def test_repeated_subtask_skipped_branch_does_not_read_previous_activity_output(self):
+        project = self.project()
+        main = project['tasks'][0]
+        main['activities'][1:1] = [
+            dict(id=name, name=name, type='call_task', config={'taskId': 'child',
+                 'inputMappings': {'payload': '__mina_constant__:' + json.dumps({'include': include})}})
+            for name, include in [('First', True), ('Second', False)]
+        ]
+        main['activities'][-1]['config']['inputMappings'] = {'first': '${First.value}', 'second': '${Second.value}'}
+        main['transitions'] = [dict(id=f'main-{i}', source=a['id'], target=b['id'])
+                               for i, (a, b) in enumerate(zip(main['activities'], main['activities'][1:]))]
+        project['tasks'].append(dict(id='child', name='Child', kind='subtask', activities=[
+            dict(id='ChildStart', name='ChildStart', type='start', config={}),
+            dict(id='Optional', name='Optional', type='basic', config={'operation': 'assign', 'variable': 'local', 'value': 'prior'}),
+            dict(id='ChildEnd', name='ChildEnd', type='end',
+                 config={'inputMappings': {'value': 'coalesce(${activities.Optional.output.value}, "fresh")'}}),
+        ], transitions=[
+            dict(id='include', source='ChildStart', target='Optional', type='success_condition', condition='${input.include} = true'),
+            dict(id='skip', source='ChildStart', target='ChildEnd', type='success_no_match'),
+            dict(id='finish', source='Optional', target='ChildEnd'),
+        ]))
+        expected = {'first': 'prior', 'second': 'fresh'}
+        self.assert_studio(project, {}, expected)
+        self.assert_exports(project, {}, expected, test_zip=True)
 
     def test_whole_input_functions_and_nested_conditions_match_preview_and_runtime(self):
         from app.main import mapper_test

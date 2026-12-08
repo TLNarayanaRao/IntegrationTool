@@ -110,6 +110,64 @@ class DebugTestingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(entry['debugJob'], entry['threadId']) for entry in warnings],
                          [(entry['debugJob'], entry['threadId']) for entry in view['logs'] if entry.get('kind') == 'event'])
 
+    async def test_shared_variables_survive_only_in_their_scope_and_test_bench_cannot_write_them(self):
+        scopes = ('job', 'application')
+        body = [{'id': f'{verb}-{scope}', 'name': f'{verb}-{scope}', 'type': 'basic', 'config': {
+            'operation': f'{verb}_shared_variable', 'name': 'order', 'scope': scope,
+            **({'inputMappings': {'value': '${input.orderId}'}} if verb == 'set' else {'default': 'unset'}),
+        }} for verb in ('get', 'set') for scope in scopes]
+
+        def task(task_id, kind, activities):
+            return {'id': task_id, 'name': task_id, 'kind': kind, 'activities': activities,
+                    'transitions': [{'id': f'{task_id}-{i}', 'source': a['id'], 'target': b['id']}
+                                    for i, (a, b) in enumerate(zip(activities, activities[1:]))]}
+
+        project = Project(id='shared-listener', name='Shared Listener', tasks=[
+            task('main', 'starter', [
+                {'id': 'receive', 'name': 'Receive', 'type': 'basic', 'config': {'operation': 'sqs_receive'}},
+                *body, {'id': 'call', 'name': 'Call', 'type': 'call_task', 'config': {
+                    'taskId': 'child', 'inputMappings': {'payload': '${input}'}}},
+                {'id': 'end', 'name': 'End', 'type': 'end'},
+            ]),
+            task('child', 'subtask', [
+                {'id': 'start', 'name': 'Start', 'type': 'start'},
+                *[{**item, 'id': f"child-{item['id']}"} for item in body[2:]],
+                {'id': 'child-end', 'name': 'End', 'type': 'end'},
+            ]),
+        ])
+        session = self.manager.start(project, 'main', {}, {}, {}, ['call'], environment='dev')['sessionId']
+        first = await self.manager.trigger_event(session, {'orderId': 1})
+        self.assertEqual(first['currentActivityId'], 'call')
+        self.assertEqual(first['sharedVariables'], {scope: {'order': 1} for scope in scopes})
+        for activity_id in ('set-job', 'set-application', 'call'):
+            preview = await self.manager.action(session, 'test_activity', {
+                'activity_id': activity_id, 'value': {'orderId': 99},
+            })
+            self.assertEqual(preview['lastActivityTest']['status'], 'passed', preview['lastActivityTest'])
+            self.assertEqual(preview['lastActivityTest']['output']['value'], 99)
+            self.assertEqual(preview['sharedVariables'], first['sharedVariables'])
+
+        listening = await self.manager.action(session, 'continue')
+        self.assertEqual(listening['status'], 'listening')
+        self.assertEqual(listening['sharedVariables'], {'job': {}, 'application': {'order': 1}})
+        second = await self.manager.trigger_event(session, {'orderId': 2})
+        self.assertEqual(second['activityOutputs']['get-job']['output']['value'], 'unset')
+        self.assertEqual(second['activityOutputs']['get-application']['output']['value'], 1)
+        self.assertEqual(second['sharedVariables'], {scope: {'order': 2} for scope in scopes})
+        stopped = await self.manager.stop(session)
+        self.assertEqual(stopped['sharedVariables'], {scope: {} for scope in scopes})
+
+    async def test_application_restart_isolates_late_writes_from_a_stopping_job(self):
+        store = self.runtime.shared_variables
+        application = (self.project.id, 'dev', None)
+        old_state = store.bind_application(self.project.id)
+        store.access('set_shared_variable', {'name': 'order'}, 1, application=application, job={}, application_state=old_state)
+        store.clear_application(self.project.id)
+        store.access('set_shared_variable', {'name': 'order'}, 2, application=application, job={}, application_state=old_state)
+        current = store.access('get_shared_variable', {'name': 'order', 'default': 'unset'}, None,
+                               application=application, job={})
+        self.assertEqual(current['value'], 'unset')
+
     async def test_whole_payload_replacement_and_null(self):
         for value in ([1, 2], 'text', None, {'id': 3}):
             options = DebugAction(action='set_value', path='input', value=value).model_dump(exclude={'action'}, exclude_unset=True)
