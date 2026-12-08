@@ -320,7 +320,7 @@ async def _start_http_listener(item,task,event,environment,debug_handler=None):
     key = _execution_key(item.id)
     previous=active_runs.pop(key,None)
     if previous:await _cancel_and_wait(previous)
-    application_variables = runtime.shared_variables.bind_application(item.id)
+    application_variables = runtime.shared_variables.bind_application(item.id, item.shared_variables)
     async def handle(metadata,payload):
         task_id,event_id=metadata
         result=await runtime.run(by_task[task_id],payload,resources,properties,event_id,item,environment=environment,
@@ -527,7 +527,7 @@ def _listener_context(item: Project, task, resources: dict, properties: dict, en
     }
 
 async def _continuous_event_loop(item: Project, task, activity, environment: str, debug_session_id: str | None = None):
-    application_variables = runtime.shared_variables.bind_application(item.id)
+    application_variables = runtime.shared_variables.bind_application(item.id, item.shared_variables)
     project_id = item.id
     state_key = _execution_key(project_id)
     resources = {resource.id: resource for resource in item.resources}
@@ -665,7 +665,6 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
         if active_runs.get(state_key) is current: active_runs.pop(state_key, None)
 
 async def _continuous_sap_event_loop(item: Project, task, activity, environment: str):
-    application_variables = runtime.shared_variables.bind_application(item.id)
     """Process SAP IDocs concurrently while keeping one TID per workflow.
 
     JCo invokes callbacks concurrently.  The old deployment loop consumed one
@@ -675,6 +674,7 @@ async def _continuous_sap_event_loop(item: Project, task, activity, environment:
     workflow succeeds; the bounded worker count provides backpressure without
     dropping IDocs.
     """
+    application_variables = runtime.shared_variables.bind_application(item.id, item.shared_variables)
     project_id = item.id
     state_key = _execution_key(project_id)
     resources = {resource.id: resource for resource in item.resources}

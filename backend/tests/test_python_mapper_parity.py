@@ -456,6 +456,7 @@ asyncio.run(main())
         task['task_variables'] = [dict(name='error', data_type='string', value='task value')]
         task['activities'].insert(1, dict(id='Assign', name='Assign', type='basic', config={
             'operation': 'assign', 'variable': 'error', 'value': 123,
+            'errorPolicy': {'outputVariable': 'error', 'action': 'fail'},
         }))
         task['transitions'] = [dict(id='attempt', source='Start', target='Assign'),
                                dict(id='failure', source='Assign', target='End', type='error')]

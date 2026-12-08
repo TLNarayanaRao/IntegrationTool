@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import keyword
+import posixpath
 import re
 from pathlib import Path
 from pprint import pformat
@@ -275,8 +276,14 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
         schema_references.update(known_schemas)
     selected_schema_ids = {id(known_schemas[name]) for name in schema_references}
     # Follow XSD include/import schemaLocation and JSON Schema $ref values.
+    schema_paths: dict[str, list[dict]] = {}
     schema_aliases: dict[str, dict] = {}
+    xsd_catalog = []
     for schema in project.get('schemas') or []:
+        source = str(schema.get('source_path') or schema.get('name') or '').replace('\\', '/')
+        schema_paths.setdefault(posixpath.normpath(source), []).append(schema)
+        if source.lower().endswith('.xsd'):
+            xsd_catalog.append(schema)
         for alias in (str(schema.get('id') or ''), str(schema.get('name') or '')):
             if alias:
                 schema_aliases[alias] = schema
@@ -285,15 +292,28 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
     while pending_schemas:
         schema = pending_schemas.pop()
         content = str(schema.get('content') or '')
+        source = str(schema.get('source_path') or schema.get('name') or '').replace('\\', '/')
+        # The runtime resolves imports without a location by namespace and
+        # rejects ambiguous matches. Preserve that offline catalog in the archive.
+        if source.lower().endswith('.xsd') and any(
+            'schemaLocation' not in tag for tag in re.findall(r'<(?:[\w.-]+:)?import\b[^>]*>', content)
+        ):
+            for dependency in xsd_catalog:
+                if id(dependency) not in selected_schema_ids:
+                    selected_schema_ids.add(id(dependency))
+                    pending_schemas.append(dependency)
         references = re.findall(r'''schemaLocation\s*=\s*["']([^"']+)["']''', content)
         references.extend(re.findall(r'''["']\$ref["']\s*:\s*["']([^"']+)["']''', content))
         for reference in references:
             path = reference.split('#', 1)[0].replace('\\', '/')
             if not path: continue
-            dependency = schema_aliases.get(path) or schema_aliases.get(path.rsplit('/', 1)[-1])
-            if dependency is not None and id(dependency) not in selected_schema_ids:
-                selected_schema_ids.add(id(dependency))
-                pending_schemas.append(dependency)
+            relative = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
+            exact = schema_paths.get(relative) or schema_paths.get(path)
+            fallback = schema_aliases.get(path) or schema_aliases.get(path.rsplit('/', 1)[-1])
+            for dependency in exact or ([fallback] if fallback is not None else []):
+                if id(dependency) not in selected_schema_ids:
+                    selected_schema_ids.add(id(dependency))
+                    pending_schemas.append(dependency)
     selected_schemas = [schema for schema in project.get('schemas') or [] if id(schema) in selected_schema_ids]
     return selected_resources, selected_schemas
 
@@ -1434,7 +1454,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                 _mapper_schema_config(config, project.get('schemas', []), activity.get('name'))
             if project.get('custom_functions'): config['customFunctions'] = list({item['name']:item for item in [*config.get('customFunctions', []), *project['custom_functions']]}.values())
             variable_access = activity['type'] == 'basic' and config.get('operation') in {'assign', 'get_process_variable'}
-            other_variable_write = bool(config.get('outputName')) or activity['type'] == 'script_transform'
+            other_variable_write = bool(config.get('outputName') or config.get('errorPolicy')) or activity['type'] == 'script_transform'
             if variable_access or other_variable_write:
                 shadowed = set()
                 for plan in group_plans:

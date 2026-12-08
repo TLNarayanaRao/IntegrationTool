@@ -118,7 +118,38 @@ class SharedVariableResourcesTests(unittest.TestCase):
             self.assertIn('Shared Variable resource "shared-counter" was not found', result.logs[-2]['message'])
         asyncio.run(drive())
 
-    def test_standalone_archives_link_shared_schemas_and_preserve_scopes(self):
+    def test_updated_application_declaration_resets_only_its_own_value(self):
+        async def drive():
+            fixture = resource_bound_project()
+            fixture['shared_variables'].append(dict(id='kept', name='kept', scope='application', value='initial'))
+            old = Project.model_validate(fixture)
+            runtime = WorkflowRuntime()
+            before = await runtime.run(old.tasks[0], INPUTS[0], project=old)
+            self.assertEqual(before.status, 'completed', before.logs)
+            variables = runtime.shared_variables
+            old_state = variables.bind_application(old.id)
+            application = (old.id, 'local', None)
+            variables.access('set_shared_variable', {'sharedVariableId': 'kept', 'value': 'retained'},
+                             None, application=application, job={}, application_state=old_state,
+                             declarations=old.shared_variables)
+            fixture['shared_variables'][1].update(value='ready', data_type='string')
+            new = Project.model_validate(fixture)
+            manager = DebugManager(runtime)
+            started = manager.start(new, 'main', {**INPUTS[0], 'counter': 'next'}, {}, {}, [])
+            self.assertEqual(started['sharedVariables']['application'], {'counter': 'ready', 'kept': 'retained'})
+            # An older execution keeps its declaration and cannot write into the new scope.
+            variables.access('set_shared_variable', {'sharedVariableId': 'shared-counter', 'value': 99},
+                             None, application=application, job={}, application_state=old_state,
+                             declarations=old.shared_variables)
+            debug = await manager.action(started['sessionId'], 'continue')
+            self.assertEqual(debug['status'], 'completed', debug['logs'])
+            self.assertEqual(debug['output']['application'], 'ready')
+            after = await runtime.run(new.tasks[0], {**INPUTS[0], 'counter': 'done'}, project=new)
+            self.assertEqual(after.status, 'completed', after.logs)
+            self.assertEqual(after.output['application'], 'next')
+        asyncio.run(drive())
+
+    def standalone_results(self, compiler, suffix, fixture, inputs):
         code = '''
 import asyncio, json, sys
 sys.path.insert(0, sys.argv[1])
@@ -129,16 +160,75 @@ async def main():
 
 asyncio.run(main())
 '''
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / f'project.{suffix}'
+            with ZipFile(archive, 'w') as stream:
+                for name, body in compiler(fixture, {'local': []}).items():
+                    stream.writestr(name, body)
+            launched = subprocess.run([sys.executable, '-c', code, str(archive), json.dumps(inputs)], cwd=directory,
+                                      text=True, capture_output=True, timeout=30)
+            self.assertEqual(launched.returncode, 0, launched.stderr)
+            return json.loads(launched.stdout)
+
+    def test_standalone_archives_link_shared_schemas_and_preserve_scopes(self):
         for compiler, suffix in ((raw_python_files, 'pympkg'), (engine_python_files, 'pyifpkg')):
-            with self.subTest(archive=suffix), tempfile.TemporaryDirectory() as directory:
-                archive = Path(directory) / f'project.{suffix}'
-                with ZipFile(archive, 'w') as stream:
-                    for name, body in compiler(resource_bound_project(), {'local': []}).items():
-                        stream.writestr(name, body)
-                launched = subprocess.run([sys.executable, '-c', code, str(archive), json.dumps(INPUTS)], cwd=directory,
-                                          text=True, capture_output=True, timeout=30)
-                self.assertEqual(launched.returncode, 0, launched.stderr)
-                self.assert_results(json.loads(launched.stdout))
+            with self.subTest(archive=suffix):
+                self.assert_results(self.standalone_results(compiler, suffix, resource_bound_project(), INPUTS))
+
+    def test_variable_xsd_catalog_in_run_debug_and_standalone_archives(self):
+        fixture = resource_bound_project()
+        root = fixture['schemas'][0]
+        root.update(source_path='orders/orders.xsd', content='''<xs:schema
+            xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dep="urn:types">
+            <xs:import namespace="urn:types"/>
+            <xs:element name="other" type="xs:string"/>
+            <xs:element name="order" type="dep:Order"/>
+        </xs:schema>''')
+        fixture['schemas'].extend([
+            {'id': 'types', 'name': 'types.xsd', 'source_path': 'common/types.xsd', 'content': '''<xs:schema
+                xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:types">
+                <xs:include schemaLocation="parts/base.xsd"/>
+            </xs:schema>'''},
+            {'id': 'base', 'name': 'base.xsd', 'source_path': 'common/parts/base.xsd', 'content': '''<xs:schema
+                xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                <xs:simpleType name="Order"><xs:restriction base="xs:positiveInteger"/></xs:simpleType>
+            </xs:schema>'''},
+            {'id': 'unrelated', 'name': 'base.xsd', 'source_path': 'unrelated/base.xsd', 'content': '''<xs:schema
+                xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:unrelated"/>'''},
+        ])
+        task = fixture['tasks'][0]
+        task['task_variables'] = [dict(name='orderInput', value='<order>1</order>', data_type='string',
+                                       schema_id='multi', schema_root='order')]
+        task['activities'].insert(-1, dict(id='Read-Task', name='Read-Task', type='basic',
+                                         config=dict(operation='get_process_variable', variable='orderInput')))
+        edge = next(edge for edge in task['transitions'] if edge['source'] == 'Read-Order')
+        edge['target'] = 'Read-Task'
+        task['transitions'].append(dict(id='task-end', source='Read-Task', target='End'))
+        task['activities'][-1]['config']['inputMappings']['task'] = '${Read-Task.value}'
+        project = Project.model_validate(fixture)
+
+        async def drive():
+            runtime = WorkflowRuntime()
+            run = await runtime.run(project.tasks[0], INPUTS[0], project=project)
+            self.assertEqual(run.status, 'completed', run.logs)
+            manager = DebugManager(WorkflowRuntime())
+            started = manager.start(project, 'main', INPUTS[0], {}, {}, [], pause_on_error=False)
+            debug = await manager.action(started['sessionId'], 'continue')
+            self.assertEqual(debug['status'], 'completed', debug['logs'])
+            self.assertEqual(debug['output'], run.output)
+            return run.output
+
+        expected = asyncio.run(drive())
+        self.assertEqual(expected['task'], '<order>1</order>')
+        self.assertEqual(expected['order'], '<order>7</order>')
+        for compiler, suffix in ((raw_python_files, 'pympkg'), (engine_python_files, 'pyifpkg')):
+            with self.subTest(archive=suffix):
+                self.assertEqual(self.standalone_results(compiler, suffix, fixture, INPUTS[:1]), [expected])
+        # With an explicit location the compiler must resolve the include
+        # relative to the importing schema, even when another file shares the basename.
+        root['content'] = root['content'].replace('namespace="urn:types"/>',
+                                                   'namespace="urn:types" schemaLocation="../common/types.xsd"/>')
+        self.assertEqual(self.standalone_results(raw_python_files, 'pympkg', fixture, INPUTS[:1]), [expected])
 
     def test_project_save_export_and_validation_endpoint(self):
         from fastapi.testclient import TestClient
@@ -148,6 +238,10 @@ asyncio.run(main())
         fixture['id'] += f'-{uuid4().hex}'
         url = f"/api/projects/{fixture['id']}"
         client = TestClient(app)
+        duplicate = {'name': 'counter', 'value': 1, 'data_type': 'integer'}
+        rejected_task = client.post('/api/task-variables/validate', json={'variables': [duplicate, duplicate]})
+        self.assertEqual(rejected_task.status_code, 422)
+        self.assertIn('unique within a task', rejected_task.text)
         payload = {'variables': fixture['shared_variables'], 'schemas': fixture['schemas']}
         self.assertEqual(client.post('/api/shared-variables/validate', json=payload).status_code, 200)
         rejected = client.post('/api/shared-variables/validate', json={**payload, 'variables': [

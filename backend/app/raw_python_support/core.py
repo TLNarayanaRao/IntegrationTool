@@ -388,7 +388,11 @@ async def _execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: 
                 continue
             fault = {'type': getattr(error, 'fault_type', type(error).__name__), 'description': str(error), 'activityId': activity_id}
             if retry_boolean(policy.get('includeInput', True)): fault['input'] = ctx.last
-            if policy.get('outputVariable'): ctx.variables[policy['outputVariable']] = fault
+            if fault_variable := policy.get('outputVariable'):
+                if fault_variable in raw.get('_protectedTaskVariables', ()):
+                    logging.warning('%s skipped writing its error to Task Variable "%s". Use Assign to update it.', name, fault_variable)
+                else:
+                    ctx.variables[fault_variable] = fault
             if policy.get('action') == 'ignore': return ctx.last
             if policy.get('action') == 'continue': return fault
             raise

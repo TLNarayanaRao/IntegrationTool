@@ -688,7 +688,8 @@ class WorkflowRuntime(DataFormats):
             if application_variables is None:
                 application_variables = branch_context.get('_applicationVariables')
         if application_variables is None:
-            application_variables = self.shared_variables.bind_application(getattr(project, 'id', None))
+            application_variables = self.shared_variables.bind_application(
+                getattr(project, 'id', None), getattr(project, 'shared_variables', ()))
         variable_environment = variable_environment or (branch_context or {}).get('_variableEnvironment') or environment or getattr(project, 'active_environment', '') or 'local'
         owns_deliveries = delivery_scope is None
         if owns_deliveries:
@@ -1120,7 +1121,13 @@ class WorkflowRuntime(DataFormats):
                     continue
                 fault = {'type': getattr(exc, 'fault_type', exc.__class__.__name__), 'description': str(exc), 'activityId': activity.id}
                 if self.as_bool(policy.get('includeInput', True)): fault['input'] = ctx.get('last')
-                if policy.get('outputVariable'): ctx.setdefault('vars', {})[policy['outputVariable']] = fault
+                if fault_variable := policy.get('outputVariable'):
+                    if fault_variable in declared_task_variables(ctx.get('_process')) - shadowed_task_variables(ctx):
+                        self.log(ctx.setdefault('logs', []), 'WARN',
+                                 f'{activity.name} skipped writing its error to Task Variable "{fault_variable}". Use Assign to update it.',
+                                 activity.id)
+                    else:
+                        ctx.setdefault('vars', {})[fault_variable] = fault
                 if policy.get('action') == 'continue': return fault
                 if policy.get('action') == 'ignore': return ctx.get('last')
                 raise

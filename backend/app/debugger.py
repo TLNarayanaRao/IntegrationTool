@@ -155,7 +155,7 @@ class DebugManager:
         group_plans = self.runtime.compile_groups(task)
         deliveries = set()
         context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
-        context['_applicationVariables'] = self.runtime.shared_variables.bind_application(project.id)
+        context['_applicationVariables'] = self.runtime.shared_variables.bind_application(project.id, project.shared_variables)
         context['_variableEnvironment'] = environment or 'local'
         operation = starters[0].config.get('operation')
         continuous_listener = not test_mode and operation in CONTINUOUS_EVENT_OPERATIONS.get(starters[0].type, ())

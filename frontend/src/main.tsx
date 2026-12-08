@@ -101,7 +101,7 @@ import {
 import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
 import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContractRefresh";
 import { sampleMappingImpact } from "./sampleMappingImpact";
-import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
+import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, activityGroupVariables, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
 import TransitionConditionEditor, { renameTransitionReference } from "./TransitionConditionEditor";
 import { activityCircuitDefaults, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, newEndpointDraft, type EndpointConfig } from "./HttpEndpointSetup";
@@ -1415,6 +1415,13 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   const issues: ValidationIssue[] = [], ids = new Set(task.activities.map((item) => item.id));
   const add = (severity: ValidationIssue["severity"], category: string, message: string, remedy: string, activityId?: string, target?: ValidationIssue["target"]) =>
     issues.push({ id: `${task.id}-${issues.length}`, severity, category, message, remedy, taskId: task.id, activityId, target });
+  const schemaIds = new Set(project.schemas.map(schema => schema.id));
+  for (const variable of task.task_variables || []) {
+    if (variable.schema_id && !schemaIds.has(variable.schema_id)) {
+      add("error", "Task Variable", `${variable.name} references a missing schema.`,
+        "Open Resources → Task Variables and select an available schema for this task's variable.");
+    }
+  }
   const events = taskEntryActivities(task.activities, task.transitions);
   const properties = new Map((project.properties[environment] || []).map(property => [property.key, property.value]));
   const configuredConnectionId = (value: unknown) => {
@@ -1500,12 +1507,27 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   task.activities.forEach((item) => {
     const operation = item.config.operation || "";
     const connectionId = configuredConnectionId(item.config.resourceId);
+    const faultVariable = item.config.errorPolicy?.outputVariable;
+    if (task.task_variables?.some(variable => variable.name === faultVariable) &&
+        activityGroupVariables(item, task, [], [], [], false).some(variable => variable.name === faultVariable && variable.scope === "Task variable")) {
+      add("error", "Task Variable", `${item.name} writes its error directly to Task Variable "${faultVariable}".`,
+        "Use a separate error output variable or use Assign on the error path.", item.id);
+    }
     if (isSharedVariableActivity(item)) {
       const config = item.config || {};
-      if (config.sharedVariableId ? !sharedVariableForConfig(config, project.shared_variables || []) : !(String(config.name || "").trim() || config.inputMappings?.name)) {
+      const variable = sharedVariableForConfig(config, project.shared_variables || []);
+      if (config.sharedVariableId ? !variable : !(String(config.name || "").trim() || config.inputMappings?.name)) {
         add("error", "Shared Variable", `${item.name} needs a shared variable resource.`,
           "Declare it under Resources → Shared Variables and select it in Configuration.", item.id);
+      } else if (variable?.schema_id && !schemaIds.has(variable.schema_id)) {
+        add("error", "Shared Variable", `${variable.name} references a missing schema.`,
+          "Open Resources → Shared Variables and select an available schema.", item.id);
       }
+    }
+    if (item.type === "basic" && ["assign", "get_process_variable"].includes(operation) &&
+        !String(item.config.variable || "").trim() && !item.config.inputMappings?.variable) {
+      add("error", "Task Variable", `${item.name} needs a task variable.`,
+        "Declare it under Resources → Task Variables and select it in Configuration.", item.id);
     }
     for (const issue of activityMappingIssues(item,task,project.tasks,project.schemas,project.resources, false, project.shared_variables)) {
       add('error','Input mapping',`${item.name} / ${issue.path}: ${issue.error}`,'Review this field in the Input tab before exporting or deploying.',item.id,{kind:"input",field:issue.target});

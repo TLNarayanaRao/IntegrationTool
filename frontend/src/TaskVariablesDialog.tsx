@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import ModalLayer from "./ModalLayer";
 import { isXsdSchema } from "./schemaAssets";
 import { xsdStructures } from "./xsdSelection";
@@ -41,14 +41,7 @@ function initialValueType(value: JSONValue, selected: VariableType) {
   return typeof value === selected;
 }
 
-export default function TaskVariablesDialog(props: EditorProps) {
-  return <ModalLayer onKeyDown={event => {
-    event.stopPropagation();
-    if (event.key === "Escape") props.onClose();
-  }}><TaskVariablesEditor {...props}/></ModalLayer>;
-}
-
-function TaskVariablesEditor({ taskName, variables, schemas, referenceOwners, onSave, onClose, readOnly, shared, taskOwner }: EditorProps) {
+export default function TaskVariablesDialog({ taskName, variables, schemas, referenceOwners, onSave, onClose, readOnly, shared, taskOwner }: EditorProps) {
   const title = `${shared ? "Shared Variables" : "Task Variables"} · ${taskName}`;
   const [draft, setDraft] = useState(() => variables.map(({ id, name, value, data_type, schema_id, schema_root, scope }) => ({
     name, dataType: data_type ?? "any" as VariableType, schemaId: schema_id || "", schemaRoot: schema_root || "",
@@ -59,6 +52,11 @@ function TaskVariablesEditor({ taskName, variables, schemas, referenceOwners, on
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [edited, setEdited] = useState(false);
+  const validation = useRef<AbortController | null>(null);
+  const close = () => {
+    validation.current?.abort();
+    onClose();
+  };
   const choices = schemas.filter(schema => /\.(json|xml|xsd|schema)$/i.test(schemaPath(schema)));
   const changeDraft = (rows: typeof draft) => {setDraft(rows); setError(""); setEdited(true);};
   const edit = (index: number, change: Partial<typeof draft[number]>) => {
@@ -108,27 +106,32 @@ function TaskVariablesEditor({ taskName, variables, schemas, referenceOwners, on
     }
     setError("");
     setBusy(true);
+    const request = new AbortController();
+    validation.current = request;
     try {
       if (shared || entries.some(variable => variable.schema_id)) {
         const response = await fetch(shared ? "/api/shared-variables/validate" : "/api/task-variables/validate", {method: "POST", headers: {"content-type": "application/json"},
-          body: JSON.stringify({variables: entries, schemas: choices})});
+          signal: request.signal, body: JSON.stringify({variables: entries, schemas: choices})});
         if (!response.ok) {
           const result = await response.json();
           throw new Error(typeof result.detail === "string" ? result.detail : "Could not validate the selected schemas.");
         }
       }
-      onSave(entries);
+      if (!request.signal.aborted) onSave(entries);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not validate task variables.");
+      if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not validate variables.");
     } finally {
-      setBusy(false);
+      if (!request.signal.aborted) setBusy(false);
     }
   };
 
-  return <form className="runtime-modal task-variables-dialog" role="dialog" aria-modal="true" aria-label={title}
+  return <ModalLayer onKeyDown={event => {
+    event.stopPropagation();
+    if (event.key === "Escape") close();
+  }}><form className="runtime-modal task-variables-dialog" role="dialog" aria-modal="true" aria-label={title}
       onSubmit={event => { event.preventDefault(); void save(); }}>
       <header><b>{title}</b>
-        <button type="button" aria-label={shared ? "Close shared variables" : "Close task variables"} onClick={onClose}>×</button></header>
+        <button type="button" aria-label={shared ? "Close shared variables" : "Close task variables"} onClick={close}>×</button></header>
       <main className="task-variable-fields">
         {taskOwner && <label className="task-variable-owner">
           Owning task
@@ -165,7 +168,7 @@ function TaskVariablesEditor({ taskName, variables, schemas, referenceOwners, on
             {row.schemaId && !schema && <option value={row.schemaId}>{row.schemaId} (missing)</option>}
             {choices.map(choice => <option key={choice.id} value={choice.id}>{schemaPath(choice)}</option>)}
           </select></label>
-          {shared && schema && (schema.sample || /\.xml$/i.test(schemaPath(schema))) && !isXsdSchema(schema.content) &&
+          {schema && (schema.sample || /\.xml$/i.test(schemaPath(schema))) && !isXsdSchema(schema.content) &&
             <button type="button" onClick={() => edit(index, {text: schema.content})}>Use sample value</button>}
           {!!roots.length && <label>XSD root<select value={row.schemaRoot || roots[0].id.slice("element|".length)}
             onChange={event => edit(index, {schemaRoot: event.target.value})}>
@@ -176,8 +179,8 @@ function TaskVariablesEditor({ taskName, variables, schemas, referenceOwners, on
       </fieldset></main>
       <footer>
         {error && <span role="alert">{error}</span>}
-        <button type="button" onClick={onClose}>Cancel</button>
+        <button type="button" onClick={close}>Cancel</button>
         <button className="primary" type="submit" disabled={busy || readOnly}>{busy ? "Validating…" : "Save variables"}</button>
       </footer>
-    </form>;
+    </form></ModalLayer>;
 }

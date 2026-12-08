@@ -37,6 +37,8 @@ def initial_task_variables(task, schemas=()):
     values = {}
     assets = {item.id: item for item in schemas} if any(item.schema_id for item in task.task_variables) else {}
     for variable in task.task_variables:
+        if variable.name in values:
+            raise ValueError('Task variable names must be unique within a task')
         validate_variable_binding(variable.name, variable.value, (variable.schema_id, variable.schema_root), assets)
         values[variable.name] = deepcopy(variable.value)
     return values
@@ -77,11 +79,27 @@ class SharedVariables:
     def __init__(self):
         self.lock = RLock()
         self.applications = {}
+        self.declarations = {}
 
-    def bind_application(self, project_id):
+    def bind_application(self, project_id, declarations=None):
         # Existing jobs keep this generation after Stop. New jobs get fresh state.
         with self.lock:
-            return self.applications.setdefault(project_id, {})
+            state = self.applications.setdefault(project_id, {})
+            if declarations is None:
+                return state
+            current = {item.name: item for item in declarations if item.scope == 'application'}
+            previous = self.declarations.get(project_id, {})
+            if current != previous:
+                changed = {name for name in current.keys() | previous.keys() if current.get(name) != previous.get(name)}
+                # Values in the state are immutable to callers. Copy the buckets so
+                # an in-flight job on the old declaration cannot rewrite the new state.
+                state = {
+                    key: (dict(values) if key[1] else {name: value for name, value in values.items() if name not in changed})
+                    for key, values in state.items()
+                }
+                self.applications[project_id] = state
+                self.declarations[project_id] = deepcopy(current)
+            return state
 
     def copy_application(self, state, environment):
         with self.lock:
@@ -133,6 +151,7 @@ class SharedVariables:
 
     def clear_application(self, project_id):
         with self.lock:
+            self.declarations.pop(project_id, None)
             state = self.applications.pop(project_id, None)
             if state is not None:
                 state.clear()

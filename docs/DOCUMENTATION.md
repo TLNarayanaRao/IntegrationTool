@@ -99,6 +99,9 @@ Optionally select a file from **Schemas**. JSON schemas and samples use JSON
 values. XML and XSD use XML text, and an XSD with multiple document roots
 lets you choose which root to validate. The selected schema validates the
 initial value and each Assign update. Click **Save variables** and save the project.
+Use **Use sample value** to fill the initial value from a JSON or XML sample.
+Validate Task reports missing schema assets and variable activities that
+still need a variable selected.
 
 Each starter job and subtask call initializes its own values. Parallel
 branches within a task start with separate copies of the values at the fork.
@@ -112,6 +115,8 @@ variable** dropdown in **Configuration**. The list shows declarations on the
 current task. **Assign** rejects values of the wrong type before it changes the
 variable. For example, an Integer accepts `7` and rejects `"7"` and `true`.
 **Get Task Variable** returns the stored JSON value in its declared type.
+Use **Assign** on the error path to update a declared Task Variable from a
+fault. An activity's error output variable can store the fault separately.
 **Number** accepts both integers and decimals. Existing bindings remain
 available, and variables declared as **Any JSON value** retain flexible typing.
 You can also read a variable
@@ -129,6 +134,10 @@ subtask runs independently. **Application** scope shares values across jobs
 in a project, environment, and running runtime process. Stopping the application
 or deleting the project clears those values. A restarted runtime or another
 worker starts with its own values.
+When Studio starts a new execution after an Application declaration changes,
+the edited variable starts from its new declaration. Other Application
+variables keep their assigned values. Executions already in progress keep
+their original declaration and state.
 In Debug, **Variables → Shared Variables** shows both scopes. The Activity
 Test Bench uses an isolated copy of the two scopes.
 To declare a reusable value, open **Resources → Shared Variables → Manage
@@ -136,6 +145,8 @@ shared variables**. Choose **Application** or **Job**, then select **Constant
 (no schema)** or a project JSON, XML, or XSD asset. For an XSD, choose the
 document root. Enter the initial value as JSON, or as XML text for XML and XSD
 assets. **Use sample value** fills the initial value from a sample asset.
+Keep any XSD imports and includes in the workspace. Both Python archives
+carry the offline schema dependencies used by Task and Shared Variables.
 Choose the declaration in the **Shared variable resource** dropdown on Set
 and Get Shared Variable. The declaration determines the scope for all linked
 activities. Edit the scope in Resources to change those activities together.
