@@ -13,6 +13,7 @@ import posixpath
 import re
 from pathlib import Path
 from pprint import pformat
+from urllib.parse import unquote
 
 if __package__:
     from .flow_intake import graph_starters, starter_mode
@@ -278,12 +279,18 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
     # Follow XSD include/import schemaLocation and JSON Schema $ref values.
     schema_paths: dict[str, list[dict]] = {}
     schema_aliases: dict[str, dict] = {}
+    json_schema_ids: dict[str, list[dict]] = {}
     xsd_catalog = []
     for schema in project.get('schemas') or []:
         source = str(schema.get('source_path') or schema.get('name') or '').replace('\\', '/')
         schema_paths.setdefault(posixpath.normpath(source), []).append(schema)
         if source.lower().endswith('.xsd'):
             xsd_catalog.append(schema)
+        elif source.lower().endswith(('.json', '.schema')) and not schema.get('sample'):
+            try: definition = json.loads(schema.get('content') or '')
+            except (TypeError, ValueError): definition = None
+            if isinstance(definition, dict) and isinstance(definition.get('$id'), str):
+                json_schema_ids.setdefault(definition['$id'], []).append(schema)
         for alias in (str(schema.get('id') or ''), str(schema.get('name') or '')):
             if alias:
                 schema_aliases[alias] = schema
@@ -303,12 +310,12 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
                     selected_schema_ids.add(id(dependency))
                     pending_schemas.append(dependency)
         references = re.findall(r'''schemaLocation\s*=\s*["']([^"']+)["']''', content)
-        references.extend(re.findall(r'''["']\$ref["']\s*:\s*["']([^"']+)["']''', content))
+        references.extend(re.findall(r'''["']\$(?:ref|dynamicRef|recursiveRef)["']\s*:\s*["']([^"']+)["']''', content))
         for reference in references:
             path = reference.split('#', 1)[0].replace('\\', '/')
             if not path: continue
-            relative = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
-            exact = schema_paths.get(relative) or schema_paths.get(path)
+            relative = posixpath.normpath(posixpath.join(posixpath.dirname(source), unquote(path)))
+            exact = json_schema_ids.get(path) or schema_paths.get(relative) or schema_paths.get(path)
             fallback = schema_aliases.get(path) or schema_aliases.get(path.rsplit('/', 1)[-1])
             for dependency in exact or ([fallback] if fallback is not None else []):
                 if id(dependency) not in selected_schema_ids:

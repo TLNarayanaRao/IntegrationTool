@@ -11,8 +11,8 @@ import EndpointSchemaPicker, { savedSchemaChoice, schemaChoiceName } from "./End
 import HttpContentTypePicker, { HttpContentTypeCheckboxes, savedContentTypes } from "./HttpContentTypePicker";
 import HttpRequestParameters, { type RequestParameter } from "./HttpRequestParameters";
 import SharedConnectionSelect, { type SharedConnection } from "./SharedConnectionSelect";
-import type { SharedVariable } from "./TaskVariablesDialog";
-import { bindSharedVariableConfig, isSharedVariableActivity, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
+import type { SharedVariable, TaskVariable } from "./TaskVariablesDialog";
+import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import TransformationTools from "./TransformationTools";
 import TransformerFeatures, {TransformStreamEditor} from "./TransformerFeatures";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -1690,10 +1690,10 @@ export function activityContract(n: any): Contract {
   return base;
 }
 
-function schemaDataFields(value: any, schemaPath?: string, schemaDocuments?: any[]): DataField[] {
+function schemaDataFields(value: any, schemaPath?: string, schemaDocuments?: any[], rootArrayItems = false): DataField[] {
   if (!value) return [];
   const config = typeof value === "string" ? { targetSchemaText: value } : { targetSchema: value };
-  return transformSchemaFields({...config, schemaPath, schemaDocuments}).map((field) => ({...d(field.path, field.name, field.type), minOccurs: field.minOccurs, maxOccurs: field.maxOccurs, repeating: field.repeating, required: field.required, xmlNamespace: field.xmlNamespace, xmlName: field.xmlName, xmlChoices: field.xmlChoices}));
+  return transformSchemaFields({...config, schemaPath, schemaDocuments, rootArrayItems}).map((field) => ({...d(field.path, field.name, field.type), minOccurs: field.minOccurs, maxOccurs: field.maxOccurs, repeating: field.repeating, required: field.required, xmlNamespace: field.xmlNamespace, xmlName: field.xmlName, xmlChoices: field.xmlChoices}));
 }
 
 export function formatSchemaOutputFields(node: any, fields: DataField[]): DataField[] {
@@ -1751,26 +1751,45 @@ function selectedSharedVariable(node: any, variables: SharedVariable[]) {
   return isSharedVariableActivity(node) ? sharedVariableForConfig(node.config || {}, variables) : undefined;
 }
 
+function variableValueContract(variable: TaskVariable, schemas: any[], includeFields = true) {
+  const asset = schemas.find(item => item.id === variable.schema_id);
+  const path = asset && (asset.source_path || asset.name);
+  if (asset && (/\.(xml|xsd)$/i.test(path) || isXsdSchema(asset.content))) return {type: "string", fields: []};
+  let type: string = variable.data_type || "any";
+  if (asset && type === "any") {
+    try {
+      const root = mappingSchemaDefinition(JSON.parse(asset.content));
+      if (typeof root?.type === "string") type = root.type;
+    } catch { /* Keep the editor usable while an asset is being repaired. */ }
+  }
+  const fields = includeFields && asset ? schemaDataFields(asset.content, path, schemas, type === "array") : [];
+  return {type: type === "any" && fields.length ? "object" : type, fields};
+}
+
+function variableContractFields(field: DataField, type: string, fields: DataField[]) {
+  return [{...field, type, ...(type === "array" ? {repeating: true} : {})},
+    ...fields.map(child => ({...child, key: `${field.key}.${child.key}`}))];
+}
+
 function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: any[], resources: any[] = [], sharedVariables: SharedVariable[] = []): Contract {
   const contract = activityContract(node);
   const shared = sharedVariables.length ? selectedSharedVariable(node, sharedVariables) : undefined;
   if (shared) {
-    const schema = schemas.find(asset => asset.id === shared.schema_id);
-    const xml = schema && (/\.(xml|xsd)$/i.test(schema.source_path || schema.name) || isXsdSchema(schema.content));
-    const fields = schema && !xml ? schemaDataFields(schema.content, schema.source_path || schema.name, schemas) : [];
-    const type = xml ? "string" : shared.data_type && shared.data_type !== "any" ? shared.data_type : fields.length ? "object" : "any";
-    const typed = (value: DataField) => ({...value, type, ...(type === "array" ? {repeating: true} : {})});
-    const structured = (value: DataField) => [typed(value), ...fields.map(field => ({...field, key: `${value.key}.${field.key}`}))];
+    const {type, fields} = variableValueContract(shared, schemas);
     return {...contract,
-      input: node.config.operation === "set_shared_variable" ? contract.input.flatMap(field => field.key === "value" ? structured(field) : [field]) : [],
-      output: contract.output.flatMap(field => field.key === "value" ? structured(field) : [field])};
+      input: node.config.operation === "set_shared_variable" ? contract.input.flatMap(field => field.key === "value" ? variableContractFields(field, type, fields) : [field]) : [],
+      output: contract.output.flatMap(field => field.key === "value" ? variableContractFields(field, type, fields) : [field])};
   }
-  if (contract.configuration.some(field => field.type === "taskVariable") && !node.config?.inputMappings?.variable) {
-    const variable = activityGroupVariables(node, task, [], [], [], false).find(entry => entry.name === node.config?.variable);
-    if (variable?.type && variable.type !== "any") {
-      const type = variable.type;
-      return {...contract, input: contract.input.map(field => ({...field, type})),
-        output: contract.output.map(field => field.key === "value" ? {...field, type} : field)};
+  if (contract.configuration.some(field => field.type === "taskVariable")) {
+    const nameMapping = node.config?.inputMappings?.variable;
+    const name = nameMapping ? literalVariableBinding(nameMapping) : node.config?.variable;
+    const variable = name && activityGroupVariables(node, task, [], [], [], false).find(entry => entry.name === name);
+    if (variable) {
+      const declaration = variable.taskDeclaration;
+      const {type, fields} = declaration ? variableValueContract(declaration, schemas) : {type: variable.type, fields: []};
+      return {...contract,
+        input: contract.input.flatMap(field => field.key === "value" ? variableContractFields(field, type, fields) : [{...field, type}]),
+        output: contract.output.flatMap(field => field.key === "value" ? variableContractFields(field, type, fields) : [field])};
     }
   }
   if (node.type === "http_listener" || (node.type === "rest" && node.config?.operation === "receiver")) {
@@ -3167,7 +3186,8 @@ export function activityGroupVariables(node: any, task: any, tasks: any[] = [], 
     else variables[index] = variable;
   };
   for (const variable of task?.task_variables || []) {
-    add({name: variable.name, label: variable.name, type: variable.data_type || "any", scope: "Task variable", assignable: true});
+    const {type, fields} = includeFields ? variableValueContract(variable, schemas) : {type: variable.data_type || "any", fields: []};
+    add({name: variable.name, label: variable.name, type, fields, taskDeclaration: variable, scope: "Task variable", assignable: true});
   }
   active.forEach((group) => {
     const config = group.config || {}, looping = ["iterate", "for_each", "parallel_for_each", "while", "repeat", "repeat_on_error"].includes(group.type);
@@ -3865,7 +3885,7 @@ function transformSchemaFields(config: any): SchemaTreeField[] {
         }
       }
     };
-    walk(schema); return [...fields.values()];
+    walk(config.rootArrayItems ? resolve(schema)?.items : schema); return [...fields.values()];
   } catch {
     try {
       const document = new DOMParser().parseFromString(text, "application/xml");

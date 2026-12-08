@@ -511,6 +511,43 @@ asyncio.run(main())
             self.exported_result(compiler, project, {**sample, 'document': '<cancel xmlns="urn:orders">Wrong</cancel>'},
                                  error='Expected selected XSD root')
 
+    def test_linked_json_schemas_for_task_and_shared_variables(self):
+        project = self.project()
+        project['schemas'] = [
+            dict(id='order', name='order.schema.json', source_path='orders/order.schema.json', content=json.dumps({
+                'type': 'object', 'required': ['quantity', 'sku'], 'properties': {
+                    'quantity': {'$ref': '../common/quantity%20type.schema.json'},
+                    'sku': {'$ref': 'https://schemas.example.invalid/sku.schema.json'},
+                },
+            })),
+            dict(id='quantity', name='quantity type.schema.json', source_path='common/quantity type.schema.json',
+                 content='{"type":"integer","minimum":1}'),
+            dict(id='sku', name='identifier.schema.json', source_path='common/identifier.schema.json',
+                 content='{"$id":"https://schemas.example.invalid/sku.schema.json","type":"string","minLength":2}'),
+        ]
+        initial = dict(quantity=1, sku='initial')
+        task = project['tasks'][0]
+        task['task_variables'] = [dict(name='order', schema_id='order', data_type='object', value=initial)]
+        project['shared_variables'] = [dict(id='shared-order', name='order', scope='job',
+                                            schema_id='order', data_type='object', value=initial)]
+        task['activities'][1:1] = [
+            dict(id='Assign', name='Assign', type='basic', config=dict(
+                operation='assign', variable='order',
+                inputMappings={'value.quantity': '${input.quantity}', 'value.sku': '${input.sku}'})),
+            dict(id='Share', name='Share', type='basic', config=dict(
+                operation='set_shared_variable', sharedVariableId='shared-order', inputMappings={'value': '${vars.order}'})),
+            dict(id='Read', name='Read', type='basic', config=dict(
+                operation='get_shared_variable', sharedVariableId='shared-order')),
+        ]
+        task['activities'][-1]['config']['inputMappings'] = {'order': '${Read.value}'}
+        task['transitions'] = [dict(id=f'e{i}', source=a['id'], target=b['id'])
+                               for i, (a, b) in enumerate(zip(task['activities'], task['activities'][1:]))]
+        sample = dict(quantity=3, sku='stock')
+        self.assert_studio(project, sample, {'order': sample})
+        self.assert_exports(project, sample, {'order': sample}, test_zip=True)
+        for compiler in (engine_python_files, raw_python_files):
+            self.exported_result(compiler, project, {**sample, 'quantity': 0}, error='minimum of 1')
+
     def test_live_task_variables_are_read_only_and_disposed_after_debug_stops(self):
         from app.debugger import DebugManager
         from app.models import Project

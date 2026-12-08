@@ -101,6 +101,8 @@ Optionally select a file from **Schemas**. JSON schemas and samples use JSON
 values. XML and XSD use XML text, and an XSD with multiple document roots
 lets you choose which root to validate. The selected schema validates the
 initial value and each Assign update. Click **Save variables** and save the project.
+For JSON-backed declarations, Studio exposes structure fields in Assign and
+Get Task Variable, and under **Data → Task and Group Variables**.
 Use **Use sample value** to fill the initial value from a JSON or XML sample.
 Validate Task reports missing schema assets and variable activities that
 still need a variable selected.
@@ -151,6 +153,9 @@ Scroll through the declarations while keeping **Cancel** and **Save variables**
 in the footer.
 Keep any XSD imports and includes in the workspace. Both Python archives
 carry the offline schema dependencies used by Task and Shared Variables.
+JSON Schema references can use a relative project path or an ID declared
+by another schema in the project. Validation resolves these references
+locally in Studio, Run, Debug, and both Python archives.
 Choose the declaration in the **Shared variable resource** dropdown on Set
 and Get Shared Variable. The declaration determines the scope for all linked
 activities. Edit the scope in Resources to change those activities together.

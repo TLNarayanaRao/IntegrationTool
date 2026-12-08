@@ -51,6 +51,40 @@ def _offline_schema(uri):
     raise NoSuchResource(ref=uri)
 
 
+def project_json_schema_catalog(schema, source_path, documents):
+    """Resolve JSON Schema references from project documents without retrieval."""
+    from posixpath import normpath
+    from urllib.parse import quote
+    from referencing import Registry, Resource
+    from referencing.jsonschema import DRAFT202012
+
+    def uri(path):
+        relative = normpath(str(path).replace('\\', '/').lstrip('/'))
+        return 'https://mina.invalid/transform-schema/' + quote(relative, safe='/')
+
+    resources = {}
+    ambiguous = set()
+    for path, content in documents:
+        try:
+            definition = json.loads(content)
+            if not isinstance(definition, (dict, bool)):
+                continue
+            resource = Resource.from_contents(definition, default_specification=DRAFT202012)
+        except (ValueError, TypeError):
+            continue
+        for key in dict.fromkeys((uri(path), resource.id())):
+            if not key:
+                continue
+            if key in resources:
+                ambiguous.add(key)
+            resources[key] = resource
+    registry = Registry(retrieve=_offline_schema).with_resources(
+        (key, resource) for key, resource in resources.items() if key not in ambiguous)
+    if isinstance(schema, dict) and '$id' not in schema and source_path:
+        schema = {**schema, '$id': uri(source_path)}
+    return schema, registry
+
+
 def schema_errors(value, schema, registry=None):
     """Never retrieve schema URLs during validation; API refs are bundled first."""
     if isinstance(schema, str):

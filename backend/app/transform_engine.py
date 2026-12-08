@@ -5,7 +5,7 @@ import asyncio
 import threading
 
 from .script_transform import ScriptTransformError, _decode_payload, execute_details, _xml
-from .schema_validation import schema_errors
+from .schema_validation import project_json_schema_catalog, schema_errors
 from .retry_policy import retry_boolean
 
 
@@ -56,21 +56,9 @@ def validate_contract(value, config, prefix, mime=''):
             return
         document = _decode_payload(value, mime) if isinstance(value, (str, bytes)) and mime.split(';')[0].strip() == 'application/json' else value
         if isinstance(schema, str): schema = json.loads(schema)
-        from referencing import Registry, Resource
-        from referencing.jsonschema import DRAFT202012
-        from .schema_validation import _offline_schema
-        from urllib.parse import quote
-        def uri(path): return 'https://mina.invalid/transform-schema/' + quote(str(path).replace('\\', '/').lstrip('/'), safe='/')
-        registry = Registry(retrieve=_offline_schema)
-        for asset in config.get('_schemaAssets') or []:
-            try: definition = json.loads(asset.get('content') or '')
-            except (ValueError, TypeError): continue
-            if not isinstance(definition, (dict, bool)): continue
-            resource = Resource.from_contents(definition, default_specification=DRAFT202012)
-            registry = registry.with_resource(uri(asset.get('source_path') or asset.get('name')), resource)
-            if isinstance(definition, dict) and definition.get('$id'): registry = registry.with_resource(definition['$id'], resource)
-        if isinstance(schema, dict) and '$id' not in schema and config.get(prefix + 'SchemaPath'):
-            schema = {**schema, '$id': uri(config[prefix + 'SchemaPath'])}
+        documents = ((asset.get('source_path') or asset.get('name'), asset.get('content') or '')
+                     for asset in config.get('_schemaAssets') or [])
+        schema, registry = project_json_schema_catalog(schema, config.get(prefix + 'SchemaPath'), documents)
         errors = schema_errors(document, schema, registry=registry)
         if errors: raise ScriptTransformError('; '.join(errors[:10]))
     except Exception as exc:
