@@ -254,6 +254,8 @@ the task canvas, editor panels, and dialogs. **Autumn Leaves** pairs natural
 foliage with silver-grey glass. **Winter Snowfall** uses icy blue-grey glass,
 while **Gentle Rain** uses slate-grey glass under a cloudy sky. **Autumn Glass**
 and **Snowy Morning** provide still versions of the autumn and winter scenes.
+Select **Morning Sun** under **Other themes** for pearl-grey glass with static sunlight and rays. This theme is available when animated themes are disabled.
+Select **Night Moon** in the same list for dark glossy panels and a still white moon glow. It is also available when animated themes are disabled.
 The activity **Documentation** tab uses the same glossy palette. Contract details wrap below the field name in narrow editor panels.
 Use **Theme motion** to pause an active theme. Use **Animated themes** beside the selector, or
 **View → Disable animated themes**, to hide the animated choices and switch an

@@ -19,9 +19,14 @@ export function isDynamicTheme(theme: string): theme is Scene {
   return Object.prototype.hasOwnProperty.call(scenes, theme);
 }
 
-export function themeScene(theme: string): Scene | undefined {
+export function isStillTheme(theme: string): theme is "morning-sun" | "night-moon" {
+  return theme === "morning-sun" || theme === "night-moon";
+}
+
+export function themeScene(theme: string): Scene | "morning-sun" | "night-moon" | undefined {
   if (theme === "autumn") return "autumn-leaves";
   if (theme === "snowy") return "winter-snowfall";
+  if (isStillTheme(theme)) return theme;
   return isDynamicTheme(theme) ? theme : undefined;
 }
 
@@ -44,10 +49,11 @@ export default function ThemeBackdrop({theme, enabled}: {theme: string; enabled:
   const scene = themeScene(theme);
   if (!scene) return null;
 
-  return <div className="ambient-anchor" data-playback={enabled ? "playing" : "paused"} aria-hidden="true">
+  const animated = isDynamicTheme(theme);
+  return <div className="ambient-anchor" data-playback={animated && enabled ? "playing" : "paused"} aria-hidden="true">
     <div className={`ambient-backdrop ambient-${scene}`}>
       {scene === "autumn-leaves" && <img className="ambient-forest" src={autumnWoodland} alt="" draggable={false}/>}
-      {isDynamicTheme(theme) && particles[scene].map((style, index) => <i key={index} style={style}/>)}
+      {animated && particles[theme].map((style, index) => <i key={index} style={style}/>)}
     </div>
   </div>;
 }

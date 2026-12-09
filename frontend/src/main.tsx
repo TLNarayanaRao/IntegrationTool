@@ -110,7 +110,7 @@ import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, 
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
 import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, artifactNamePattern, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
 import HomeRoutes from "./HomeRoutes";
-import ThemeBackdrop, { isDynamicTheme, themeScene } from "./ThemeBackdrop";
+import ThemeBackdrop, { isDynamicTheme, isStillTheme, themeScene } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
 import { centeredCanvasScroll, fitCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
@@ -386,6 +386,8 @@ const themeOptions = [
   { value: "summer", label: "Summer Citrus", detail: "Bright lemon, aqua, and sunset coral" },
   { value: "icy", label: "Icy Blue", detail: "Cool blue glass with crisp silver accents" },
   { value: "snowy", label: "Snowy Morning", detail: "Icy blue-grey glass over a still snowy landscape" },
+  { value: "morning-sun", label: "Morning Sun", detail: "Glossy pearl-grey panels with still morning sunlight and rays" },
+  { value: "night-moon", label: "Night Moon", detail: "Dark glossy panels against a still moonlit sky" },
   { value: "creamy", label: "Creamy Latte", detail: "Warm cream, caramel, and coffee brown" },
   { value: "icecreamy", label: "Ice Cream", detail: "Playful strawberry, mint, and vanilla" },
   { value: "lunchy", label: "Lunchy Diner", detail: "Retro tomato, mustard, and pickle green" },
@@ -4338,7 +4340,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       </label>}
       </div>
        <header>
-         <IntegrationBrandArtwork className="studio-brand-art" />
+         <IntegrationBrandArtwork className="studio-brand-art" animated={!isStillTheme(theme)} />
         <nav className="crumb studio-breadcrumb" aria-label="Workspace location">
           <button type="button" onClick={workspace.savedProjects}>Projects</button><ChevronRight aria-hidden="true"/>
           <button type="button" title={project.name} onClick={() => navigateTo({ kind: "project" })}>{project.name}</button>
@@ -7153,10 +7155,10 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
     <div className="sample-gallery-footer"><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a><button onClick={onClose} disabled={!!opening}>Close</button></div></>}{error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
   </div></ModalLayer>;
 }
-function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
+function IntegrationBrandArtwork({ className = "", animated = true }: { className?: string; animated?: boolean }) {
   return <div className={`integration-brand-art ${className}`.trim()} aria-label="MINA Studio">
     <img src="/branding/mina-studio-art.png?v=2" alt="MINA — Mediation, Integration & Automation" />
-    <svg className="integration-brand-motion" viewBox="0 0 2002 786" preserveAspectRatio="none" aria-hidden="true">
+    {animated && <svg className="integration-brand-motion" viewBox="0 0 2002 786" preserveAspectRatio="none" aria-hidden="true">
       <path className="integration-brand-motion-path" d="M643 398 C762 158 1011 158 1131 398 C1279 70 1456 66 1653 88" />
       <path className="integration-brand-static-track-mask" pathLength="1" d="M643 398 C762 158 1011 158 1131 398 C1279 70 1456 66 1653 88" />
       <path className="integration-brand-static-track-mask artwork-alignment" d="M657 447 C782 177 1032 177 1154 447 C1300 70 1490 65 1692 103" />
@@ -7180,7 +7182,7 @@ function IntegrationBrandArtwork({ className = "" }: { className?: string }) {
         <path className="myna-beak" d="M67 -13 L105 -2 L69 1 Z" />
         <path className="myna-wing-mark" d="M-23 -13 C-3 -26 19 -20 34 -7 C12 -11 -3 -3 -17 8 Z" />
       </g>
-    </svg>
+    </svg>}
   </div>;
 }
 function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, appearance, runtimeWork }: any) {
@@ -7202,7 +7204,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
     if (value) { setCreateOpen(false); createProject(value); }
   };
   return <div className="project-home mina-launch-home">
-     <header><IntegrationBrandArtwork className="home-brand-art"/><div className="workspace-home-actions">
+     <header><IntegrationBrandArtwork className="home-brand-art" animated={!isStillTheme(appearance.theme)}/><div className="workspace-home-actions">
        <button type="button" onClick={openSavedProjects}>Saved projects</button>
        <button type="button" onClick={openDeployments}>Deployment Explorer</button>
        <ThemePicker appearance={appearance}/>
@@ -7210,7 +7212,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
      <main>
       <section className="mina-live-map" aria-label="System integration map">
         <div className="home-grid"/><div className="home-aurora one"/><div className="home-aurora two"/>
-        <HomeRoutes/>
+        <HomeRoutes animated={!isStillTheme(appearance.theme)}/>
         <div className="system-node edge website"><Monitor/><span><b>Website</b><small>Web · Portal · Commerce</small></span></div>
         <div className="system-node source api"><Globe/><span><b>API</b><small>HTTP · REST · SOAP</small></span></div>
         <div className="system-node source sap-system"><img className="vendor-logo sap-logo" src="/vendor-logos/sap.svg" alt=""/><span><b>SAP</b><small>ECC · S/4HANA · IDoc</small></span></div>
@@ -9040,7 +9042,7 @@ function StudioWorkspace() {
     document.body.dataset.theme = theme;
     const scene = themeScene(theme);
     document.body.toggleAttribute("data-ambient", !!scene);
-    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain");
+    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain" || scene === "morning-sun");
     localStorage.setItem("mina-theme", selectedTheme);
     localStorage.setItem("mina-animated-themes", animatedThemes ? "on" : "off");
     localStorage.setItem("mina-plain-theme-mode", plainMode);

@@ -30,6 +30,22 @@ body[data-theme="gentle-rain"] {
   --seasonal-canvas: #91abb7a0;
 }
 
+body[data-theme="morning-sun"] {
+  --shell: #bdc5cb; --panel: #d6dade; --panel2: #ececeb; --surface: #e1e4e5;
+  --line: #7d8992; --text: #000; --muted: #38454e; --accent: #2b5368; --accent2: #4b606c;
+  --glow: #486c8040;
+  --seasonal-canvas: #cbd4db42;
+  --morning-action: #c8d8e2;
+}
+
+body[data-theme="night-moon"] {
+  color-scheme: dark;
+  --shell: #080d17; --panel: #141e2e; --panel2: #253449; --surface: #111a28;
+  --line: #586c86; --text: #fff; --muted: #c1cddd; --accent: #c2dbff; --accent2: #aebfdf;
+  --glow: #b7d6ff31;
+  --moon-hover: #31445c;
+}
+
 body[data-theme="rising-bubbles"] {
   --shell: #0e202d; --panel: #153243; --panel2: #1d4256; --surface: #102a3a;
   --line: #3d6b81; --text: #e9f9ff; --muted: #a6c9d9; --accent: #79dcdf; --accent2: #9bbcf7;
@@ -117,6 +133,65 @@ body[data-ambient] { isolation: isolate; }
 
 .ambient-winter-snowfall {
   background: radial-gradient(ellipse at 73% 17%, #e7f1faa8, transparent 52%), linear-gradient(155deg, #abbdd0, #7c96af 64%, #667c96);
+}
+
+.ambient-morning-sun {
+  --sun-x: 76%;
+  --sun-y: clamp(178px, 34%, 330px);
+  background:
+    radial-gradient(ellipse at var(--sun-x) var(--sun-y), #fff4d1 0%, #f6e8c4a6 24%, transparent 64%),
+    linear-gradient(158deg, #7899b8, #bfcfda 52%, #e2e5e5);
+}
+.ambient-morning-sun::before,
+.ambient-morning-sun::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.ambient-morning-sun::before {
+  background: repeating-conic-gradient(from 8deg at var(--sun-x) var(--sun-y),
+    transparent 0deg 13deg, #fff4ce24 17deg, #fff4cea8 20deg, #fff4ce38 25deg, transparent 30deg);
+  mask-image: radial-gradient(ellipse at var(--sun-x) var(--sun-y), black 10%, #000b 48%, transparent 86%);
+}
+.ambient-morning-sun::after {
+  background: radial-gradient(circle at var(--sun-x) var(--sun-y),
+    #fffdf4 0 26px, #fff5d5 29px, #ffeac3ba 34px, #ffedc645 64px, transparent 95px);
+}
+body:is([data-theme="morning-sun"], [data-theme="night-moon"]) .mina-live-map
+  :is(.home-grid, .home-aurora, .system-node, .mina-core > i) {
+  animation: none;
+}
+
+.ambient-night-moon {
+  --moon-x: 91%;
+  --moon-y: clamp(208px, 37%, 358px);
+  background:
+    radial-gradient(ellipse at var(--moon-x) var(--moon-y), #eaf3ff5c 0%, #c4d9ff29 23%, transparent 61%),
+    linear-gradient(155deg, #080c16 5%, #111d31 58%, #1f3049);
+}
+.ambient-night-moon::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(from 25deg at var(--moon-x) var(--moon-y),
+    transparent 0deg 113deg, #cbe2ff12 135deg, #f3f7ff22 159deg, #d7e6ff14 187deg, transparent 218deg);
+  mask-image: radial-gradient(ellipse at var(--moon-x) var(--moon-y), black 14%, #0008 53%, transparent 88%);
+}
+.ambient-night-moon::after {
+  content: "";
+  position: absolute;
+  left: var(--moon-x);
+  top: var(--moon-y);
+  width: clamp(54px, 6.5vw, 96px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse at 37% 39%, #6b7c914d, transparent 23%),
+    radial-gradient(ellipse at 55% 53%, #6b7c9142, transparent 21%),
+    radial-gradient(ellipse at 39% 67%, #78879b5c, transparent 17%),
+    radial-gradient(circle at 59% 44%, #fff 18%, #edf4ff 61%, #b5c3d8 93%);
+  box-shadow: 0 0 18px 5px #f1f7ff99, 0 0 70px 24px #d3e5ff54;
 }
 .ambient-winter-snowfall::before {
   content: "";
@@ -350,6 +425,69 @@ body[data-ambient] :is(.viewport-modal-layer > [role="dialog"], .viewport-modal-
 body[data-ambient] .viewport-modal-layer > :is([role="dialog"], .home-create-dialog) > :is(header, main, footer) {
   background-color: transparent;
 }
+
+body[data-theme="night-moon"][data-ambient] {
+  --ambient-glass: linear-gradient(153deg, #304058f5, #192639f5 43%, #101827ed);
+  --ambient-dialog: linear-gradient(153deg, #29394f, #172335 48%, #111b2a);
+  --ambient-highlight: #d4e6ff36;
+}
+body[data-theme="night-moon"][data-ambient] .canvas {
+  background-color: #08102126;
+  background-image: radial-gradient(#a5c2ed47 .75px, transparent .75px);
+}
+body[data-theme="night-moon"] .canvas .node > strong {
+  padding-inline: .25em;
+  border-radius: .25em;
+  background: var(--panel);
+  color: var(--text);
+  text-shadow: none;
+}
+body[data-theme="night-moon"] :is(.activity-picker, .canvas-menu, .resource-menu, .schema-context-menu, .mapping-context-menu, .task-tab-context) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-theme="night-moon"] :is(.menu-root > button, .ribbon-expanded > b, .studio-top-menu > b,
+  .project-tree .tree-row, .explorer-item-name, .explorer .pane-title, .palette .group-title,
+  .task-tab-title, .task-tabs-close-all, .config .tabs button, .activity-picker .picker-browser > aside > b,
+  .launch-buttons > button > b) {
+  color: var(--text);
+  text-shadow: none;
+}
+body[data-theme="night-moon"] :is(.studio-ribbon, .ribbon-dropdown, .studio-top-menu, .activity-picker,
+  .palette, .canvas-menu, .resource-menu, .schema-context-menu, .mapping-context-menu, .task-tab-context)
+  :is(button, summary):not(:disabled, [aria-disabled="true"]) {
+  color: var(--text);
+  text-shadow: none;
+}
+body[data-theme="night-moon"] :is(.studio-top-menu, .task-tab-context, .resource-menu, .activity-picker) :is(button small, kbd) {
+  color: var(--muted);
+}
+body[data-theme="night-moon"] :is(.menu-root, .studio-ribbon, .ribbon-dropdown, .studio-top-menu, .project-tree,
+  .activity-picker, .palette, .canvas-menu, .resource-menu, .schema-context-menu, .mapping-context-menu,
+  .task-tab-context, .task-editor-tabs, .config .tabs, .launch-buttons)
+  :is(button, summary):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible, [aria-expanded="true"].ribbon-trigger) {
+  background: var(--moon-hover);
+  color: var(--text);
+  border-color: var(--accent);
+}
+body[data-theme="night-moon"] :is(.menu-root > button[aria-expanded="true"], .task-editor-tab.active,
+  .project-tree .tree-row.active, .config .tabs button.active, .activity-picker .picker-browser > aside button.active) {
+  background: var(--moon-hover);
+  border-color: var(--accent);
+}
+body[data-theme="night-moon"] .studio-top-menu.glossy-menu button:hover:not(:disabled) { background: var(--moon-hover) !important; }
+body[data-theme="night-moon"] .studio-top-menu.glossy-menu button.danger > span { color: var(--text); }
+body[data-theme="night-moon"] :is(.studio-top-menu.glossy-menu button.danger, .config .tabs .delete-selected-activity) > svg { color: #ffabb8; }
+body[data-theme="night-moon"] .mina-home-title > span { color: var(--text); }
+body[data-theme="night-moon"] .launch-buttons .create-project > span { color: var(--shell); }
+body[data-theme="night-moon"] :is(.activity-documentation, .activity-documentation > header,
+  .activity-documentation > section, .documentation-fields article, .documentation-tree > div) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-theme="night-moon"] .activity-documentation :is(p, small) { color: var(--muted); }
 
 body[data-seasonal-glass] {
   color-scheme: light;
@@ -1007,6 +1145,32 @@ body[data-seasonal-glass] .api-blueprint-error {
   color: var(--seasonal-danger);
   border-color: var(--seasonal-danger);
 }
+
+/* Keep command names black on both the resting and interactive glass surfaces. */
+body[data-theme="morning-sun"] :is(.menu-root, .ribbon-group, .ribbon-dropdown, .studio-top-menu,
+  .resource-menu, .activity-picker, .palette, .task-editor-tabs, .project-tree, .config .tabs)
+  :is(button, button > span, button > b, button > em) {
+  color: var(--text);
+}
+body[data-theme="morning-sun"] .studio-top-menu.glossy-menu button.danger > span { color: var(--text); }
+body[data-theme="morning-sun"] :is(.ribbon-group, .ribbon-dropdown, .studio-top-menu, .resource-menu,
+  .activity-picker, .palette, .task-editor-tabs, .project-tree, .config .tabs, .launch-buttons)
+  button:not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible, [aria-expanded="true"].ribbon-trigger) {
+  background: var(--seasonal-hover);
+  color: var(--text);
+  border-color: var(--accent);
+}
+body[data-theme="morning-sun"][data-seasonal-glass] :is(.viewport-modal-layer footer .primary, .sample-gallery article > button,
+  .transform-map-test .run-map-test, .active-execution-stop) {
+  background: var(--morning-action);
+  color: var(--text);
+}
+body[data-theme="morning-sun"][data-seasonal-glass] :is(.viewport-modal-layer footer .primary, .sample-gallery article > button,
+  .transform-map-test .run-map-test, .active-execution-stop):is(:hover, :focus-visible):not(:disabled) {
+  background: var(--seasonal-active);
+  color: var(--text);
+}
+body[data-theme="morning-sun"] .activity-documentation > header a { color: var(--text); }
 
 @media (prefers-reduced-motion: reduce) {
   .ambient-backdrop > i, .theme-picker .theme-motion-toggle[data-motion-playback] { display: none; }

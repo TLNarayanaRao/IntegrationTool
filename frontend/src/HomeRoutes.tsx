@@ -31,14 +31,14 @@ const packets = [
 const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
 const preferenceKey = "mina-home-route-animation";
 
-export default function HomeRoutes() {
+export default function HomeRoutes({ animated = true }: { animated?: boolean }) {
   const svg = useRef<SVGSVGElement>(null);
   const [reducedMotion, setReducedMotion] = useState(() => matchMedia(reducedMotionQuery).matches);
   const [preference, setPreference] = useState<boolean | null>(() => {
     const saved = localStorage.getItem(preferenceKey);
     return saved === "play" ? true : saved === "pause" ? false : null;
   });
-  const playing = preference ?? !reducedMotion;
+  const playing = animated && (preference ?? !reducedMotion);
 
   useEffect(() => {
     const query = matchMedia(reducedMotionQuery);
@@ -90,7 +90,7 @@ export default function HomeRoutes() {
           className={`flow-packet ${direction}`} opacity={0}/>
       ))}
     </svg>
-    <div className="live-indicator">
+    {animated && <div className="live-indicator">
       {playing && <i aria-hidden="true"/>} LIVE MINA
       <button type="button" onClick={() => {
         localStorage.setItem(preferenceKey, playing ? "pause" : "play");
@@ -98,6 +98,6 @@ export default function HomeRoutes() {
       }}>
         {playing ? "Pause route animation" : "Play route animation"}
       </button>
-    </div>
+    </div>}
   </>;
 }
