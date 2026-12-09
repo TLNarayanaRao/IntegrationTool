@@ -89,8 +89,8 @@ body[data-theme="contrast"]{--shell:#000;--panel:#050505;--panel2:#090909;--surf
   border-radius: 7px;
   font-size: 10px;
 }
-.ribbon-commands button { min-width: 48px; height: 54px; padding: 4px 6px; white-space: nowrap; }
-.ribbon-commands button span { max-width: 78px; overflow: hidden; text-overflow: ellipsis; }
+.ribbon-commands button { min-width: 48px; min-height: 54px; padding: 4px 6px; }
+.ribbon-commands button span { max-width: 10.5em; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
 .ribbon-group button svg, .ribbon-dropdown button svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--accent); }
 .ribbon-commands button svg { margin-bottom: 3px; }
 .ribbon-group button:hover:not(:disabled), .ribbon-dropdown button:hover:not(:disabled),
@@ -105,7 +105,7 @@ body[data-theme="contrast"]{--shell:#000;--panel:#050505;--panel2:#090909;--surf
 .ribbon-group button:disabled, .ribbon-dropdown button:disabled { opacity: .4; cursor: not-allowed; }
 .ribbon-group button:focus-visible, .ribbon-dropdown button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ribbon-group .ribbon-trigger { position: relative; width: 100%; min-width: 0; gap: 4px; padding: 4px 2px; border-right-color: var(--line); }
-.ribbon-trigger span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ribbon-trigger span { max-width: 100%; line-height: 1.15; overflow-wrap: anywhere; }
 .ribbon-group .ribbon-chevron { position: absolute; top: 4px; right: 3px; width: 10px; height: 10px; }
 .ribbon-dropdown {
   position: fixed;
@@ -178,6 +178,19 @@ body[data-theme="contrast"]{--shell:#000;--panel:#050505;--panel2:#090909;--surf
 .studio-top-menu button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+.studio-top-menu.glossy-menu > button {
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  width: 100%;
+  white-space: normal;
+}
+.studio-top-menu > button > span { overflow-wrap: anywhere; }
+.studio-top-menu > button > kbd { white-space: nowrap; }
+.studio-top-menu > b:not(:first-child) {
+  margin-top: 5px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
 }
 
 .canvas-menu.resource-menu { max-width: calc(100vw - 16px); }

@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "0c25274d962fc882878657dcf8173ad4248b63e1adef77801f0946c78fe1491f",
+  "fingerprint": "a84b38fd4ca24ea238e2e642985082c0ae6cf369b9e7e159d8e1586532b40f1c",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -55547,7 +55547,7 @@
             },
             {
               "kind": "p",
-              "text": "Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**, **Firefly Night**, **Spring Petals**, **Gentle Rain**, **Rising Bubbles**, **Northern Lights**, **Meteor Shower**, **Ocean Tides**, or **Lantern Glow** to animate one continuous backdrop across Home, the ribbon, Project Explorer, the task canvas, editor panels, and dialogs. **Autumn Leaves** pairs natural foliage with silver-grey glass. **Winter Snowfall** uses icy blue-grey glass, while **Gentle Rain** uses slate-grey glass under a cloudy sky. **Autumn Glass** and **Snowy Morning** provide still versions of the autumn and winter scenes. Use **Theme motion** to pause an active theme. Use **Animated themes** beside the selector, or **View → Disable animated themes**, to hide the animated choices and switch an active animated theme to Midnight Studio. Re-enable the options from the same control. Studio saves these preferences for the user and respects the system's reduced-motion setting."
+              "text": "Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**, **Firefly Night**, **Spring Petals**, **Gentle Rain**, **Rising Bubbles**, **Northern Lights**, **Meteor Shower**, **Ocean Tides**, or **Lantern Glow** to animate one continuous backdrop across Home, the ribbon, Project Explorer, the task canvas, editor panels, and dialogs. **Autumn Leaves** pairs natural foliage with silver-grey glass. **Winter Snowfall** uses icy blue-grey glass, while **Gentle Rain** uses slate-grey glass under a cloudy sky. **Autumn Glass** and **Snowy Morning** provide still versions of the autumn and winter scenes. The activity **Documentation** tab uses the same glossy palette. Contract details wrap below the field name in narrow editor panels. Use **Theme motion** to pause an active theme. Use **Animated themes** beside the selector, or **View → Disable animated themes**, to hide the animated choices and switch an active animated theme to Midnight Studio. Re-enable the options from the same control. Studio saves these preferences for the user and respects the system's reduced-motion setting."
             },
             {
               "kind": "p",
@@ -55933,7 +55933,7 @@
             },
             {
               "kind": "p",
-              "text": "Use the **File** menu or the ribbon’s **Project** section to publish reusable subtasks, connections, and schemas, or to add a released version to an application."
+              "text": "Use **Integration Libraries** in the **File** menu or **Libraries** on the ribbon to publish reusable subtasks, connections, and schemas, or to add a released version to an application."
             },
             {
               "kind": "heading",
@@ -55989,7 +55989,7 @@
             },
             {
               "kind": "p",
-              "text": "To save an existing release, choose **Export Integration Library** in the **File** menu or the ribbon’s **Project** section. Select a release from **Installed in this project** or **Library catalog**, then choose **Export .mlib**. The file is named `<library-id>-<version>.mlib` and follows your download settings. Selecting an installed library exports the exact version and checksum pinned to your project. You can also use **Export .mlib** beside an installed release."
+              "text": "To save an existing release, choose **Export Integration Library** in the **File** menu under **Integration Libraries** or on the **Libraries** ribbon. Select a release from **Installed in this project** or **Library catalog**, then choose **Export .mlib**. The file is named `<library-id>-<version>.mlib` and follows your download settings. Selecting an installed library exports the exact version and checksum pinned to your project. You can also use **Export .mlib** beside an installed release."
             },
             {
               "kind": "heading",
@@ -57994,6 +57994,42 @@
               "text": "4. Set up each Data Plane separately"
             },
             {
+              "kind": "heading",
+              "text": "Register a machine from Control Plane"
+            },
+            {
+              "kind": "p",
+              "text": "Use this path to join an additional machine while the Control Plane and existing deployments continue running."
+            },
+            {
+              "kind": "list",
+              "text": "In **Machines & data planes**, click **Add machine**. Enter a stable machine"
+            },
+            {
+              "kind": "p",
+              "text": "ID, a display name, namespaces and worker slots. Use **Environments** to restrict the machine to profiles such as `qa` or `production`, or leave it blank to accept every profile. Keep **Provision an Integration Runtime** selected to create a capability for each listed namespace."
+            },
+            {
+              "kind": "list",
+              "text": "Copy the machine's scoped agent key when shown. On the new host, edit a copy"
+            },
+            {
+              "kind": "p",
+              "text": "of [mina-data-plane.ini](../scripts/linux/mina-data-plane.ini). Set `[control-plane] control_plane_url`, `[data-plane] id` and `[data-plane] agent_key` to the matching values. Protect the INI with `chmod 600`. Then run `python3.12 /tmp/MinaLinuxSetup.zip data-plane --config /opt/mina/data-plane.ini`. Control Plane marks the machine **ONLINE** after the agent's first heartbeat."
+            },
+            {
+              "kind": "list",
+              "text": "Open **Delivery teams → Edit machine assignments** and select the appropriate"
+            },
+            {
+              "kind": "p",
+              "text": "namespace on the new machine. A team can own namespaces on several machines for the same environment."
+            },
+            {
+              "kind": "p",
+              "text": "The agent key only authorizes the registered machine's runtime endpoints. Rotate it from the machine card and update that agent's private INI before reconnecting. The setup path below can still provision machine and team records with an owner key."
+            },
+            {
               "kind": "p",
               "text": "Copy the same software ZIP and the Data Plane INI template to each Data Plane host. For example, from PowerShell on Windows:"
             },
@@ -58064,6 +58100,10 @@
             {
               "kind": "heading",
               "text": "5. Lifecycle commands and upgrades"
+            },
+            {
+              "kind": "p",
+              "text": "Restarting the Control Plane service by itself keeps application workers running. After it returns, local workers are reattached using their persisted process identity. Remote agents and Kubernetes workloads continue running independently and resume reporting when the Control Plane is reachable. Keep the same Control Plane data directory and run as the same service account. A host reboot or a data-plane agent restart has separate lifecycle behavior."
             },
             {
               "kind": "p",
@@ -58180,6 +58220,10 @@
             {
               "kind": "p",
               "text": "Each data delivery team must be assigned one or more exclusive `{data plane, namespace}` scopes. The same namespace cannot be assigned to two active delivery teams. Packages, extracted package storage, deployments, environment requirements, encrypted secrets, runtime logs, lifecycle operations, and application observability carry an immutable `teamId`. Backend authorization returns `404` when another delivery team probes an asset identifier, preventing both access and asset discovery."
+            },
+            {
+              "kind": "p",
+              "text": "Delivery-team users open **Your team → Team applications**. Application Managers can upload and deploy packages, start or stop a deployment, and undeploy it after stopping it. Application Viewers can inspect status, logs and workers. Technology Team operators can open the same workspace scoped to any delivery team. Deployment display names are case-insensitively unique within a team. Each duplicate appends `_2`, `_3`, and so on. For example, two teams can each have `Orders`, while the next deployment in either team is named `Orders_2`. The archive name and application identity are preserved."
             },
             {
               "kind": "p",
@@ -58422,6 +58466,22 @@
             },
             {
               "kind": "p",
+              "text": "In the deployment dialog, choose a profile, then a machine and namespace. MINA lists eligible machines and prioritizes online machines with available slots and lower reported CPU and RAM utilization. The list is advisory. The selected machine is used for that deployment and the server enforces its worker-slot capacity. Each deployed or running application reserves its configured slots. In **Configure machine**, clear **Accept new deployments and starts** to keep existing workloads running while pausing new work on that machine."
+            },
+            {
+              "kind": "heading",
+              "text": "Inspect and stop runtime workers"
+            },
+            {
+              "kind": "p",
+              "text": "Open **Runtime workers**, or use **View PIDs and threads** in a deployment's **Overview**. Filter by deployment and sort by average CPU or resident memory. Where available, per-worker **Thread IDs and CPU time** shows OS thread IDs and their cumulative CPU time. Selecting a local deployment also shows child PIDs and sums resident memory across the sampled worker tree. Agents report a bounded thread list and the full thread count. Kubernetes reports replica health."
+            },
+            {
+              "kind": "p",
+              "text": "**Kill worker** force-stops the selected local worker after confirmation. The server checks that the PID and launch identity still match the displayed worker. For remote deployments with managed processes, **Kill deployment workers** sends a deployment-level request to the agent. The Control Plane service PID and individual runtime threads are displayed for inspection. Delivery-team credentials can inspect only their own workers and Application Managers can operate those workers."
+            },
+            {
+              "kind": "p",
               "text": "In **Applications**, filter by environment, team, data plane, health, or application name. Sort the matching inventory and choose 25, 50, or 100 rows per page. **Export CSV** and **Export JSON** include all matching rows across the pages. Reports contain inventory and health fields. Open a deployment to review its detailed configuration or logs."
             },
             {
@@ -58519,6 +58579,18 @@
             {
               "kind": "list",
               "text": "`POST /api/deployments/{id}/{start|stop|restart|kill|undeploy}`"
+            },
+            {
+              "kind": "list",
+              "text": "`GET /api/operator/runtime-workers?deploymentId=<id>`"
+            },
+            {
+              "kind": "list",
+              "text": "`POST /api/deployments/{id}/instances/{instanceId}/kill?expectedPid=<pid>&expectedStart=<startedAt>`"
+            },
+            {
+              "kind": "list",
+              "text": "`POST /api/data-planes` and `POST /api/data-planes/{id}/agent-key` issue scoped agent credentials to Technology Team operators."
             },
             {
               "kind": "list",
@@ -59148,6 +59220,10 @@
             {
               "kind": "p",
               "text": "Deploying a new version creates a separate deployment. For an existing listener on the same port or a consumer that must run as a singleton, schedule the cutover and stop the previous deployment before starting the replacement. Retain the previous EAR and configuration for rollback through the Control Plane."
+            },
+            {
+              "kind": "p",
+              "text": "The deploy script prints the generated deployment name with its ID. Names such as `Orders_2` let a delivery team distinguish deployments of the same package."
             },
             {
               "kind": "p",
@@ -109138,11 +109214,11 @@
               "rows": [
                 [
                   "Palette drag source",
-                  "frontend/src/main.tsx:4609\nonDragStart={(e) =>"
+                  "frontend/src/main.tsx:4605\nonDragStart={(e) =>"
                 ],
                 [
                   "Canvas drop target",
-                  "frontend/src/main.tsx:4683\nonDrop={(e) =>"
+                  "frontend/src/main.tsx:4679\nonDrop={(e) =>"
                 ],
                 [
                   "Activity creation",
@@ -109170,7 +109246,7 @@
                 ],
                 [
                   "Group condition drop target",
-                  "frontend/src/main.tsx:5492\nfunction GroupExpressionTarget("
+                  "frontend/src/main.tsx:5488\nfunction GroupExpressionTarget("
                 ],
                 [
                   "Selection visuals",
@@ -109198,13 +109274,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 4609,
+          "line": 4605,
           "symbol": "onDragStart={(e) =>",
           "role": "Palette drag source"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 4683,
+          "line": 4679,
           "symbol": "onDrop={(e) =>",
           "role": "Canvas drop target"
         },
@@ -109246,7 +109322,7 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5492,
+          "line": 5488,
           "symbol": "function GroupExpressionTarget(",
           "role": "Group condition drop target"
         },
@@ -109292,11 +109368,11 @@
                 ],
                 [
                   "Editor defaults",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group configuration",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Group rendering",
@@ -109374,13 +109450,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Editor defaults"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group configuration"
         },
@@ -109492,11 +109568,11 @@
               "rows": [
                 [
                   "If defaults; match group type if",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -109548,13 +109624,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "If defaults; match group type if"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -109642,11 +109718,11 @@
               "rows": [
                 [
                   "While True defaults; match group type while",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -109698,13 +109774,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "While True defaults; match group type while"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -109792,11 +109868,11 @@
               "rows": [
                 [
                   "For Each defaults; match group type for-each",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -109848,13 +109924,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "For Each defaults; match group type for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -109942,11 +110018,11 @@
               "rows": [
                 [
                   "Iterate defaults; match group type iterate",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -109998,13 +110074,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Iterate defaults; match group type iterate"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110092,11 +110168,11 @@
               "rows": [
                 [
                   "Repeat Until True defaults; match group type repeat",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -110148,13 +110224,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat Until True defaults; match group type repeat"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110242,11 +110318,11 @@
               "rows": [
                 [
                   "Repeat on Error Until True defaults; match group type repeat-on-error",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -110298,13 +110374,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat on Error Until True defaults; match group type repeat-on-error"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110392,11 +110468,11 @@
               "rows": [
                 [
                   "Scope defaults; match group type scope",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -110448,13 +110524,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Scope defaults; match group type scope"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110542,11 +110618,11 @@
               "rows": [
                 [
                   "None defaults; match group type none",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -110598,13 +110674,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "None defaults; match group type none"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110692,11 +110768,11 @@
               "rows": [
                 [
                   "Critical Section defaults; match group type critical-section",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -110748,13 +110824,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Critical Section defaults; match group type critical-section"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110842,11 +110918,11 @@
               "rows": [
                 [
                   "JDBC Transaction defaults; match group type transaction-jdbc",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -110898,13 +110974,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "JDBC Transaction defaults; match group type transaction-jdbc"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -110992,11 +111068,11 @@
               "rows": [
                 [
                   "Pick First defaults; match group type pick-first",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -111048,13 +111124,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Pick First defaults; match group type pick-first"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -111142,11 +111218,11 @@
               "rows": [
                 [
                   "Parallel For Each defaults; match group type parallel-for-each",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -111198,13 +111274,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Parallel For Each defaults; match group type parallel-for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -111292,11 +111368,11 @@
               "rows": [
                 [
                   "Scatter-Gather defaults; match group type scatter-gather",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -111348,13 +111424,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Scatter-Gather defaults; match group type scatter-gather"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -111442,11 +111518,11 @@
               "rows": [
                 [
                   "First Successful defaults; match group type first-successful",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -111498,13 +111574,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "First Successful defaults; match group type first-successful"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -111592,11 +111668,11 @@
               "rows": [
                 [
                   "Background Scope defaults; match group type async",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -111648,13 +111724,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Background Scope defaults; match group type async"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -111738,7 +111814,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6430\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6426\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -111798,7 +111874,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6430,
+          "line": 6426,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },

@@ -26,6 +26,9 @@ A MINA EAR is a deployment archive that contains the integration definition and 
 
 Deploying a new version creates a separate deployment. For an existing listener on the same port or a consumer that must run as a singleton, schedule the cutover and stop the previous deployment before starting the replacement. Retain the previous EAR and configuration for rollback through the Control Plane.
 
+The deploy script prints the generated deployment name with its ID. Names such
+as `Orders_2` let a delivery team distinguish deployments of the same package.
+
 The team parameter takes precedence over `MINA_TEAM_ID`. Configure the selected GitHub environment with a deployment key and data-plane target authorized for that team. The workflow still uses the selected GitHub environment for its approvals and credentials.
 
 ```bash

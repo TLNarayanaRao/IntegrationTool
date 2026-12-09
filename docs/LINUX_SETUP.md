@@ -176,6 +176,32 @@ Python archives to pick up updated application code.
 
 ## 4. Set up each Data Plane separately
 
+### Register a machine from Control Plane
+
+Use this path to join an additional machine while the Control Plane and existing
+deployments continue running.
+
+1. In **Machines & data planes**, click **Add machine**. Enter a stable machine
+   ID, a display name, namespaces and worker slots. Use **Environments** to
+   restrict the machine to profiles such as `qa` or `production`, or leave it
+   blank to accept every profile. Keep **Provision an Integration Runtime**
+   selected to create a capability for each listed namespace.
+2. Copy the machine's scoped agent key when shown. On the new host, edit a copy
+   of [mina-data-plane.ini](../scripts/linux/mina-data-plane.ini). Set
+   `[control-plane] control_plane_url`, `[data-plane] id` and
+   `[data-plane] agent_key` to the matching values. Protect the INI with
+   `chmod 600`. Then run
+   `python3.12 /tmp/MinaLinuxSetup.zip data-plane --config /opt/mina/data-plane.ini`.
+   Control Plane marks the machine **ONLINE** after the agent's first heartbeat.
+3. Open **Delivery teams → Edit machine assignments** and select the appropriate
+   namespace on the new machine. A team can own namespaces on several machines
+   for the same environment.
+
+The agent key only authorizes the registered machine's runtime endpoints. Rotate
+it from the machine card and update that agent's private INI before reconnecting.
+The setup path below can still provision machine and team records with an owner
+key.
+
 Copy the same software ZIP and the Data Plane INI template to each Data Plane
 host. For example, from PowerShell on Windows:
 
@@ -226,6 +252,13 @@ command on that plane's host. Separate planes can share one installed runtime on
 the same Linux host; stop affected agents before upgrading that shared runtime.
 
 ## 5. Lifecycle commands and upgrades
+
+Restarting the Control Plane service by itself keeps application workers running.
+After it returns, local workers are reattached using their persisted process
+identity. Remote agents and Kubernetes workloads continue running independently
+and resume reporting when the Control Plane is reachable. Keep the same Control
+Plane data directory and run as the same service account. A host reboot or a
+data-plane agent restart has separate lifecycle behavior.
 
 From `/opt/mina/software`, use the extracted entry and the same INI with `--action`:
 
@@ -303,6 +336,15 @@ MINA separates control and data planes and provides namespace-scoped capabilitie
 The built-in **Technology Team** is the permanent Control Plane owner. It registers data planes, provisions capabilities, configures platform resources, creates delivery teams, assigns principals, issues or revokes delivery credentials, and can govern all assets. Set `MINA_ADMIN_API_KEY` for its production credential.
 
 Each data delivery team must be assigned one or more exclusive `{data plane, namespace}` scopes. The same namespace cannot be assigned to two active delivery teams. Packages, extracted package storage, deployments, environment requirements, encrypted secrets, runtime logs, lifecycle operations, and application observability carry an immutable `teamId`. Backend authorization returns `404` when another delivery team probes an asset identifier, preventing both access and asset discovery.
+
+Delivery-team users open **Your team → Team applications**. Application Managers
+can upload and deploy packages, start or stop a deployment, and undeploy it
+after stopping it. Application Viewers can inspect status, logs and workers.
+Technology Team operators can open the same workspace scoped to any delivery team.
+Deployment display names are case-insensitively unique within a team. Each
+duplicate appends `_2`, `_3`, and so on. For example, two teams can each have
+`Orders`, while the next deployment in either team is named `Orders_2`.
+The archive name and application identity are preserved.
 
 To onboard each team, register its data plane and namespaces and provision an
 **Integration Runtime** capability in each target namespace. Open **Delivery teams**,
@@ -418,6 +460,31 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
 
 ### Review and export application inventory
 
+In the deployment dialog, choose a profile, then a machine and namespace. MINA
+lists eligible machines and prioritizes online machines with available slots and
+lower reported CPU and RAM utilization. The list is advisory. The selected
+machine is used for that deployment and the server enforces its worker-slot
+capacity. Each deployed or running application reserves its configured slots.
+In **Configure machine**, clear **Accept new deployments and starts** to keep
+existing workloads running while pausing new work on that machine.
+
+### Inspect and stop runtime workers
+
+Open **Runtime workers**, or use **View PIDs and threads** in a deployment's
+**Overview**. Filter by deployment and sort by average CPU or resident memory.
+Where available, per-worker **Thread IDs and CPU time** shows OS thread IDs
+and their cumulative CPU time. Selecting a local deployment also shows child
+PIDs and sums resident memory across the sampled worker tree. Agents report a
+bounded thread list and the full thread count. Kubernetes reports replica health.
+
+**Kill worker** force-stops the selected local worker after confirmation. The
+server checks that the PID and launch identity still match the displayed worker.
+For remote deployments with managed processes, **Kill deployment workers**
+sends a deployment-level request to the agent. The Control Plane service PID and
+individual runtime threads are displayed for inspection. Delivery-team
+credentials can inspect only their own workers and Application Managers can
+operate those workers.
+
 In **Applications**, filter by environment, team, data plane, health, or
 application name. Sort the matching inventory and choose 25, 50, or 100 rows
 per page. **Export CSV** and **Export JSON** include all matching rows across
@@ -468,6 +535,9 @@ output reported by the agent.
 - `POST /api/deployments/{id}/starters/{taskId}/{start|stop}`
 - `PUT /api/deployments/{id}/secrets`
 - `POST /api/deployments/{id}/{start|stop|restart|kill|undeploy}`
+- `GET /api/operator/runtime-workers?deploymentId=<id>`
+- `POST /api/deployments/{id}/instances/{instanceId}/kill?expectedPid=<pid>&expectedStart=<startedAt>`
+- `POST /api/data-planes` and `POST /api/data-planes/{id}/agent-key` issue scoped agent credentials to Technology Team operators.
 - `GET /api/deployments/{id}/logs`
 - `GET|PUT /api/deployments/{id}/activity-metrics`. Use `start=YYYY-MM-DD`, `end=YYYY-MM-DD`, and `format=csv` for an invocation export. Omit both dates for all history.
 - `GET /api/revisions/{package|deployment}/{id}`

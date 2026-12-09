@@ -58,14 +58,14 @@ export function PackageTree<T extends PackageItem>({ paths, items, indent, isCol
       <button type="button" className={`tree-row explorer-package-row${path === selectedPath ? " active" : ""}`}
         aria-expanded={expanded} aria-current={path === selectedPath ? "location" : undefined} title={path}
         data-navigation-key={locationKey({ kind: "package", category, path })}
-        style={{paddingInlineStart: `min(${indent + depth * 12}px, 55%)`}}
+        style={{paddingInlineStart: `min(${indent + depth * 12}px, 38%)`}}
         onClick={() => toggle(path)} onContextMenu={event => { event.preventDefault(); onMenu(event, path); }}>
         {expanded ? <ChevronDown/> : <ChevronRight/>}{expanded ? <FolderOpen/> : <Folder/>}
         <span className="explorer-item-name">{path.slice(path.lastIndexOf("/") + 1)}</span>
       </button>
       {expanded && <>
         {render(path, depth + 1)}
-        <div className="explorer-package-items" style={{paddingInlineStart: `min(${indent + depth * 12 + 24}px, 60%)`}}>
+        <div className="explorer-package-items" style={{paddingInlineStart: `calc(min(${indent + depth * 12}px, 38%) + 18px)`}}>
           {contents.get(path)?.map(renderItem)}
         </div>
       </>}

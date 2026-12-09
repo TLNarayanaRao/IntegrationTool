@@ -59,7 +59,27 @@ function populatePlaneSelect(select,includeGlobal=false){select.innerHTML=(inclu
 function namespaces(planeId){return state.dataPlanes.find(x=>x.id===planeId)?.namespaces||['default']}
 function openCapability(){populatePlaneSelect(q('#capabilityPlane'));const refresh=()=>q('#capabilityNamespace').innerHTML=namespaces(q('#capabilityPlane').value).map(x=>`<option>${esc(x)}</option>`).join('');q('#capabilityPlane').onchange=refresh;refresh();q('#capabilityDialog').showModal()}
 function openResource(){populatePlaneSelect(q('#resourcePlane'),true);q('#resourceScope').onchange=()=>{q('#resourcePlane').value=q('#resourceScope').value==='global'?'*':state.dataPlanes[0]?.id||'*'};q('#resourceDialog').showModal()}
-function openTeam(){q('#teamScopes').innerHTML=state.dataPlanes.flatMap(plane=>(plane.namespaces||[]).map(namespace=>`<label><input type="checkbox" data-plane="${esc(plane.id)}" data-namespace="${esc(namespace)}"><span><b>${esc(namespace)}</b><small>${esc(plane.name)}</small></span></label>`)).join('');q('#teamDialog').showModal()}
+function openTeam(team) {
+  const dialog=q('#teamDialog'), form=q('#teamForm');
+  form.reset();
+  form.dataset.edit=team?.id || '';
+  q('#teamId').value=team?.id || '';
+  q('#teamId').readOnly=Boolean(team);
+  q('#teamName').value=team?.name || '';
+  q('#teamDescription').value=team?.description || '';
+  q('#teamGenerateKey').closest('label').hidden=Boolean(team);
+  q('#teamKeyRole').closest('label').hidden=Boolean(team);
+  q('#teamKeyRole').disabled=false;
+  dialog.querySelector('h2').textContent=team?'Edit delivery team':'Provision delivery team';
+  form.querySelector('button.primary').textContent=team?'Save assignments':'Provision team';
+  q('#teamScopes').innerHTML=state.dataPlanes.flatMap(plane=>(plane.namespaces||[]).map(namespace=>{
+    const assigned=(team?.namespaceScopes || []).some(scope=>scope.dataPlaneId===plane.id&&scope.namespace===namespace);
+    const occupied=state.teams.some(other=>other.id!==team?.id&&other.kind==='delivery'&&other.status==='ACTIVE'&&
+      (other.namespaceScopes||[]).some(scope=>scope.dataPlaneId===plane.id&&scope.namespace===namespace));
+    return `<label><input type="checkbox" data-plane="${esc(plane.id)}" data-namespace="${esc(namespace)}" ${assigned?'checked':''} ${occupied?'disabled':''}><span><b>${esc(namespace)}</b><small>${esc(plane.name)}${occupied?' · Assigned to another team':''}</small></span></label>`;
+  })).join('');
+  dialog.showModal();
+}
 function openPrincipal(){populatePlaneSelect(q('#principalResource'),true);q('#principalTeam').innerHTML=state.teams.filter(x=>x.status==='ACTIVE').map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');q('#principalDialog').showModal()}
 let deploymentFormVersion = 0;
 function invalidateDeploymentCheck() {
@@ -76,10 +96,10 @@ function openDeploy(packageId, teamId) {
   q('#deployPackage').textContent=`${pkg.applicationName} · ${packageId} · ${teamName(teamId)}`;
   q('#deployEnvironment').innerHTML=(pkg.environments || (pkg.environment?[pkg.environment]:[])).map(value=>`<option>${esc(value)}</option>`).join('');
   const scopes=state.teams.find(item=>item.id===teamId)?.namespaceScopes || [];
-  const allowedNamespaces=plane=>namespaces(plane).filter(namespace=>teamId==='technology-team' || scopes.some(scope=>
-    [plane,'*'].includes(scope.dataPlaneId) && [namespace,'*'].includes(scope.namespace)));
-  const allowedPlanes=state.dataPlanes.filter(item=>allowedNamespaces(item.id).length);
-  q('#deployDataPlane').innerHTML=allowedPlanes.map(item=>`<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.status)}</option>`).join('');
+  const allowedNamespaces=plane=>namespaces(plane).filter(namespace=>
+    state.capabilities.some(capability=>capability.dataPlaneId===plane && capability.namespace===namespace && capability.type==='integration-runtime') &&
+    (teamId==='technology-team' || scopes.some(scope=>[plane,'*'].includes(scope.dataPlaneId) && [namespace,'*'].includes(scope.namespace))));
+  const machineSelect=q('#deployDataPlane');
   const refreshCapabilities=()=>{
     const plane=q('#deployDataPlane').value, namespace=q('#deployNamespace').value;
     q('#deployCapability').innerHTML=state.capabilities.filter(item=>item.dataPlaneId===plane && item.namespace===namespace && item.type==='integration-runtime')
@@ -90,16 +110,36 @@ function openDeploy(packageId, teamId) {
     q('#deployNamespace').innerHTML=(plane?allowedNamespaces(plane):[]).map(value=>`<option>${esc(value)}</option>`).join('');
     refreshCapabilities();
   };
+  const refreshMachines=()=>{
+    const previous=machineSelect.value;
+    const environment=q('#deployEnvironment').value;
+    const requested=Number(q('#deployInstances').value) || 1;
+    const available=state.dataPlanes.filter(item=>allowedNamespaces(item.id).length &&
+      (!item.environments?.length || item.environments.includes(environment)) && (pkg.target!=='cloud' || item.type==='kubernetes'));
+    const resources=item=>item.resources || item.telemetry?.system || item;
+    const score=item=>Number(item.status==='ONLINE')*1000 + Math.min(100,item.freeSlots ?? 0) -
+      (resources(item).cpuPercent ?? 50)/5 - (resources(item).memoryPercent ?? 50)/5;
+    available.sort((left,right)=>score(right)-score(left));
+    machineSelect.innerHTML=available.map(item=>{
+      const system=resources(item);
+      const label=[item.name,item.status,item.freeSlots==null?'':`${item.freeSlots} slots free`,
+        system.cpuPercent==null?'':`CPU ${system.cpuPercent}%`,system.memoryPercent==null?'':`RAM ${system.memoryPercent}%`].filter(Boolean).join(' · ');
+      return `<option value="${esc(item.id)}" ${item.acceptDeployments===false || (item.freeSlots!=null && item.freeSlots<requested)?'disabled':''}>${esc(label)}</option>`;
+    }).join('') || '<option value="">No machine assigned to this environment</option>';
+    if([...machineSelect.options].some(option=>option.value===previous&&!option.disabled)) machineSelect.value=previous;
+    refreshNamespaces();
+  };
   q('#deployDataPlane').onchange=refreshNamespaces;
   q('#deployNamespace').onchange=refreshCapabilities;
-  refreshNamespaces();
   const refreshSecrets=()=>{
     const keys=pkg.secretKeysByEnvironment?.[q('#deployEnvironment').value] ?? pkg.secretKeys ?? [];
     q('#secretFields').innerHTML=keys.length
       ? `<h3>Required secrets</h3><p class="notice">Encrypted at rest and isolated to ${esc(teamName(teamId))}.</p><div class="form-grid">${keys.map(key=>`<label>${esc(key)}<input class="secret" data-key="${esc(key)}" type="password" required></label>`).join('')}</div>`
       : '<p class="notice success">No secrets required for this profile.</p>';
   };
-  q('#deployEnvironment').onchange=refreshSecrets;
+  q('#deployEnvironment').onchange=()=>{refreshMachines();refreshSecrets();};
+  q('#deployInstances').oninput=refreshMachines;
+  refreshMachines();
   refreshSecrets();
   q('#deploymentDialog').showModal();
 }
@@ -130,6 +170,7 @@ function showDeploymentPreflight(title, detail, messages=[]) {
   banner.hidden=false;
 }
 function showTeamKey(name, token) {
+  q('#teamKeyDialog h2').textContent = 'Delivery team access key';
   q('#teamKeyTeam').textContent = name;
   q('#teamKeyValue').value = token;
   q('#teamKeyDialog').showModal();
@@ -245,14 +286,15 @@ q('#teamForm').onsubmit = async event => {
   button.disabled = true;
   const namespaceScopes = [...document.querySelectorAll('#teamScopes input:checked')].map(input => ({dataPlaneId:input.dataset.plane, namespace:input.dataset.namespace}));
   const name = q('#teamName').value;
-  const initialAccessKey = q('#teamGenerateKey').checked ? {name:'Initial access key', roles:[q('#teamKeyRole').value]} : null;
+  const teamId=event.currentTarget.dataset.edit;
+  const initialAccessKey = !teamId && q('#teamGenerateKey').checked ? {name:'Initial access key', roles:[q('#teamKeyRole').value]} : null;
   try {
-    const result = await api('/api/teams', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({id:q('#teamId').value, name, description:q('#teamDescription').value, kind:'delivery', namespaceScopes, initialAccessKey})});
+    const result = await api(teamId?`/api/teams/${encodeURIComponent(teamId)}`:'/api/teams', {method:teamId?'PUT':'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({id:q('#teamId').value, name, description:q('#teamDescription').value, kind:'delivery', namespaceScopes, initialAccessKey})});
     q('#teamDialog').close();
     event.target.reset();
     q('#teamKeyRole').disabled = false;
     if (result.initialAccessKey) showTeamKey(result.name, result.initialAccessKey.token);
-    toast('Delivery team provisioned');
+    toast(teamId?'Machine assignments saved':'Delivery team provisioned');
     await load();
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
@@ -275,7 +317,8 @@ async function load() {
     Object.assign(state,{health,session,applications,deployments,observability,inventoryUpdatedAt:new Date()});
     document.body.toggleAttribute('data-delivery-readonly', delivery && !session.roles.includes('Application Manager'));
     const selected = q(`#nav [data-view="${state.view}"]`);
-    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && button.dataset.view !== 'applications';
+    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && !['applications','teams','workers'].includes(button.dataset.view);
+    q('#nav [data-view="teams"]').textContent=delivery?'Your team':'Delivery teams';
     q('#health').textContent = `ONLINE · v${health.version}`;
     q('#health').classList.remove('offline');
     q('#version').textContent = health.version;

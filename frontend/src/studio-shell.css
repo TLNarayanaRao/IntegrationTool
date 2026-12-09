@@ -78,5 +78,28 @@ img[src$="start-end.png"],img[src$="transform.png"],img[src$="file-tools.png"]{m
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.explorer-application {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 5px;
+}
+.explorer-application > .application-row { flex: 1; min-width: 0; border-bottom: 0; margin-bottom: 0; }
+.explorer-application svg { flex: none; }
+.explorer-rename-application {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+}
+.explorer-rename-application svg { width: 14px; height: 14px; }
+.explorer-rename-application:hover { border-color: var(--line); background: var(--panel2); }
 @media(max-width:600px){.sample-gallery-search{flex-wrap:wrap}.sample-gallery-search>input{min-width:0}.sample-gallery-search>button{width:100%}}
 .menu-root .project-menu { max-height: calc(100dvh - 37px); overflow-y: auto; }

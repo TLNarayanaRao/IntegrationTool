@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "0c25274d962fc882878657dcf8173ad4248b63e1adef77801f0946c78fe1491f",
+  "fingerprint": "a84b38fd4ca24ea238e2e642985082c0ae6cf369b9e7e159d8e1586532b40f1c",
   "counts": {
     "activities": 134,
     "groups": 15,
@@ -47166,11 +47166,11 @@
               "rows": [
                 [
                   "Palette drag source",
-                  "frontend/src/main.tsx:4609\nonDragStart={(e) =>"
+                  "frontend/src/main.tsx:4605\nonDragStart={(e) =>"
                 ],
                 [
                   "Canvas drop target",
-                  "frontend/src/main.tsx:4683\nonDrop={(e) =>"
+                  "frontend/src/main.tsx:4679\nonDrop={(e) =>"
                 ],
                 [
                   "Activity creation",
@@ -47198,7 +47198,7 @@
                 ],
                 [
                   "Group condition drop target",
-                  "frontend/src/main.tsx:5492\nfunction GroupExpressionTarget("
+                  "frontend/src/main.tsx:5488\nfunction GroupExpressionTarget("
                 ],
                 [
                   "Selection visuals",
@@ -47226,13 +47226,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 4609,
+          "line": 4605,
           "symbol": "onDragStart={(e) =>",
           "role": "Palette drag source"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 4683,
+          "line": 4679,
           "symbol": "onDrop={(e) =>",
           "role": "Canvas drop target"
         },
@@ -47274,7 +47274,7 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5492,
+          "line": 5488,
           "symbol": "function GroupExpressionTarget(",
           "role": "Group condition drop target"
         },
@@ -47320,11 +47320,11 @@
                 ],
                 [
                   "Editor defaults",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group configuration",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Group rendering",
@@ -47402,13 +47402,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Editor defaults"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group configuration"
         },
@@ -47520,11 +47520,11 @@
               "rows": [
                 [
                   "If defaults; match group type if",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -47576,13 +47576,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "If defaults; match group type if"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -47670,11 +47670,11 @@
               "rows": [
                 [
                   "While True defaults; match group type while",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -47726,13 +47726,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "While True defaults; match group type while"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -47820,11 +47820,11 @@
               "rows": [
                 [
                   "For Each defaults; match group type for-each",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -47876,13 +47876,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "For Each defaults; match group type for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -47970,11 +47970,11 @@
               "rows": [
                 [
                   "Iterate defaults; match group type iterate",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48026,13 +48026,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Iterate defaults; match group type iterate"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48120,11 +48120,11 @@
               "rows": [
                 [
                   "Repeat Until True defaults; match group type repeat",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48176,13 +48176,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat Until True defaults; match group type repeat"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48270,11 +48270,11 @@
               "rows": [
                 [
                   "Repeat on Error Until True defaults; match group type repeat-on-error",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48326,13 +48326,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Repeat on Error Until True defaults; match group type repeat-on-error"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48420,11 +48420,11 @@
               "rows": [
                 [
                   "Scope defaults; match group type scope",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48476,13 +48476,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Scope defaults; match group type scope"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48570,11 +48570,11 @@
               "rows": [
                 [
                   "None defaults; match group type none",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48626,13 +48626,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "None defaults; match group type none"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48720,11 +48720,11 @@
               "rows": [
                 [
                   "Critical Section defaults; match group type critical-section",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48776,13 +48776,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Critical Section defaults; match group type critical-section"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -48870,11 +48870,11 @@
               "rows": [
                 [
                   "JDBC Transaction defaults; match group type transaction-jdbc",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -48926,13 +48926,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "JDBC Transaction defaults; match group type transaction-jdbc"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49020,11 +49020,11 @@
               "rows": [
                 [
                   "Pick First defaults; match group type pick-first",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49076,13 +49076,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Pick First defaults; match group type pick-first"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49170,11 +49170,11 @@
               "rows": [
                 [
                   "Parallel For Each defaults; match group type parallel-for-each",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49226,13 +49226,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Parallel For Each defaults; match group type parallel-for-each"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49320,11 +49320,11 @@
               "rows": [
                 [
                   "Scatter-Gather defaults; match group type scatter-gather",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49376,13 +49376,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Scatter-Gather defaults; match group type scatter-gather"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49470,11 +49470,11 @@
               "rows": [
                 [
                   "First Successful defaults; match group type first-successful",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49526,13 +49526,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "First Successful defaults; match group type first-successful"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49620,11 +49620,11 @@
               "rows": [
                 [
                   "Background Scope defaults; match group type async",
-                  "frontend/src/main.tsx:5506\nfunction groupConfigDefaults("
+                  "frontend/src/main.tsx:5502\nfunction groupConfigDefaults("
                 ],
                 [
                   "Group-specific condition/iteration controls",
-                  "frontend/src/main.tsx:5514\nfunction GroupEditor("
+                  "frontend/src/main.tsx:5510\nfunction GroupEditor("
                 ],
                 [
                   "Type-specific entry branch",
@@ -49676,13 +49676,13 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 5506,
+          "line": 5502,
           "symbol": "function groupConfigDefaults(",
           "role": "Background Scope defaults; match group type async"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 5514,
+          "line": 5510,
           "symbol": "function GroupEditor(",
           "role": "Group-specific condition/iteration controls"
         },
@@ -49766,7 +49766,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6430\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6426\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -49826,7 +49826,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6430,
+          "line": 6426,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },

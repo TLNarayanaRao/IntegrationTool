@@ -24,7 +24,7 @@ TEAM_MAPPING = dict(cfg["data-teams"]) if "data-teams" in cfg else {}
 cp = cfg["control-plane"]; dp = cfg["data-plane"]; runtime_cfg = cfg["runtime"] if "runtime" in cfg else {}
 setup_cfg = cfg["setup"] if "setup" in cfg else {}
 BASE = os.environ.get("CONTROL_PLANE_URL", cp.get("control_plane_url", f"http://{cp.get('host','127.0.0.1')}:{cp.get('port','19080')}" )).rstrip("/")
-KEY = os.environ.get("ADMIN_KEY", cp.get("admin_key", ""))
+KEY = os.environ.get("MINA_AGENT_KEY") or dp.get("agent_key") or os.environ.get("ADMIN_KEY", cp.get("admin_key", ""))
 SSL_CONTEXT = ssl.create_default_context(cafile=cp.get('ca_bundle') or None)
 PLANE = os.environ.get("DATA_PLANE_ID", dp.get("id", "")); NAMESPACE = os.environ.get("DATA_PLANE_NAMESPACE", dp.get("namespace", "default"))
 INTERVAL = int(os.environ.get("HEARTBEAT_SECONDS", dp.get("heartbeat_seconds", "30")))
@@ -146,7 +146,7 @@ def safe_zip_extract(blob, destination):
             if destination.resolve() not in target.parents and target != destination.resolve(): raise RuntimeError("Unsafe package path")
         archive.extractall(destination)
 
-def stop(deployment_id):
+def stop(deployment_id, force=False):
     state = workers.pop(deployment_id, None)
     if not state: return
     for worker in state["processes"]:
@@ -157,10 +157,10 @@ def stop(deployment_id):
             # worker is started in its own process group so the full runtime
             # tree can be cleaned up safely.
             if os.name == "posix":
-                try: os.killpg(worker.pid, signal.SIGTERM)
+                try: os.killpg(worker.pid, signal.SIGKILL if force else signal.SIGTERM)
                 except ProcessLookupError: pass
             else:
-                worker.terminate()
+                worker.kill() if force else worker.terminate()
             try: worker.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 if os.name == "posix":
@@ -253,7 +253,16 @@ def report(deployment, error=None):
             if not alive and error is None:
                 error = f"Remote runtime instance {instance_id} exited with status {code}"
             checks.append((instance_id, alive, log))
-            instances.append({"id":instance_id,"ordinal":index,"pid":process.pid,"state":"RUNNING" if alive else "FAILED"})
+            usage = {}
+            if alive:
+                try:
+                    from administrator.app.worker_process import process_usage, psutil
+                    usage = process_usage(psutil.Process(process.pid), threads=True, thread_limit=16)
+                except (ImportError, OSError, ValueError):
+                    pass
+                except psutil.Error:
+                    pass
+            instances.append({"id":instance_id,"ordinal":index,"pid":process.pid,"state":"RUNNING" if alive else "FAILED", **usage})
             logs.append({"instanceId":instance_id,"lines":tail_log_lines(log, 200, MAX_REPORT_LOG_BYTES)})
     health = check_workers(checks) if state else {"status":"PENDING", "message":"Remote runtime pending"}
     desired = ("FAILED" if health["status"] == "UNHEALTHY" else "RUNNING") if state else deployment.get("state", "DEPLOYED")
@@ -276,15 +285,17 @@ def ship_activity_metrics(deployment):
 def reconcile(deployments):
     wanted={item["id"]:item for item in deployments}
     for deployment_id in list(workers):
-        if deployment_id not in wanted or wanted[deployment_id].get("state") in {"STOPPED","UNDEPLOYED"}: stop(deployment_id)
+        desired = wanted.get(deployment_id, {})
+        if not desired or desired.get("state") in {"STOPPED", "UNDEPLOYED"}:
+            stop(deployment_id, bool(desired.get("forceStop")))
     for deployment in deployments:
         try:
             state = workers.get(deployment["id"])
-            if deployment.get("state") in {"DEPLOYED", "RUNNING"} and (
+            if deployment.get("state") == "RUNNING" and (
                 not state or state["generation"] != deployment.get("runtimeGeneration")
             ):
                 start(deployment)
-            if deployment.get("state") in {"STOPPED","UNDEPLOYED"}: stop(deployment["id"])
+            if deployment.get("state") in {"STOPPED","UNDEPLOYED"}: stop(deployment["id"], bool(deployment.get("forceStop")))
             report(deployment)
         except Exception as exc:
             report(deployment, str(exc))

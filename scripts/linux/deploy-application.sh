@@ -84,6 +84,7 @@ CREATED="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -H '
 DEPLOYMENT_ID="$(asset_id id <<< "$CREATED")" || die "Could not verify the created deployment"
 [[ "$DEPLOYMENT_ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "Invalid deployment ID returned by Control Plane"
 echo "Deployment ID: $DEPLOYMENT_ID"
+echo "Deployment name: $(asset_id application <<< "$CREATED")"
 
 # Step 5: start the application unless explicitly disabled.
 if [[ "$START" == "true" ]]; then

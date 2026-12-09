@@ -4,3 +4,4 @@ uvicorn[standard]==0.34.0
 python-multipart==0.0.32
 aiofiles==24.1.0
 cryptography>=42,<47
+psutil>=6,<8

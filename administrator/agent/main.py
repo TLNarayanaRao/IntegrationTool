@@ -20,6 +20,7 @@ from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
 from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
+from ..app.worker_process import process_usage, psutil
 
 LOG = logging.getLogger('mina.agent')
 
@@ -128,11 +129,11 @@ class PythonAgent:
         if self.settings.state_dir not in directory.parents: raise ValueError('Deployment path escapes agent state directory')
         return directory
 
-    def _stop_local(self, deployment_id: str):
+    def _stop_local(self, deployment_id: str, force=False):
         self.local_revisions.pop(deployment_id, None)
         for process in self.processes.pop(deployment_id, []):
             if process.poll() is None:
-                process.terminate()
+                process.kill() if force else process.terminate()
                 try: process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill(); process.wait(timeout=5)
@@ -151,8 +152,10 @@ class PythonAgent:
 
     async def _reconcile_local(self, item: dict):
         deployment_id = item['id']
-        if item.get('state') not in {'RUNNING', 'DEPLOYED'}:
-            self._stop_local(deployment_id)
+        if item.get('state') != 'RUNNING':
+            self._stop_local(deployment_id, bool(item.get('forceStop')))
+            if item.get('state') == 'STOPPED' and item.get('instances'):
+                await self._report(item, state='STOPPED', message='Workers stopped', health='PENDING')
             return
         current = self.processes.get(deployment_id) or []
         revision = hashlib.sha256(json.dumps({
@@ -216,7 +219,13 @@ class PythonAgent:
             instance_id = f'{deployment_id[:8]}-{index}'
             alive = process.poll() is None
             checks.append((instance_id, alive, directory / f'instance-{index}.log'))
-            rows.append({'id': instance_id, 'pid': process.pid, 'state': 'RUNNING' if alive else 'FAILED'})
+            usage = {}
+            if alive:
+                try:
+                    usage = process_usage(psutil.Process(process.pid), threads=True, thread_limit=16)
+                except psutil.Error:
+                    pass
+            rows.append({'id': instance_id, 'pid': process.pid, 'state': 'RUNNING' if alive else 'FAILED', **usage})
         health = check_workers(checks)
         await self._report(item, state='FAILED' if health['status'] == 'UNHEALTHY' else 'RUNNING',
                            message=health['message'], health=health['status'], instances=rows, health_details=health,
@@ -269,7 +278,7 @@ class PythonAgent:
                 except ApiException as error:
                     if error.status != 404: raise
             return
-        if item.get('state') not in {'DEPLOYED', 'RUNNING'}: return
+        if item.get('state') != 'RUNNING': return
         if (item.get('pythonSource') or {}).get('entrypoint') != 'application/main.py': return
         labels = {'app.kubernetes.io/name': name, 'app.kubernetes.io/managed-by': 'mina-python-agent',
                   'mina-deployment': item['id']}

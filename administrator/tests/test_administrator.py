@@ -157,6 +157,66 @@ class AdministratorTests(unittest.TestCase):
         item['state'] = 'STOPPED'
         self.assertEqual(main.deployment_health(item)['status'], 'PENDING')
 
+    def test_register_and_rotate_machine_agent_key_with_capacity(self):
+        scope = {"id":"qa-secondary", "name":"QA Secondary", "type":"agent", "capacity":1,
+                 "namespaces":["orders"], "environments":["dev"], "provisionRuntime":True}
+        added = self.client.post("/api/data-planes", json=scope)
+        self.assertEqual(added.status_code, 200, added.text)
+        self.assertEqual(added.headers["Cache-Control"], "no-store")
+        token = added.json()["agentKey"]
+        auth = {"X-Control-Plane-Key":token}
+        self.assertNotIn(token, main.MACHINES_FILE.read_text())
+        self.assertEqual(self.client.post('/api/data-planes/qa-secondary/heartbeat', headers=auth, json={}).status_code, 200)
+        self.assertEqual(self.client.post('/api/data-planes/localhost/heartbeat', headers=auth, json={}).status_code, 401)
+        self.assertEqual(self.client.get('/api/data-planes/qa-secondary/agent/deployments', headers=auth).status_code, 200)
+        self.assertEqual(self.client.post('/api/data-planes/qa-secondary/heartbeat', headers=auth,
+                                         json={'telemetry':{'system':[]}}).status_code, 422)
+        self.assertEqual(self.client.get('/api/packages', headers=auth).status_code, 401)
+        self.assertNotIn("agentKeyHash", self.client.get('/api/data-planes/qa-secondary').json())
+        self.assertEqual(self.client.get("/api/capabilities?dataPlaneId=qa-secondary").json()[0]["health"], "RUNNING")
+        package = self.upload().json()
+        request = {"packageId":package["packageId"], "environment":"dev", "machine":"QA Secondary",
+                   "namespace":"orders", "secrets":{"DB_PASSWORD":"fixture"}}
+        deployed = self.client.post("/api/deployments", json=request)
+        self.assertEqual(deployed.status_code, 200, deployed.text)
+        self.assertEqual(deployed.json()["machine"], "qa-secondary")
+        report = f"/api/data-planes/qa-secondary/agent/deployments/{deployed.json()['id']}/report"
+        self.assertEqual(self.client.post(report, headers=auth, json={'instances':['invalid']}).status_code, 422)
+        self.assertEqual(self.client.post("/api/deployments", json=request).status_code, 409)
+        self.assertEqual(self.client.get('/api/data-planes/qa-secondary').json()['freeSlots'], 0)
+        self.assertEqual(self.client.put('/api/data-planes/qa-secondary', json={**scope, "acceptDeployments":False}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/deployments/{deployed.json()['id']}/start").status_code, 409)
+        self.assertEqual(self.client.post(f"/api/deployments/{deployed.json()['id']}/undeploy").status_code, 200)
+        self.assertEqual(self.client.get('/api/data-planes/qa-secondary').json()['freeSlots'], 1)
+        rotated = self.client.post('/api/data-planes/qa-secondary/agent-key').json()['agentKey']
+        self.assertEqual(self.client.post('/api/data-planes/qa-secondary/heartbeat', headers=auth, json={}).status_code, 401)
+        self.assertEqual(self.client.post('/api/data-planes/qa-secondary/heartbeat', headers={"X-Control-Plane-Key":rotated}, json={}).status_code, 200)
+
+    def test_worker_survives_control_plane_owner_change_and_checks_kill_identity(self):
+        package = self.upload().json()
+        item = self.client.post('/api/deployments', json={"packageId":package['packageId'], "environment":"dev",
+                                 "secrets":{"DB_PASSWORD":"fixture"}}).json()
+        path = f"/api/deployments/{item['id']}"
+        worker = self.client.post(f"{path}/start").json()["instances"][0]
+        handle = main.PROCESS_HANDLES.pop(worker["id"])
+        try:
+            with patch.object(main, "RUN_ID", "replacement-control-plane"):
+                main.reconcile_instances()
+                self.assertEqual(self.client.get(path).json()["state"], "RUNNING")
+                report = self.client.get(f"/api/operator/runtime-workers?deploymentId={item['id']}").json()["workers"][0]
+                self.assertEqual(report["pid"], handle.pid)
+                self.assertTrue(report["threads"])
+                kill_path = f"{path}/instances/{worker['id']}/kill"
+                self.assertEqual(self.client.post(kill_path, params={"expectedPid":handle.pid+1, "expectedStart":report["startedAt"]}).status_code, 409)
+                self.assertIsNone(handle.poll())
+                result = self.client.post(kill_path, params={"expectedPid":handle.pid, "expectedStart":report["startedAt"]})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(self.client.get(path).json()["state"], "STOPPED")
+        finally:
+            if handle.poll() is None:
+                handle.kill()
+            handle.wait(timeout=10)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         root = Path(self.temporary.name)
@@ -463,6 +523,21 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]['Activity name'], "'=private formula")
         self.assertNotIn('do not store', report.text)
+        def deploy_more(headers, namespace):
+            response = self.client.post('/api/deployments', headers=headers, json={"packageId":"orders:1.2.3",
+                "environment":"dev", "dataPlaneId":plane['id'], "namespace":namespace, "secrets":{"DB_PASSWORD":"x"}})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        another = deploy_more(headers_a, "team-a")
+        self.assertEqual([deployed.json()["application"], another["application"],
+                          deploy_more(headers_a, "team-a")["application"], deploy_more(headers_b, "team-b")["application"]],
+                         ["Orders", "Orders_2", "Orders_3", "Orders"])
+        self.assertEqual(another["applicationName"], "Orders")
+        lifecycle = f"/api/deployments/{another['id']}"
+        self.assertEqual(self.client.post(lifecycle+"/start", headers=headers_b).status_code, 404)
+        for action in ("start", "stop", "undeploy"):
+            self.assertEqual(self.client.post(lifecycle+"/"+action, headers=headers_a).status_code, 200)
         self.assertEqual(self.client.delete(f"/api/teams/{team_a['id']}/tokens/{team_a['initialAccessKey']['id']}").status_code, 200)
         self.assertEqual(self.client.get(metrics, headers=headers_a).status_code, 401)
 

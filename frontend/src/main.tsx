@@ -4373,25 +4373,21 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         <div className="explorer-width-splitter" title="Drag left or right to resize Project Explorer" onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); explorerSplit.current = { x: event.clientX, width: explorerWidth }; }}><span /></div>
          <div className="pane-title">PROJECT EXPLORER</div>
         <div ref={explorerTree} className="tree project-tree" style={{ height: treeHeight }}>
-          <button
-            className="tree-row application-row"
-            data-navigation-key="project"
-            title="Double-click or use the edit button to rename the application"
-            onClick={() => navigateTo({ kind: "project" })}
-            onDoubleClick={() => setRenameOpen(true)}
-            onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "application", x: e.clientX, y: e.clientY }); }}
-          >
-            <IntegrationApplicationIcon className="folder" />
-            <b>{project.name}</b>
-            <i
-              onClick={(e) => {
-                e.stopPropagation();
-                setRenameOpen(true);
-              }}
+          <div className="explorer-application">
+            <button
+              className="tree-row application-row"
+              data-navigation-key="project"
+              title={project.name}
+              onClick={() => navigateTo({ kind: "project" })}
+              onDoubleClick={() => setRenameOpen(true)}
+              onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "application", x: e.clientX, y: e.clientY }); }}
             >
-              <Settings2 />
-            </i>
-          </button>
+              <IntegrationApplicationIcon className="folder" />
+              <b className="explorer-item-name">{project.name}</b>
+            </button>
+            <button type="button" className="explorer-rename-application" aria-label="Rename application"
+              title="Rename application" onClick={() => setRenameOpen(true)}><Settings2 /></button>
+          </div>
           <button
             className="tree-row indent"
             aria-expanded={!!open.Tasks}
@@ -6616,11 +6612,13 @@ function StudioRibbon(props: any) {
       {command("New", IntegrationApplicationIcon, props.newProject)}{command("Open", FolderOpen, props.openProjectSource || props.importProject)}
       {command("Import", Download, props.importProject)}{command("Samples", BookOpen, props.sampleProjects)}{command("Save", Save, props.save)}
       {command("Export", Upload, props.exportProject)}{command("Package", Package, props.packageProject)}
+      {command("Event Contracts", CodeXml, props.eventContracts)}
+      {command("Close", Square, props.closeProject)}
+    </>},
+    {label:"Libraries", icon:BookOpen, commands:<>
       {command("Create Integration Library", BookOpen, () => props.openLibraries("publish"))}
       {command("Import Integration Library", Download, () => props.openLibraries("install"))}
       {command("Export Integration Library", Upload, () => props.openLibraries("export"))}
-      {command("Event Contracts", CodeXml, props.eventContracts)}
-      {command("Close", Square, props.closeProject)}
     </>},
     {label:"Deployment", icon:Server, commands:<>
       {command("Deployment Explorer", Server, props.deployments)}
@@ -7020,9 +7018,6 @@ function FileMenu({
           Import Project<small>Open .mpackage, legacy package, or JSON</small>
         </span>
       </button>
-      <button onClick={() => openLibraries("publish")}><BookOpen /><span>Create Integration Library<small>Publish reusable subtasks, connections, and schemas</small></span></button>
-      <button onClick={() => openLibraries("install")}><Download /><span>Import Integration Library<small>Open the library catalog or import an .mlib file</small></span></button>
-      <button onClick={() => openLibraries("export")}><Upload /><span>Export Integration Library<small>Save a library release as an .mlib file</small></span></button>
       <button disabled={!window.minaDesktop} onClick={go(importProjectFolder)}>
         <FolderOpen />
         <span>
@@ -7035,6 +7030,11 @@ function FileMenu({
           Open Saved Project<small>Projects stored by the runtime</small>
         </span>
       </button>
+      <b>INTEGRATION LIBRARIES</b>
+      <button onClick={go(() => openLibraries("publish"))}><BookOpen /><span>Create Integration Library<small>Publish reusable subtasks, connections, and schemas</small></span></button>
+      <button onClick={go(() => openLibraries("install"))}><Download /><span>Import Integration Library<small>Open the library catalog or import an .mlib file</small></span></button>
+      <button onClick={go(() => openLibraries("export"))}><Upload /><span>Export Integration Library<small>Save a library release as an .mlib file</small></span></button>
+      <b>WORKSPACE</b>
       <button onClick={go(deployments)}><Server/><span>Deployment Explorer<small>View applications deployed to a Control Plane</small></span></button>
       <button onClick={go(sampleProjects)}>
         <BookOpen />

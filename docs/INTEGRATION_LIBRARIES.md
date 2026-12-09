@@ -1,6 +1,6 @@
 # MINA Integration Libraries
 
-Use the **File** menu or the ribbon’s **Project** section to publish reusable subtasks, connections,
+Use **Integration Libraries** in the **File** menu or **Libraries** on the ribbon to publish reusable subtasks, connections,
 and schemas, or to add a released version to an application.
 
 ## Create and export a library
@@ -39,7 +39,7 @@ previous version using the same process. References to a removed or private
 export must be remapped before the change can be applied.
 
 To save an existing release, choose **Export Integration Library** in the
-**File** menu or the ribbon’s **Project** section. Select a release from
+**File** menu under **Integration Libraries** or on the **Libraries** ribbon. Select a release from
 **Installed in this project** or **Library catalog**, then choose **Export .mlib**.
 The file is named `<library-id>-<version>.mlib` and follows your download settings.
 Selecting an installed library exports the exact version and checksum pinned to

@@ -357,15 +357,23 @@ body[data-seasonal-glass] {
     color-mix(in srgb, var(--panel2) 86%, transparent),
     color-mix(in srgb, var(--panel) 85%, transparent) 47%,
     color-mix(in srgb, var(--shell) 86%, transparent));
-  --ambient-dialog: linear-gradient(145deg,
-    color-mix(in srgb, var(--panel2) 96%, transparent),
-    color-mix(in srgb, var(--panel) 96%, transparent));
+  /* Keep floating surfaces independent of the foliage and controls behind them. */
+  --ambient-dialog: linear-gradient(145deg, var(--panel2), var(--panel));
   --ambient-highlight: #ffffffb0;
   --seasonal-field: color-mix(in srgb, var(--surface) 90%, white);
+  --input-bg: var(--seasonal-field);
   --seasonal-active: color-mix(in srgb, var(--panel2) 79%, var(--accent));
+  --seasonal-hover: color-mix(in srgb, var(--panel2) 86%, var(--accent));
+  --seasonal-subtask: #533e7c;
+  --seasonal-danger: #821e31;
+  --seasonal-error-bg: #f7dde1;
+  --seasonal-success: #1f5746;
+  --seasonal-success-bg: #d3e6de;
+  --seasonal-warning: #694818;
+  --seasonal-warning-bg: #f0e3c8;
 }
 body[data-seasonal-glass] :is(.menu-bar, .workspace-tabs, .studio-ribbon, .app > header, .canvas-toolbar,
-  .studio-status-bar, .explorer, .config, .execution-console, .project-home, .viewport-modal-layer, .ribbon-dropdown, .menu-dropdown)
+  .studio-status-bar, .explorer, .config, .execution-console, .project-home)
   :is(b, strong, small, h1, h2, h3, h4, label, p, code, summary) {
   color: var(--text);
   text-shadow: none;
@@ -410,10 +418,6 @@ body[data-seasonal-glass] :is(.config-splitter, .pane-splitter, .source-splitter
   color: var(--text);
   border-color: var(--line);
 }
-body[data-seasonal-glass] .mapping-binding.mapping-invalid {
-  border-color: #b94754;
-  background: #fff3f4;
-}
 body[data-seasonal-glass] :is(input, select, textarea, .mapping-expression-input):not([type="checkbox"], [type="radio"]) {
   background-color: var(--seasonal-field);
   border-color: var(--line);
@@ -431,6 +435,577 @@ body[data-seasonal-glass] .wires .edge-label rect { fill: var(--surface); }
 body[data-seasonal-glass] .wires .edge-label text { fill: var(--text); stroke: none; }
 body[data-seasonal-glass] :is(button, input, select, textarea, summary):focus-visible {
   outline-color: var(--accent);
+}
+
+/* Explorer and tabs use light glass even when the underlying canvas is busy. */
+body[data-seasonal-glass] .app :is(.explorer, .task-editor-tabs) {
+  background: linear-gradient(150deg, var(--panel2), var(--panel));
+}
+body[data-seasonal-glass] :is(.project-tree .tree-row, .task-editor-tab, .task-tab-title, .explorer-item-name) {
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.project-tree .tree-row, .task-editor-tab button, .task-tabs-close-all):hover:not(:disabled) {
+  background: var(--seasonal-hover);
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.project-tree .tree-row.active, .task-editor-tab.active) {
+  background: var(--seasonal-active);
+  box-shadow: inset 3px 0 var(--accent);
+}
+body[data-seasonal-glass] .project-tree :is(.tree-row > svg, .tree-row i > svg),
+body[data-seasonal-glass] .task-tab-title > svg {
+  color: var(--accent);
+}
+body[data-seasonal-glass] .project-tree .explorer-task-row.starter > svg { color: #24584b; }
+body[data-seasonal-glass] :is(.explorer .schema-icon, .explorer .package-icon) {
+  color: var(--accent) !important;
+}
+body[data-seasonal-glass] .project-tree .property-file > svg { color: var(--seasonal-subtask); }
+body[data-seasonal-glass] .task-entry-icon > image { filter: brightness(.45) saturate(1.35); }
+body[data-seasonal-glass] .project-tree .tree-row > small { color: var(--muted); }
+body[data-seasonal-glass] .project-tree .resource-vendor-icon {
+  background: var(--seasonal-field);
+  border: 1px solid var(--line);
+}
+body[data-seasonal-glass] :is(.status-product, .status-environment, .canvas-toolbar > span > svg, .app > header .brand svg) {
+  color: var(--accent);
+}
+
+body[data-seasonal-glass] .config :is(.transform-schema-editor, .transform-schema-columns,
+  .transform-schema-columns > section, .transform-schema-columns section > header, .schema-hierarchy-preview) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .config .transform-schema-heading > svg { color: var(--accent); }
+
+/* Legacy menus can be portaled to body and set their own dark hover colors. */
+body[data-seasonal-glass] :is(.viewport-modal-layer > *,
+  .menu-dropdown, .ribbon-dropdown, .glossy-menu, .canvas-menu, .resource-menu, .task-tab-context,
+  .schema-context-menu, .mapping-context-menu, .activity-picker, .connection-property-browser,
+  .connection-property-picker, .configuration-property-picker > div, .cascade-level, .studio-progress-toast) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+  text-shadow: none;
+}
+body[data-seasonal-glass] :is(.menu-dropdown, .ribbon-dropdown, .glossy-menu, .canvas-menu, .resource-menu,
+  .task-tab-context, .schema-context-menu, .mapping-context-menu, .activity-picker, .connection-property-browser,
+  .connection-property-picker, .configuration-property-picker > div, .cascade-level)
+  :is(button, [role="menuitem"], summary, .canvas-menu-title, .context-submenu-heading, header, b) {
+  color: var(--text);
+  border-color: var(--line);
+  text-shadow: none;
+}
+body[data-seasonal-glass] :is(.menu-dropdown, .ribbon-dropdown, .glossy-menu, .canvas-menu, .resource-menu,
+  .task-tab-context, .schema-context-menu, .mapping-context-menu, .activity-picker, .connection-property-browser,
+  .connection-property-picker, .configuration-property-picker > div, .cascade-level)
+  :is(small, kbd) {
+  color: var(--muted);
+  text-shadow: none;
+}
+body[data-seasonal-glass] :is(.menu-dropdown, .ribbon-dropdown, .glossy-menu, .canvas-menu, .resource-menu,
+  .task-tab-context, .schema-context-menu, .mapping-context-menu, .activity-picker, .connection-property-browser,
+  .connection-property-picker, .configuration-property-picker > div, .cascade-level)
+  :is(button, [role="menuitem"], summary):is(:hover, :focus-visible, .active, .selected, [aria-selected="true"]):not(:disabled, [aria-disabled="true"]) {
+  background: var(--seasonal-hover);
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.menu-dropdown, .glossy-menu, .canvas-menu, .resource-menu,
+  .schema-context-menu, .mapping-context-menu) .danger,
+body[data-seasonal-glass] :is(.glossy-menu, .resource-menu) .danger :is(span, svg) { color: var(--seasonal-danger); }
+body[data-seasonal-glass] :is(.activity-picker, .connection-property-browser, .connection-property-picker)
+  :is(.picker-browser > aside, .picker-card-grid > button:not(:hover, :focus-visible),
+    .property-browser-list > button:not(:hover, :focus-visible)) {
+  background-color: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .activity-picker > header,
+body[data-seasonal-glass] .activity-picker .picker-browser > section > header {
+  background: var(--ambient-dialog);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .activity-picker :is(header > svg, button > svg) { color: var(--accent); }
+body[data-seasonal-glass] .activity-picker .picker-browser > aside > button.active {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+body[data-seasonal-glass] .viewport-modal-layer > * > :is(header, footer) {
+  background: var(--panel2);
+  color: var(--text);
+}
+body[data-seasonal-glass] .viewport-modal-layer > * > header small { color: var(--muted); }
+body[data-seasonal-glass] .viewport-modal-layer .runtime-modal > footer { background: var(--panel2) !important; }
+body[data-seasonal-glass] .viewport-modal-layer :is(.sample-gallery-search, .sample-gallery-content,
+  .sample-gallery article, .package-preview, .package-artifacts, .package-environments, .package-starters,
+  .package-runtime-options, .package-targets > button, .connection-field-required, .validation-summary) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .viewport-modal-layer :is(.sample-gallery article > p, .sample-card-heading em,
+  .sample-gallery-footer > span, .connection-field-label > small, .resolved-property-value, .package-preview small) {
+  color: var(--muted);
+}
+body[data-seasonal-glass] .viewport-modal-layer :is(.connection-field-required .connection-field-label > span,
+  .resolved-property-value code, .package-modal label, .sample-gallery-header small) { color: var(--text); }
+body[data-seasonal-glass] .viewport-modal-layer :is(header, footer) > button:not(.primary, .danger) {
+  color: var(--text);
+  background: var(--seasonal-field);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .viewport-modal-layer :is(header, footer, .validation-review-controls, .sample-gallery-search)
+  button:not(.primary, .danger, :disabled):is(:hover, :focus-visible) {
+  color: var(--text);
+  background: var(--seasonal-hover);
+}
+body[data-seasonal-glass] .viewport-modal-layer :is(footer .primary, .sample-gallery article > button) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+body[data-seasonal-glass] .viewport-modal-layer :is(footer .primary, .sample-gallery article > button):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 82%, black);
+}
+
+body[data-seasonal-glass] .package-modal > main {
+  background: var(--ambient-dialog);
+  color: var(--text);
+}
+body[data-seasonal-glass] .package-modal :is(.package-artifacts, .package-environments, .package-starters) > header {
+  background: transparent;
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .package-modal :is(.package-artifacts label, .package-control-plane, .package-targets > button) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .package-modal :is(.package-artifacts label, .package-targets > button):is(.selected, :hover) {
+  background: var(--seasonal-hover);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] .package-modal :is(.package-artifacts label b, .package-artifacts > header b,
+  .package-runtime-options h3) { color: var(--text); }
+body[data-seasonal-glass] .package-modal :is(.package-artifacts small, .package-targets small,
+  .package-output-path > small, .package-control-plane label > small) { color: var(--muted); }
+body[data-seasonal-glass] .package-modal :is(.package-targets svg, .package-security) { color: var(--accent); }
+
+body[data-seasonal-glass] .config :is(.tabs, .contract-config, .config-body, .contract-config .contract-heading,
+  .scheduler-editor, .catch-ai-editor, .catch-ai-editor > header, .catch-ai-editor > footer, .catch-discovery) {
+  background: var(--ambient-glass);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .config :is(.contract-grid label, .activity-display-name, .configuration-property-picker > summary,
+  .scheduler-mode-tabs button, .scheduler-fields label) {
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .config :is(.configuration-property-picker > summary,
+  .configuration-property-picker section button, .scheduler-run-once, .catch-ai-types label, .catch-ai-actions button) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .config :is(.configuration-property-picker > summary,
+  .configuration-property-picker section button, .scheduler-mode-tabs button, .catch-ai-types label,
+  .catch-ai-actions button):is(:hover, :focus-visible, .active, .selected) {
+  background: var(--seasonal-hover);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] .config :is(.scheduler-editor > header svg, .catch-discovery svg, .catch-ai-editor > header svg) {
+  color: var(--accent);
+  filter: none;
+}
+body[data-seasonal-glass] .config :is(.scheduler-editor small, .catch-ai-editor small, .catch-ai-editor > footer > span) {
+  color: var(--muted);
+}
+body[data-seasonal-glass] .config .contract-grid label > b { color: var(--seasonal-danger); }
+
+/* Mapping and output trees also appear in the expanded mapping workspace. */
+body[data-seasonal-glass] :is(.input-mapper-content, .mapping-editor, .output-editor,
+  .target-schema-tree, .output-schema-tree, .input-contract-tree, .schema-table, .function-category, .function-library,
+  .mapping-rule-editor, .mapping-choose-editor > div, .mapper-duplicate-card, .mapping-loop-row,
+  .transform-policies, .mapper-plan-review, .mapper-xpath-builder, .xpath-function-arguments) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.input-mapper-content, .mapping-editor, .output-editor, .mapper-studio, .xpath-help-dialog)
+  :is(.source-pane, .source-list, .source-tabs, .activity-source, .function-category > summary, .function-library summary,
+    .schema-tree-row, .schema-tree-group, .schema-table > header, .output-schema-tree > div, .input-tree-row,
+    .input-contract-tree > header, .transform-schema-heading, .schema-hierarchy-preview > header, .schema-hierarchy-preview > div) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.mapping-editor, .output-editor, .mapper-studio, .input-mapper-dialog)
+  :is(.structural-row, .structural-binding) {
+  background: var(--seasonal-field) !important;
+  color: var(--text) !important;
+  border-color: var(--line) !important;
+}
+body[data-seasonal-glass] :is(.mapping-editor, .output-editor, .mapper-studio)
+  :is(.source-tree-node, .activity-source > summary, .input-tree-row, .schema-tree-row, .output-schema-tree > div):hover {
+  background: var(--seasonal-hover) !important;
+}
+body[data-seasonal-glass] :is(.mapping-editor, .output-editor, .mapper-studio)
+  :is(.source-tree-node.source-selected, .input-tree-row.selected, .schema-tree-row.selected,
+    .mapping-statement-row, .mapping-binding.mapped, .mapping-duplicate-row) {
+  background: var(--seasonal-active) !important;
+  border-color: var(--accent);
+  color: var(--text);
+}
+body[data-seasonal-glass] .mapping-editor .source-tree-node.source-selected {
+  outline-color: var(--accent) !important;
+  box-shadow: inset 3px 0 var(--accent);
+}
+body[data-seasonal-glass] :is(.mapping-editor, .output-editor, .mapper-studio, .input-mapper-dialog)
+  :is(.tree-toggle, .tree-elbow, .tree-node-dot, .cardinality-symbol, .tree-group-node > svg,
+    .input-tree-group > svg, .schema-tree-group svg, .schema-hierarchy-preview svg, .structural-binding > svg) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] :is(.mapping-editor, .output-editor, .mapper-studio)
+  :is(.mapping-binding > span, .target-tree-field > b, .output-schema-tree code, .schema-table code,
+    .schema-tree-row .tree-field > b, .mapper-duplicate-card b, .mapping-function-box > b, .mapping-constant-box > b) {
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.mapping-editor, .output-editor, .mapper-studio, .input-mapper-dialog)
+  :is(.mapper-function-source em, .target-tree-field small, .tree-field small, .activity-source summary small, .output-schema-tree small,
+    .output-schema-tree span:last-child, .schema-table span, .input-tree-group small, .mapper-duplicate-card small,
+    .mapper-schema-title small, .function-library small, .schema-hierarchy-preview small, .input-contract-tree > header small,
+    .mapping-function-box > small, .mapping-constant-box > small, footer > span) {
+  color: var(--muted);
+}
+body[data-seasonal-glass] .mapping-editor .mapper-function-source > code { color: var(--text) !important; }
+body[data-seasonal-glass] .mapping-connection.connected { color: var(--seasonal-success); }
+body[data-seasonal-glass] .mapping-connection.connected i { background: currentColor; box-shadow: none; }
+body[data-seasonal-glass] .input-mapper-dialog { grid-template-columns: minmax(0, 1fr); }
+body[data-seasonal-glass] .input-mapper-dialog > :is(header, .input-mapper-content, footer) { grid-column: 1; }
+body[data-seasonal-glass] .input-mapper-dialog > footer { flex-wrap: wrap; }
+body[data-seasonal-glass] :is(.input-mapper-dialog > header b, .input-mapper-dialog > header > div > svg) {
+  color: var(--text);
+  filter: none;
+}
+body[data-seasonal-glass] :is(.schema-tree-row .tree-field em,
+  .duplicate-occurrence, .input-mapper-dialog > header > i,
+  .mapping-function-editor > summary, .mapping-constant-editor > summary) {
+  color: var(--accent);
+  background: var(--seasonal-hover);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.mapping-constant-box, .mapping-function-editor, .mapping-rule-editor)
+  :is(input, select, textarea):not([type="checkbox"], [type="radio"]) {
+  background: var(--seasonal-field) !important;
+  color: var(--text) !important;
+  border-color: var(--line) !important;
+}
+/* Override legacy validation colors without removing the error state. */
+body[data-seasonal-glass] .mapping-editor .mapping-binding.mapping-invalid,
+body[data-seasonal-glass] .mapping-editor .mapping-binding.mapping-invalid :is(input, textarea),
+body[data-seasonal-glass] :is(.mapping-constant-box > em, .mapper-xpath-builder [role="alert"]) {
+  background: var(--seasonal-error-bg) !important;
+  color: var(--seasonal-danger) !important;
+  border-color: var(--seasonal-danger) !important;
+}
+body[data-seasonal-glass] .mapping-editor :is(.mapping-validation-error, .mapping-validation-error *) {
+  color: var(--seasonal-danger) !important;
+}
+
+/* DataCompose test results and Debug payloads need readable nested surfaces. */
+body[data-seasonal-glass] :is(.transform-map-test, .transform-map-test > header, .transform-map-test section > header,
+  .transform-map-test > footer, .execution-console .run-state, .execution-log-controls, .debug-job-heading,
+  .debug-job-activity-list, .debug-trace-table thead, .debug-input-cases > header, .system-log-info) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.transform-map-test > main > section, .map-test-rules article,
+  .transform-map-test pre, .runtime-outputs > details, .runtime-endpoints, .runtime-endpoints article,
+  .execution-console .execution-log-list, .debug-tool-section, .debug-watch-results article,
+  .debug-variable-grid article, .debug-job-columns article, .debug-trace-metrics > div,
+  .debug-input-cases li, .execution-history-detail, .execution-history-list) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.transform-map-test, .debug-tool-section, .debug-job-payloads, .debug-trace-dialog)
+  :is(pre, code, .map-test-rules article b, .debug-variable-grid b, h3) {
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.transform-map-test, .debug-tool-section, .debug-job-payloads,
+  .debug-trace-dialog, .debug-input-cases, .runtime-outputs, .runtime-endpoints)
+  :is(small, p, footer > span) { color: var(--muted); }
+body[data-seasonal-glass] :is(.debug-job-activity-list > b, .debug-job-activity-list button small,
+  .debug-job-heading small, .debug-job-empty, .system-log-info span, .debug-tools-dialog > header small,
+  .debug-tools-dialog > footer span) { color: var(--muted); }
+body[data-seasonal-glass] :is(.debug-job-heading code, .debug-job-columns header, .debug-job-activity-list button i,
+  .runtime-endpoints strong, .runtime-endpoints article > :is(a, code), .system-log-info b) { color: var(--accent); }
+body[data-seasonal-glass] :is(.runtime-endpoints article > span, .runtime-outputs > details > summary) { color: var(--text); }
+body[data-seasonal-glass] :is(.transform-map-test > header > svg, .debug-tools-dialog > header svg,
+  .debug-job-data-dialog > header svg, .runtime-outputs > summary) {
+  color: var(--accent);
+  filter: none;
+}
+body[data-seasonal-glass] .transform-map-test > header > i {
+  color: var(--accent);
+  background: var(--seasonal-hover);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.source-tabs, .mapper-target-search, .function-library, .transform-map-test, .debug-tool-section,
+  .debug-job-data-dialog, .debug-trace-dialog, .debug-input-cases, .execution-console)
+  button:not(.primary, .run-map-test, .debug-stop, .debug-trace-link) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.source-tabs, .mapper-target-search, .function-library, .transform-map-test, .debug-tool-section,
+  .debug-job-data-dialog, .debug-trace-dialog, .debug-input-cases, .execution-console)
+  button:not(:disabled, .primary, .run-map-test, .debug-stop, .debug-trace-link):is(:hover, :focus-visible, .active, .selected, [aria-pressed="true"]) {
+  background: var(--seasonal-active);
+  color: var(--text);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] .debug-variable-grid article > header { flex-wrap: wrap; }
+body[data-seasonal-glass] .debug-variable-grid article > header button { font: inherit; }
+body[data-seasonal-glass] .transform-map-test .run-map-test {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] .transform-map-test > footer.valid {
+  background: var(--seasonal-success-bg);
+  border-color: var(--seasonal-success);
+}
+body[data-seasonal-glass] .transform-map-test > footer.valid :is(span, b) { color: var(--seasonal-success); }
+body[data-seasonal-glass] :is(.transform-map-test > footer.error, .debug-exception, .debug-command-error) {
+  background: var(--seasonal-error-bg);
+  color: var(--seasonal-danger);
+  border-color: var(--seasonal-danger);
+}
+body[data-seasonal-glass] :is(.transform-map-test > footer.error, .debug-exception, .debug-command-error)
+  :is(span, b, pre, h3) { color: var(--seasonal-danger); }
+body[data-seasonal-glass] .execution-log-list > .log.warn {
+  background: var(--seasonal-warning-bg);
+  color: var(--seasonal-warning);
+}
+body[data-seasonal-glass] .execution-log-list > .log.error {
+  background: var(--seasonal-error-bg);
+  color: var(--seasonal-danger);
+}
+body[data-seasonal-glass] .execution-log-list > :is(.log.warn, .log.error) :is(small, p, pre) { color: inherit; }
+
+/* Keep labels and glyphs readable on the light surfaces, including hover and selection. */
+body[data-seasonal-glass] :is(.config .tabs > b,
+  .palette .activity-grid button, .activity-picker .picker-card-grid > button,
+  .canvas-toolbar .group-selected-button, .activity-context-menu button) {
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.config .tabs > b > svg, .resource-icon-label > svg,
+  .map-test-rules article svg, .canvas-toolbar .group-selected-button > svg) { color: var(--accent); }
+body[data-seasonal-glass] :is(.project-tree, .config, .input-mapper-dialog) .mina-data-icon {
+  color: var(--accent);
+  background: var(--seasonal-field);
+  border-color: var(--accent);
+  box-shadow: inset 0 1px var(--ambient-highlight);
+}
+body[data-seasonal-glass] :is(.project-tree, .config, .input-mapper-dialog) .mina-data-icon > svg {
+  color: inherit;
+  filter: none;
+}
+body[data-seasonal-glass] .function-category > summary > code,
+body[data-seasonal-glass] .activity-source summary code,
+body[data-seasonal-glass] .runtime-outputs > summary b,
+body[data-seasonal-glass] .map-test-rules article > em {
+  color: var(--text);
+  background: var(--seasonal-field);
+}
+body[data-seasonal-glass] :is(.palette .activity-grid button, .activity-context-menu) {
+  background: var(--ambient-dialog);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.palette .activity-grid button, .activity-context-menu button):not(:disabled)
+  :is(em, span) { color: inherit; }
+body[data-seasonal-glass] :is(.palette .activity-grid button, .activity-context-menu button,
+  .activity-picker .picker-card-grid > button):not(:disabled):is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: var(--seasonal-hover);
+  color: var(--text);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] :is(.activity-grid img, .picker-card-grid > button > img,
+  .activity-configuration-heading .studio-activity-icon, .canvas .node-icon > img) {
+  /* Edge definition for artwork with light strokes and transparent padding. */
+  filter: drop-shadow(0 1px 1px #172632b3);
+}
+body[data-seasonal-glass] .canvas .node > strong {
+  padding-inline: .25em;
+  border-radius: .25em;
+  background: var(--panel2);
+  color: var(--text);
+}
+body[data-seasonal-glass] .canvas .node.multi-selected > strong { color: var(--text) !important; }
+
+body[data-seasonal-glass] :is(.menu-root > button, .ribbon-group > .ribbon-trigger)
+  :is(svg, span) { text-shadow: none; }
+body[data-seasonal-glass] .menu-root > button:is(:hover, [aria-expanded="true"]),
+body[data-seasonal-glass] .ribbon-group > .ribbon-trigger[aria-expanded="true"],
+body[data-seasonal-glass] .explorer-rename-application:hover {
+  background: var(--seasonal-active);
+  color: var(--text);
+}
+body[data-seasonal-glass] .studio-top-menu.glossy-menu button:hover:not(:disabled) {
+  background: var(--seasonal-hover) !important;
+}
+body[data-seasonal-glass] .studio-top-menu.glossy-menu button.danger small { color: var(--seasonal-danger); }
+body[data-seasonal-glass] .project-tree :is(.tree-row, .explorer-rename-application):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The activity reference has its own cards and contract tree. */
+body[data-seasonal-glass] :is(.activity-documentation, .activity-documentation > header,
+  .activity-documentation > section) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.documentation-fields article, .documentation-tree > div,
+  .activity-documentation pre, .activity-documentation > header a) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .documentation-tree > .group { background: var(--panel2); }
+body[data-seasonal-glass] :is(.activity-documentation > header > svg, .activity-documentation > header a,
+  .activity-documentation .tree-toggle) { color: var(--accent); }
+body[data-seasonal-glass] .activity-documentation > header a:is(:hover, :focus-visible) {
+  background: var(--seasonal-hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+body[data-seasonal-glass] .activity-documentation :is(h2, h3, p, span, code) { color: var(--text); }
+body[data-seasonal-glass] :is(.activity-documentation > header small, .documentation-tree small) { color: var(--muted); }
+body[data-seasonal-glass] .documentation-errors article {
+  background: var(--seasonal-error-bg);
+  border-color: var(--seasonal-danger);
+}
+body[data-seasonal-glass] :is(.documentation-errors article > code, .documentation-tree b) { color: var(--seasonal-danger); }
+
+/* Readable secondary text that follows the browser's text size preference. */
+body[data-seasonal-glass] {
+  --seasonal-caption-size: calc(.6875rem * var(--studio-font-scale, 1));
+  --seasonal-control-size: calc(.75rem * var(--studio-font-scale, 1));
+}
+/* The generated screen font rules also mark their sizes important. */
+body[data-seasonal-glass] :is(.project-tree .tree-row, .studio-ribbon button,
+  .activity-picker .picker-card-grid > button b, .home-create-dialog footer button) {
+  font-size: var(--seasonal-control-size) !important;
+}
+body[data-seasonal-glass] :is(.ribbon-expanded > b, .project-tree .tree-row > small, .palette-toggle > small,
+  .activity-picker small, .activity-picker .picker-browser > aside > b, .theme-picker > label,
+  .launch-eyebrow, .system-node small, .mina-core :is(b, small), .live-indicator, .live-indicator > button,
+  .mina-launch-home .brand small, .mina-launch-home > footer, .home-create-dialog :is(label, small, section b, section span),
+  .runtime-outputs :is(summary, summary b, summary small, pre)) {
+  font-size: var(--seasonal-caption-size) !important;
+}
+body[data-seasonal-glass] .studio-ribbon .ribbon-commands > button {
+  min-height: 0;
+  align-self: stretch;
+}
+body[data-seasonal-glass] .studio-ribbon .ribbon-commands > button > span { line-height: 1.1; }
+body[data-seasonal-glass] .mina-launch-home .launch-actions {
+  background: var(--ambient-glass);
+  color: var(--text);
+  border-radius: 1rem;
+  padding-inline: clamp(.75rem, 2vw, 1.5rem);
+}
+body[data-seasonal-glass] .mina-launch-home :is(.mina-home-title span, .launch-eyebrow, .mina-core > span > strong) {
+  color: var(--text);
+  -webkit-text-fill-color: currentColor;
+  text-shadow: none;
+}
+body[data-seasonal-glass] .mina-launch-home .mina-home-title { overflow-wrap: anywhere; }
+body[data-seasonal-glass] .mina-launch-home > footer { background: var(--ambient-dialog); color: var(--text); }
+body[data-seasonal-glass] .mina-core > span { text-shadow: none; }
+body[data-seasonal-glass] .system-node small { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+body[data-seasonal-glass] .home-create-dialog section span { overflow-wrap: anywhere; }
+
+body[data-seasonal-glass] .config :is(.schema-hierarchy-preview > header, .schema-hierarchy-preview > div,
+  .policy-switch, .advanced-tree-root, .advanced-editor article, .advanced-property-group,
+  .advanced-editor > aside, .advanced-editor > aside .advanced-property-leaf, .error-layout > aside,
+  .error-layout section article) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .config :is(.schema-hierarchy-preview > header small, .advanced-editor small) { color: var(--muted); }
+body[data-seasonal-glass] .config .configuration-property-resolution { color: var(--seasonal-success) !important; }
+body[data-seasonal-glass] .config :is(.advanced-tree-root, .advanced-editor article > header, .advanced-property-group) svg {
+  color: var(--accent);
+}
+body[data-seasonal-glass] .config .error-layout section article svg { color: var(--seasonal-danger); }
+
+/* Preview colors are paired with a light code surface, including folded tokens. */
+body[data-seasonal-glass] .schema-studio > main { background: var(--ambient-dialog) !important; }
+body[data-seasonal-glass] .schema-studio :is(.code-shell, .line-rail, textarea, .schema-preview-code > pre,
+  .schema-preview-actions > button, .schema-suggestions button) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .schema-studio :is(header label, nav label, .schema-document-content > p,
+  .schema-preview-code > p, .schema-section-title small, .editor-title small, .schema-suggestions > b,
+  .schema-design label, .schema-design > aside, .schema-design > aside div, .schema-grid.heading,
+  .schema-sample :is(b, p, li)) { color: var(--text); }
+body[data-seasonal-glass] .schema-studio .schema-indent2 { color: var(--muted) !important; }
+body[data-seasonal-glass] .schema-studio :is(header svg, .schema-code-fold, .schema-code-omitted) { color: var(--accent); }
+body[data-seasonal-glass] .schema-studio > nav button { color: var(--text); }
+body[data-seasonal-glass] .schema-studio :is(nav button.active, nav button:hover, .schema-preview-actions > button:hover, .schema-code-fold:hover) {
+  background: var(--seasonal-hover);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] .schema-studio > footer > span { color: var(--seasonal-warning); }
+body[data-seasonal-glass] .schema-studio > footer > span.ok { color: var(--seasonal-success); }
+body[data-seasonal-glass] .schema-preview-code :is(.schema-token-key, .schema-token-tag) { color: #174a70; }
+body[data-seasonal-glass] .schema-preview-code .schema-token-string { color: var(--seasonal-success); }
+body[data-seasonal-glass] .schema-preview-code :is(.schema-token-number, .schema-token-attribute) { color: var(--seasonal-warning); }
+body[data-seasonal-glass] .schema-preview-code :is(.schema-token-literal, .schema-token-meta) { color: var(--seasonal-subtask); }
+body[data-seasonal-glass] .schema-preview-code .schema-token-comment { color: var(--muted); }
+
+body[data-seasonal-glass] :is(.execution-analytics, .api-blueprint) {
+  background: var(--ambient-dialog);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.execution-analytics, .api-blueprint) > :is(header, footer) {
+  background: var(--panel2);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.execution-analytics, .api-blueprint)
+  :is(.analytics-metrics > article, .analytics-table th, input:not([type="checkbox"], [type="file"]),
+    textarea, select, button:not(.primary)) {
+  background: var(--seasonal-field);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] :is(.execution-analytics, .api-blueprint) button:not(.primary, :disabled):hover {
+  background: var(--seasonal-hover);
+  border-color: var(--accent);
+}
+body[data-seasonal-glass] :is(.analytics-metrics span, .analytics-note, .analytics-timeline small, .api-blueprint-hint) {
+  color: var(--muted);
+}
+body[data-seasonal-glass] .analytics-bar-track { background: var(--panel2); }
+body[data-seasonal-glass] .analytics-bar { background: var(--accent); }
+body[data-seasonal-glass] .analytics-bar.failed { background: var(--seasonal-danger); }
+body[data-seasonal-glass] :is(.api-blueprint-operations b, .api-blueprint-valid) { color: var(--seasonal-success); }
+body[data-seasonal-glass] .api-blueprint-error {
+  background: var(--seasonal-error-bg);
+  color: var(--seasonal-danger);
+  border-color: var(--seasonal-danger);
 }
 
 @media (prefers-reduced-motion: reduce) {

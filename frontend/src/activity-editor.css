@@ -403,7 +403,22 @@ details:not([open])>summary>.tree-disclosure:after {
 }
 .tree-toggle.collapsed>i:after { content: none; }
 .tree-branch-row { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.documentation-tree>div { grid-template-columns: 20px minmax(160px,1fr) 90px 60px minmax(160px,1.5fr); }
+.activity-documentation { container-type: inline-size; }
+.activity-documentation > header { flex-wrap: wrap; }
+.activity-documentation > header span { min-width: min(10rem, 100%); overflow-wrap: anywhere; }
+.activity-documentation :is(article, .documentation-tree > div) { overflow-wrap: anywhere; }
+.activity-documentation pre { overflow: auto; }
+.activity-documentation .documentation-tree > div {
+  grid-template-columns: 20px minmax(0,1fr) minmax(0,6rem) minmax(0,4rem) minmax(0,1.5fr);
+  padding-inline-start: calc(10px + min(var(--doc-depth,0) * 16px, 15%));
+}
+@container (width < 620px) {
+  .activity-documentation .documentation-tree > div { grid-template-columns: 20px minmax(0,1fr) minmax(0,5rem); }
+  .activity-documentation .documentation-tree > div > :is(b, small) { grid-column: 2 / -1; }
+  .activity-documentation .documentation-tree > div > :is(b, small):empty { display: none; }
+  .activity-documentation .documentation-errors article { grid-template-columns: minmax(0,1fr); }
+  .activity-documentation .documentation-fields { grid-template-columns: minmax(0,1fr); }
+}
 .transform-map-test{display:flex;flex-direction:column;gap:12px;padding:14px;background:linear-gradient(145deg,#071521,#0a1d2a)}
 .transform-map-test>header{display:flex;align-items:center;gap:11px;padding:12px 14px;border:1px solid #2d6580;border-radius:9px;background:linear-gradient(100deg,#12374d,#17213e)}
 .transform-map-test>header>svg{width:24px;color:#74e5ff;filter:drop-shadow(0 0 6px #36cfff)}.transform-map-test>header>span{display:flex;min-width:0;flex:1;flex-direction:column}.transform-map-test>header small{color:#8aa8bb;font-size:9px}.transform-map-test>header>i{padding:5px 8px;border:1px solid #5c68a3;border-radius:12px;color:#c5c9ff;background:#292d55;font:8px "DM Mono"}

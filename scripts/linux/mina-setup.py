@@ -184,7 +184,11 @@ def settings(config, role, config_file, *, from_bundle=False):
         required(config, 'data-plane', 'name'); required(config, 'data-plane', 'host')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', identifier) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', namespace):
             raise ValueError('Data Plane id and namespace must contain letters, digits, underscores or hyphens')
-        required(config, 'control-plane', 'admin_key')
+        agent_key = get(config, 'data-plane', 'agent_key', '').strip()
+        if agent_key:
+            env['MINA_AGENT_KEY'] = agent_key
+        else:
+            env['ADMIN_KEY'] = required(config, 'control-plane', 'admin_key')
         url = urllib.parse.urlsplit(required(config, 'control-plane', 'control_plane_url'))
         if url.scheme not in ('http', 'https') or not url.hostname or url.query or url.fragment or url.username or url.password:
             raise ValueError('control_plane_url must be an HTTP(S) base URL without query or fragment')
@@ -198,7 +202,6 @@ def settings(config, role, config_file, *, from_bundle=False):
             raise ValueError('state_dir already belongs to another Data Plane; use a separate directory')
         env['MINA_PYTHON_EXECUTABLE'] = str(root / 'runtime/.venv/bin/python')
         env['CONTROL_PLANE_URL'] = required(config, 'control-plane', 'control_plane_url').rstrip('/')
-        env['ADMIN_KEY'] = required(config, 'control-plane', 'admin_key')
         if get(config, 'delivery-team', 'id'):
             required(config, 'delivery-team', 'name')
             if get(config, 'delivery-team', 'scopes_json'):
@@ -238,7 +241,7 @@ def register_plane(config, api):
     identifier, namespace = required(config, 'data-plane', 'id'), required(config, 'data-plane', 'namespace')
     existing_plane = next((plane for plane in api.request('GET', '/api/data-planes') if plane.get('id') == identifier), {})
     namespaces = list(dict.fromkeys([*existing_plane.get('namespaces', []), namespace]))
-    api.upsert('/api/data-planes', identifier, {'id': identifier, 'name': required(config, 'data-plane', 'name'), 'type': get(config, 'data-plane', 'type', 'on-premises'), 'host': required(config, 'data-plane', 'host'), 'region': get(config, 'data-plane', 'region', 'local'), 'namespaces': namespaces, 'capacity': int(get(config, 'data-plane', 'available_capacity', '20')), 'driver': 'agent', 'tags': []})
+    api.upsert('/api/data-planes', identifier, {'id': identifier, 'name': required(config, 'data-plane', 'name'), 'type': get(config, 'data-plane', 'type', 'on-premises'), 'host': required(config, 'data-plane', 'host'), 'region': get(config, 'data-plane', 'region', 'local'), 'namespaces': namespaces, 'capacity': int(get(config, 'data-plane', 'available_capacity', '20')), 'driver': 'agent', 'tags': existing_plane.get('tags', []), 'environments': existing_plane.get('environments', []), 'acceptDeployments': existing_plane.get('acceptDeployments', True)})
     capability = f'integration-runtime-{identifier}-{namespace}'
     api.upsert('/api/capabilities', capability, {'name': get(config, 'data-plane', 'capability_name', 'Integration Runtime'), 'type': 'integration-runtime', 'version': get(config, 'setup', 'version', '1.0.0'), 'dataPlaneId': identifier, 'namespace': namespace, 'tags': []})
     if config.has_section('delivery-team') and get(config, 'delivery-team', 'id'):
@@ -398,10 +401,15 @@ def data_plane(config, config_file, action, root, source, env):
             raise ValueError('Stop this Data Plane before changing its INI/setup')
         print(f'Already running (PID {pid})'); return
     if action == 'setup':
-        api = Api(required(config, 'control-plane', 'control_plane_url'), required(config, 'control-plane', 'admin_key'), get(config, 'control-plane', 'ca_bundle'))
-        api.request('GET', '/api/health')
+        key = env.get('MINA_AGENT_KEY') or env['ADMIN_KEY']
+        api = Api(required(config, 'control-plane', 'control_plane_url'), key, get(config, 'control-plane', 'ca_bundle'))
+        if env.get('MINA_AGENT_KEY'):
+            api.request('GET', f"/api/data-planes/{required(config, 'data-plane', 'id')}/agent/deployments")
+        else:
+            api.request('GET', '/api/health')
         bash(source / 'scripts/linux/install-runtime.sh', env)
-        register_plane(config, api)
+        if not env.get('MINA_AGENT_KEY'):
+            register_plane(config, api)
     if config_file.resolve() != installed_ini.resolve():
         shutil.copyfile(config_file, installed_ini)
     installed_ini.chmod(0o600)
