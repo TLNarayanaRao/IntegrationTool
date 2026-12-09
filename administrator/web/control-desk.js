@@ -6,6 +6,8 @@ const deskTime = value => value ? fmt(value) : 'No report yet';
 const deskEmpty = (title, detail) => `<div class="desk-empty"><span>◇</span><b>${esc(title)}</b><p>${esc(detail)}</p></div>`;
 const deskIcon = stateName => ({RUNNING:'●', FAILED:'!', STOPPED:'■', DEPLOYED:'◌', UNDEPLOYED:'—'})[stateName] || '◌';
 const deskCanWrite = () => state.session?.teamKind !== 'delivery' || state.session.roles.includes('Application Manager');
+const deskLog = {deployment:null, rows:[], query:'', level:'', instance:'', limit:400};
+const deskLogLevels = ['TRACE','DEBUG','INFO','WARN','ERROR','FATAL'];
 
 function deskNavigate(view) {
   const target = q(`#nav [data-view="${view}"]`);
@@ -15,7 +17,7 @@ function deskNavigate(view) {
 function renderControlDeskHome() {
   const active = state.deployments.filter(item => item.state !== 'UNDEPLOYED');
   const running = active.filter(item => item.state === 'RUNNING');
-  const failed = active.filter(item => item.state === 'FAILED' || item.health?.status === 'UNHEALTHY');
+  const failed = active.filter(opsNeedsAttention);
   const online = state.dataPlanes.filter(item => item.status === 'ONLINE');
   setStats([
     metric(`${running.length}/${active.length}`, 'APPLICATIONS RUNNING', `${failed.length} need attention`),
@@ -30,7 +32,7 @@ function renderControlDeskHome() {
     const system = item.telemetry?.system || item;
     return `<button class="desk-fleet-item" data-desk-plane="${esc(item.id)}"><span class="desk-status-dot ${esc((item.status||'unknown').toLowerCase())}"></span><span><b>${esc(item.name)}</b><small>${esc(item.type)} · ${esc(item.region||'local')}</small></span>${status(item.status)}<em>CPU ${esc(deskValue(system.cpuPercent))}% · RAM ${esc(deskValue(system.memoryPercent))}%</em></button>`;
   }).join('') || deskEmpty('No data planes', 'Register a data plane to connect the first runtime.');
-  const issues = attention.map(item => `<button class="desk-issue" data-desk-deployment="${esc(item.id)}"><span class="desk-status-dot ${esc(item.state.toLowerCase())}"></span><span><b>${esc(item.application)}</b><small>${esc(item.environment)} · ${esc(planeName(item.dataPlaneId||item.machine))}</small></span>${status(item.health?.status === 'UNHEALTHY' ? 'UNHEALTHY' : item.state)}</button>`).join('') || '<div class="desk-positive">All visible applications are free of failed or stopped states.</div>';
+  const issues = attention.map(item => `<button class="desk-issue" data-desk-deployment="${esc(item.id)}"><span class="desk-status-dot ${esc(item.state.toLowerCase())}"></span><span><b>${esc(item.application)}</b><small>${esc(item.environment)} · ${esc(planeName(item.dataPlaneId||item.machine))}</small></span>${status(opsNeedsAttention(item) ? item.health?.status || item.state : item.state)}</button>`).join('') || '<div class="desk-positive">No visible applications need attention.</div>';
   const recent = (state.overview?.recentActivity || []).slice(0, 8).map(item => `<div class="desk-event"><i></i><span><b>${esc(item.action)}</b><small>${esc(item.target)} · ${esc(item.detail||'')}</small></span><time>${deskTime(item.time)}</time></div>`).join('') || deskEmpty('No recent operations', 'Provisioning and lifecycle actions will appear here.');
   q('#content').innerHTML = `<div class="desk-home-banner"><div><small>OPERATIONS CENTER</small><h2>Run your integration estate from one place.</h2><p>Live status from the Control Plane and its data-plane agents. Select an application to inspect, configure, or operate it.</p></div><div class="desk-home-actions"><button class="primary" data-desk-nav="applications">Manage applications →</button><button data-desk-nav="observability">Explore telemetry</button></div></div><div class="desk-home-grid"><section class="desk-surface"><div class="desk-surface-head"><div><small>FLEET</small><h3>Connected data planes</h3></div><button data-desk-nav="dataPlanes">View all →</button></div>${fleet}</section><section class="desk-surface"><div class="desk-surface-head"><div><small>PRIORITY</small><h3>Needs attention</h3></div><button data-desk-nav="applications">Applications →</button></div>${issues}</section><section class="desk-surface desk-span"><div class="desk-surface-head"><div><small>ACTIVITY</small><h3>Recent operations</h3></div><button data-desk-nav="audit">Audit trail →</button></div>${recent}</section></div>`;
 }
@@ -54,9 +56,7 @@ function deskPackageRow(item) {
   return `<div class="desk-package"><span class="desk-package-icon">▣</span><span><b>${esc(item.applicationName)}</b><small>${esc(item.packageId)} · ${esc(item.target)} · ${esc(teamName(item.teamId))}</small></span><span>${status(item.status)}</span><span class="desk-package-env">${(item.environments||[]).map(env=>`<em>${esc(env)}</em>`).join('')}</span><span class="desk-package-actions"><button data-desk-package="inspect" data-package="${esc(item.packageId)}" data-team="${esc(item.teamId)}">Inspect</button><button class="primary" data-desk-package="deploy" data-package="${esc(item.packageId)}" data-team="${esc(item.teamId)}">Deploy</button><button class="danger" data-desk-package="delete" data-package="${esc(item.packageId)}" data-team="${esc(item.teamId)}" title="Delete this package archive">Delete</button></span></div>`;
 }
 
-function renderControlDeskApps() {
-  const deployments = deskFilter(state.deployments);
-  const packages = deskFilter(state.applications);
+function renderDeskInventoryStats() {
   const active = state.deployments.filter(item => item.state !== 'UNDEPLOYED');
   setStats([
     metric(state.applications.length, 'ARCHIVES'),
@@ -64,11 +64,15 @@ function renderControlDeskApps() {
     metric(active.filter(item=>item.state==='RUNNING').length, 'RUNNING'),
     metric(active.filter(item=>item.state==='FAILED').length, 'FAILED'),
   ]);
+}
+
+function renderControlDeskApps({renderRows = true} = {}) {
+  renderDeskInventoryStats();
   q('#pageActions').innerHTML = '<button id="deskRefresh">Refresh</button><button class="primary" id="deskUpload">Upload package</button>';
   q('#deskRefresh').onclick = () => load();
   q('#deskUpload').hidden = !deskCanWrite();
   q('#deskUpload').onclick = () => q('#packageFile').click();
-  q('#content').innerHTML = `<div class="desk-workspace"><div class="desk-workspace-main"><div class="desk-toolbar"><div class="desk-switch"><button data-desk-section="deployments" class="${desk.section==='deployments'?'active':''}">Deployments <span>${state.deployments.length}</span></button><button data-desk-section="packages" class="${desk.section==='packages'?'active':''}">Packages <span>${state.applications.length}</span></button></div><span class="desk-live"><i></i> Control Plane connected</span></div><div class="desk-filters"><label class="desk-search">⌕ <input id="deskSearch" type="search" placeholder="Search name, environment, team, package…" value="${esc(desk.query)}" autocomplete="off"></label><select id="deskState" aria-label="Filter by status"><option value="ALL">All states</option>${['RUNNING','DEPLOYED','STOPPED','FAILED','UNDEPLOYED'].map(value=>`<option value="${value}" ${desk.state===value?'selected':''}>${value}</option>`).join('')}</select><select id="deskPlane" aria-label="Filter by data plane"><option value="ALL">All data planes</option>${state.dataPlanes.map(value=>`<option value="${esc(value.id)}" ${desk.plane===value.id?'selected':''}>${esc(value.name)}</option>`).join('')}</select><span>${desk.section==='deployments'?deployments.length:packages.length} shown</span></div><div class="desk-list">${desk.section==='deployments'?(deployments.map(deskDeploymentRow).join('')||deskEmpty('No deployments match', 'Change the filters, or deploy an uploaded package.')):(packages.map(deskPackageRow).join('')||deskEmpty('No packages match', 'Upload an application archive to start a deployment.'))}</div></div><div id="deskInspector" class="desk-inspector">${desk.selected&&desk.section==='deployments'?'<div class="desk-loading">Loading application…</div>':deskEmpty('Select an application', 'Its configuration, starters, logs, revisions, and health will appear here.')}</div></div>`;
+  q('#content').innerHTML = `<div class="desk-workspace"><div class="desk-workspace-main"><div class="desk-toolbar"><div class="desk-switch"><button data-desk-section="deployments" class="${desk.section==='deployments'?'active':''}">Deployments <span>${state.deployments.length}</span></button><button data-desk-section="packages" class="${desk.section==='packages'?'active':''}">Packages <span>${state.applications.length}</span></button></div><span class="desk-live" id="deskInventoryStatus" role="status"><i></i> Inventory loaded</span></div><div class="desk-filters"><label class="desk-search">⌕ <input id="deskSearch" type="search" placeholder="Search name, environment, team, package…" value="${esc(desk.query)}" autocomplete="off"></label><select id="deskState" aria-label="Filter by status"><option value="ALL">All states</option>${['RUNNING','DEPLOYED','STOPPED','FAILED','UNDEPLOYED'].map(value=>`<option value="${value}" ${desk.state===value?'selected':''}>${value}</option>`).join('')}</select><select id="deskPlane" aria-label="Filter by data plane"><option value="ALL">All data planes</option>${state.dataPlanes.map(value=>`<option value="${esc(value.id)}" ${desk.plane===value.id?'selected':''}>${esc(value.name)}</option>`).join('')}</select><span>${desk.section==='deployments'?state.deployments.length:state.applications.length} shown</span></div><div class="desk-list">${!renderRows ? '' : desk.section==='deployments'?(deskFilter(state.deployments).map(deskDeploymentRow).join('')||deskEmpty('No deployments match', 'Change the filters, or deploy an uploaded package.')):(deskFilter(state.applications).map(deskPackageRow).join('')||deskEmpty('No packages match', 'Upload an application archive to start a deployment.'))}</div></div><div id="deskInspector" class="desk-inspector">${desk.selected&&desk.section==='deployments'?'<div class="desk-loading">Loading application…</div>':deskEmpty('Select an application', 'Its configuration, starters, logs, revisions, and health will appear here.')}</div></div>`;
   q('#deskSearch').oninput = event => {desk.query=event.target.value;deskRenderList()};
   q('#deskState').disabled = desk.section === 'packages';
   q('#deskPlane').disabled = desk.section === 'packages';
@@ -126,6 +130,83 @@ async function deskExportMetrics(id) {
   }
 }
 
+function deskLogLevel(line) {
+  let level;
+  if(line.trimStart().startsWith('{')) {
+    try {
+      const event=JSON.parse(line);
+      level=event.level ?? event.levelname ?? event.severity;
+    } catch { /* Incomplete JSON and plain output remain searchable. */ }
+  } else {
+    level=line.match(/^\s*(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s]*\s+)?\[?(TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL|FATAL)\b/i)?.[1];
+  }
+  const upper=String(level??'').toUpperCase();
+  return ({WARNING:'WARN',CRITICAL:'FATAL'})[upper] || upper;
+}
+
+function filteredDeskLogs() {
+  const search=deskLog.query.trim().toLowerCase();
+  return deskLog.rows.filter(group=>!deskLog.instance || group.instanceId===deskLog.instance)
+    .map(group=>({...group,lines:group.lines.filter(line=>
+      (!deskLog.level || deskLogLevel(line)===deskLog.level) && (!search || line.toLowerCase().includes(search)))}))
+    .filter(group=>group.lines.length);
+}
+
+function deskLogView(item, rows) {
+  if(deskLog.deployment!==item.id) Object.assign(deskLog,{deployment:item.id,query:'',level:'',instance:'',limit:400});
+  deskLog.rows=(rows || []).map(group=>({instanceId:String(group.instanceId||'runtime'),lines:(group.lines||[]).map(String)}));
+  if(!deskLog.rows.some(group=>group.instanceId===deskLog.instance)) deskLog.instance='';
+  return `<div class="desk-log-controls">
+    <label>Search log text<input id="deskLogSearch" type="search" value="${esc(deskLog.query)}" maxlength="160"></label>
+    <label>Instance<select id="deskLogInstance"><option value="">All instances</option>${[...new Set(deskLog.rows.map(group=>group.instanceId))].map(id=>`<option value="${esc(id)}" ${deskLog.instance===id?'selected':''}>${esc(id)}</option>`).join('')}</select></label>
+    <label>Level<select id="deskLogLevel"><option value="">All levels</option>${deskLogLevels.map(level=>`<option ${deskLog.level===level?'selected':''}>${level}</option>`).join('')}</select></label>
+    <label>Recent lines per instance<select id="deskLogLimit">${[100,400,1000,2000].map(count=>`<option ${deskLog.limit===count?'selected':''}>${count}</option>`).join('')}</select></label>
+    <button data-desk-refresh-tab>Refresh logs</button><button data-desk-export-logs>Download matching logs</button>
+  </div><p class="desk-help" id="deskLogCount" role="status"></p><div id="deskLogResults"></div>`;
+}
+
+function renderDeskLogs() {
+  const groups=filteredDeskLogs();
+  const count=groups.reduce((total,group)=>total+group.lines.length,0);
+  const loaded=deskLog.rows.reduce((total,group)=>total+group.lines.length,0);
+  q('#deskLogCount').textContent=`${count} of ${loaded} loaded lines shown`;
+  q('[data-desk-export-logs]').disabled=!count;
+  q('#deskLogResults').innerHTML=groups.map(group=>`<section class="desk-log"><b>${esc(group.instanceId)}</b><pre tabindex="0" aria-label="${esc(group.instanceId)} log lines">${esc(group.lines.join('\n'))}</pre></section>`).join('')
+    || (loaded ? deskEmpty('No matching log lines','Change the text, instance or level filter.')
+      : deskEmpty('No runtime logs reported','Local logs appear after an instance starts. Remote agents must report logs to the Control Plane.'));
+}
+
+function downloadDeskLogs() {
+  const text=filteredDeskLogs().map(group=>`[${group.instanceId}]\n${group.lines.join('\n')}`).join('\n\n');
+  if(!text) return;
+  const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+  const link=document.createElement('a');
+  link.href=url;
+  link.download=`mina-runtime-${desk.selected}.log`;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+function deskHealthDetails(health) {
+  const sources = {'runtime-heartbeat':'Runtime heartbeat', process:'Worker process',
+    'agent-report':'Data-plane report', 'kubernetes-readiness':'Kubernetes readiness'};
+  const checks = (health.checks || []).map(check => `<div class="desk-health-row">
+    <span><b>${esc(check.instanceId)}</b><small>${esc(sources[check.source] || 'Unknown signal')}</small></span>
+    ${status(check.status)}<time>${check.lastSignalAt ? deskTime(check.lastSignalAt) : '—'}</time></div>`).join('');
+  const history = (health.history || []).slice().reverse().map(event => `<div class="desk-health-row">
+    <span>${esc(event.message || 'Health status changed')}</span>
+    ${status(event.status)}<time>${deskTime(event.observedAt)}</time></div>`).join('');
+  return `<div class="desk-detail-grid desk-health-details">
+    <div><small>Signal</small><b>${esc(sources[health.source] || '—')}</b></div>
+    <div><small>Last signal check</small><b>${deskTime(health.checkedAt)}</b></div>
+    <div><small>Last scheduled check</small><b>${deskTime(health.sampledAt)}</b></div>
+    <div><small>Check interval</small><b>${health.intervalSeconds ? `${esc(health.intervalSeconds)} s` : '—'}</b></div>
+  </div>
+  <button data-desk-refresh-tab>Refresh health</button>
+  ${checks ? `<details class="desk-health-details"><summary>Instance health checks</summary>${checks}</details>` : ''}
+  <details class="desk-health-details"><summary>Health status history</summary>${history || '<p>No scheduled health checks recorded yet.</p>'}</details>`;
+}
+
 function deskInspectorBody(item, extra) {
   const tabs = [['overview','Overview'],['configuration','Configuration'],['starters','Starter tasks'],['logs','Logs'],['metrics','Metrics'],['revisions','History']];
   const pkg = state.applications.find(value => value.packageId === item.packageId && value.teamId === item.teamId);
@@ -134,6 +215,7 @@ function deskInspectorBody(item, extra) {
   if (desk.tab === 'overview') {
     const health = extra.health || item.health || {};
     body = `<div class="desk-health-banner"><span class="desk-health-symbol ${esc((health.status||'unknown').toLowerCase())}">${deskIcon(item.state)}</span><span><small>APPLICATION HEALTH</small><b>${esc(health.status||'Awaiting report')}</b><em>${esc(health.message||item.message||'No health report yet')}</em></span></div><div class="desk-detail-grid"><div><small>Environment</small><b>${esc(item.environment)}</b></div><div><small>Data plane</small><b>${esc(planeName(item.dataPlaneId||item.machine))}</b></div><div><small>Namespace</small><b>${esc(item.namespace||'default')}</b></div><div><small>Instances</small><b>${(item.instances||[]).length} / ${esc(item.desiredInstances||1)}</b></div><div><small>Package</small><b>${esc(item.packageId)}</b></div><div><small>Last change</small><b>${deskTime(item.updatedAt)}</b></div></div><h4>Runtime instances</h4>${(item.instances||[]).map(instance=>`<div class="desk-instance"><span class="desk-status-dot ${esc((instance.state||'unknown').toLowerCase())}"></span><b>${esc(instance.id)}</b>${status(instance.state)}<small>${esc(instance.pid||'Remote')}</small></div>`).join('')||deskEmpty('No instances reported', 'Start the deployment or wait for the data-plane agent.')}${item.lastError?`<div class="desk-alert">${esc(item.lastError)}</div>`:''}`;
+    body += deskHealthDetails(health);
     body += '<h4>Administration tools</h4><div class="desk-tool-grid"><button data-desk-tool="compare">Compare configuration</button><button data-desk-tool="backup">Download backup</button><button data-desk-tool="restore">Restore backup</button><button data-desk-tool="actions">More actions</button></div>';
   } else if (desk.tab === 'configuration') {
     const choices = pkg?.environments || [item.environment];
@@ -141,7 +223,7 @@ function deskInspectorBody(item, extra) {
   } else if (desk.tab === 'starters') {
     body = `<p class="desk-help">Start or stop an event source independently while the application remains deployed.</p>${starters.map(id=>{const task=(pkg?.taskInventory||[]).find(value=>value.id===id);const running=(item.starterStates||{})[id]!=='STOPPED';return `<div class="desk-starter"><span><b>${esc(task?.name||id)}</b><small>${esc(id)}</small></span>${status(running?'STARTED':'STOPPED')}<button data-desk-starter="${running?'stop':'start'}" data-task="${esc(id)}">${running?'Stop':'Start'}</button></div>`}).join('')||deskEmpty('No starters listed', 'The uploaded package did not include starter-task metadata.')}`;
   } else if (desk.tab === 'logs') {
-    body = `<div class="desk-inline-tools"><span>Recent runtime output</span><button data-desk-refresh-tab>Refresh logs</button></div>${(extra.logs||[]).map(log=>`<section class="desk-log"><b>${esc(log.instanceId||'runtime')}</b><pre>${esc((log.lines||[]).join('\n')||'No log lines reported.')}</pre></section>`).join('')||deskEmpty('No runtime logs reported', 'Local logs appear after an instance starts. Remote agents must report logs to the Control Plane.')}`;
+    body = deskLogView(item, extra.logs);
   } else if (desk.tab === 'metrics') {
     body = deskMetricsBody(extra.metrics);
   } else {
@@ -159,12 +241,22 @@ async function deskInspect(id) {
   try {
     const item = await api(`/api/deployments/${deskId(id)}`);
     const extra = {};
-    if (desk.tab === 'overview') extra.health = await api(`/api/deployments/${deskId(id)}/health`);
-    if (desk.tab === 'logs') extra.logs = await api(`/api/deployments/${deskId(id)}/logs?lines=400`);
+    if (desk.tab === 'overview') extra.health = await api(`/api/deployments/${deskId(id)}/health?history=true`);
+    if (desk.tab === 'logs') {
+      const limit=deskLog.deployment===id?deskLog.limit:400;
+      extra.logs=await api(`/api/deployments/${deskId(id)}/logs?lines=${limit}`);
+    }
     if (desk.tab === 'metrics') extra.metrics = await api(`/api/deployments/${deskId(id)}/activity-metrics?${deskMetricsQuery()}`);
     if (desk.tab === 'revisions') extra.revisions = await api(`/api/revisions/deployment/${deskId(id)}`);
     if (serial !== desk.serial || desk.selected !== id || state.view !== 'applications') return;
     target.innerHTML = deskInspectorBody(item, extra);
+    if(desk.tab==='logs') {
+      q('#deskLogSearch').oninput=event=>{deskLog.query=event.target.value;renderDeskLogs();};
+      q('#deskLogLevel').onchange=event=>{deskLog.level=event.target.value;renderDeskLogs();};
+      q('#deskLogInstance').onchange=event=>{deskLog.instance=event.target.value;renderDeskLogs();};
+      q('#deskLogLimit').onchange=event=>{deskLog.limit=Number(event.target.value);void deskInspect(id);};
+      renderDeskLogs();
+    }
     if (!deskCanWrite()) {
       for (const button of target.querySelectorAll('[data-desk-action], [data-desk-delete], [data-desk-config], [data-desk-starter], [data-desk-revert], [data-desk-tool]')) button.hidden = true;
     }
@@ -254,7 +346,15 @@ q('#content').addEventListener('click', async event => {
   if (button.dataset.deskNav) return deskNavigate(button.dataset.deskNav);
   if (button.dataset.deskPlane) return dataPlaneDetails(button.dataset.deskPlane);
   if (button.dataset.deskSection) {desk.section=button.dataset.deskSection;return renderControlDeskApps()}
-  if (button.dataset.deskDeployment) {desk.tab='overview';return deskInspect(button.dataset.deskDeployment)}
+  if (button.dataset.deskDeployment) {
+    desk.tab = 'overview';
+    if (state.view !== 'applications') {
+      desk.section = 'deployments';
+      desk.selected = button.dataset.deskDeployment;
+      return deskNavigate('applications');
+    }
+    return deskInspect(button.dataset.deskDeployment);
+  }
   if (button.dataset.deskPackage === 'delete') {
     button.disabled = true;
     try { await deletePackage(button.dataset.package, button.dataset.team); }
@@ -284,6 +384,7 @@ q('#content').addEventListener('click', async event => {
   if (button.dataset.deskAction) return lifecycle(desk.selected,button.dataset.deskAction);
   if (button.dataset.deskConfig) return deskSaveConfig(button.dataset.deskConfig==='redeploy');
   if (button.dataset.deskStarter) return deskStarter(button.dataset.deskStarter,button.dataset.task);
+  if (button.hasAttribute('data-desk-export-logs')) return downloadDeskLogs();
   if (button.hasAttribute('data-desk-refresh-tab')) return deskInspect(desk.selected);
   if (button.hasAttribute('data-desk-delete')) return deskDelete();
   if (button.dataset.deskTool) {

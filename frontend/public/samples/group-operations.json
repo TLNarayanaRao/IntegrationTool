@@ -1,0 +1,398 @@
+{
+  "id": "sample-group-operations",
+  "name": "Group Operations",
+  "description": "Fifteen runnable group examples using repeating orders and lines.",
+  "active_environment": "local",
+  "active_task_id": "For-Each",
+  "packaging": {"artifact_name": "group-operations", "version": "1.0.0", "format": "mpkg"},
+  "schemas": [
+    {
+      "id": "Orders-XSD",
+      "name": "Orders.xsd",
+      "source_path": "Group-Examples/Orders.xsd",
+      "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n  <xs:element name=\"orders\">\n    <xs:complexType><xs:sequence>\n      <xs:element name=\"order\" maxOccurs=\"unbounded\">\n        <xs:complexType><xs:sequence>\n          <xs:element name=\"id\" type=\"xs:string\"/>\n          <xs:element name=\"line\" type=\"xs:string\" maxOccurs=\"unbounded\"/>\n        </xs:sequence></xs:complexType>\n      </xs:element>\n    </xs:sequence></xs:complexType>\n  </xs:element>\n</xs:schema>"
+    }
+  ],
+  "resources": [
+    {
+      "id": "Sample-SQLite",
+      "name": "Sample-SQLite",
+      "type": "jdbc",
+      "config": {
+        "driver": "sqlite",
+        "url": ":memory:"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "Scope",
+      "name": "Scope",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Use-Scope-Variable", "name": "Use-Scope-Variable", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${vars.selectedId}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Use-Scope-Variable", "source": "Parse-Orders", "target": "Use-Scope-Variable", "type": "success"},
+        {"id": "Use-Scope-Variable-End", "source": "Use-Scope-Variable", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Scope", "type": "scope", "config": {"localVariables": [{"name": "selectedId", "value": "${Parse-Orders.orders.order[1].id}"}]}, "member_activity_ids": ["Use-Scope-Variable"]}
+      ]
+    },
+    {
+      "id": "None",
+      "name": "None",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Capture", "name": "Capture", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[1].id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Capture", "source": "Parse-Orders", "target": "Capture", "type": "success"},
+        {"id": "Capture-End", "source": "Capture", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "None", "type": "none", "config": {}, "member_activity_ids": ["Capture"]}
+      ]
+    },
+    {
+      "id": "Critical-Section",
+      "name": "Critical-Section",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Process-Under-Lock", "name": "Process-Under-Lock", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Process-Under-Lock", "source": "Parse-Orders", "target": "Process-Under-Lock", "type": "success"},
+        {"id": "Process-Under-Lock-End", "source": "Process-Under-Lock", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Critical-Section", "type": "critical_section", "config": {}, "member_activity_ids": ["Process-Under-Lock"]}
+      ]
+    },
+    {
+      "id": "JDBC-Transaction",
+      "name": "JDBC-Transaction",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Create-Table", "name": "Create-Table", "type": "jdbc", "position": {"x": 555, "y": 175}, "config": {"operation": "update", "resourceId": "Sample-SQLite", "sql": "create table sample_orders (id text not null)"}},
+        {"id": "Insert-Order", "name": "Insert-Order", "type": "jdbc", "position": {"x": 755, "y": 175}, "config": {"operation": "insert", "resourceId": "Sample-SQLite", "sql": "insert into sample_orders (id) values (?)", "parameters": ["${Parse-Orders.orders.order[1].id}"]}},
+        {"id": "Read-Order", "name": "Read-Order", "type": "jdbc", "position": {"x": 955, "y": 175}, "config": {"operation": "query", "resourceId": "Sample-SQLite", "sql": "select id from sample_orders"}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 1165, "y": 175}, "config": {"inputMappings": {"result": "${last.rows}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Create-Table", "source": "Parse-Orders", "target": "Create-Table", "type": "success"},
+        {"id": "Create-Table-Insert-Order", "source": "Create-Table", "target": "Insert-Order", "type": "success"},
+        {"id": "Insert-Order-Read-Order", "source": "Insert-Order", "target": "Read-Order", "type": "success"},
+        {"id": "Read-Order-End", "source": "Read-Order", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "JDBC-Transaction", "type": "transaction_jdbc", "config": {"resourceId": "Sample-SQLite"}, "member_activity_ids": ["Create-Table", "Insert-Order", "Read-Order"]}
+      ]
+    },
+    {
+      "id": "If",
+      "name": "If",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Capture", "name": "Capture", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[1].id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Capture", "source": "Parse-Orders", "target": "Capture", "type": "success"},
+        {"id": "Capture-End", "source": "Capture", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "If", "type": "if", "config": {"condition": "count(${Parse-Orders.orders.order}) > 0"}, "member_activity_ids": ["Capture"]}
+      ]
+    },
+    {
+      "id": "While-True",
+      "name": "While-True",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Capture-Position", "name": "Capture-Position", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "position()"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last.value}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Capture-Position", "source": "Parse-Orders", "target": "Capture-Position", "type": "success"},
+        {"id": "Capture-Position-End", "source": "Capture-Position", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "While-True", "type": "while", "config": {"condition": "position() <= count(${Parse-Orders.orders.order})", "maxIterations": 10}, "member_activity_ids": ["Capture-Position"]}
+      ]
+    },
+    {
+      "id": "Repeat-Until-True",
+      "name": "Repeat-Until-True",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Capture-Position", "name": "Capture-Position", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${vars.index}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last.value}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Capture-Position", "source": "Parse-Orders", "target": "Capture-Position", "type": "success"},
+        {"id": "Capture-Position-End", "source": "Capture-Position", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Repeat-Until-True", "type": "repeat", "config": {"condition": "${vars.index} >= count(${Parse-Orders.orders.order})", "maxIterations": 10}, "member_activity_ids": ["Capture-Position"]}
+      ]
+    },
+    {
+      "id": "Repeat-on-Error",
+      "name": "Repeat-on-Error",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Check-Attempt", "name": "Check-Attempt", "type": "basic", "position": {"x": 535, "y": 175}, "config": {"operation": "empty"}},
+        {"id": "Fail-First-Attempt", "name": "Fail-First-Attempt", "type": "throw", "position": {"x": 730, "y": 305}, "config": {"message": "Sample first-pass fault"}},
+        {"id": "Capture-Attempt", "name": "Capture-Attempt", "type": "basic", "position": {"x": 920, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${vars.index}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 1130, "y": 175}, "config": {"inputMappings": {"result": "${last.value}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Check-Attempt", "source": "Parse-Orders", "target": "Check-Attempt", "type": "success"},
+        {"id": "Check-Attempt-Fail-First-Attempt", "source": "Check-Attempt", "target": "Fail-First-Attempt", "type": "success_condition", "condition": "position() = 1"},
+        {"id": "Check-Attempt-Capture-Attempt", "source": "Check-Attempt", "target": "Capture-Attempt", "type": "success_no_match"},
+        {"id": "Fail-First-Attempt-Capture-Attempt", "source": "Fail-First-Attempt", "target": "Capture-Attempt", "type": "success"},
+        {"id": "Capture-Attempt-End", "source": "Capture-Attempt", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Repeat-on-Error", "type": "repeat_on_error", "config": {"stopCondition": "false", "retryCount": 2, "retryIntervalSeconds": 0, "resetOnRetry": true}, "member_activity_ids": ["Check-Attempt", "Fail-First-Attempt", "Capture-Attempt"]}
+      ]
+    },
+    {
+      "id": "For-Each",
+      "name": "For-Each",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Enter-Order", "name": "Enter-Order", "type": "basic", "position": {"x": 535, "y": 175}, "config": {"operation": "empty"}},
+        {"id": "Read-Line", "name": "Read-Line", "type": "basic", "position": {"x": 735, "y": 175}, "config": {"operation": "assign", "variable": "lineValue", "inputMappings": {"value": "current()"}}},
+        {"id": "Capture-Order", "name": "Capture-Order", "type": "basic", "position": {"x": 935, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${vars.order.id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 1145, "y": 175}, "config": {"inputMappings": {"result": "${vars.processedOrders}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Enter-Order", "source": "Parse-Orders", "target": "Enter-Order", "type": "success"},
+        {"id": "Enter-Order-Read-Line", "source": "Enter-Order", "target": "Read-Line", "type": "success"},
+        {"id": "Read-Line-Capture-Order", "source": "Read-Line", "target": "Capture-Order", "type": "success"},
+        {"id": "Capture-Order-End", "source": "Capture-Order", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null},
+        {"name": "lineValue", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "For-Each", "type": "for_each", "config": {"source": "${Parse-Orders.orders.order}", "currentElementName": "order", "accumulateOutput": true, "accumulatorVariable": "processedOrders"}, "member_activity_ids": ["Enter-Order", "Capture-Order"]},
+        {"id": "Order-Lines", "name": "Order-Lines", "type": "for_each", "parent_group_id": "Example-Group", "member_activity_ids": ["Read-Line"], "config": {"source": "${vars.order.line}", "currentElementName": "line"}}
+      ]
+    },
+    {
+      "id": "Iterate",
+      "name": "Iterate",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Capture-Batch", "name": "Capture-Batch", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "current()"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${vars.batches}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Capture-Batch", "source": "Parse-Orders", "target": "Capture-Batch", "type": "success"},
+        {"id": "Capture-Batch-End", "source": "Capture-Batch", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Iterate", "type": "iterate", "config": {"source": "${Parse-Orders.orders.order}", "batchSize": 2, "accumulateOutput": true, "accumulatorVariable": "batches"}, "member_activity_ids": ["Capture-Batch"]}
+      ]
+    },
+    {
+      "id": "Parallel-For-Each",
+      "name": "Parallel-For-Each",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Capture-Order", "name": "Capture-Order", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${vars.order.id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Capture-Order", "source": "Parse-Orders", "target": "Capture-Order", "type": "success"},
+        {"id": "Capture-Order-End", "source": "Capture-Order", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Parallel-For-Each", "type": "parallel_for_each", "config": {"source": "${Parse-Orders.orders.order}", "maxConcurrency": 2, "currentElementName": "order"}, "member_activity_ids": ["Capture-Order"]}
+      ]
+    },
+    {
+      "id": "Pick-First",
+      "name": "Pick-First",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Route-A", "name": "Route-A", "type": "basic", "position": {"x": 570, "y": 75}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[1].id}"}}},
+        {"id": "Route-B", "name": "Route-B", "type": "basic", "position": {"x": 570, "y": 275}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[2].id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Route-A", "source": "Parse-Orders", "target": "Route-A", "type": "success"},
+        {"id": "Parse-Orders-Route-B", "source": "Parse-Orders", "target": "Route-B", "type": "success"},
+        {"id": "Route-A-End", "source": "Route-A", "target": "End", "type": "success"},
+        {"id": "Route-B-End", "source": "Route-B", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Pick-First", "type": "pick_first", "config": {}, "member_activity_ids": ["Route-A", "Route-B"]}
+      ]
+    },
+    {
+      "id": "First-Successful",
+      "name": "First-Successful",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Route-A", "name": "Route-A", "type": "throw", "position": {"x": 570, "y": 75}, "config": {"message": "Sample failed route"}},
+        {"id": "Route-B", "name": "Route-B", "type": "basic", "position": {"x": 570, "y": 275}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[2].id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Route-A", "source": "Parse-Orders", "target": "Route-A", "type": "success"},
+        {"id": "Parse-Orders-Route-B", "source": "Parse-Orders", "target": "Route-B", "type": "success"},
+        {"id": "Route-A-End", "source": "Route-A", "target": "End", "type": "success"},
+        {"id": "Route-B-End", "source": "Route-B", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "First-Successful", "type": "first_successful", "config": {}, "member_activity_ids": ["Route-A", "Route-B"]}
+      ]
+    },
+    {
+      "id": "Scatter-Gather",
+      "name": "Scatter-Gather",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Route-A", "name": "Route-A", "type": "basic", "position": {"x": 570, "y": 75}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[1].id}"}}},
+        {"id": "Route-B", "name": "Route-B", "type": "basic", "position": {"x": 570, "y": 275}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order[2].id}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Route-A", "source": "Parse-Orders", "target": "Route-A", "type": "success"},
+        {"id": "Parse-Orders-Route-B", "source": "Parse-Orders", "target": "Route-B", "type": "success"},
+        {"id": "Route-A-End", "source": "Route-A", "target": "End", "type": "success"},
+        {"id": "Route-B-End", "source": "Route-B", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Scatter-Gather", "type": "scatter_gather", "config": {}, "member_activity_ids": ["Route-A", "Route-B"]}
+      ]
+    },
+    {
+      "id": "Background-Scope",
+      "name": "Background-Scope",
+      "kind": "subtask",
+      "package_path": "Group-Examples",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 100, "y": 175}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "xml", "position": {"x": 330, "y": 175}, "config": {"operation": "parse", "schemaId": "Orders-XSD", "rootElement": "orders", "validateOutput": true, "inputMappings": {"xmlString": "\"<orders><order><id>A-100</id><line>Widget</line><line>Gasket</line></order><order><id>B-200</id><line>Valve</line><line>Seal</line></order><order><id>C-300</id><line>Filter</line></order></orders>\""}}},
+        {"id": "Process-in-Background", "name": "Process-in-Background", "type": "basic", "position": {"x": 560, "y": 175}, "config": {"operation": "assign", "variable": "result", "inputMappings": {"value": "${Parse-Orders.orders.order}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 860, "y": 175}, "config": {"inputMappings": {"result": "${last.orders.order}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-Process-in-Background", "source": "Parse-Orders", "target": "Process-in-Background", "type": "success"},
+        {"id": "Process-in-Background-End", "source": "Process-in-Background", "target": "End", "type": "success"}
+      ],
+      "task_variables": [
+        {"name": "result", "data_type": "any", "value": null}
+      ],
+      "groups": [
+        {"id": "Example-Group", "name": "Background-Scope", "type": "async", "config": {"maxConcurrency": 2}, "member_activity_ids": ["Process-in-Background"]}
+      ]
+    }
+  ]
+}

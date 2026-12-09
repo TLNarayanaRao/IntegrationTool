@@ -17,6 +17,7 @@ import sys
 from threading import Lock
 from pathlib import Path
 from app.library_overrides import activate, diagnostic
+from app.runtime_heartbeat import with_runtime_heartbeat
 activate()
 if __name__ == '__main__' and sys.argv[1:] == ['--mina-library-info']:
     diagnostic()
@@ -229,7 +230,7 @@ def main() -> int:
     args = parser.parse_args()
     environment = args.environment or args.environment_positional or os.environ.get("MINA_ENVIRONMENT", "local")
     try:
-        asyncio.run(run_until_stopped(Path(args.application).resolve(), environment))
+        asyncio.run(with_runtime_heartbeat(run_until_stopped(Path(args.application).resolve(), environment)))
     except KeyboardInterrupt:
         return 0
     except Exception as exc:

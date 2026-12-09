@@ -47,6 +47,13 @@ def check_fixture(path: Path) -> None:
             raise ValueError('The fixture password was not redacted by the EAR builder')
 
 
+def json_request(url, headers, payload=None):
+    request = urllib.request.Request(url, headers={**headers, 'Content-Type': 'application/json'},
+                                     data=json.dumps(payload).encode() if payload is not None else None)
+    with urllib.request.urlopen(request, timeout=10) as reply:
+        return json.load(reply)
+
+
 def smoke(artifact_dir: Path) -> None:
     archives = sorted(artifact_dir.glob('*.ear'))
     if len(archives) != 1:
@@ -94,8 +101,27 @@ def smoke(artifact_dir: Path) -> None:
                 if not capability:
                     raise RuntimeError('No Integration Runtime capability was provisioned for the QA worker')
                 environment['MINA_CAPABILITY_ID'] = capability['id']
-                subprocess.run(['bash', 'scripts/ci/deploy-ear.sh', artifact_dir.as_posix(), 'qa'],
+                team_id = 'release-qa'
+                team = json_request(control_plane + '/api/teams', auth, {
+                    'id': team_id, 'name': 'Release QA',
+                    'namespaceScopes': [{'dataPlaneId': 'localhost', 'namespace': 'default'}],
+                    'initialAccessKey': {'name': 'Temporary QA Application Manager'},
+                })
+                team_auth = {'X-Admin-Key': team['initialAccessKey']['token']}
+                environment.update(MINA_CONTROL_PLANE_KEY=team_auth['X-Admin-Key'], MINA_TEAM_ID='technology-team')
+                command = ['bash', 'scripts/ci/deploy-ear.sh', artifact_dir.as_posix(), 'qa']
+                denied = subprocess.run([*command, 'technology-team'], cwd=ROOT, env=environment,
+                                        capture_output=True, text=True, timeout=45)
+                if denied.returncode == 0 or 'cannot access team technology-team' not in denied.stderr:
+                    raise RuntimeError(f'Expected the cross-team credential check to reject the target: {denied.stderr.strip()}')
+                if json_request(control_plane + '/api/packages', team_auth):
+                    raise RuntimeError('Cross-team deployment must fail before package upload')
+                subprocess.run([*command, team_id],
                                cwd=ROOT, env=environment, check=True, timeout=240)
+                identifier = deployment_id.read_text(encoding='utf-8').strip()
+                item = json_request(f'{control_plane}/api/deployments/{identifier}', team_auth)
+                if item['teamId'] != team_id:
+                    raise RuntimeError('The EAR was deployed outside the requested delivery team')
                 authorization = 'Basic ' + base64.b64encode(f'mina-qa:{password}'.encode()).decode()
                 with wait_until_ready(flow, server, {'Authorization': authorization}) as result:
                     if result.status != 200 or json.load(result) != {'result': 'mina-ear-qa-ok'}:
@@ -106,7 +132,7 @@ def smoke(artifact_dir: Path) -> None:
                 except urllib.error.HTTPError as error:
                     if error.code != 401:
                         raise
-                print('Verified EAR deployment, authenticated flow response, and HTTP 401 without credentials.')
+                print('Verified team-scoped EAR deployment, cross-team rejection, authenticated flow response, and HTTP 401 without credentials.')
             finally:
                 try:
                     if deployment_id.is_file():

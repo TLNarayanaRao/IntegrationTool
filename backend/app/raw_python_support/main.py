@@ -168,6 +168,13 @@ async def managed_run(awaitable):
         # ASYNC_CONNECTOR_CLOSE_END
 
 
+async def run_managed_application(environment):
+    await managed_run(run_application(environment))
+    # Keep one-shot starters available when supervised by Control Plane.
+    if os.environ.get('MINA_DEPLOYMENT_ID'):
+        await asyncio.Event().wait()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Run the generated Python application')
     parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT))
@@ -199,11 +206,8 @@ def main() -> int:
         if args.task:
             print(json.dumps(asyncio.run(managed_run(run_task(args.task, json.loads(args.input), args.environment))), default=str))
         else:
-            asyncio.run(managed_run(run_application(args.environment)))
-            # A one-shot starter is still a managed application when launched
-            # by Control Plane. Notebook/CLI invocation returns immediately.
-            if os.environ.get('MINA_DEPLOYMENT_ID'):
-                asyncio.run(asyncio.Event().wait())
+            from .runtime_heartbeat import with_runtime_heartbeat
+            asyncio.run(with_runtime_heartbeat(run_managed_application(args.environment)))
     except Exception:
         logging.exception('Python application failed')
         return 1

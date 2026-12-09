@@ -19,6 +19,7 @@ import httpx
 from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
 from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from ..app.compat import env_value, required_env, application_environment, worker_environment
+from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 
 LOG = logging.getLogger('mina.agent')
 
@@ -72,11 +73,12 @@ class PythonAgent:
         return response
 
     async def _report(self, item: dict, *, state: str, message: str, health: str, instances: list[dict] | None = None,
-                      logs: list[dict] | None = None, ready_instances: int | None = None):
+                      logs: list[dict] | None = None, ready_instances: int | None = None,
+                      health_details: dict | None = None):
         payload = {'state': state, 'message': message, 'instances': instances or [],
                    'runtimeGeneration': item.get('runtimeGeneration'),
                    'lastError': message if state == 'FAILED' else None,
-                   'health': {'status': health, 'message': message}}
+                   'health': {'status': health, 'message': message, **(health_details or {})}}
         if logs is not None: payload['logs'] = logs
         if ready_instances is not None: payload['health']['readyInstances'] = ready_instances
         await self._request('POST', self._endpoint(f'/agent/deployments/{item["id"]}/report'), json=payload)
@@ -162,9 +164,7 @@ class PythonAgent:
         if (current and self.local_revisions.get(deployment_id) == revision
                 and all(process.poll() is None for process in current)
                 and len(current) == int(item.get('desiredInstances') or 1)):
-            await self._report(item, state='RUNNING', message='Python processes healthy', health='HEALTHY',
-                               instances=[{'id': f'{deployment_id[:8]}-{index+1}', 'pid': process.pid, 'state': 'RUNNING'} for index, process in enumerate(current)],
-                               logs=self._local_logs(deployment_id, len(current)))
+            await self._report_local(item, current)
             return
         self._stop_local(deployment_id)
         directory = self._deployment_dir(deployment_id)
@@ -190,10 +190,11 @@ class PythonAgent:
         try:
             for index in range(max(1, int(item.get('desiredInstances') or 1))):
                 log_file = directory / f'instance-{index+1}.log'
+                worker_env = {**environment, **prepare_worker_heartbeat(log_file)}
                 with log_file.open('ab') as handle:
                     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
                     instances.append(subprocess.Popen([python, '-m', 'application.main', '--environment', item['environment']],
-                                                      cwd=work, env=environment, stdout=handle, stderr=subprocess.STDOUT,
+                                                      cwd=work, env=worker_env, stdout=handle, stderr=subprocess.STDOUT,
                                                       creationflags=flags))
         except OSError:
             self._stop_local(deployment_id)
@@ -204,8 +205,21 @@ class PythonAgent:
         if failed:
             self._stop_local(deployment_id)
             raise RuntimeError(f'Python runtime exited during startup: {failed}')
-        await self._report(item, state='RUNNING', message='Python application running', health='HEALTHY',
-                           instances=[{'id': f'{deployment_id[:8]}-{index+1}', 'pid': process.pid, 'state': 'RUNNING'} for index, process in enumerate(instances)],
+        await self._report_local(item, instances)
+
+    async def _report_local(self, item, instances):
+        deployment_id = item['id']
+        directory = self._deployment_dir(deployment_id)
+        checks = []
+        rows = []
+        for index, process in enumerate(instances, 1):
+            instance_id = f'{deployment_id[:8]}-{index}'
+            alive = process.poll() is None
+            checks.append((instance_id, alive, directory / f'instance-{index}.log'))
+            rows.append({'id': instance_id, 'pid': process.pid, 'state': 'RUNNING' if alive else 'FAILED'})
+        health = check_workers(checks)
+        await self._report(item, state='FAILED' if health['status'] == 'UNHEALTHY' else 'RUNNING',
+                           message=health['message'], health=health['status'], instances=rows, health_details=health,
                            logs=self._local_logs(deployment_id, len(instances)))
 
     async def _ship_local_timings(self, item):
@@ -290,6 +304,13 @@ class PythonAgent:
         if driver_pvc:
             volumes.append({'name': 'vendor-drivers', 'persistentVolumeClaim': {'claimName': driver_pvc}})
             driver_mounts.append({'name': 'vendor-drivers', 'mountPath': '/opt/mina/drivers', 'readOnly': True})
+        heartbeat_file = '/tmp/mina-worker.heartbeat'
+        readiness_command = (
+            'import os,time; from pathlib import Path; '
+            'marker=Path(os.environ["MINA_WORKER_HEARTBEAT_FILE"]); '
+            'raise SystemExit(int(Path("application/runtime_heartbeat.py").is_file() and '
+            '(not marker.is_file() or time.time()-marker.stat().st_mtime>=30)))'
+        )
         pod = {'metadata': {'labels': labels}, 'spec': {
             'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'fsGroup': 10001},
             'volumes': volumes,
@@ -303,7 +324,10 @@ class PythonAgent:
                             'workingDir': '/work',
                             'env': common_env + [{'name': 'MINA_SECRET_FILE', 'value': '/run/mina/secrets.json'},
                                                  {'name': 'FABRIC_SECRET_FILE', 'value': '/run/mina/secrets.json'},
+                                                 {'name': 'MINA_WORKER_HEARTBEAT_FILE', 'value': heartbeat_file},
                                                  {'name': 'PYTHONPATH', 'value': '/work:/opt/agent'}],
+                            'readinessProbe': {'exec': {'command': ['python', '-c', readiness_command]},
+                                               'periodSeconds': 10, 'timeoutSeconds': 3, 'failureThreshold': 2},
                             'volumeMounts': [shared_mount, runtime_mount, *driver_mounts],
                             'ports': [{'name': 'http', 'containerPort': 8787}],
                             'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'},
@@ -333,9 +357,10 @@ class PythonAgent:
         await asyncio.to_thread(apply_service)
         ready = int(getattr(deployed.status, 'ready_replicas', 0) or 0)
         desired = int(body['spec']['replicas'])
-        await self._report(item, state='RUNNING' if ready == desired else 'DEPLOYED',
+        await self._report(item, state='RUNNING' if ready == desired else item['state'],
                            message=f'Python Kubernetes replicas ready: {ready}/{desired}',
-                           health='HEALTHY' if ready == desired else 'DEGRADED', ready_instances=ready)
+                           health='HEALTHY' if ready == desired else 'DEGRADED', ready_instances=ready,
+                           health_details={'source': 'kubernetes-readiness'})
 
     async def once(self):
         await self._heartbeat()

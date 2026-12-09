@@ -6,6 +6,11 @@ each Data Plane. The Windows transfer bundle can run directly with Python and
 includes the same setup program. The older shell entry points are compatibility
 aliases. The setup starts a background process without systemd.
 
+For the single-host setup, follow [Prepare the Windows transfer bundle](#2-prepare-the-software-on-windows),
+then [Configure and install the Control Plane](#3-configure-and-install-the-single-host-control-plane).
+Use [Set up each Data Plane separately](#4-set-up-each-data-plane-separately)
+for an additional runtime host and its own INI file.
+
 ## 1. Provision the Linux hosts
 
 Ask the Unix team to provide an installation directory owned by the account that
@@ -364,7 +369,13 @@ For a private CA, keep TLS verification enabled and supply the CA PEM path in St
 
 Legal lifecycle transitions are enforced. Package deletion is blocked while any non-undeployed deployment references it.
 
-Application health is evaluated per deployment. For the local command adapter, Control Plane verifies each managed runtime PID. Remote and Kubernetes agents report `HEALTHY`, `DEGRADED`, `UNHEALTHY`, or `UNKNOWN` in the `deploymentHealth` object of their data-plane heartbeat; Control Plane does not infer application health merely because the data plane is online. Health checks can be disabled per deployment.
+Control Plane checks every delivery team's deployments in the background. Use **Applications → Needs attention** for problem deployments, or open **Manage → Overview** to inspect the last scheduled check, individual worker signals and the last 30 health status transitions. Use **Refresh health** to fetch the latest status. Delivery-team credentials see their own deployments. Technology Team operators can filter by team.
+
+The monitor uses existing process and agent signals. Current MINA workers and newly exported Direct and Engine Python archives also write a local event-loop heartbeat every five seconds. Once a worker publishes a heartbeat, it becomes `UNRESPONSIVE` if that heartbeat stops for 30 seconds while the process stays alive. Older archives and custom commands can report basic process health. Kubernetes uses replica readiness and reports `DEGRADED` when fewer replicas are ready than requested. An overdue data-plane health report is `STALE`. A stopped or failed worker, an unresponsive runtime, and an overdue agent report have separate lifecycle and health status fields.
+
+No application HTTP endpoint is required. The checks cover runtime liveness and readiness. Verify external provider connectivity or business delivery separately with a functional test. You can disable health monitoring for an individual deployment in **Configuration**. Health monitoring records and reports issues while keeping restart decisions with the operator or the existing data-plane supervisor.
+
+Set `health_interval_seconds` (default 30, minimum 5) and `agent_health_stale_seconds` (default 180, minimum 15) under `[control-plane]` in the setup INI and restart the Control Plane to apply changes. Set the stale interval above the remote agent's reporting interval. The corresponding startup environment variables are `MINA_ADMIN_HEALTH_INTERVAL_SECONDS` and `MINA_ADMIN_AGENT_HEALTH_STALE_SECONDS`.
 
 Starter Task start/stop changes the deployment's desired starter set. A running local deployment is restarted with `MINA_ENABLED_STARTERS` containing only enabled task IDs. Remote and Kubernetes runtime agents reconcile the same desired state and may report their observed task state with the health heartbeat. Whole-application lifecycle state and individual Starter Task state remain separate.
 
@@ -405,9 +416,41 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
 - **Delivery teams**: exclusive namespace allocation, asset counts, and one-time scoped automation credentials. Control Plane access remains disabled for delivery teams.
 - **Audit trail**: provisioning, registration, deployment, resource, access, secret, and lifecycle operations with time, outcome, target, and detail.
 
+### Review and export application inventory
+
+In **Applications**, filter by environment, team, data plane, health, or
+application name. Sort the matching inventory and choose 25, 50, or 100 rows
+per page. **Export CSV** and **Export JSON** include all matching rows across
+the pages. Reports contain inventory and health fields. Open a deployment
+to review its detailed configuration or logs.
+
+On the **Deployments** tab, enable **Live refresh** to update the inventory
+every 20 seconds while the browser tab is visible. Live refresh leaves the
+open inspector and unsaved configuration alone. Check the update time or
+refresh status next to the tab controls. Use **Refresh** to reload the full
+workspace or reconnect after an access change. **Select visible** selects
+eligible applications on the current page. The bulk confirmation lists the
+selected deployments before any request runs.
+
+### Check a deployment and inspect its logs
+
+In **Applications → Packages**, open **Deploy**, choose the environment,
+data plane, namespace, and Integration Runtime, then select **Check readiness**.
+It uses the deployment validation rules and reports missing secret names,
+an offline target, or an existing deployment of the same package and environment.
+The check receives only the names of populated secret fields. Deployment
+continues when you select **Validate and deploy**, which validates the settings again.
+
+In **Applications → Deployments**, open an application and choose **Logs**.
+Search the loaded output or filter by runtime instance and log level. Choose
+up to 2,000 recent lines per instance and use **Download matching logs** to
+save the filtered output as plain text. Remote logs are limited to the
+output reported by the agent.
+
 ## REST API summary
 
 - `GET /api/health`, `/api/control-plane/overview`, `/api/monitoring`, `/api/observability`, `/api/audit`
+- `POST /api/deployments/preflight` checks deployment settings. Supply `configuredSecretNames` to indicate which fields are populated.
 - `GET|POST /api/data-planes`; `GET|DELETE /api/data-planes/{id}`; `POST /api/data-planes/{id}/heartbeat`
 - `GET|POST /api/capabilities`; `DELETE /api/capabilities/{id}`
 - `GET|POST /api/resources`; `DELETE /api/resources/{id}`
@@ -421,7 +464,7 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
 - `GET /api/packages/{artifact}/{version}/tasks`
 - `GET|PUT /api/packages/{artifact}/{version}/environments/{environment}`
 - `GET|POST /api/deployments`; `GET /api/deployments/{id}`
-- `PUT /api/deployments/{id}/configuration`; `GET /api/deployments/{id}/health`
+- `PUT /api/deployments/{id}/configuration`, `GET /api/deployments/{id}/health?history=true`, and `GET /api/deployment-health?teamId=<team-id>`
 - `POST /api/deployments/{id}/starters/{taskId}/{start|stop}`
 - `PUT /api/deployments/{id}/secrets`
 - `POST /api/deployments/{id}/{start|stop|restart|kill|undeploy}`
@@ -449,7 +492,7 @@ Open **Applications** to manage deployments or uploaded packages. Existing confi
 - **Cards** shows application identity, environment, owning team, instance state, and reported health.
 - **Compact** provides denser application cards.
 - **Status board** groups deployments by lifecycle state. It is not a drag-to-deploy board: state changes require explicit lifecycle actions.
-- Combine search, lifecycle state, data plane, environment, and team filters. **Needs attention** selects failed deployments or unhealthy/degraded health reports.
+- Combine search, lifecycle state, data plane, environment, team, and health filters. **Needs attention** includes failed deployments and unhealthy, unresponsive, degraded, or stale health reports.
 - Star applications and enable **Favorites** to focus on them. Favorites and view preferences are stored locally in this browser, not shared with other operators.
 - **Ctrl+K** (Command+K on macOS) opens application search, unless a dialog is open.
 

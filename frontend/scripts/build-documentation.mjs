@@ -223,7 +223,7 @@ for (const pack of defs.packs) for (const entry of pack.items) {
 }
 const groupDefs = [
  ['if','If','Evaluates condition before entry; false skips the group.',['condition']],
- ['while','While True','Evaluates condition before each iteration, including the first.',['condition','maxIterations','indexVariable']],
+ ['while','While True','Evaluates the condition before each iteration. The index and position() refer to the upcoming iteration, starting at 1.',['condition','maxIterations','indexVariable']],
  ['for_each','For Each','Resolves the collection at entry and runs once per item or batch. A numeric range uses inclusive start/end and a nonzero increment.',['iterationMode','source','start','end','increment','currentElementName','itemVariable','indexVariable','maxIterations','batchSize','preservePayload','accumulateOutput','accumulatorVariable']],
  ['iterate','Iterate','Resolves the collection once and iterates its elements or batches.',['source','currentElementName','itemVariable','indexVariable','maxIterations','batchSize','preservePayload','accumulateOutput','accumulatorVariable']],
  ['repeat','Repeat Until True','Runs once, checks condition at exit and repeats until true.',['condition','maxIterations','indexVariable']],

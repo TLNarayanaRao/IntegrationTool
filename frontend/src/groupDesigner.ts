@@ -21,6 +21,28 @@ export const groupCategories = ["Scopes", "Conditions and loops", "Routing"] as 
 export const groupTypes = Object.keys(groupCatalog) as GroupType[];
 
 type Edge = { source: string; target: string; type?: string };
+type DataGroup = { id: string; type: GroupType; parent_group_id?: string | null; member_activity_ids: string[] };
+
+export function synchronousGroupDataEdges(groups: readonly DataGroup[], edges: Edge[], activityId: string): Edge[] {
+  for (const group of groups) {
+    if (group.type !== "async") continue;
+    const descendants = new Set([group.id]);
+    for (const id of descendants) {
+      for (const child of groups) if (child.parent_group_id === id) descendants.add(child.id);
+    }
+    const members = new Set(groups.filter(item => descendants.has(item.id)).flatMap(item => item.member_activity_ids));
+    if (members.has(activityId)) continue;
+    const entries = edges.filter(edge => !members.has(edge.source) && members.has(edge.target));
+    const exits = edges.filter(edge => members.has(edge.source) && !members.has(edge.target));
+    if (!entries.length || !exits.length) continue;
+    // The main flow receives the payload from before the background boundary.
+    edges = [
+      ...edges.filter(edge => !members.has(edge.source) && !members.has(edge.target)),
+      ...entries.flatMap(entry => exits.map(exit => ({ source: entry.source, target: exit.target, type: entry.type }))),
+    ];
+  }
+  return edges;
+}
 
 export function describeGroupWiring(type: GroupType, members: ReadonlySet<string>, edges: readonly Edge[]) {
   const entering = edges.filter(edge => !members.has(edge.source) && members.has(edge.target));

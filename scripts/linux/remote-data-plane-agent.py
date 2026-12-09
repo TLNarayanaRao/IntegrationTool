@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 from administrator.app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from administrator.app.compat import worker_environment
+from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat
 
 CONFIG = Path(os.environ.get("MINA_CONFIG_FILE", HERE / "mina-control-plane.ini"))
 cfg = configparser.ConfigParser(interpolation=None); cfg.read(CONFIG, encoding='utf-8-sig')
@@ -227,6 +228,7 @@ def _start_instances(deployment):
         if not env.get("MINA_DRIVER_HOME") and DEFAULT_DRIVER_HOME.is_dir():
             env["MINA_DRIVER_HOME"] = str(DEFAULT_DRIVER_HOME)
         env.update({str(k): str(v) for k, v in (deployment.get("secrets") or {}).items()})
+        env.update(prepare_worker_heartbeat(log))
         # Older exported archives still consume the original launch contract.
         for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT', 'ENABLED_STARTERS'):
             env['FABRIC_' + key] = env['MINA_' + key]
@@ -244,17 +246,19 @@ def _start_instances(deployment):
         processes.append(process)
 
 def report(deployment, error=None):
-    state = workers.get(deployment["id"]); instances=[]; logs=[]; healthy=True
+    state = workers.get(deployment["id"]); instances=[]; logs=[]; checks=[]
     if state:
         for index, process in enumerate(state["processes"], 1):
-            code = process.poll(); alive = code is None; healthy &= alive; instance_id=f"{deployment['id'][:8]}-{index}"; log=LOG_ROOT / f"{instance_id}.log"
+            code = process.poll(); alive = code is None; instance_id=f"{deployment['id'][:8]}-{index}"; log=LOG_ROOT / f"{instance_id}.log"
             if not alive and error is None:
                 error = f"Remote runtime instance {instance_id} exited with status {code}"
+            checks.append((instance_id, alive, log))
             instances.append({"id":instance_id,"ordinal":index,"pid":process.pid,"state":"RUNNING" if alive else "FAILED"})
             logs.append({"instanceId":instance_id,"lines":tail_log_lines(log, 200, MAX_REPORT_LOG_BYTES)})
-    desired = ("RUNNING" if healthy else "FAILED") if state else deployment.get("state", "DEPLOYED")
+    health = check_workers(checks) if state else {"status":"PENDING", "message":"Remote runtime pending"}
+    desired = ("FAILED" if health["status"] == "UNHEALTHY" else "RUNNING") if state else deployment.get("state", "DEPLOYED")
     if error: desired="FAILED"
-    json_call("POST", f"/api/data-planes/{PLANE}/agent/deployments/{deployment['id']}/report", {"state":desired,"runtimeGeneration":deployment.get("runtimeGeneration"),"instances":instances,"message":error or ("Remote runtime instances started" if healthy and state else "Remote runtime pending"),"lastError":error,"health":{"status":"HEALTHY" if healthy and state else "UNHEALTHY" if state else "PENDING","message":error or "Remote agent health report"},"logs":logs})
+    json_call("POST", f"/api/data-planes/{PLANE}/agent/deployments/{deployment['id']}/report", {"state":desired,"runtimeGeneration":deployment.get("runtimeGeneration"),"instances":instances,"message":error or health["message"],"lastError":error,"health":health,"logs":logs})
 
 def ship_activity_metrics(deployment):
     cursors = deployment.get('activityMetricOffsets')

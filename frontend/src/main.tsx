@@ -6,6 +6,7 @@ import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
+import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
@@ -102,14 +103,14 @@ import {
 import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
 import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContractRefresh";
 import { sampleMappingImpact } from "./sampleMappingImpact";
-import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, activityGroupVariables, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
+import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, activityGroupVariables, boundaryFields, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
 import TransitionConditionEditor, { renameTransitionReference } from "./TransitionConditionEditor";
 import { activityCircuitDefaults, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, newEndpointDraft, type EndpointConfig } from "./HttpEndpointSetup";
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
 import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, artifactNamePattern, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
 import HomeRoutes from "./HomeRoutes";
-import ThemeBackdrop, { isDynamicTheme } from "./ThemeBackdrop";
+import ThemeBackdrop, { isDynamicTheme, themeScene } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
 import { centeredCanvasScroll, fitCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
@@ -145,6 +146,7 @@ import "./home-screen.css";
 import "./groups.css";
 import "./plain-themes.css";
 import "./workspace-themes.css";
+import "./dynamic-themes.css";
 import "./configuration-layout.css";
 const Braces = DataNodeIcon;
 const EDITABLE_CONTROL_SELECTOR =
@@ -351,11 +353,11 @@ class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Er
 type Def = { type: Kind; operation?: string; label: string; asset: string };
 type ActivityPlacement = { x: number; y: number; connectFrom?: string };
 const themeOptions = [
-  { value: "autumn-leaves", label: "Autumn Leaves", detail: "Copper and amber leaves drift behind the canvas" },
-  { value: "winter-snowfall", label: "Winter Snowfall", detail: "Soft snowflakes fall across a blue winter backdrop" },
+  { value: "autumn-leaves", label: "Autumn Leaves", detail: "Amber leaves drift past an autumn woodland and silver-grey glass" },
+  { value: "winter-snowfall", label: "Winter Snowfall", detail: "Falling snow and icy blue-grey glass" },
   { value: "firefly-night", label: "Firefly Night", detail: "Fireflies drift and glow over a dusk-green backdrop" },
-  { value: "spring-petals", label: "Spring Petals", detail: "Blossom petals tumble slowly past the canvas" },
-  { value: "gentle-rain", label: "Gentle Rain", detail: "Thin blue raindrops fall diagonally" },
+  { value: "spring-petals", label: "Spring Petals", detail: "Blossom petals tumble across the workspace" },
+  { value: "gentle-rain", label: "Gentle Rain", detail: "Showers under storm clouds with slate-grey glass" },
   { value: "rising-bubbles", label: "Rising Bubbles", detail: "Translucent bubbles float up from below" },
   { value: "northern-lights", label: "Northern Lights", detail: "Soft green and violet ribbons sweep across the background" },
   { value: "meteor-shower", label: "Meteor Shower", detail: "Silvery meteors streak diagonally across a midnight sky" },
@@ -379,11 +381,11 @@ const themeOptions = [
   { value: "cyber", label: "Cyber Neon", detail: "Electric cyan, magenta, and deep-space canvas" },
   { value: "lavender", label: "Lavender Mist", detail: "Soft violet workspace with calm teal accents" },
   { value: "terminal", label: "Terminal Green", detail: "Monospace operator console with phosphor highlights" },
-  { value: "autumn", label: "Autumn Ember", detail: "Burnt orange, maple, and warm espresso" },
+  { value: "autumn", label: "Autumn Glass", detail: "Silver-grey glass over a still autumn woodland" },
   { value: "spring", label: "Spring Garden", detail: "Fresh mint, blossom pink, and young-leaf green" },
   { value: "summer", label: "Summer Citrus", detail: "Bright lemon, aqua, and sunset coral" },
   { value: "icy", label: "Icy Blue", detail: "Cool blue glass with crisp silver accents" },
-  { value: "snowy", label: "Snowy Morning", detail: "Soft white, powder blue, and winter violet" },
+  { value: "snowy", label: "Snowy Morning", detail: "Icy blue-grey glass over a still snowy landscape" },
   { value: "creamy", label: "Creamy Latte", detail: "Warm cream, caramel, and coffee brown" },
   { value: "icecreamy", label: "Ice Cream", detail: "Playful strawberry, mint, and vanilla" },
   { value: "lunchy", label: "Lunchy Diner", detail: "Retro tomato, mustard, and pickle green" },
@@ -1988,7 +1990,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const createGroup = () => addGroup("scope", undefined, true);
   const closed = !entry;
-  const { theme, setTheme, themeMotion, animatedThemes, setAnimatedThemes, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
+  const { theme, setTheme, animatedThemes, setAnimatedThemes, screenFont, setScreenFont, configFont, setConfigFont } = appearance;
   const projectSnapshot = useMemo(() => JSON.stringify(project), [project]);
   const projectDirty = projectSnapshot !== savedProjectSnapshot.current;
   const wireLanes = useMemo(() => transitionLanes(edges), [edges]);
@@ -4076,7 +4078,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.current.past.length === 0 && !history.current.pendingBase },
       { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.current.future.length === 0 },
       { label: "Rename Application", detail: project.name, icon: Settings2, action: () => setRenameOpen(true) },
-      { label: "Edit Environment Properties", detail: `${project.active_environment}.properties`, icon: Braces, action: () => setPropertyEditor(project.active_environment) },
+      { label: "Edit Environment Properties", detail: `${project.active_environment}.properties`, icon: PropertiesIcon, action: () => setPropertyEditor(project.active_environment) },
       { label: "Save Changes", detail: "Persist the complete project", icon: Save, shortcut: "Ctrl+S", action: save },
   ];
   const viewCommands: StudioCommand[] = [
@@ -4465,30 +4467,30 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 )}/>}
               <button className="tree-row indent2" aria-expanded={!!open.SharedVariables}
                 onClick={() => setOpen(current => ({...current, SharedVariables: !current.SharedVariables}))}>
-                {open.SharedVariables ? <ChevronDown/> : <ChevronRight/>}<Braces/> Shared Variables
+                {open.SharedVariables ? <ChevronDown/> : <ChevronRight/>}<SharedVariableIcon/> Shared Variables
               </button>
               {open.SharedVariables && <>
                 <button type="button" className="tree-row indent3" onClick={() => setSharedVariablesOpen(true)}>
-                  <Settings2/> Manage shared variables
+                  <SharedVariableIcon/><span className="explorer-item-name">Manage shared variables</span>
                 </button>
                 {(project.shared_variables || []).map(variable => <button type="button" className="tree-row indent3"
                   key={sharedVariableKey(variable)} onClick={() => setSharedVariablesOpen(true)}>
-                  <Braces/><span className="explorer-item-name" title={variable.name}>{variable.name}</span>
+                  <SharedVariableIcon scope={variable.scope}/><span className="explorer-item-name" title={variable.name}>{variable.name}</span>
                   <small>{variable.scope === "job" ? "Job" : "Application"}</small>
                 </button>)}
               </>}
               <button type="button" className="tree-row indent2" aria-expanded={!!open.TaskVariables}
                 onClick={() => setOpen(current => ({...current, TaskVariables: !current.TaskVariables}))}>
-                {open.TaskVariables ? <ChevronDown/> : <ChevronRight/>}<Braces/> Task Variables
+                {open.TaskVariables ? <ChevronDown/> : <ChevronRight/>}<TaskVariableIcon aria-hidden="true"/> Task Variables
               </button>
               {open.TaskVariables && <>
                 <button type="button" className="tree-row indent3" disabled={!taskVariableOwners.length} onClick={() => openTaskVariables()}>
-                  <Settings2/> Manage task variables
+                  <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">Manage task variables</span>
                 </button>
                 {taskVariableOwners.flatMap(owner => (owner.task_variables || []).map((variable, index) => (
                   <button type="button" className="tree-row indent3" key={`${owner.id}:${index}`}
                     title={`${packagePath(owner.package_path)}/${owner.name} · ${variable.name}`} onClick={() => openTaskVariables(owner.id)}>
-                    <Braces/><span className="explorer-item-name">{variable.name}</span><small className="task-variable-owner-name">{owner.name}</small>
+                    <TaskVariableIcon aria-hidden="true"/><span className="explorer-item-name">{variable.name}</span><small className="task-variable-owner-name">{owner.name}</small>
                   </button>
                 )))}
               </>}
@@ -4543,7 +4545,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "properties", x: e.clientX, y: e.clientY }); }}
           >
             {open.Properties ? <ChevronDown /> : <ChevronRight />}
-            <Braces /> Properties
+            <PropertiesIcon aria-hidden="true"/> Properties
           </button>
           {open.Properties &&
             Object.keys(project.properties).map((name) => (
@@ -4556,7 +4558,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                   setPropertyEditor(name);
                 }}
               >
-                <Braces />
+                <PropertiesIcon aria-hidden="true"/>
                 {name}.properties
                 <small>{project.properties[name].length}</small>
               </button>
@@ -4655,7 +4657,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             </small>
           </span>
           {!task.library_origin && <button type="button" className="group-selected-button"
-            onClick={() => openTaskVariables(task.id)} title="Open Task Variables in Resources"><Braces/> Task Variables</button>}
+            onClick={() => openTaskVariables(task.id)} title="Open Task Variables in Resources"><TaskVariableIcon aria-hidden="true"/> Task Variables</button>}
           <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable group from the selected activities"><Workflow/> Group selected</button>
           <span className="zoom canvas-view-tools" role="group" aria-label="Canvas view">
             <CanvasMagnifier canvas={canvas} zoom={zoom} taskId={task.id} />
@@ -4744,7 +4746,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             setSelectionBox(null);
           }}
         >
-          <ThemeBackdrop theme={theme} enabled={themeMotion} canvas />
           <div
             className="canvas-content"
             style={{ transform: `scale(${zoom})`, width: Math.max(1400, ...nodes.map((n) => n.position.x + 260)), height: Math.max(750, ...nodes.map((n) => n.position.y + 150)) }}
@@ -5018,7 +5019,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             />
           ) : !task.library_origin ? (
             <div className="task-variable-config">
-              <b>Task Variables</b>
+              <b className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>Task Variables</b>
               <button type="button" onClick={() => openTaskVariables(task.id)}>Manage in Resources</button>
             </div>
           ) : (
@@ -5359,7 +5360,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         isNew={groupEditor === "new"} group={groupEditor === "new" ? newGroup?.draft : (task.groups || []).find(item => item.id === groupEditor)}
         groups={(task.groups || []).map(item => groupEditor === "new" && newGroup?.children.includes(item.id)
           ? { ...item, parent_group_id: newGroup.draft.id } : item)}
-        resources={project.resources} activities={nodes} task={task} tasks={project.tasks} schemas={project.schemas}
+        resources={project.resources} activities={nodes} task={task} tasks={project.tasks} schemas={project.schemas} sharedVariables={project.shared_variables}
         properties={project.properties[project.active_environment] || []} customFunctions={project.custom_functions || []}
         onClose={() => { setGroupEditor(null); setNewGroup(null); }}
         onSave={(updated: GroupDefinition) => {
@@ -5510,12 +5511,12 @@ function groupConfigDefaults(type: GroupDefinition["type"]) {
   return {};
 }
 
-function GroupEditor({ group, isNew, groups, resources, activities, task, tasks, schemas, properties, customFunctions, onClose, onSave, onDelete }: any) {
+function GroupEditor({ group, isNew, groups, resources, activities, task, tasks, schemas, sharedVariables, properties, customFunctions, onClose, onSave, onDelete }: any) {
   const [draft, setDraft] = useState<GroupDefinition>(() => {
     const initial: GroupDefinition = structuredClone(group);
     const stored = initial.config || {};
     const config: GroupDefinition["config"] = { ...groupConfigDefaults(initial.type), ...stored };
-    if (initial.type === "for_each") config.iterationMode = stored.collection != null || stored.source != null
+    if (initial.type === "for_each") config.iterationMode = (stored.collection ?? stored.source) != null && (stored.collection ?? stored.source) !== ""
       ? "collection" : stored.iterationMode === "range" || (stored.start != null && stored.end != null) ? "range" : "collection";
     return { ...initial, config };
   });
@@ -5563,7 +5564,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     }
   }
   const entry = activities.find((item: Node) => item.id === wiring.entryIds[0]);
-  const upstream = showSources && entry ? upstreamActivitySources(entry, task, tasks, schemas, resources) : [];
+  const upstream = showSources && entry ? upstreamActivitySources(entry, task, tasks, schemas, resources, false, sharedVariables) : [];
   const memberSources = showSources && ["while", "repeat", "repeat_on_error", "iterate", "for_each"].includes(draft.type) ? activities.filter((item: Node) => memberIds.has(item.id)).map((activity: Node) => ({ activity, distance: 0, fields: activityContract(activity).output, scope: "Current group / prior iteration output" })) : [];
   const sourceIds = new Set(upstream.map((source: any) => source.activity.id));
   const dataSources = [...upstream, ...memberSources.filter((source: any) => !sourceIds.has(source.activity.id))];
@@ -5642,13 +5643,12 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     }}><option value="condition">Until a condition is true</option><option value="count">Fixed number of times</option></select></label>}
     {!["scope", "none", "critical_section", "transaction_jdbc", "pick_first"].includes(draft.type) && <div className={showSources ? "group-data-mapper" : "group-data-fields"}>
       <button type="button" className="group-sources-toggle" aria-expanded={showSources} onClick={() => setShowSources(!showSources)}>{showSources ? "Hide data and functions" : "Show data and functions"}</button>
-      {showSources && <DataSourcePane properties={properties} sources={dataSources} customFunctions={customFunctions} runtimeVariables={[
-        ...(collectionGroup ? [{ name: draft.config.currentElementName || draft.config.itemVariable || "currentElement", label: "Current iteration element", type: "any" }] : []),
-        ...(["while", "repeat", "repeat_on_error", "iterate", "for_each", "parallel_for_each"].includes(draft.type) ? [{ name: draft.config.indexVariable || "index", label: "Current iteration index", type: "integer" }] : []),
-        ...(draft.type === "repeat_on_error" ? [{ name: "error", label: "Current group error", type: "object" }] : []),
-      ]}/>}
+      {showSources && <DataSourcePane properties={properties} sources={dataSources} customFunctions={customFunctions}
+        initialInputFields={boundaryFields(task, "start", schemas)}
+        runtimeVariables={activityGroupVariables(undefined, {...task, groups: [...groups.filter((item: GroupDefinition) => item.id !== draft.id), draft]},
+          tasks, schemas, resources, true, draft.id)}/>}
       <div className="group-condition-targets">
-      {["if", "while"].includes(draft.type) && <GroupExpressionTarget label={draft.type === "if" ? "If condition" : "While True condition"} kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${input.enabled} == true" help={draft.type === "if" ? "Evaluated before entering the group." : "Evaluated before every iteration; execution continues while true."}/>}
+      {["if", "while"].includes(draft.type) && <GroupExpressionTarget label={draft.type === "if" ? "If condition" : "While True condition"} kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${input.enabled} == true" help={draft.type === "if" ? "Evaluated before entering the group." : "Evaluated before every pass. The index and position() refer to the upcoming pass and start at 1."}/>}
       {(collectionGroup && (draft.type !== "for_each" || draft.config.iterationMode !== "range")) && <GroupExpressionTarget label="Collection to iterate" kind="collection" value={collection} onChange={(value: any) => patchConfig("source", value)} placeholder="${Read.records}" help="Resolved at group entry. The group processes one item or batch at a time per iteration."/>}
       {draft.type === "for_each" && draft.config.iterationMode === "range" && <><GroupExpressionTarget label="Start counter" kind="number" value={draft.config.start} onChange={(value: any) => patchConfig("start", value)} placeholder="1" help="Inclusive first counter value."/><GroupExpressionTarget label="End counter" kind="number" value={draft.config.end} onChange={(value: any) => patchConfig("end", value)} placeholder="${properties.batch.end}" help="Inclusive final counter value."/><GroupExpressionTarget label="Increment" kind="number" value={draft.config.increment ?? 1} onChange={(value: any) => patchConfig("increment", value)} placeholder="1" help="Positive or negative counter step; zero is rejected."/></>}
       {collectionGroup && <GroupExpressionTarget label="Batch size" kind="number" value={draft.config.batchSize ?? 1} onChange={(value: any) => patchConfig("batchSize", value)} help="Values above one pass an array of items to each iteration."/>}
@@ -6821,7 +6821,7 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
       <div className="runtime-modal property-editor-modal">
         <header>
           <div>
-            <Braces />
+            <PropertiesIcon aria-hidden="true"/>
             <span>
               <b>{environment}.properties</b>
               <small>Application environment properties</small>
@@ -7202,7 +7202,6 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
     if (value) { setCreateOpen(false); createProject(value); }
   };
   return <div className="project-home mina-launch-home">
-     <ThemeBackdrop theme={appearance.theme} enabled={appearance.themeMotion}/>
      <header><IntegrationBrandArtwork className="home-brand-art"/><div className="workspace-home-actions">
        <button type="button" onClick={openSavedProjects}>Saved projects</button>
        <button type="button" onClick={openDeployments}>Deployment Explorer</button>
@@ -7247,7 +7246,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
       onClose={() => setSamplesOpen(false)}
       onImport={importProject}
     />}
-    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><Braces/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
+    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
   </div>;
 }
 function Context({
@@ -8078,7 +8077,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
     <main>
       <label>Name<input value={draft.name} aria-invalid={!!nameError} onChange={(event) => setDraft({ ...draft, name: event.target.value })}/>{nameError && <small className="endpoint-setup-error" role="alert">{nameError}</small>}</label>
       {target && <section className="connection-property-picker">
-        <header><span><b>SELECT PROPERTY</b><small>Map to {fields.find((field: any) => field.key === target)?.label}</small></span><button aria-label="Close property picker" onClick={() => setTarget(null)}>×</button></header>
+        <header><span><b className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>SELECT PROPERTY</b><small>Map to {fields.find((field: any) => field.key === target)?.label}</small></span><button aria-label="Close property picker" onClick={() => setTarget(null)}>×</button></header>
         <div className="property-picker-search"><Search/><input autoFocus aria-label="Find connection property" value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search connector properties…"/></div>
         <div className="property-browser-list">{visibleProperties.map((item) => <button key={item.key} onClick={() => { set(target, propertyExpression(item.key)); setTarget(null); setPropertySearch(""); }}><span><b>{item.key}</b><small>{item.data_type}</small></span><code>{item.data_type === "password" ? "••••••" : String(item.value)}</code></button>)}{!visibleProperties.length && <p>No matching connector properties.</p>}</div>
       </section>}
@@ -8087,7 +8086,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
         const title = <span className="connection-field-label"><span>{field.label}{required && <i>*</i>}</span><small>{required ? "Required" : "Optional"}</small></span>;
         const mapped = binding && <small className="resolved-property-value">Value resolved from <code>{binding}</code></small>;
         const textValue = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-        const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><Braces/></button>;
+        const propertyPicker = <button type="button" title={`Browse properties for ${field.label}`} aria-label={`Browse properties for ${field.label}`} onClick={() => { setTarget(field.key); setPropertySearch(""); }}><PropertiesIcon aria-hidden="true"/></button>;
         const options: string[] | undefined = field.options?.filter((option: string) => type !== "http" || field.key !== "authentication" || resolvedConfig.connectorMode === "both" || (resolvedConfig.connectorMode === "server" ? ["None","Basic","Bearer","OAuth2","JWT","HMAC","LDAP","Certificate"] : ["None","Basic","Digest","NTLM","Bearer","OAuth2","JWT","HMAC","Certificate"]).includes(option));
         const selectValue = binding ? String(draft.config[field.key]) : String(value);
         return <label className={required ? "connection-field-required" : "connection-field-optional"} key={`${field.key}-${field.label}`}>
@@ -8911,19 +8910,19 @@ function DebugToolsDialog({ state, tasks, activities, rules, watches, pauseOnErr
       {!offline && <><section className="debug-tool-section"><h3>WATCH EXPRESSIONS</h3><textarea value={watchText} onChange={(event) => setWatchText(event.target.value)} placeholder={'One expression per line\n${last.orderId}\n${vars.retryCount}'}/><div className="debug-watch-results">{(state.watchValues || []).map((item: any) => <article key={item.expression}><code>{item.expression}</code><pre>{item.error || formatted(item.value)}</pre></article>)}</div></section>
       <section className="debug-tool-section"><h3>LIVE VARIABLES</h3>
         <div className="debug-task-variables">
-          <h4>Task Variables</h4>
+          <h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>Task Variables</h4>
           {state.currentTaskId && ["paused", "running"].includes(state.status) &&
             <p>{tasks.find((item: Task) => item.id === state.currentTaskId)?.name || state.currentTaskId}
               {state.activeThreadId ? ` · Thread ${state.activeThreadId}` : ""}</p>}
           {state.taskVariables?.length ? state.taskVariables.map((variable: any) =>
-            <DebugPayloadEditor key={variable.name} title={`${variable.name} · ${variable.dataType}`} value={variable.value}/>)
+            <DebugPayloadEditor key={variable.name} title={`${variable.name} · ${variable.dataType}`} value={variable.value} icon={<TaskVariableIcon aria-hidden="true"/>}/>)
             : <p>No declared Task Variables in the active scope.</p>}
         </div>
         <div className="debug-task-variables">
-          <h4>Shared Variables</h4>
+          <h4 className="resource-icon-label"><SharedVariableIcon/>Shared Variables</h4>
           <div className="debug-variable-grid">
-            <article><h5>Application Shared Variables</h5><pre>{formatted(state.sharedVariables?.application ?? {})}</pre></article>
-            <article><h5>Job Shared Variables</h5><pre>{formatted(state.sharedVariables?.job ?? {})}</pre></article>
+            <article><h5 className="resource-icon-label"><SharedVariableIcon scope="application"/>Application Shared Variables</h5><pre>{formatted(state.sharedVariables?.application ?? {})}</pre></article>
+            <article><h5 className="resource-icon-label"><SharedVariableIcon scope="job"/>Job Shared Variables</h5><pre>{formatted(state.sharedVariables?.job ?? {})}</pre></article>
           </div>
         </div>
         <div className="debug-variable-grid"><DebugPayloadEditor title="INPUT" value={state.variables?.input}/><DebugPayloadEditor title="LAST OUTPUT" value={state.variables?.last}/><DebugPayloadEditor title="VARIABLES" value={state.variables?.vars}/><DebugPayloadEditor title="PROCESS CONTEXT" value={state.variables?.context}/></div>
@@ -9039,6 +9038,9 @@ function StudioWorkspace() {
   useEffect(() => { localStorage.setItem("mina-theme-motion", themeMotion ? "on" : "off"); }, [themeMotion]);
   useEffect(() => {
     document.body.dataset.theme = theme;
+    const scene = themeScene(theme);
+    document.body.toggleAttribute("data-ambient", !!scene);
+    document.body.toggleAttribute("data-seasonal-glass", scene === "autumn-leaves" || scene === "winter-snowfall" || scene === "gentle-rain");
     localStorage.setItem("mina-theme", selectedTheme);
     localStorage.setItem("mina-animated-themes", animatedThemes ? "on" : "off");
     localStorage.setItem("mina-plain-theme-mode", plainMode);
@@ -9176,6 +9178,7 @@ function StudioWorkspace() {
     }
   };
   return <div className={`studio-workspace${entries.length ? " has-workspace-tabs" : ""}`}>
+    <ThemeBackdrop theme={theme} enabled={themeMotion}/>
     {entries.length > 0 && <nav className="workspace-tabs" aria-label="Open projects">
       <button type="button" className="workspace-tab-home" aria-pressed={!activeId} onClick={workspace.home}>Home</button>
       <div className="workspace-project-tabs" ref={tabStrip}>{entries.map(({project, saved}) => {

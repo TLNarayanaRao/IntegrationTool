@@ -20,8 +20,15 @@ test('bulk eligibility respects team, role and lifecycle state',()=>{
   assert.equal(vm.runInContext('opsCanManage(item)',c),false);
   c.state.session={teamId:'technology-team',roles:[]};assert.equal(vm.runInContext('opsCanManage(item)',c),true);
 });
-test('environment, team, attention and favorite filters compose',()=>{
-  const c=context();c.state.deployments=[{id:'a',teamId:'delivery',environment:'qa',state:'FAILED'},{id:'b',teamId:'other',environment:'prod',state:'RUNNING'}];
+test('environment, team, health, attention and favorite filters compose',()=>{
+  const c=context();c.state.deployments=[
+    {id:'a',teamId:'delivery',environment:'qa',state:'RUNNING',health:{status:'UNRESPONSIVE'}},
+    {id:'b',teamId:'delivery',environment:'qa',state:'RUNNING',health:{status:'STALE'}},
+    {id:'c',teamId:'other',environment:'prod',state:'RUNNING',health:{status:'HEALTHY'}},
+  ];
+  vm.runInContext("ops.health='STALE';ops.attention=true",c);
+  assert.equal(vm.runInContext('opsItems().map(x=>x.id).join()',c),'b');
+  vm.runInContext("ops.health='UNRESPONSIVE'",c);
   vm.runInContext("ops.environment='qa';ops.team='delivery';ops.attention=true;ops.favorites=true;ops.stars.add('a')",c);
   assert.equal(vm.runInContext('opsItems().map(x=>x.id).join()',c),'a');
   vm.runInContext("ops.environment='prod'",c);assert.equal(vm.runInContext('opsItems().length',c),0);
@@ -29,6 +36,53 @@ test('environment, team, attention and favorite filters compose',()=>{
 test('package filters use environment profiles',()=>{
   const c=context();c.desk.section='packages';c.state.applications=[{id:'p',environments:['qa','prod']}];
   vm.runInContext("ops.environment='prod'",c);assert.equal(vm.runInContext('opsItems().length',c),1);
+});
+test('inventory sorts attention first and clamps the current page after removals',()=>{
+  const c=context();
+  c.state.deployments=Array.from({length:53},(_,i)=>({id:`deploy-${i}`,application:`Orders ${i}`,state:i===52?'FAILED':'RUNNING'}));
+  assert.equal(vm.runInContext('opsPageItems(opsItems()).rows[0].id',c),'deploy-52');
+  assert.equal(vm.runInContext('ops.page=2;opsPageItems(opsItems()).rows.length',c),3);
+  c.state.deployments.length=25;
+  assert.equal(vm.runInContext('opsPageItems(opsItems()).pages',c),1);
+  assert.equal(vm.runInContext('ops.page',c),0);
+});
+test('inventory export uses an allowlist and guards spreadsheet formula strings',()=>{
+  const c=context();
+  c.state.deployments=[{id:'first',application:' =SUM(1,2)',teamId:'delivery',environment:'qa',state:'RUNNING',
+    secrets:{password:'secret-value'},config:{private:true},instances:[{state:'RUNNING'}]}];
+  const csv=vm.runInContext('opsInventoryCsv(opsInventoryRows(opsItems(),false))',c);
+  assert.match(csv,/"' =SUM\(1,2\)"/);
+  assert.doesNotMatch(csv,/secret-value|password|config/);
+  assert.equal(vm.runInContext('opsInventoryRows(opsItems(),false)[0].running',c),1);
+});
+test('deployment logs combine text, instance and parsed severity filters',()=>{
+  const c=vm.createContext({q:()=>({addEventListener(){}})});
+  vm.runInContext(fs.readFileSync(__dirname+'/../web/control-desk.js','utf8'),c);
+  c.fixture=[
+    {instanceId:'one',lines:['2026-12-08 13:10:03,123 ERROR Retry target unavailable','INFO Patch the error', '{"level":"WARNING","message":"Retry delayed"}']},
+    {instanceId:'two',lines:['[ERROR] Retry deadline expired']},
+  ];
+  vm.runInContext("deskLog.rows=fixture;deskLog.query='retry';deskLog.level='ERROR';deskLog.instance='one'",c);
+  assert.equal(vm.runInContext('filteredDeskLogs().map(group=>group.lines.join()).join()',c),c.fixture[0].lines[0]);
+  vm.runInContext("deskLog.level='WARN';deskLog.instance=''",c);
+  assert.equal(vm.runInContext('filteredDeskLogs().map(group=>group.lines.join()).join()',c),c.fixture[0].lines[2]);
+  assert.equal(vm.runInContext("deskLogLevel('The word ERROR in a message is not a log prefix')",c),'');
+});
+test('live inventory requests no prompt and does not overwrite a newer foreground refresh',async()=>{
+  const c=context();
+  c.AbortController=AbortController;c.AbortSignal=AbortSignal;
+  c.document={visibilityState:'visible'};
+  c.state.view='applications';c.state.deployments=[{id:'old'}];
+  let finish;
+  c.api=(url,options,retry)=>{
+    assert.equal(url,'/api/deployments');assert.equal(retry,false);assert.ok(options.signal);
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  vm.runInContext("ops.live=true;opsRefreshStatus=()=>{};opsScheduleRefresh=()=>{};renderDeskInventoryStats=()=>{throw Error('Stale update')}",c);
+  const poll=vm.runInContext('opsRefreshDeployments()',c);
+  c.state.deployments=[{id:'newer'}];
+  finish([{id:'stale'}]);await poll;
+  assert.equal(c.state.deployments[0].id,'newer');
 });
 test('application card escapes untrusted names and identifiers',()=>{
   const c=context();c.item={id:'" onclick="bad',application:'<script>bad</script>',teamId:'other',state:'STOPPED'};

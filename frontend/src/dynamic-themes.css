@@ -1,13 +1,15 @@
-body[data-theme="autumn-leaves"] {
-  --shell: #211613; --panel: #30221d; --panel2: #3c2922; --surface: #271a16;
-  --line: #785443; --text: #fff1e2; --muted: #d1af9b; --accent: #ffa365; --accent2: #e1c27b;
-  --glow: #f38a4c55;
+body:is([data-theme="autumn-leaves"], [data-theme="autumn"]) {
+  --shell: #959fa9; --panel: #b8c1ca; --panel2: #d2d8de; --surface: #c2cad2;
+  --line: #768291; --text: #19232d; --muted: #303e4c; --accent: #29465e; --accent2: #435b70;
+  --glow: #4858693b;
+  --seasonal-canvas: #aab4c17d;
 }
 
-body[data-theme="winter-snowfall"] {
-  --shell: #101c2b; --panel: #192a3c; --panel2: #22374b; --surface: #132237;
-  --line: #4d6781; --text: #eff8ff; --muted: #acc4db; --accent: #93dbff; --accent2: #c3d4f7;
-  --glow: #7cccf64a;
+body:is([data-theme="winter-snowfall"], [data-theme="snowy"]) {
+  --shell: #a1b4c6; --panel: #becddb; --panel2: #d9e5ef; --surface: #c8d8e6;
+  --line: #7d93a8; --text: #162b3d; --muted: #334d62; --accent: #2b5679; --accent2: #486a85;
+  --glow: #537ea645;
+  --seasonal-canvas: #adbfce91;
 }
 
 body[data-theme="firefly-night"] {
@@ -22,8 +24,10 @@ body[data-theme="spring-petals"] {
 }
 
 body[data-theme="gentle-rain"] {
-  --shell: #141e25; --panel: #1c2c36; --panel2: #263b48; --surface: #172630;
-  --line: #4c6571; --text: #eff8fa; --muted: #a9c3ce; --accent: #8ed3e2; --accent2: #d0dee9;
+  --shell: #899fa9; --panel: #a9bdc5; --panel2: #c7d6dc; --surface: #b8cbd3;
+  --line: #698691; --text: #142a33; --muted: #2f4b56; --accent: #235769; --accent2: #436979;
+  --glow: #4d77864f;
+  --seasonal-canvas: #91abb7a0;
 }
 
 body[data-theme="rising-bubbles"] {
@@ -56,18 +60,13 @@ body[data-theme="lantern-glow"] {
 }
 
 .ambient-anchor {
-  position: absolute;
+  position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 0;
+  z-index: -1;
 }
 
-.ambient-anchor.ambient-canvas {
-  position: sticky;
-  inset: 0 auto auto 0;
-  inline-size: 100%;
-  block-size: 0;
-}
+body[data-ambient] { isolation: isolate; }
 
 .ambient-backdrop {
   position: absolute;
@@ -75,11 +74,7 @@ body[data-theme="lantern-glow"] {
   overflow: clip;
   container-type: size;
   contain: paint;
-}
-
-.ambient-canvas .ambient-backdrop {
-  inset-block-end: auto;
-  block-size: var(--ambient-height, 0px);
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 72%), var(--shell);
 }
 
 .ambient-backdrop > i {
@@ -92,18 +87,48 @@ body[data-theme="lantern-glow"] {
 }
 
 .ambient-autumn-leaves > i {
-  background: linear-gradient(125deg, #ffbf71, #ae462d);
+  background: linear-gradient(125deg, #f6c36d, #bb603e);
   clip-path: polygon(50% 0, 62% 26%, 78% 17%, 75% 43%, 100% 40%, 88% 66%, 57% 79%, 55% 100%, 46% 100%, 45% 80%, 18% 73%, 0 51%, 25% 49%, 21% 25%, 39% 32%);
-  --particle-opacity: .52;
+  --particle-opacity: .68;
   --turn: 225deg;
 }
 
-.ambient-autumn-leaves > i:nth-child(3n) { background: linear-gradient(125deg, #e9c36c, #a87236); }
-.ambient-autumn-leaves > i:nth-child(3n + 1) { background: linear-gradient(125deg, #e19369, #963b3c); }
+.ambient-autumn-leaves > i:nth-child(3n) { background: linear-gradient(125deg, #f1d285, #c68d46); }
+.ambient-autumn-leaves > i:nth-child(3n + 1) { background: linear-gradient(125deg, #dd9970, #a44843); }
+
+.ambient-autumn-leaves {
+  background:
+    radial-gradient(ellipse at 26% 9%, #dbe0e6, transparent 60%),
+    linear-gradient(160deg, #c7cfd7 0%, #a6b0b9 56%, #808b96 100%);
+}
+
+.ambient-forest {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: -5%;
+  width: 100%;
+  height: 76%;
+  object-fit: contain;
+  object-position: center bottom;
+  opacity: .79;
+  filter: saturate(.86) contrast(.94) brightness(1.05);
+  mask-image: linear-gradient(black 0 79%, transparent);
+}
+
+.ambient-winter-snowfall {
+  background: radial-gradient(ellipse at 73% 17%, #e7f1faa8, transparent 52%), linear-gradient(155deg, #abbdd0, #7c96af 64%, #667c96);
+}
+.ambient-winter-snowfall::before {
+  content: "";
+  position: absolute;
+  inset: 45% 0 0;
+  background: linear-gradient(166deg, #e2edf8ee, #9cb3c9ed 51%, #657e97 90%);
+  clip-path: polygon(0 39%, 9% 19%, 16% 33%, 29% 10%, 41% 30%, 52% 6%, 66% 40%, 77% 21%, 83% 30%, 93% 13%, 100% 37%, 100% 100%, 0 100%);
+}
 
 .ambient-winter-snowfall > i {
   --crystal: linear-gradient(#d2efff, #d2efff) center / 1px 95% no-repeat;
-  --particle-opacity: .58;
+  --particle-opacity: .76;
   --turn: 105deg;
   background: var(--crystal);
 }
@@ -140,8 +165,24 @@ body[data-theme="lantern-glow"] {
 .ambient-gentle-rain > i {
   inline-size: 2px;
   border-radius: 100%;
-  background: linear-gradient(transparent, #95c9dc);
+  background: linear-gradient(transparent, #d4f8ff);
   animation-name: ambient-rain;
+}
+
+.ambient-gentle-rain {
+  background: radial-gradient(ellipse at 47% 64%, #86a5b19e, transparent 67%), linear-gradient(#617887, #678594 52%, #4e6673);
+}
+.ambient-gentle-rain::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 36%;
+  background:
+    radial-gradient(ellipse 27% 62% at 7% 5%, #9eacb5e8 18%, #778996dd 61%, transparent 100%),
+    radial-gradient(ellipse 22% 48% at 33% 6%, #aebcc6ec 16%, #8a9ba8e6 59%, transparent 100%),
+    radial-gradient(ellipse 29% 57% at 64% 0%, #9aaab7ef 18%, #728695dc 65%, transparent 100%),
+    radial-gradient(ellipse 23% 53% at 95% 10%, #aebbc4ec 14%, #788991e8 58%, transparent 100%),
+    radial-gradient(ellipse 62% 76% at 50% -9%, #586b78 21%, #617583c9 73%, transparent 98%);
 }
 
 .ambient-rising-bubbles > i {
@@ -222,7 +263,7 @@ body[data-theme="lantern-glow"] {
 
 @keyframes ambient-rain {
   0% { transform: translate3d(0, 0, 0) rotate(-11deg); opacity: 0; }
-  16%, 84% { opacity: .46; }
+  12%, 90% { opacity: .67; }
   100% { transform: translate3d(62px, calc(100cqh + 26px), 0) rotate(-11deg); opacity: 0; }
 }
 
@@ -273,6 +314,129 @@ body[data-theme="lantern-glow"] {
 .theme-picker .theme-motion-toggle[aria-pressed="false"] { color: var(--muted); }
 .theme-motion-toggle > svg { width: 14px; height: 14px; }
 
+.ambient-anchor[data-playback="paused"] .ambient-backdrop > i { animation-play-state: paused; }
+
+body[data-ambient] {
+  --ambient-glass: linear-gradient(155deg,
+    color-mix(in srgb, color-mix(in srgb, var(--panel2) 87%, white) 69%, transparent),
+    color-mix(in srgb, var(--panel) 76%, transparent) 54%,
+    color-mix(in srgb, var(--shell) 72%, transparent));
+  --ambient-dialog: linear-gradient(150deg,
+    color-mix(in srgb, color-mix(in srgb, var(--panel2) 92%, white) 90%, transparent),
+    color-mix(in srgb, var(--shell) 86%, transparent) 74%);
+  --ambient-highlight: color-mix(in srgb, color-mix(in srgb, var(--accent2) 72%, white) 34%, transparent);
+}
+
+body[data-ambient] :is(.app, .app > main, .mina-launch-home, .project-home) { background: transparent; }
+body[data-ambient] :is(.app > header, .menu-bar, .studio-ribbon, .workspace-tabs, .explorer, .config,
+  .monitor, .studio-status-bar, .task-editor-tabs, .canvas-toolbar, .orchestrator-empty,
+  .execution-console, .mina-launch-home > header, .mina-live-map, .launch-buttons > button) {
+  background: var(--ambient-glass);
+  border-color: var(--line);
+  box-shadow: inset 0 1px var(--ambient-highlight);
+}
+body[data-ambient] .canvas { background-color: color-mix(in srgb, var(--surface) 57%, transparent); }
+body[data-ambient] :is(.config-body, .activity-tab, .source-pane, .source-list, .contract-heading) {
+  background-color: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+body[data-ambient] .viewport-modal-layer { background: color-mix(in srgb, var(--shell) 46%, transparent); }
+body[data-ambient] :is(.viewport-modal-layer > [role="dialog"], .viewport-modal-layer > .home-create-dialog,
+  .menu-dropdown, .ribbon-dropdown, .task-tab-context) {
+  background: var(--ambient-dialog);
+  border-color: var(--line);
+  box-shadow: inset 0 1px var(--ambient-highlight), 0 14px 36px #080a14a0;
+  backdrop-filter: blur(8px);
+}
+body[data-ambient] .viewport-modal-layer > :is([role="dialog"], .home-create-dialog) > :is(header, main, footer) {
+  background-color: transparent;
+}
+
+body[data-seasonal-glass] {
+  color-scheme: light;
+  --ambient-glass: linear-gradient(148deg,
+    color-mix(in srgb, var(--panel2) 86%, transparent),
+    color-mix(in srgb, var(--panel) 85%, transparent) 47%,
+    color-mix(in srgb, var(--shell) 86%, transparent));
+  --ambient-dialog: linear-gradient(145deg,
+    color-mix(in srgb, var(--panel2) 96%, transparent),
+    color-mix(in srgb, var(--panel) 96%, transparent));
+  --ambient-highlight: #ffffffb0;
+  --seasonal-field: color-mix(in srgb, var(--surface) 90%, white);
+  --seasonal-active: color-mix(in srgb, var(--panel2) 79%, var(--accent));
+}
+body[data-seasonal-glass] :is(.menu-bar, .workspace-tabs, .studio-ribbon, .app > header, .canvas-toolbar,
+  .studio-status-bar, .explorer, .config, .execution-console, .project-home, .viewport-modal-layer, .ribbon-dropdown, .menu-dropdown)
+  :is(b, strong, small, h1, h2, h3, h4, label, p, code, summary) {
+  color: var(--text);
+  text-shadow: none;
+}
+body[data-seasonal-glass] :is(.pane-title, .crumb button, .menu-root > button, .studio-status-bar,
+  .workspace-tabs button, .canvas-toolbar button, .tree-row, .tabs button, .theme-picker, .canvas .node strong, .canvas .node small) {
+  color: var(--text);
+  text-shadow: none;
+}
+body[data-seasonal-glass] :is(.palette, .source-tabs, .source-list h4, .mapper-function-source,
+  .input-contract-tree, .input-tree-row, .activity-source > summary, .task-editor-tab, .runtime-outputs,
+  .system-node, .home-route-controls, .home-create-dialog > footer) {
+  background: var(--ambient-glass);
+  border-color: var(--line);
+  color: var(--text);
+}
+body[data-seasonal-glass] :is(.palette-toggle, .activity-group > .group-title,
+  .canvas-view-tools > button, .execution-group-header, .input-contract-tree > header,
+  .input-tree-group, .source-tree-node, .mapping-editor .edit-input-mapping) {
+  background: var(--ambient-glass) !important;
+  color: var(--text) !important;
+  border-color: var(--line);
+  box-shadow: inset 0 1px var(--ambient-highlight);
+}
+body[data-seasonal-glass] :is(.activity-grid button em, .execution-group-header small,
+  .palette-toggle small, .source-tree-node small, .source-tree-node code) {
+  color: var(--muted);
+}
+body[data-seasonal-glass] :is(.execution-group-header svg, .canvas-view-tools > button svg) {
+  color: var(--accent);
+}
+body[data-seasonal-glass] :is(.node.selected, .tree-row.active, .task-editor-tab.active,
+  .source-tabs .active, .ribbon-group button:hover:not(:disabled), .launch-buttons > button:hover) {
+  background: var(--seasonal-active);
+  color: var(--text);
+}
+body[data-seasonal-glass] .source-tree-node.source-selected { background: var(--seasonal-active) !important; }
+body[data-seasonal-glass] :is(.config-splitter, .pane-splitter, .source-splitter,
+  .mapping-binding, .mapping-binding.mapped, .debug-bar, .runtime-outputs pre,
+  .viewport-modal-layer [role="dialog"] > header, .viewport-modal-layer [role="dialog"] > footer) {
+  background: var(--ambient-glass);
+  color: var(--text);
+  border-color: var(--line);
+}
+body[data-seasonal-glass] .mapping-binding.mapping-invalid {
+  border-color: #b94754;
+  background: #fff3f4;
+}
+body[data-seasonal-glass] :is(input, select, textarea, .mapping-expression-input):not([type="checkbox"], [type="radio"]) {
+  background-color: var(--seasonal-field);
+  border-color: var(--line);
+  color: var(--text);
+  color-scheme: light;
+  caret-color: var(--text);
+}
+body[data-seasonal-glass] :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+body[data-seasonal-glass] .canvas {
+  background-color: var(--seasonal-canvas);
+  background-image: radial-gradient(color-mix(in srgb, var(--accent) 48%, transparent) .75px, transparent .75px);
+}
+body[data-seasonal-glass] .canvas .node strong { filter: none; }
+body[data-seasonal-glass] .wires .edge-label rect { fill: var(--surface); }
+body[data-seasonal-glass] .wires .edge-label text { fill: var(--text); stroke: none; }
+body[data-seasonal-glass] :is(button, input, select, textarea, summary):focus-visible {
+  outline-color: var(--accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .ambient-anchor, .theme-picker .theme-motion-toggle[data-motion-playback] { display: none; }
+  .ambient-backdrop > i, .theme-picker .theme-motion-toggle[data-motion-playback] { display: none; }
+}
+
+@media (forced-colors: active) {
+  .ambient-anchor { display: none; }
 }

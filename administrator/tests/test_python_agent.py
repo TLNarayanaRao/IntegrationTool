@@ -5,6 +5,7 @@ import os
 import runpy
 import subprocess
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -67,8 +68,16 @@ class PythonAgentTests(unittest.TestCase):
                         '--application', str(application), '--environment', 'qa'])
                     agent['reconcile']([deployment])
                     self.assertEqual(launch.call_count, 1)
+                    marker = Path(launch.call_args.kwargs['env']['MINA_WORKER_HEARTBEAT_FILE'])
+                    marker.touch()
+                    old = time.time() - 60
+                    os.utime(marker, (old, old))
+                    agent['reconcile']([deployment])
+                    stalled = agent['json_call'].call_args.args[2]
+                    self.assertEqual((stalled['state'], stalled['health']['status']), ('RUNNING', 'UNRESPONSIVE'))
                     agent['reconcile']([{**deployment, 'runtimeGeneration': 'two'}])
                     self.assertEqual(launch.call_count, 2)
+                    self.assertFalse(marker.exists())
                     if os.name == 'posix':
                         kill_group.assert_called_once()
                     else:
@@ -150,14 +159,20 @@ class PythonAgentTests(unittest.TestCase):
             self.assertEqual(options['env']['FABRIC_SECRET_FILE'], options['env']['MINA_SECRET_FILE'])
             self.assertEqual(options['env']['FABRIC_ENVIRONMENT'], 'dev')
             self.assertEqual(reported[0]['state'], 'RUNNING')
+            marker = Path(options['env']['MINA_WORKER_HEARTBEAT_FILE'])
+            marker.touch()
+            old = time.time() - 60
+            os.utime(marker, (old, old))
             async def reconcile_changed():
                 await agent._reconcile_local(item)
+                self.assertEqual(reported[-1]['health'], 'UNRESPONSIVE')
                 item['starterStates']['main'] = 'STOPPED'
                 await agent._reconcile_local(item)
             with patch('administrator.agent.main.subprocess.Popen', side_effect=lambda *args, **kwargs: (captured.append((args, kwargs)) or Process())):
                 asyncio.run(reconcile_changed())
             self.assertEqual(len(captured), 2, 'unchanged configuration should reuse the process; a starter change should restart it')
             self.assertEqual(captured[-1][1]['env']['MINA_ENABLED_STARTERS'], '[]')
+            self.assertFalse(marker.exists())
             self.assertEqual(captured[-1][1]['env']['FABRIC_ENABLED_STARTERS'], '[]')
             asyncio.run(agent.close())
 

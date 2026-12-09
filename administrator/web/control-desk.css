@@ -83,7 +83,13 @@
 .desk-inspector-content h4 { margin:21px 0 10px;color:#d6edf6;font-size:12px; }
 .desk-health-banner { display:flex;align-items:center;gap:12px;background:#12343f;border:1px solid #2b6772;border-radius:10px;padding:15px; }
 .desk-health-symbol { display:grid;place-items:center;width:36px;height:36px;border-radius:50%;font-size:15px;color:#7fe7c1;background:#1b6a54; }
-.desk-health-symbol.unhealthy { color:#ffadb2;background:#733744; }
+.desk-health-symbol:is(.unhealthy,.unresponsive,.stale,.degraded) { color:#ffadb2;background:#733744; }
+.desk-health-details { margin-block:12px; overflow-wrap:anywhere; }
+.desk-health-details summary { cursor:pointer; margin-block:8px; }
+.desk-health-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; padding-block:8px; border-bottom:1px solid var(--line); }
+.desk-health-row > span:first-child { flex:1 1 13rem; min-width:0; }
+.desk-health-row :is(small,time) { color:var(--muted); }
+.desk-health-row small { display:block; }
 .desk-health-banner > span:last-child { display:flex;flex-direction:column;gap:4px;min-width:0; }
 .desk-health-banner small { font:9px Consolas,monospace;letter-spacing:.1em;color:#7aabba; }
 .desk-health-banner b { color:#e4f7f6; }
@@ -156,3 +162,21 @@
 .activity-metrics-table tbody th small { display:block; font-weight:normal; overflow-wrap:anywhere; }
 #nav [hidden], .desk-workspace [hidden], #pageActions [hidden] { display:none!important; }
 body[data-delivery-readonly] [data-desk-package]:is([data-desk-package="deploy"], [data-desk-package="delete"]) { display:none!important; }
+.deploy-preflight {
+  margin-block: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--desk-edge);
+  border-radius: 7px;
+  background: var(--desk-layer);
+}
+.deploy-preflight p,.deploy-preflight ul { margin-block: 6px 0; }
+.deploy-preflight li { overflow-wrap: anywhere; }
+.desk-log-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.desk-log-controls label { display: grid; gap: 4px; min-width: 0; }
+.desk-log-controls :is(input,select) { width: 100%; min-width: 0; }
+.desk-log-controls button { min-height: 34px; }

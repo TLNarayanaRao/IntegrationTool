@@ -19,6 +19,10 @@ on:
         description: Start a Linux deployment after building the artifact
         type: boolean
         default: false
+      delivery_team:
+        description: Control Plane delivery-team ID (defaults to the environment's MINA_TEAM_ID)
+        type: string
+        default: ''
       temporary_qa:
         description: Test the synthetic EAR on a disposable Ubuntu runner
         type: boolean
@@ -138,6 +142,7 @@ jobs:
           MINA_CAPABILITY_ID: ${{ vars.MINA_CAPABILITY_ID }}
           MINA_NAMESPACE: ${{ vars.MINA_NAMESPACE }}
           MINA_TEAM_ID: ${{ vars.MINA_TEAM_ID }}
+          MINA_DELIVERY_TEAM: ${{ inputs.delivery_team }}
           MINA_CONTROL_PLANE_KEY: ${{ secrets.MINA_CONTROL_PLANE_KEY }}
           MINA_DEPLOYMENT_SECRETS_JSON: ${{ secrets.MINA_DEPLOYMENT_SECRETS_JSON }}
-        run: bash scripts/ci/deploy-ear.sh dist/ear "$MINA_PROFILE"
+        run: bash scripts/ci/deploy-ear.sh dist/ear "$MINA_PROFILE" "$MINA_DELIVERY_TEAM"

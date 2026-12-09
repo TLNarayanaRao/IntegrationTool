@@ -92,6 +92,11 @@ mapping and remain available to nested mappings inside it.
 In Project Explorer, go to **Resources → Task Variables → Manage task variables**
 and select the **Owning task**. The task toolbar and the Configuration pane for a
 blank canvas also open this editor with the current task selected.
+Studio uses a variable symbol for Task Variables, a briefcase for Job Shared
+Variables, stacked layers for Application Shared Variables, and sliders for
+environment Properties. The same symbols identify these values in the Input
+mapping tree and the variable scopes in Debug. If a Shared Variable’s scope is
+determined at runtime, the mapping tree shows the general Shared Variables symbol.
 Each declaration has its own section with a full-width initial value editor.
 **Add variable** stays in the footer and focuses the new variable's name.
 Click **Add variable**, enter a name, select a **Data type**, and enter an
@@ -244,8 +249,12 @@ Use the **Theme** selector to change how Studio looks and feels. **Compact Workb
 Under **Dynamic themes**, choose **Autumn Leaves**, **Winter Snowfall**,
 **Firefly Night**, **Spring Petals**, **Gentle Rain**, **Rising Bubbles**,
 **Northern Lights**, **Meteor Shower**, **Ocean Tides**, or **Lantern Glow**
-to animate the background of the home screen and task canvas. Use **Theme motion**
-to pause an active theme. Use **Animated themes** beside the selector, or
+to animate one continuous backdrop across Home, the ribbon, Project Explorer,
+the task canvas, editor panels, and dialogs. **Autumn Leaves** pairs natural
+foliage with silver-grey glass. **Winter Snowfall** uses icy blue-grey glass,
+while **Gentle Rain** uses slate-grey glass under a cloudy sky. **Autumn Glass**
+and **Snowy Morning** provide still versions of the autumn and winter scenes.
+Use **Theme motion** to pause an active theme. Use **Animated themes** beside the selector, or
 **View → Disable animated themes**, to hide the animated choices and switch an
 active animated theme to Midnight Studio. Re-enable the options from the same
 control. Studio saves these preferences for the user and respects the system's
@@ -256,6 +265,34 @@ The bottom-right **Runtime status** shows startup stages, current Studio operati
 The footer and details use the same live runtime health check. If an older runtime does not provide activity-progress details, Studio reports that limitation separately. It does not mark a healthy runtime as unavailable.
 
 The welcome screen shows packets moving along the integration routes. Use **Pause route animation** to stop them or **Play route animation** to start them. Until you choose a setting, the packets follow the Windows or browser reduced-motion preference. Studio remembers your choice.
+
+## Run the Group Operations sample
+
+Open **Samples → Group Operations**. Under **Tasks → Group-Examples**, select
+any of the 15 subtasks and choose **Run** or **Debug**. Each task supplies its
+own XML and validates it against **Orders.xsd**, which repeats both orders and
+order lines. The JDBC Transaction task uses an in-memory SQLite connection
+and creates its own table.
+
+**For-Each** visits each order and its lines in nested loops. **Iterate**
+processes batches of two orders. **Parallel-For-Each** returns results in
+input order. **While-True** and **Repeat-Until-True** each make three passes.
+While True checks the upcoming one-based position before entering each pass.
+Repeat Until True checks the completed pass. **Repeat-on-Error** deliberately
+fails on the first attempt and succeeds on the second. In Debug, use
+**Continue** to let the configured retry handle the sample fault.
+**Background-Scope** passes the original orders to End while its enclosed
+activity runs independently.
+
+Select a group’s gear icon and choose **Show data and functions** to inspect
+task input, variables from enclosing groups, the current loop variables,
+and earlier activity outputs. Use one-based bracket indexes to select a
+specific item, for example `${Parse-Orders.orders.order[1].id}`.
+
+These examples are subtasks so each can be tested independently. To deploy
+one, call it from a Starter Task in your project. Use the engine-backed Python
+archive for the routing examples. Direct Python supports sequential groups
+with supported wiring.
 
 ## JDBC query and writes
 

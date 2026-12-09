@@ -14,17 +14,27 @@ A MINA EAR is a deployment archive that contains the integration definition and 
 | Variable `MINA_DATA_PLANE` | ID of the registered Linux data plane, or `localhost` if Control Plane runs the worker locally |
 | Variable `MINA_CAPABILITY_ID` | Runtime capability ID registered for that data plane and namespace |
 | Variable `MINA_NAMESPACE` | Target namespace registered in Control Plane |
-| Variable `MINA_TEAM_ID` | Team ID when the Control Plane requires an explicit team |
+| Variable `MINA_TEAM_ID` | Default delivery-team ID when the workflow leaves `delivery_team` blank |
 | Secret `MINA_CONTROL_PLANE_KEY` | Credential authorized to upload, deploy, start, and read health for the target team |
 | Secret `MINA_DEPLOYMENT_SECRETS_JSON` | JSON object keyed by the packaged secret names required by the app. Leave empty when the app has no deployment secrets. |
 
 ## Build and deploy
 
 1. In **Actions → Build and deploy MINA EAR → Run workflow**, select the release ref, enter the project path, and choose the profile. Leave **deploy** off for the first run. Download the `mina-ear` artifact and confirm that the manifest, Starter Tasks, and environment match your intended release. The template versions packages using the workflow run ID and attempt.
-2. Run again with **deploy** enabled when the release is authorized. The deployment job verifies the checksum, uploads the EAR, creates one deployment instance through the Control Plane, starts it, and waits for the Control Plane health endpoint. Review the deployment ID and logs.
+2. Run again with **deploy** enabled when the release is authorized. Enter the Control Plane team ID in **delivery_team**, for example `orders-delivery`. The deployment command checks the credential, team, namespace and runtime capability before uploading, then starts one instance and waits for its health report. Review the deployment ID and logs.
 3. Verify the integration itself with a safe request, message, or test file and confirm the expected result. Control Plane health indicates the worker state and does not prove business delivery.
 
 Deploying a new version creates a separate deployment. For an existing listener on the same port or a consumer that must run as a singleton, schedule the cutover and stop the previous deployment before starting the replacement. Retain the previous EAR and configuration for rollback through the Control Plane.
+
+The team parameter takes precedence over `MINA_TEAM_ID`. Configure the selected GitHub environment with a deployment key and data-plane target authorized for that team. The workflow still uses the selected GitHub environment for its approvals and credentials.
+
+```bash
+gh workflow run mina-ear.yml --ref main -f project=integration/orders.mpackage \
+  -f environment=qa -f deploy=true -f delivery_team=orders-delivery
+
+# On a runner where the downloaded artifact directory includes SHA256SUMS.
+bash scripts/ci/deploy-ear.sh dist/ear qa orders-delivery
+```
 
 To promote the same EAR across environments, build it with both profiles, retain the EAR and checksum, and deploy it separately to each registered target.
 
@@ -35,14 +45,14 @@ python scripts/ci/build-ear.py integration/orders.mpackage \
 
 # On an authorized Linux deployment runner with the environment settings above.
 # Set MINA_SECRETS_FILE to a private JSON file if the app requires secrets.
-bash scripts/linux/deploy-application.sh dist/ear/orders-1.4.0-on-prem.ear qa
+bash scripts/linux/deploy-application.sh dist/ear/orders-1.4.0-on-prem.ear qa orders-delivery
 ```
 
 Use the EAR path printed by the build command if the project artifact name differs. Repeat `--starter` with the desired task IDs to package a subset, including the Sub Tasks they call.
 
 ## Verify with disposable Linux QA
 
-Run the workflow with **temporary_qa** enabled. Keep the project set to `scripts/ci/fixtures/ear-qa.json`, select **qa**, and leave **deploy** off. The QA job downloads the EAR from the build job and verifies its checksum on a fresh Ubuntu runner. It starts a loopback-only Control Plane and worker, deploys with the normal CI deployment script, and verifies the fixture's JSON response and HTTP 401 when credentials are absent. The job stops the worker and Control Plane afterward. It uses generated credentials and does not use your registered data plane or GitHub environment secrets. See [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Run the workflow with **temporary_qa** enabled. Keep the project set to `scripts/ci/fixtures/ear-qa.json`, select **qa**, and leave **deploy** off. The QA job downloads the EAR from the build job and verifies its checksum on a fresh Ubuntu runner. It provisions a disposable delivery team on a loopback-only Control Plane, rejects a cross-team deployment before upload, then deploys to the selected team and verifies the fixture's JSON response and HTTP 401 when credentials are absent. The job stops the worker and Control Plane afterward. It uses generated credentials and does not use your registered data plane or GitHub environment secrets. See [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 To exercise the same build and deployment commands on a temporary Linux host, use Python 3.12 with the backend and Administrator requirements installed. The workflow dependency step excludes the optional Db2 adapter for this fixture. Run from the MINA checkout.
 

@@ -30,7 +30,7 @@ function askControlPlaneCredential(){
   if(!credentialDialog)credentialDialog=askControlPlaneValue('Enter the Control Plane credential','',true).finally(()=>{credentialDialog=null;});
   return credentialDialog;
 }
-async function api(url,options={},retry=true){const headers={...(options.headers||{})};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;const response=await fetch(url,{...options,headers});if(response.status===401&&retry){const entered=await askControlPlaneCredential();if(entered){controlPlaneKey=entered.trim();localStorage.setItem('mina-control-plane-key',controlPlaneKey);return api(url,options,false)}localStorage.removeItem('mina-control-plane-key');controlPlaneKey=''}if(!response.ok){let message=response.statusText;try{message=(await response.json()).detail||message}catch{}throw Error(message)}return response.status===204?null:response.json()}
+async function api(url,options={},retry=true){const headers={...(options.headers||{})};if(controlPlaneKey)headers['X-Admin-Key']=controlPlaneKey;const response=await fetch(url,{...options,headers});if(response.status===401&&retry){const entered=await askControlPlaneCredential();if(entered){controlPlaneKey=entered.trim();localStorage.setItem('mina-control-plane-key',controlPlaneKey);return api(url,options,false)}localStorage.removeItem('mina-control-plane-key');controlPlaneKey=''}if(!response.ok){let message=response.statusText;try{message=(await response.json()).detail||message}catch{}const error=Error(message);error.status=response.status;throw error}return response.status===204?null:response.json()}
 function toast(message,error=false){const el=q('#toast');el.textContent=message;el.className=error?'error':'';el.style.display='block';clearTimeout(el.timer);el.timer=setTimeout(()=>el.style.display='none',4200)}
 function status(value){const text=String(value||'UNKNOWN');return `<span class="state ${text.toLowerCase()}">${esc(text)}</span>`}
 function panel(title,subtitle,body,action=''){return `<section class="panel"><div class="panel-title"><div><h2>${esc(title)}</h2><small>${esc(subtitle)}</small></div>${action}</div>${body}</section>`}
@@ -61,7 +61,74 @@ function openCapability(){populatePlaneSelect(q('#capabilityPlane'));const refre
 function openResource(){populatePlaneSelect(q('#resourcePlane'),true);q('#resourceScope').onchange=()=>{q('#resourcePlane').value=q('#resourceScope').value==='global'?'*':state.dataPlanes[0]?.id||'*'};q('#resourceDialog').showModal()}
 function openTeam(){q('#teamScopes').innerHTML=state.dataPlanes.flatMap(plane=>(plane.namespaces||[]).map(namespace=>`<label><input type="checkbox" data-plane="${esc(plane.id)}" data-namespace="${esc(namespace)}"><span><b>${esc(namespace)}</b><small>${esc(plane.name)}</small></span></label>`)).join('');q('#teamDialog').showModal()}
 function openPrincipal(){populatePlaneSelect(q('#principalResource'),true);q('#principalTeam').innerHTML=state.teams.filter(x=>x.status==='ACTIVE').map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');q('#principalDialog').showModal()}
-function openDeploy(packageId,teamId){const pkg=state.applications.find(x=>x.packageId===packageId&&x.teamId===teamId);if(!pkg)return;q('#deployPackageId').value=packageId;q('#deployTeamId').value=teamId;q('#deployPackage').textContent=`${pkg.applicationName} · ${packageId} · ${teamName(teamId)}`;q('#deployEnvironment').innerHTML=(pkg.environments||[]).map(x=>`<option>${esc(x)}</option>`).join('');const owner=state.teams.find(x=>x.id===teamId),scopes=teamId==='technology-team'?null:(owner?.namespaceScopes||[]);const allowedPlanes=state.dataPlanes.filter(x=>!scopes||scopes.some(s=>s.dataPlaneId===x.id));q('#deployDataPlane').innerHTML=allowedPlanes.map(x=>`<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.status)}</option>`).join('');const refresh=()=>{const plane=q('#deployDataPlane').value,allowedNamespaces=scopes?scopes.filter(s=>s.dataPlaneId===plane).map(s=>s.namespace):namespaces(plane);q('#deployNamespace').innerHTML=allowedNamespaces.map(x=>`<option>${esc(x)}</option>`).join('');const updateCaps=()=>{const ns=q('#deployNamespace').value;q('#deployCapability').innerHTML=state.capabilities.filter(x=>x.dataPlaneId===plane&&x.namespace===ns&&x.type==='integration-runtime').map(x=>`<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.version)}</option>`).join('')};q('#deployNamespace').onchange=updateCaps;updateCaps()};q('#deployDataPlane').onchange=refresh;refresh();const secretRefresh=()=>{const keys=(pkg.secretKeysByEnvironment||{})[q('#deployEnvironment').value]||[];q('#secretFields').innerHTML=keys.length?`<h3>Required secrets</h3><p class="notice">Encrypted at rest and isolated to ${esc(teamName(teamId))}.</p><div class="form-grid">${keys.map(k=>`<label>${esc(k)}<input class="secret" data-key="${esc(k)}" type="password" required></label>`).join('')}</div>`:'<p class="notice success">No secrets required for this profile.</p>'};q('#deployEnvironment').onchange=secretRefresh;secretRefresh();q('#deploymentDialog').showModal()}
+let deploymentFormVersion = 0;
+function invalidateDeploymentCheck() {
+  deploymentFormVersion++;
+  q('#deployPreflight').hidden = true;
+  q('#deployPreflight').replaceChildren();
+}
+function openDeploy(packageId, teamId) {
+  const pkg=state.applications.find(item=>item.packageId===packageId && item.teamId===teamId);
+  if(!pkg) return;
+  invalidateDeploymentCheck();
+  q('#deployPackageId').value=packageId;
+  q('#deployTeamId').value=teamId;
+  q('#deployPackage').textContent=`${pkg.applicationName} · ${packageId} · ${teamName(teamId)}`;
+  q('#deployEnvironment').innerHTML=(pkg.environments || (pkg.environment?[pkg.environment]:[])).map(value=>`<option>${esc(value)}</option>`).join('');
+  const scopes=state.teams.find(item=>item.id===teamId)?.namespaceScopes || [];
+  const allowedNamespaces=plane=>namespaces(plane).filter(namespace=>teamId==='technology-team' || scopes.some(scope=>
+    [plane,'*'].includes(scope.dataPlaneId) && [namespace,'*'].includes(scope.namespace)));
+  const allowedPlanes=state.dataPlanes.filter(item=>allowedNamespaces(item.id).length);
+  q('#deployDataPlane').innerHTML=allowedPlanes.map(item=>`<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.status)}</option>`).join('');
+  const refreshCapabilities=()=>{
+    const plane=q('#deployDataPlane').value, namespace=q('#deployNamespace').value;
+    q('#deployCapability').innerHTML=state.capabilities.filter(item=>item.dataPlaneId===plane && item.namespace===namespace && item.type==='integration-runtime')
+      .map(item=>`<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.version)}</option>`).join('');
+  };
+  const refreshNamespaces=()=>{
+    const plane=q('#deployDataPlane').value;
+    q('#deployNamespace').innerHTML=(plane?allowedNamespaces(plane):[]).map(value=>`<option>${esc(value)}</option>`).join('');
+    refreshCapabilities();
+  };
+  q('#deployDataPlane').onchange=refreshNamespaces;
+  q('#deployNamespace').onchange=refreshCapabilities;
+  refreshNamespaces();
+  const refreshSecrets=()=>{
+    const keys=pkg.secretKeysByEnvironment?.[q('#deployEnvironment').value] ?? pkg.secretKeys ?? [];
+    q('#secretFields').innerHTML=keys.length
+      ? `<h3>Required secrets</h3><p class="notice">Encrypted at rest and isolated to ${esc(teamName(teamId))}.</p><div class="form-grid">${keys.map(key=>`<label>${esc(key)}<input class="secret" data-key="${esc(key)}" type="password" required></label>`).join('')}</div>`
+      : '<p class="notice success">No secrets required for this profile.</p>';
+  };
+  q('#deployEnvironment').onchange=refreshSecrets;
+  refreshSecrets();
+  q('#deploymentDialog').showModal();
+}
+function deploymentTargetFields() {
+  return {
+    packageId:q('#deployPackageId').value, teamId:q('#deployTeamId').value, environment:q('#deployEnvironment').value,
+    dataPlaneId:q('#deployDataPlane').value, namespace:q('#deployNamespace').value, capabilityId:q('#deployCapability').value,
+    instances:Number(q('#deployInstances').value),
+  };
+}
+function deploymentSecretFields() {
+  return [...q('#secretFields').querySelectorAll('.secret')];
+}
+function showDeploymentPreflight(title, detail, messages=[]) {
+  const banner=q('#deployPreflight'), heading=document.createElement('strong'), text=document.createElement('p');
+  heading.textContent=title;
+  text.textContent=detail;
+  banner.replaceChildren(heading,text);
+  if(messages.length) {
+    const list=document.createElement('ul');
+    for(const message of messages) {
+      const item=document.createElement('li');
+      item.textContent=message;
+      list.append(item);
+    }
+    banner.append(list);
+  }
+  banner.hidden=false;
+}
 function showTeamKey(name, token) {
   q('#teamKeyTeam').textContent = name;
   q('#teamKeyValue').value = token;
@@ -124,7 +191,50 @@ async function saveProfile(packageId,teamId,environment){try{const [artifact,ver
 async function dataPlaneDetails(id){try{const x=await api(`/api/data-planes/${id}`);q('#detailsTitle').textContent=x.name;q('#detailsSubtitle').textContent=`${x.type} · ${x.region} · ${x.id}`;q('#detailsContent').innerHTML=`<div class="detail-grid"><div><small>STATUS</small>${status(x.status)}</div><div><small>TUNNEL</small><b>${esc(x.tunnelStatus)}</b></div><div><small>CAPABILITIES</small><b>${x.capabilityCount}</b></div><div><small>APPLICATIONS</small><b>${x.applicationCount}</b></div></div><h3>Namespaces</h3>${tags(x.namespaces)}<h3>Registration</h3><p class="notice">Agent heartbeat endpoint: <code>/api/data-planes/${esc(x.id)}/heartbeat</code></p>`;q('#detailsDialog').showModal()}catch(error){toast(error.message,true)}}
 document.querySelectorAll('[data-close]').forEach(x=>x.onclick=()=>x.closest('dialog').close());
 q('#packageFile').onchange=async e=>{if(!e.target.files[0])return;const data=new FormData();data.append('file',e.target.files[0]);try{await api(`/api/packages?teamId=${encodeURIComponent(state.assetTeam)}`,{method:'POST',body:data});toast(`Package validated for ${teamName(state.assetTeam)}`);await load()}catch(error){toast(error.message,true)}e.target.value=''};
-q('#deploymentForm').onsubmit=async e=>{e.preventDefault();const secrets={};document.querySelectorAll('#secretFields .secret').forEach(x=>secrets[x.dataset.key]=x.value);try{await api('/api/deployments',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({packageId:q('#deployPackageId').value,teamId:q('#deployTeamId').value,environment:q('#deployEnvironment').value,dataPlaneId:q('#deployDataPlane').value,namespace:q('#deployNamespace').value,capabilityId:q('#deployCapability').value,instances:Number(q('#deployInstances').value),secrets})});q('#deploymentDialog').close();toast('Team-isolated application deployment created');await load()}catch(error){toast(error.message,true)}};
+q('#deploymentForm').addEventListener('input',invalidateDeploymentCheck);
+q('#deploymentForm').addEventListener('change',invalidateDeploymentCheck);
+q('#deploymentDialog').addEventListener('close',invalidateDeploymentCheck);
+q('#checkDeployment').onclick=async event=>{
+  const button=event.currentTarget, version=++deploymentFormVersion;
+  const data=deploymentTargetFields();
+  if(!data.environment || !data.dataPlaneId || !data.namespace || !data.capabilityId) {
+    showDeploymentPreflight('Choose a deployment target','Select an environment, data plane, namespace, and Integration Runtime.');
+    return;
+  }
+  if(!Number.isInteger(data.instances) || data.instances<1 || data.instances>100) {
+    showDeploymentPreflight('Check the instance count','Enter a whole number from 1 to 100.');
+    return;
+  }
+  button.disabled=true;
+  showDeploymentPreflight('Checking readiness','Validating the current deployment settings.');
+  const configuredSecretNames=deploymentSecretFields().filter(input=>input.value).map(input=>input.dataset.key);
+  try {
+    const report=await api('/api/deployments/preflight',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({...data,configuredSecretNames})});
+    if(version!==deploymentFormVersion || !q('#deploymentDialog').open) return;
+    showDeploymentPreflight(report.ready?'Target settings passed':'Required secrets are missing',
+      report.ready?'The selected package, environment and Integration Runtime are compatible.':'Enter the required values and check readiness again.',
+      [...report.missingSecrets.map(name=>`Missing secret: ${name}`),...report.warnings]);
+  } catch(error) {
+    if(version===deploymentFormVersion && q('#deploymentDialog').open) {
+      showDeploymentPreflight('Readiness check failed',error.message);
+    }
+  } finally { button.disabled=false; }
+};
+q('#deploymentForm').onsubmit=async event=>{
+  event.preventDefault();
+  const button=event.submitter;
+  if(button) button.disabled=true;
+  const secrets=Object.fromEntries(deploymentSecretFields().map(input=>[input.dataset.key,input.value]));
+  try {
+    await api('/api/deployments',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({...deploymentTargetFields(),secrets})});
+    q('#deploymentDialog').close();
+    toast('Team-isolated application deployment created');
+    await load();
+  } catch(error) { toast(error.message,true); }
+  finally { if(button) button.disabled=false; }
+};
 q('#dataPlaneForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/data-planes',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#planeName').value,type:q('#planeType').value,host:q('#planeHost').value,region:q('#planeRegion').value,namespaces:q('#planeNamespaces').value.split(',').map(x=>x.trim()).filter(Boolean),tags:q('#planeTags').value.split(',').map(x=>x.trim()).filter(Boolean),capacity:Number(q('#planeCapacity').value)})});q('#dataPlaneDialog').close();e.target.reset();toast('Data plane registered');await load()}catch(error){toast(error.message,true)}};
 q('#capabilityForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/capabilities',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#capabilityName').value,type:q('#capabilityType').value,version:q('#capabilityVersion').value,dataPlaneId:q('#capabilityPlane').value,namespace:q('#capabilityNamespace').value})});q('#capabilityDialog').close();toast('Capability provisioned');await load()}catch(error){toast(error.message,true)}};
 q('#resourceForm').onsubmit=async e=>{e.preventDefault();try{const global=q('#resourceScope').value==='global';await api('/api/resources',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:q('#resourceName').value,type:q('#resourceType').value,scope:q('#resourceScope').value,dataPlaneId:global?'*':q('#resourcePlane').value,configuration:JSON.parse(q('#resourceConfiguration').value||'{}')})});q('#resourceDialog').close();toast('Resource configured');await load()}catch(error){toast(error.message,true)}};
@@ -162,7 +272,7 @@ async function load() {
       Object.assign(state,{teams,overview,dataPlanes,capabilities,resources,principals,audit});
       if (!teams.some(item => item.id === state.assetTeam)) state.assetTeam = 'technology-team';
     }
-    Object.assign(state,{health,session,applications,deployments,observability});
+    Object.assign(state,{health,session,applications,deployments,observability,inventoryUpdatedAt:new Date()});
     document.body.toggleAttribute('data-delivery-readonly', delivery && !session.roles.includes('Application Manager'));
     const selected = q(`#nav [data-view="${state.view}"]`);
     for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && button.dataset.view !== 'applications';

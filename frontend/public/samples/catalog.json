@@ -1,5 +1,14 @@
 [
   {
+    "id": "group-operations",
+    "name": "Group Operations",
+    "category": "Orchestration",
+    "description": "Fifteen runnable tasks demonstrate every group type using the same repeating Orders XSD. Includes nested loops, routing, retries, and an in-memory JDBC transaction.",
+    "activities": ["Groups", "Parse XML", "For Each", "Parallel For Each", "Scatter-Gather", "JDBC Transaction"],
+    "file": "/samples/group-operations.json",
+    "ready": true
+  },
+  {
     "id": "variable-scopes",
     "name": "Shared and Task Variables",
     "category": "Orchestration",

@@ -12,7 +12,9 @@ import HttpContentTypePicker, { HttpContentTypeCheckboxes, savedContentTypes } f
 import HttpRequestParameters, { type RequestParameter } from "./HttpRequestParameters";
 import SharedConnectionSelect, { type SharedConnection } from "./SharedConnectionSelect";
 import type { SharedVariable, TaskVariable } from "./TaskVariablesDialog";
-import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
+import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
+import { synchronousGroupDataEdges } from "./groupDesigner";
+import { bindSharedVariableConfig, isSharedVariableActivity, legacySharedVariableScope, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import TransformationTools from "./TransformationTools";
 import TransformerFeatures, {TransformStreamEditor} from "./TransformerFeatures";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -1734,7 +1736,7 @@ function sharedDataFormatMappings(id: string, schemas: any[]): Record<string, st
   } catch { return {}; }
 }
 
-function boundaryFields(task: any, boundaryType: "start" | "end", schemas: any[]): DataField[] {
+export function boundaryFields(task: any, boundaryType: "start" | "end", schemas: any[]): DataField[] {
   if (!task) return [];
   if (task.library_origin) return schemaDataFields(task.library_contract?.[boundaryType === "start" ? "input" : "output"]);
   const boundary = (task.activities || []).find((activity: any) => activity.type === boundaryType);
@@ -1749,6 +1751,19 @@ function boundaryFields(task: any, boundaryType: "start" | "end", schemas: any[]
 const noSharedVariableResources: SharedVariable[] = [];
 function selectedSharedVariable(node: any, variables: SharedVariable[]) {
   return isSharedVariableActivity(node) ? sharedVariableForConfig(node.config || {}, variables) : undefined;
+}
+
+function variableActivityIcon(node: any, task: any, sharedVariables: SharedVariable[]) {
+  const config = node.config || {};
+  if (isSharedVariableActivity(node)) {
+    return <SharedVariableIcon scope={selectedSharedVariable(node, sharedVariables)?.scope ?? legacySharedVariableScope(config)}/>;
+  }
+  if (node.type === "basic" && ["assign", "get_process_variable"].includes(config.operation)) {
+    const name = config.inputMappings?.variable ? literalVariableBinding(config.inputMappings.variable) : config.variable;
+    if (name && activityGroupVariables(node, task, [], [], [], false).some(variable => variable.name === name && variable.taskDeclaration)) {
+      return <TaskVariableIcon aria-hidden="true"/>;
+    }
+  }
 }
 
 function variableValueContract(variable: TaskVariable, schemas: any[], includeFields = true) {
@@ -2283,6 +2298,7 @@ export default function ActivityEditor({
     [node, task, tasks, schemas, resources, sharedVariables]),
     storedConfig = node.config || {},
     sharedVariableResource = selectedSharedVariable(node, sharedVariables),
+    sharedVariableScope = sharedVariableResource?.scope ?? legacySharedVariableScope(storedConfig),
     selectedTargetSchema = isMapperActivity(node.type) && storedConfig.targetSchemaId ? (schemas || []).find((schema: any) => schema.id === storedConfig.targetSchemaId || schema.name === storedConfig.targetSchemaId) : undefined,
     cfg = selectedTargetSchema ? { ...storedConfig, targetSchemaId: selectedTargetSchema.id, targetSchema: {}, targetSchemaText: selectedSchemaText(selectedTargetSchema.content, storedConfig.targetSchemaText) } : storedConfig,
     selectedSapConnection = node.type === "sap" ? resources.find((resource: any) => resource.id === cfg.resourceId) : null,
@@ -2335,7 +2351,9 @@ export default function ActivityEditor({
         </div>
         <div className="contract-grid">
           {isParseRender(node) ? <div className="activity-display-name"><small>Display name</small><strong>{node.name}</strong></div> : nameField}
-          {isSharedVariableActivity(node) && <label>Shared variable resource
+          {isSharedVariableActivity(node) && <label><span className="resource-icon-label">
+            <SharedVariableIcon scope={sharedVariableScope}/>Shared variable resource
+          </span>
             <select value={sharedVariableResource ? sharedVariableKey(sharedVariableResource) : ""}
               onChange={event => {
                 const selected = (sharedVariables as SharedVariable[]).find(variable => sharedVariableKey(variable) === event.target.value);
@@ -2412,7 +2430,7 @@ export default function ActivityEditor({
                 update({ config: next });
               }}/>
           ) : field.type === "taskVariable" ? (
-            <label key={field.key}>{field.label}
+            <label key={field.key}><span className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>{field.label}</span>
               <select value={cfg.variable || ""} onChange={event => {
                 const variable = event.target.value;
                 const inputMappings = {...cfg.inputMappings};
@@ -2496,6 +2514,7 @@ export default function ActivityEditor({
       <InputEditor
         key={`${task?.id}:${node.id}`}
         node={node}
+        resourceIcon={variableActivityIcon(node, task, sharedVariables)}
         inputTargetRequest={inputTargetRequest}
         removedInputTargets={removedInputTargets}
         fields={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? contract.input : runtimeMappableInputs(node, contract)}
@@ -3091,8 +3110,8 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
           />
           <details ref={propertyPanel} className="configuration-property-picker" onToggle={(event) => { const panel = event.currentTarget; if (panel.open) { setPropertySearch(""); window.setTimeout(() => panel.querySelector<HTMLInputElement>("input")?.focus(), 0); } }}>
             <summary aria-label={`Browse environment properties for ${field.label}`} title={`Browse environment properties for ${field.label}`}><DataNodeIcon/></summary>
-            <div><header><DataNodeIcon/><span><b>ENVIRONMENT PROPERTY</b><small>Map {field.label}</small></span></header><input aria-label={`Search properties for ${field.label}`} value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search active environment…"/>
-              <section>{compatibleProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change(`\${properties.${property.key}}`); if (propertyPanel.current) propertyPanel.current.open = false; }}><DataNodeIcon/><span><b>{property.key}</b><small>{property.data_type} · {String(property.value ?? "") || "empty"}</small></span></button>)}{!compatibleProperties.length && <p>No compatible properties match.</p>}</section>
+            <div><header><PropertiesIcon aria-hidden="true" size={16}/><span><b>ENVIRONMENT PROPERTY</b><small>Map {field.label}</small></span></header><input aria-label={`Search properties for ${field.label}`} value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search active environment…"/>
+              <section>{compatibleProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change(`\${properties.${property.key}}`); if (propertyPanel.current) propertyPanel.current.open = false; }}><PropertiesIcon aria-hidden="true" size={14}/><span><b>{property.key}</b><small>{property.data_type} · {String(property.value ?? "") || "empty"}</small></span></button>)}{!compatibleProperties.length && <p>No compatible properties match.</p>}</section>
             </div>
           </details>
           {mappedProperty && <small className="configuration-property-resolution">{mappedProperty.key} = {String(mappedProperty.value ?? "") || "empty"}</small>}
@@ -3117,7 +3136,7 @@ function useSourcePaneWidth(initial = 250) {
   }, []);
   return { width, begin: (event: React.PointerEvent) => { const box = event.currentTarget.parentElement!.getBoundingClientRect(); drag.current = box.left; event.preventDefault(); } };
 }
-type ActivitySource = { activity: any; distance: number; fields: DataField[]; inputFields?: DataField[]; scope?: string; reference?: string };
+type ActivitySource = { activity: any; distance: number; fields: DataField[]; inputFields?: DataField[]; scope?: string; reference?: string; resourceIcon?: React.ReactNode };
 function useActivityMappingSources(node:any, task:any, tasks:any[] = [], schemas:any[] = [], resources:any[] = [], sharedVariables?:SharedVariable[]) {
   const cache = useRef<{keys:any[]; sources:ActivitySource[]; variables:any[]} | null>(null);
   const keys = [node.id, task.id, task.transitions, task.groups, task.task_variables, task.input_schema, task.output_schema, schemas, resources, sharedVariables,
@@ -3153,7 +3172,9 @@ export function upstreamActivityDistances(node: any, task: any) {
   return distance;
 }
 export function upstreamActivitySources(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeSource = false, sharedVariables:SharedVariable[] = []): ActivitySource[] {
-  const distance = upstreamActivityDistances(node, task);
+  const dataTask = node && task?.groups?.some((group: any) => group.type === "async")
+    ? { ...task, transitions: synchronousGroupDataEdges(task.groups, task.transitions || [], node.id) } : task;
+  const distance = upstreamActivityDistances(node, dataTask);
   if (includeSource && node) distance.set(node.id, 0);
   return [...distance.entries()].map(([id, pathDistance]) => {
     const activity = (task.activities || []).find((item: any) => item.id === id);
@@ -3162,13 +3183,14 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
       ? mapperOutputFields(activity.config || {}, schemas).map((field) => ({ key: field.path, label: field.name, type: field.type, repeating: field.repeating, minOccurs: field.minOccurs, maxOccurs: field.maxOccurs, xmlName: field.xmlName, xmlNamespace: field.xmlNamespace, xmlChoices: field.xmlChoices }))
       : resolvedActivityContract(activity, task, tasks, schemas, resources, sharedVariables).output;
     const sourceReference = includeSource ? (pathDistance === 0 ? "last" : `activities.${activity.id}.output`) : undefined;
-    return { activity, distance: pathDistance, fields, reference: sourceReference,
+    const resourceIcon = activity.type === "basic" ? variableActivityIcon(activity, task, sharedVariables) : undefined;
+    return { activity, distance: pathDistance, fields, reference: sourceReference, resourceIcon,
       ...(activity.type === "start" ? { inputFields: boundaryFields(task, "start", schemas) } : {}),
       ...(pathDistance === 0 ? { scope: "Transition source output" } : {}) };
   }).filter(Boolean).sort((a: any, b: any) => a.distance - b.distance) as ActivitySource[];
 }
 
-export function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeFields = true) {
+export function activityGroupVariables(node: any, task: any, tasks: any[] = [], schemas: any[] = [], resources: any[] = [], includeFields = true, groupId?: string) {
   const groups = task?.groups || [], byId = new Map<string, any>(groups.map((group: any) => [group.id, group]));
   const active: any[] = [];
   const visited = new Set<string>();
@@ -3178,7 +3200,7 @@ export function activityGroupVariables(node: any, task: any, tasks: any[] = [], 
     include(byId.get(group.parent_group_id));
     active.push(group);
   };
-  groups.filter((group: any) => group.member_activity_ids?.includes(node.id)).forEach(include);
+  groups.filter((group: any) => group.id === groupId || group.member_activity_ids?.includes(node?.id)).forEach(include);
   const variables: any[] = [];
   const add = (variable: any) => {
     const index = variables.findIndex(item => item.name === variable.name);
@@ -3200,15 +3222,27 @@ export function activityGroupVariables(node: any, task: any, tasks: any[] = [], 
       }
     }
     if (["iterate", "for_each", "parallel_for_each"].includes(group.type)) {
-      const name = config.currentElementName || config.itemVariable || "currentElement", source = String(config.source || config.collection || ""), match = source.match(/^\$\{activities\.([^.}]+)\.output(?:\.([^}]+))?\}$/) || source.match(/^\$\{([^.}]+)(?:\.([^}]+))?\}$/);
+      const name = config.currentElementName || config.itemVariable || "currentElement", source = String(config.collection ?? config.source ?? ""), match = source.match(/^\$\{activities\.([^.}]+)\.output(?:\.([^}]+))?\}$/) || source.match(/^\$\{([^.}]+)(?:\.([^}]+))?\}$/);
       let fields: any[] = [];
       if (includeFields && match) {
-        const sourceActivity = (task.activities || []).find((item: any) => item.id === match[1] || activityReferenceName(item.name) === match[1]), root = match[2] || "";
-        if (sourceActivity) fields = resolvedActivityContract(sourceActivity, task, tasks, schemas, resources).output.filter((field: any) => !root || field.key.startsWith(`${root}.`)).map((field: any) => ({ ...field, key: root ? field.key.slice(root.length + 1) : field.key })).filter((field: any) => field.key);
+        let root = match[2] || "";
+        let sourceFields: DataField[] = [];
+        if (match[1] === "input") sourceFields = boundaryFields(task, "start", schemas);
+        else if (match[1] === "vars") {
+          const [variableName, ...path] = root.split(".");
+          sourceFields = variables.find(variable => variable.name === variableName)?.fields || [];
+          root = path.join(".");
+        } else {
+          const sourceActivity = (task.activities || []).find((item: any) => item.id === match[1] || activityReferenceName(item.name) === match[1]);
+          if (sourceActivity) sourceFields = resolvedActivityContract(sourceActivity, task, tasks, schemas, resources).output;
+        }
+        fields = sourceFields.filter(field => !root || field.key.startsWith(`${root}.`))
+          .map(field => ({ ...field, key: root ? field.key.slice(root.length + 1) : field.key }));
       }
-      add({ name, label: `${group.name} · current element`, type: fields.length ? "object" : "any", scope: group.name, fields, iterationItem: true });
-      if (name !== "currentElement") add({ name: "currentElement", label: `${group.name} · current element alias`, type: fields.length ? "object" : "any", scope: group.name, fields, iterationItem: true });
-      if (config.accumulateOutput) add({ name: config.accumulatorVariable || `${group.id}Results`, label: `${group.name} · accumulated output`, type: "array", scope: group.name });
+      const elementType = !source && group.type === "for_each" && config.start != null && config.end != null ? "integer" : fields.length ? "object" : "any";
+      add({ name, label: `${group.name} · current element`, type: elementType, scope: group.name, fields, iterationItem: true });
+      if (name !== "currentElement") add({ name: "currentElement", label: `${group.name} · current element alias`, type: elementType, scope: group.name, fields, iterationItem: true });
+      if (group.type !== "parallel_for_each" && config.accumulateOutput) add({ name: config.accumulatorVariable || `${group.id}Results`, label: `${group.name} · accumulated output`, type: "array", scope: group.name });
     }
     if (group.type === "repeat_on_error") add({ name: "error", label: `${group.name} · current error`, type: "object", scope: group.name });
   });
@@ -3248,9 +3282,13 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
   const [functionHelp, setFunctionHelp] = useState<{kind: "built-in" | "project"; name: string} | null>(null);
   const firstFunctionClick = useRef<{name: string; kind: string; source: string} | null>(null);
   const tree = useTreeCollapse();
-  const item = (label: string, expression: string, type = "object", showExpression = true, depth = 0, group = false, enabled = true, treePath = expression, repeating = /\[\]|array/i.test(type)) => {
+  const taskVariableNames = new Set(runtimeVariables.filter((variable: any) => variable.scope === "Task variable").map((variable: any) => variable.name));
+  const item = (label: string, expression: string, type = "object", showExpression = true, depth = 0, group = false, enabled = true, treePath = expression, repeating = /\[\]|array/i.test(type), resourceIcon?: React.ReactNode) => {
     const branch = group ? <TreeToggle path={treePath} label={label} collapsed={tree.collapsed.has(treePath)} toggle={tree.toggle}/> : <i className="tree-elbow"/>;
-    return enabled ? <button className={`source-tree-node ${group ? "tree-group-node" : ""} ${selectedSource === expression ? "source-selected" : ""}`} aria-pressed={selectedSource === expression} style={{ "--tree-depth": depth } as React.CSSProperties} data-expression={expression} key={`${label}-${expression}`} draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("expression", expression); event.dataTransfer.setData("sourceType", type); event.dataTransfer.setData("sourceLabel", label); event.dataTransfer.setData("sourceComplex", String(group || /^(?:object|complex)(?:\[\])?$/.test(type.toLowerCase()))); event.dataTransfer.setData("sourceRepeating", String(repeating)); setSelectedSource(expression); }} onClick={() => setSelectedSource(expression)} title={`Drag ${label} onto the desired target field`}>{branch}<Braces/><span><b>{label}</b>{showExpression && <small>{expression}</small>}</span><code>{type}</code></button> : <div className="source-tree-node tree-group-node" style={{ "--tree-depth": depth } as React.CSSProperties} key={`${label}-${depth}`}>{branch}<Braces/><span><b>{label}</b></span><code>{type}</code></div>;
+    const variableName = expression.match(/^\$\{vars\.([A-Za-z_][\w]*)/)?.[1];
+    const Icon = expression.startsWith("${properties.") ? PropertiesIcon : taskVariableNames.has(variableName) ? TaskVariableIcon : Braces;
+    const icon = resourceIcon ?? <Icon aria-hidden="true"/>;
+    return enabled ? <button className={`source-tree-node ${group ? "tree-group-node" : ""} ${selectedSource === expression ? "source-selected" : ""}`} aria-pressed={selectedSource === expression} style={{ "--tree-depth": depth } as React.CSSProperties} data-expression={expression} key={`${label}-${expression}`} draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("expression", expression); event.dataTransfer.setData("sourceType", type); event.dataTransfer.setData("sourceLabel", label); event.dataTransfer.setData("sourceComplex", String(group || /^(?:object|complex)(?:\[\])?$/.test(type.toLowerCase()))); event.dataTransfer.setData("sourceRepeating", String(repeating)); setSelectedSource(expression); }} onClick={() => setSelectedSource(expression)} title={`Drag ${label} onto the desired target field`}>{branch}{icon}<span><b>{label}</b>{showExpression && <small>{expression}</small>}</span><code>{type}</code></button> : <div className="source-tree-node tree-group-node" style={{ "--tree-depth": depth } as React.CSSProperties} key={`${label}-${depth}`}>{branch}{icon}<span><b>{label}</b></span><code>{type}</code></div>;
   };
   const functionItems = mapperFunctionCatalog.filter((definition) => !search || `${definition.name} ${definition.signature} ${definition.description} ${definition.category}`.toLowerCase().includes(search.toLowerCase()));
   const functionRow = (name: string, signature: string, expression: string, kind: "built-in" | "project") => {
@@ -3328,18 +3366,18 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     {visibleSources.map((source: ActivitySource) => {
       const sourceRows = dataTreeRows(source.fields), reference = source.reference || activityReferenceName(source.activity.name);
       return <details className="activity-source" key={source.activity.id} open={source.distance === 1 || !!source.scope || !!query}>
-        <summary><span className="tree-disclosure"/><Braces/><span><b>{source.activity.name}</b><small>{source.scope || (source.distance === 1 ? "Immediate predecessor" : `${source.distance} steps upstream`)} · {source.activity.type}</small></span><code>{source.fields.length}</code></summary>
-        {item("Output", `\${${reference}}`, source.activity.type === "start" ? source.activity.config?.outputSchema?.type || "object" : "object", false)}
+        <summary><span className="tree-disclosure"/>{source.resourceIcon ?? <Braces aria-hidden="true"/>}<span><b>{source.activity.name}</b><small>{source.scope || (source.distance === 1 ? "Immediate predecessor" : `${source.distance} steps upstream`)} · {source.activity.type}</small></span><code>{source.fields.length}</code></summary>
+        {item("Output", `\${${reference}}`, source.activity.type === "start" ? source.activity.config?.outputSchema?.type || "object" : "object", false, 0, false, true, undefined, undefined, source.resourceIcon)}
         {sourceRows.map((field) => {
           const path = `${source.activity.id}.${field.path}`;
-          return !query && !tree.visible(path) ? null : item(field.label, `\${${reference}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, path, field.repeating);
+          return !query && !tree.visible(path) ? null : item(field.label, `\${${reference}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, path, field.repeating, source.resourceIcon);
         })}
       </details>;
     })}
     {!visibleSources.length && <p className="source-empty">No connected upstream activity matches this search.</p>}
-    {runtimeVariables.length > 0 && <><h4>TASK AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/><Braces/><span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
+    {runtimeVariables.length > 0 && <><h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>TASK AND GROUP VARIABLES</h4>{runtimeVariables.filter((variable: any) => !query || `${variable.name} ${variable.label}`.toLowerCase().includes(query)).map((variable: any) => variable.fields?.length ? <details className="activity-source group-variable-source" key={variable.name} open><summary><span className="tree-disclosure"/>{taskVariableNames.has(variable.name) ? <TaskVariableIcon aria-hidden="true"/> : <Braces aria-hidden="true"/>}<span><b>{variable.label || variable.name}</b><small>{variable.scope || "Current group"} · ${variable.name}</small></span><code>{variable.fields.length}</code></summary>{item("Current element", `\${vars.${variable.name}}`, variable.type || "object", false)}{dataTreeRows(variable.fields).map((field) => item(field.label, `\${vars.${variable.name}.${field.path}}`, field.type, false, field.depth + 1, field.group, true, `${variable.name}.${field.path}`, field.repeating))}</details> : item(variable.label || variable.name, `\${vars.${variable.name}}`, variable.type || "any", true))}</>}
     <h4>PROCESS CONTEXT</h4>{item("Task ID", "${context.taskId}", "string", false)}{item("Environment", "${context.environment}", "string", false)}{item("Current activity ID", "${context.activityId}", "string", false)}
-    <h4>GLOBAL VARIABLES</h4>{dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
+    <h4 className="resource-icon-label"><PropertiesIcon aria-hidden="true"/>ENVIRONMENT PROPERTIES</h4>{dataTreeRows(propertyFields).map((property) => { const path = `properties.${property.path}`; return !query && !tree.visible(path) ? null : item(property.label, `\${properties.${property.path}}`, property.type, false, property.depth, property.group, property.explicit, path); })}
   </div>;
   return <aside className="source-pane"><div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div><input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}
     {onInsert && <div className="condition-source-actions"><button type="button" disabled={!selectedSource} onClick={() => onInsert(selectedSource)}>Insert selected</button></div>}
@@ -3601,7 +3639,7 @@ function ComplexMappingNotice({ report, rules, onField, onClose }: {
   </section>;
 }
 
-function InputEditor({ node, fields, mappings, set, properties, sources, initialInputFields, runtimeVariables = [], customFunctions, updateCustomFunctions, before, inputTargetRequest, removedInputTargets, expanded = false }: any) {
+function InputEditor({ node, fields, mappings, set, properties, sources, initialInputFields, runtimeVariables = [], customFunctions, updateCustomFunctions, before, inputTargetRequest, removedInputTargets, resourceIcon, expanded = false }: any) {
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
   const requestTree = node.type === "http" || node.type === "http_response" || (node.type === "rest" && node.config?.operation === "invoke");
   const buildRows = (values:DataField[]) => dataTreeRows(values).map(field => ({...field,
@@ -3731,7 +3769,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
 
   return <><div ref={root} className={`activity-tab mapping-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}>
     <MemoizedDataSourcePane properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions}/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}/>
-    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input"/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
+    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
       {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
       {displayRows.length > 0 && <InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
         collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}/>}
@@ -3803,7 +3841,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
         tree.reveal(contextMenu.revealKeys);
       }}
       remove={() => contextMenu && deleteRule(contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot)}/>
-  </div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={`${node.name} · Input Mapping`} mappingCount={Object.keys(draftMappings).length} onClose={() => setDialogOpen(false)} onApply={() => {set(draftMappings);setDialogOpen(false);}}><InputEditor node={node} fields={fields} mappings={draftMappings} set={setDraftMappings} properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} before={before} expanded/></ExpandedInputMappingDialog>}</>;
+  </div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={`${node.name} · Input Mapping`} mappingCount={Object.keys(draftMappings).length} onClose={() => setDialogOpen(false)} onApply={() => {set(draftMappings);setDialogOpen(false);}}><InputEditor node={node} fields={fields} mappings={draftMappings} set={setDraftMappings} properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} before={before} resourceIcon={resourceIcon} expanded/></ExpandedInputMappingDialog>}</>;
 }
 
 function FormatCdataPicker({ fields, expression, set }: { fields: DataField[]; expression: unknown; set: (value: string) => void }) {
@@ -4835,7 +4873,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
                 <div>
                   <header><DataNodeIcon/><span><b>ENVIRONMENT PROPERTY</b></span></header>
                   <input aria-label="Search properties for Log Payload" value={logPropertySearch} onChange={(event) => setLogPropertySearch(event.target.value)} placeholder="Search active environment…"/>
-                  <section>{visibleLogProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change("logPayload", `\${properties.${property.key}}`); if (logPropertyPanel.current) logPropertyPanel.current.open = false; }}><DataNodeIcon/><span><b>{property.key}</b><small>{property.data_type} · {String(property.value ?? "") || "empty"}</small></span></button>)}{!visibleLogProperties.length && <p>No matching environment properties.</p>}</section>
+                  <section>{visibleLogProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change("logPayload", `\${properties.${property.key}}`); if (logPropertyPanel.current) logPropertyPanel.current.open = false; }}><PropertiesIcon aria-hidden="true" size={14}/><span><b>{property.key}</b><small>{property.data_type} · {String(property.value ?? "") || "empty"}</small></span></button>)}{!visibleLogProperties.length && <p>No matching environment properties.</p>}</section>
                 </div>
               </details>
               {mappedLogProperty && <small className="configuration-property-resolution">{mappedLogProperty.key} = {String(mappedLogProperty.value ?? "") || "empty"}</small>}
@@ -4910,7 +4948,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
 
         <div>
           {propertyRows.map((row) => { if (!propertyTree.visible(row.path)) return null; return row.explicit ? (
-            <button key={row.path} className="advanced-property-leaf" style={{ "--tree-depth": row.depth } as React.CSSProperties} onClick={() => navigator.clipboard?.writeText("${properties." + row.path + "}")}><i className="tree-elbow"/><Braces/><span>{row.label}<small>{row.type} · {String(properties.find((property: any) => property.key === row.path)?.value)}</small></span></button>
+            <button key={row.path} className="advanced-property-leaf" style={{ "--tree-depth": row.depth } as React.CSSProperties} onClick={() => navigator.clipboard?.writeText("${properties." + row.path + "}")}><i className="tree-elbow"/><PropertiesIcon aria-hidden="true"/><span>{row.label}<small>{row.type} · {String(properties.find((property: any) => property.key === row.path)?.value)}</small></span></button>
           ) : <div key={row.path} className="advanced-property-group" style={{ "--tree-depth": row.depth } as React.CSSProperties}><TreeToggle path={row.path} label={row.label} collapsed={propertyTree.collapsed.has(row.path)} toggle={propertyTree.toggle}/><Braces/><span><b>{row.label}</b></span></div>; })}
         </div>
       </aside>
@@ -4980,11 +5018,11 @@ function ErrorEditor({ errors, policy, set }: any) {
     </div>
   );
 }
-function SettingsTitle({ title, iconAsset }: { title: string; iconAsset?: string }) {
+function SettingsTitle({ title, iconAsset, icon }: { title: string; iconAsset?: string; icon?: React.ReactNode }) {
   return (
     <>
       <div>
-        {iconAsset ? <ActivityIcon asset={iconAsset}/> : <Database />}
+        {icon ?? (iconAsset ? <ActivityIcon asset={iconAsset}/> : <Database />)}
         <span>
           <b>{title}</b>
         </span>

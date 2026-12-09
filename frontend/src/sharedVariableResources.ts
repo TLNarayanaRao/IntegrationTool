@@ -22,13 +22,20 @@ export function literalVariableBinding(value: unknown) {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(text) ? text : undefined;
 }
 
+export function legacySharedVariableScope(config: Record<string, any>): SharedVariable["scope"] | undefined {
+  if (config.sharedVariableId) return undefined;
+  const scope = config.inputMappings?.scope
+    ? literalVariableBinding(config.inputMappings.scope) : String(config.scope || "application");
+  const normalized = scope?.toLowerCase();
+  return normalized === "job" || normalized === "application" ? normalized : undefined;
+}
+
 export function sharedVariableForConfig(config: Record<string, any>, variables: SharedVariable[]) {
   if (config.sharedVariableId) return variables.find(variable => sharedVariableKey(variable) === config.sharedVariableId);
   const name = config.inputMappings?.name
     ? literalVariableBinding(config.inputMappings.name) : String(config.name || "").trim();
-  const scope = config.inputMappings?.scope
-    ? literalVariableBinding(config.inputMappings.scope) : String(config.scope || "application");
-  return variables.find(variable => variable.name === name && variable.scope === scope?.toLowerCase());
+  const scope = legacySharedVariableScope(config);
+  return variables.find(variable => variable.name === name && variable.scope === scope);
 }
 
 export function bindSharedVariableConfig(config: Record<string, any>, variable: SharedVariable) {

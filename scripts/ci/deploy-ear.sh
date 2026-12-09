@@ -3,6 +3,11 @@ set -Eeuo pipefail
 
 artifact_dir="${1:?Provide the downloaded artifact directory}"
 profile="${2:?Provide the MINA environment profile}"
+delivery_team="${3:-}"
+if (( $# > 3 )); then
+  echo "Usage: $0 <artifact-directory> <profile> [delivery-team-id]" >&2
+  exit 2
+fi
 : "${MINA_CONTROL_PLANE_URL:?Set the Control Plane URL}"
 : "${MINA_CONTROL_PLANE_KEY:?Set the deployment credential}"
 : "${MINA_DATA_PLANE:?Set the data-plane ID}"
@@ -32,7 +37,7 @@ printf '%s' "$deployment_secrets" > "$secrets_file"
 unset deployment_secrets MINA_DEPLOYMENT_SECRETS_JSON
 export MINA_SECRETS_FILE="$secrets_file" MINA_START_AFTER_DEPLOY=true MINA_INSTANCES=1
 deploy_script="$(cd "$(dirname "$0")/../linux" && pwd)/deploy-application.sh"
-if ! deployment=$(bash "$deploy_script" "${archives[0]}" "$profile"); then
+if ! deployment=$(bash "$deploy_script" "${archives[0]}" "$profile" "$delivery_team"); then
   printf '%s\n' "$deployment" >&2
   exit 1
 fi

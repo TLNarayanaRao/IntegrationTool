@@ -242,7 +242,8 @@ def main() -> int:
         if args.task:
             print(json.dumps(asyncio.run(_run_cli_task(args.task, json.loads(args.input), args.environment)), default=str))
         else:
-            asyncio.run(run_application(args.environment))
+            from .runtime_heartbeat import with_runtime_heartbeat
+            asyncio.run(with_runtime_heartbeat(run_application(args.environment)))
     except KeyboardInterrupt:
         return 0
     except Exception:

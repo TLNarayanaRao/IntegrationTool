@@ -362,10 +362,16 @@ class WorkflowRuntime(DataFormats):
         if kind in ('if', 'while'):
             expression = str(cfg.get('condition') or '')
             if not expression: raise MinaFault(f'{group.name} requires a condition', fault_type='GROUP_VALIDATION')
-            should_run = self.condition(expression, ctx)
             if kind == 'while':
                 self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), 1)
                 self._set_group_variable(state, ctx, 'currentIndex', 1)
+                self._publish_group_context(state, group, ctx)
+            try:
+                should_run = self.condition(expression, ctx)
+            except Exception:
+                if kind == 'while':
+                    await self._finish_group(state, plan, ctx, False)
+                raise
         elif kind in ('for_each', 'iterate'):
             source_value = cfg.get('collection', cfg.get('source'))
             if kind == 'for_each' and source_value in (None, ''):
@@ -604,7 +610,12 @@ class WorkflowRuntime(DataFormats):
                 if group.type in ('for_each', 'iterate') and 'accumulatedOutput' in state:
                     state['accumulatedOutput'].append(ctx.get('last'))
                     ctx['vars'][state['accumulatorVariable']] = list(state['accumulatedOutput'])
-                if group.type == 'while': repeat = self.condition(str(cfg.get('condition') or ''), ctx)
+                if group.type == 'while':
+                    next_state = {**state, 'iteration': state['iteration'] + 1}
+                    self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), next_state['iteration'] + 1)
+                    self._set_group_variable(state, ctx, 'currentIndex', next_state['iteration'] + 1)
+                    self._publish_group_context(next_state, group, ctx)
+                    repeat = self.condition(str(cfg.get('condition') or ''), ctx)
                 elif group.type == 'repeat': repeat = (not self.condition(str(cfg.get('condition')), ctx)) if cfg.get('condition') else state['iteration'] + 1 < state['count']
                 elif group.type in ('for_each', 'iterate'):
                     repeat = state['iteration'] + 1 < len(state['items'])
@@ -614,7 +625,7 @@ class WorkflowRuntime(DataFormats):
                         current_element = state['items'][state['iteration']]
                         self._set_group_variable(state, ctx, state.get('currentElementName') or str(cfg.get('itemVariable') or 'currentElement'), current_element)
                         self._set_group_variable(state, ctx, 'currentElement', current_element)
-                    if group.type in ('for_each', 'iterate', 'repeat', 'while'):
+                    if group.type in ('for_each', 'iterate', 'repeat'):
                         self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), state['iteration'] + 1)
                         self._set_group_variable(state, ctx, 'currentIndex', state['iteration'] + 1)
                     maximum = max(1, int(self.resolve(cfg.get('maxIterations', 10000), ctx) or 10000))
@@ -2348,6 +2359,9 @@ class WorkflowRuntime(DataFormats):
         if isinstance(value, str) and value.startswith('${properties.') and value.endswith('}'):
             return ctx['properties'].get(value[13:-1], '')
         if isinstance(value, str) and value.startswith('${') and value.endswith('}'):
+            if '[' in value and re.search(r'\[\d+\]', value):
+                exists, selected = self.input_mapping_source(value, ctx, omit_missing=True)
+                return selected if exists else ''
             path = value[2:-1].split('.')
             if path[0] in ('input', 'last', 'vars', 'activities', 'tasks', 'context'):
                 current = ctx.get(path[0], {})

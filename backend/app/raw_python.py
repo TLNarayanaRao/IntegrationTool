@@ -967,6 +967,7 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
              for name in ('__init__.py', 'diagnostics.py', 'qualification.py')}
     files['application/flow_graph.py'] = Path(__file__).with_name('flow_graph.py').read_bytes()
     files['application/flow_intake.py'] = Path(__file__).with_name('flow_intake.py').read_bytes()
+    files['application/runtime_heartbeat.py'] = Path(__file__).with_name('runtime_heartbeat.py').read_bytes()
     if any(group['type'] in {'for_each', 'iterate'} for task in project['tasks'] for group in task.get('groups') or []):
         files['application/group_execution.py'] = Path(__file__).with_name('group_execution.py').read_bytes()
     core_source = _filter_capability_blocks((root / 'core.py').read_text(encoding='utf-8'), capabilities)
@@ -1333,6 +1334,12 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     f'                ctx.begin_task_outputs({tuple(sorted(plan["members"]))!r})',
                 ])
                 if plan['type'] == 'while':
+                    lines.extend([
+                        f'            candidate_index = group_indices.get({group_id!r}, 0) + 1',
+                        f'            ctx.variables[{index_name!r}] = candidate_index',
+                        "            ctx.variables['currentIndex'] = candidate_index",
+                        f'            ctx.iteration_focus[{group_id!r}] = (ctx.variables.get("currentElement"), None, None, candidate_index, None)',
+                    ])
                     lines.append(f'            if not ({plan["expression"]}):')
                 elif plan['expression']:
                     lines.append(f'            if group_indices.get({group_id!r}, 0) > 0 and ({plan["expression"]}):')
@@ -1869,6 +1876,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     files: dict[str, bytes] = {
         'application/__init__.py': (support / '__init__.py').read_bytes(),
         'application/diagnostics.py': (support / 'diagnostics.py').read_bytes(),
+        'application/runtime_heartbeat.py': (source_root / 'runtime_heartbeat.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(
             (support / 'engine_main.py').read_text(encoding='utf-8'),
             {'engine.sap'}, 'application').encode('utf-8'),

@@ -17,7 +17,7 @@ html[data-cp-theme] :is(p,small,em,time,label,.nav-label,.empty,.desk-empty,.sco
 html[data-cp-theme] :is(button.primary,button.active,button[aria-pressed=true],nav button.active){background:var(--ops-accent);color:var(--ops-bg);border-color:var(--ops-accent)}
 html[data-cp-theme] button.danger{color:var(--ops-danger)}
 html[data-cp-theme] .state{color:var(--ops-good);border-color:var(--ops-good);background:var(--ops-surface)}
-html[data-cp-theme] :is(.state.failed,.state.failure,.state.offline,.state.critical,.state.unhealthy){color:var(--ops-danger);border-color:var(--ops-danger)}
+html[data-cp-theme] :is(.state.failed,.state.failure,.state.offline,.state.critical,.state.unhealthy,.state.unresponsive,.state.stale){color:var(--ops-danger);border-color:var(--ops-danger)}
 html[data-cp-theme] :is(.state.stopped,.state.pending,.state.deployed,.state.degraded,.state.unknown){color:var(--ops-muted);border-color:var(--ops-muted)}
 html[data-cp-theme] :is(.tags em,.desk-package-env em,.package em,.desk-switch span,.desk-positive){background:var(--ops-raised);color:var(--ops-text)}
 html[data-cp-theme] :is(.log-viewer,pre,code,.desk-logs){background:var(--ops-bg);color:var(--ops-text)}
@@ -36,3 +36,16 @@ html[data-cp-theme] .ops-card-open{display:flex;flex-direction:column;gap:7px;wi
 .ops-confirm ul{max-height:35vh;overflow:auto;padding-left:24px}.ops-confirm li{padding:6px}.ops-confirm li small{display:block;overflow-wrap:anywhere}.ops-results #opsResults{max-height:45vh;overflow:auto}.ops-success{border-left:3px solid var(--ops-good);padding:10px}.ops-warning{border-left:3px solid var(--ops-danger);padding:10px}
 @media(max-width:1000px){body>header .scope{display:none}.ops-theme{margin-left:auto}.ops-layout-list .ops-app-card{display:block}.ops-layout-list .ops-card-bottom{border-left:0;border-top:1px solid var(--ops-border)}}
 @media(prefers-reduced-motion:reduce){.ops-app-card{transition:none}.ops-app-card:hover{transform:none}}
+.ops-inventory-tools,.ops-pagination {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px 14px;
+  padding:10px 18px;
+  border-bottom:1px solid var(--desk-edge);
+}
+.ops-inventory-tools label,.ops-inventory-tools [role="group"] { display:flex;align-items:center;gap:6px; }
+.ops-inventory-tools select { width:auto; }
+.ops-pagination { justify-content:flex-end;border-bottom:0;border-top:1px solid var(--desk-edge); }
+.ops-pagination span { font-variant-numeric:tabular-nums; }
+html[data-cp-theme] .desk-live.is-stale { color:var(--ops-text);background:#b8822535;border-radius:4px;padding:4px 7px;white-space:normal; }

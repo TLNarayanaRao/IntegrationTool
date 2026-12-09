@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Upload, create, and start an MINA application deployment.
 # No systemctl is used.
-# Usage: ./deploy-application.sh <package.mpkg|package.ear> <environment> (legacy .ifpkg is accepted)
+# Usage: ./deploy-application.sh <package.mpkg|package.ear> <environment> [delivery-team-id]
 # Required: MINA_CONTROL_PLANE_KEY (or MINA_ADMIN_API_KEY)
 # Optional: MINA_CONTROL_PLANE_URL, MINA_DATA_PLANE, MINA_NAMESPACE,
 #           MINA_CAPABILITY_ID, MINA_TEAM_ID, MINA_INSTANCES,
@@ -15,7 +15,7 @@ BASE_URL="${MINA_CONTROL_PLANE_URL:-${CONTROL_PLANE_URL:-http://localhost:19080}
 KEY="${MINA_CONTROL_PLANE_KEY:-${MINA_ADMIN_API_KEY:-${ADMIN_KEY:-}}}"
 PACKAGE_FILE="${1:-}"; ENVIRONMENT="${2:-dev}"
 DATA_PLANE="${MINA_DATA_PLANE:-${DATA_PLANE_ID:-localhost}}"; NAMESPACE="${MINA_NAMESPACE:-${DATA_PLANE_NAMESPACE:-default}}"
-CAPABILITY_ID="${MINA_CAPABILITY_ID:-${MINA_CAPABILITY_ID_OVERRIDE:-integration-runtime-${DATA_PLANE}-${NAMESPACE}}}"; TEAM_ID="${MINA_TEAM_ID:-${DELIVERY_TEAM_ID:-}}"
+CAPABILITY_ID="${MINA_CAPABILITY_ID:-${MINA_CAPABILITY_ID_OVERRIDE:-integration-runtime-${DATA_PLANE}-${NAMESPACE}}}"; TEAM_ID="${3:-${MINA_TEAM_ID:-${DELIVERY_TEAM_ID:-}}}"
 INSTANCES="${MINA_INSTANCES:-1}"; SECRETS_FILE="${MINA_SECRETS_FILE:-}"
 START="${MINA_START_AFTER_DEPLOY:-true}"
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -24,16 +24,44 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 [[ -f "$PACKAGE_FILE" ]] || die "Package not found. Usage: $0 <package> <environment>"
 [[ -n "$KEY" ]] || die "Set MINA_CONTROL_PLANE_KEY"
 [[ "$INSTANCES" =~ ^[1-9][0-9]*$ ]] || die "MINA_INSTANCES must be a positive integer"
+(( $# <= 3 )) || die "Usage: $0 <package> <environment> [delivery-team-id]"
+if [[ -n "$TEAM_ID" ]]; then
+  [[ "$TEAM_ID" =~ ^[A-Za-z0-9_.-]+$ && "$TEAM_ID" != . && "$TEAM_ID" != .. ]] || die "Invalid delivery team ID"
+fi
 AUTH=(-H "X-Admin-Key: $KEY")
 
 # Step 1: verify the target Control Plane is reachable.
 curl --fail-with-body --silent --show-error "${AUTH[@]}" "$BASE_URL/api/health" >/dev/null || die "Control Plane is unreachable: $BASE_URL"
+if [[ -n "$TEAM_ID" ]]; then
+  TARGETS="$(curl --fail --silent --show-error --get "${AUTH[@]}" --data-urlencode "teamId=$TEAM_ID" "$BASE_URL/api/deployment-targets")" || die "Deployment credential cannot access team $TEAM_ID"
+  python3 -c '
+import json, sys
+team, plane, namespace, capability = sys.argv[1:]
+targets = json.load(sys.stdin)
+allowed = targets.get("teamId") == team and targets.get("canDeploy") is True and any(
+    (item.get("id"), item.get("dataPlaneId"), item.get("namespace")) == (capability, plane, namespace)
+    for item in targets.get("capabilities", [])
+)
+sys.exit(0 if allowed else 1)
+' "$TEAM_ID" "$DATA_PLANE" "$NAMESPACE" "$CAPABILITY_ID" <<< "$TARGETS" || die "Team $TEAM_ID cannot deploy to $DATA_PLANE/$NAMESPACE using $CAPABILITY_ID"
+  echo "Delivery team: $TEAM_ID"
+fi
 
 # Step 2: upload and validate the package.
 echo "Uploading $PACKAGE_FILE"
 UPLOAD_URL="$BASE_URL/api/packages"; [[ -n "$TEAM_ID" ]] && UPLOAD_URL="$UPLOAD_URL?teamId=$TEAM_ID"
 UPLOAD="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -F "file=@$PACKAGE_FILE" "$UPLOAD_URL")" || die "Package upload failed"
-PACKAGE_ID="$(printf '%s' "$UPLOAD" | python3 -c 'import json,sys; print(json.load(sys.stdin)["packageId"])')" || die "Upload response has no packageId: $UPLOAD"
+asset_id() {
+  python3 -c '
+import json,sys
+asset = json.load(sys.stdin)
+field, team = sys.argv[1:]
+if team and asset.get("teamId") != team:
+    sys.exit("Control Plane returned an asset owned by a different team")
+print(asset[field])
+' "$1" "$TEAM_ID"
+}
+PACKAGE_ID="$(asset_id packageId <<< "$UPLOAD")" || die "Could not verify the uploaded package"
 echo "Package: $PACKAGE_ID"
 
 # Step 3: prepare deployment secrets, if supplied. The file must be one JSON object.
@@ -53,7 +81,8 @@ print(json.dumps(d,separators=(",",":")))
 # Step 4: create the deployment and capture its deployment ID.
 echo "Creating deployment"
 CREATED="$(curl --fail-with-body --silent --show-error -X POST "${AUTH[@]}" -H 'Content-Type: application/json' --data-binary @- "$BASE_URL/api/deployments" <<< "$DEPLOYMENT")" || die "Deployment creation failed"
-DEPLOYMENT_ID="$(printf '%s' "$CREATED" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" || die "Deployment response has no id: $CREATED"
+DEPLOYMENT_ID="$(asset_id id <<< "$CREATED")" || die "Could not verify the created deployment"
+[[ "$DEPLOYMENT_ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "Invalid deployment ID returned by Control Plane"
 echo "Deployment ID: $DEPLOYMENT_ID"
 
 # Step 5: start the application unless explicitly disabled.

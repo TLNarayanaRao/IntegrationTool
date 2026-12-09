@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type SetStateAction } from "react";
 import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import { PropertiesIcon } from "./VariableIcons";
 import SubtaskInputEditor from "./SubtaskInputEditor";
 import { decodeSubtaskXmlFile, guidedInputFields, newSubtaskInputDraft, readSubtaskInput, selectedSubtaskFile, subtaskInputFormat, type FileInputMethod, type SubtaskInputDraft } from "./subtaskInput";
 import { executionReadiness, launchEntry, launchTaskChoices, maxLaunchTasks, parseLaunchInput, selectedLaunchMode, type LaunchProject, type LaunchTask, type SetupMode, type SubtaskInputFormat, type SubtaskInputReport, type TaskLaunch } from "./executionSetup";
@@ -275,7 +276,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
           <h3>Environment properties</h3>
           <p>{readiness.propertyCount} referenced {readiness.propertyCount === 1 ? "property" : "properties"}{!readiness.propertyFindings.length ? " · no missing or empty values" : ""}.</p>
           {readiness.propertyFindings.length > 0 && <ul>{readiness.propertyFindings.map(({key, status}) => <li key={key}><code>{key}</code><strong>{status}</strong></li>)}</ul>}
-          <button type="button" onClick={() => onProperties(profile)}>Open {profile}.properties</button>
+          <button type="button" className="resource-icon-label" onClick={() => onProperties(profile)}><PropertiesIcon aria-hidden="true"/>Open {profile}.properties</button>
           <h3>Flow and mapping findings</h3>
           <p>{readiness.taskIds.length} {readiness.taskIds.length === 1 ? "task" : "tasks"} checked · {findings.length} {findings.length === 1 ? "finding" : "findings"}</p>
           {findings.length > 0 && <ul>{findings.map(issue => <li key={issue.id}><span><strong>{issue.severity} · {issue.category}</strong><small>{issue.message}</small></span>

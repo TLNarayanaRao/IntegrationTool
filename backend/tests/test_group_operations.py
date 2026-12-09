@@ -12,6 +12,9 @@ from app.runtime import WorkflowRuntime
 from app.raw_python import engine_python_files, raw_python_files
 
 
+GROUP_SAMPLE = Path(__file__).resolve().parents[2] / 'frontend/public/samples/group-operations.json'
+
+
 def project_for(kind, config=None, parallel_routes=False):
     body = ['first', 'second'] if parallel_routes else ['first']
     paths = [('start', entry) for entry in body] + [(entry, 'end') for entry in body]
@@ -26,6 +29,43 @@ def project_for(kind, config=None, parallel_routes=False):
 
 
 class GroupOperationsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_installed_sample_covers_all_groups_in_run_and_debug(self):
+        project = Project.model_validate_json(GROUP_SAMPLE.read_text(encoding='utf-8'))
+        resources = {resource.id: resource for resource in project.resources}
+        runtime = WorkflowRuntime()
+        manager = DebugManager(runtime)
+        first = {'name': 'result', 'value': 'A-100'}
+        second = {'name': 'result', 'value': 'B-200'}
+        third = {'name': 'result', 'value': 'C-300'}
+        orders = [
+            {'id': 'A-100', 'line': ['Widget', 'Gasket']},
+            {'id': 'B-200', 'line': ['Valve', 'Seal']},
+            {'id': 'C-300', 'line': ['Filter']},
+        ]
+        expected = {
+            'Scope': first, 'None': first, 'Critical-Section': {'name': 'result', 'value': orders},
+            'JDBC-Transaction': [{'id': 'A-100'}], 'If': first, 'While-True': 3,
+            'Repeat-Until-True': 3, 'Repeat-on-Error': 2, 'For-Each': [first, second, third],
+            'Iterate': [{'name': 'result', 'value': batch} for batch in (orders[:2], orders[2:])],
+            'Parallel-For-Each': [first, second, third], 'Pick-First': first, 'First-Successful': second,
+            'Scatter-Gather': [first, second], 'Background-Scope': orders,
+        }
+        self.assertCountEqual([task.id for task in project.tasks], expected)
+        self.assertEqual(len({group.type for task in project.tasks for group in task.groups}), 15)
+        for task in project.tasks:
+            with self.subTest(task=task.id):
+                result = await runtime.run(task, {}, resources=resources, project=project)
+                self.assertEqual(result.status, 'completed', result.logs)
+                self.assertEqual(result.output if 'value' in result.output else result.output['result'], expected[task.id])
+                if task.id == 'For-Each':
+                    self.assertEqual(result.activity_outputs['Read-Line']['output']['value'], 'Filter')
+                state = manager.start(project, task.id, {}, resources, {}, [], pause_on_error=False)
+                view = await manager.action(state['sessionId'], 'continue')
+                self.assertEqual(view['status'], 'completed', view.get('logs'))
+                self.assertEqual(view['output'], expected[task.id])
+        if runtime._detached_runs:
+            await asyncio.gather(*tuple(runtime._detached_runs))
+
     async def test_parallel_routes_do_not_publish_task_variable_writes(self):
         class Observed(WorkflowRuntime):
             def __init__(self):
@@ -175,17 +215,26 @@ class GroupOperationsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GroupExportTests(unittest.TestCase):
-    def execute_archive(self, files, payload, entry=('run.py',)):
+    def execute_archive(self, files, payload, entry=('run.py',), task='main'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name, data in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
-            process = subprocess.run([sys.executable, *entry, '--task', 'main', '--input', json.dumps(payload)],
+            process = subprocess.run([sys.executable, *entry, '--task', task, '--input', json.dumps(payload)],
                                      cwd=root, capture_output=True, text=True, timeout=30)
             self.assertEqual(process.returncode, 0, process.stderr)
             return json.loads(process.stdout)
+
+    def test_sample_while_position_and_indexed_paths_in_python_exports(self):
+        sample = json.loads(GROUP_SAMPLE.read_text(encoding='utf-8'))
+        engine = engine_python_files(sample, {'local': []})
+        self.assertEqual(self.execute_archive(engine, {}, ('-m', 'application.main'), task='While-True'), {'result': 3})
+        sample['tasks'] = [task for task in sample['tasks'] if task['id'] in ('While-True', 'Scope')]
+        direct = raw_python_files(sample, {'local': []})
+        self.assertEqual(self.execute_archive(direct, {}, task='While-True'), 3)
+        self.assertEqual(self.execute_archive(direct, {}, task='Scope'), {'name': 'result', 'value': 'A-100'})
 
     def test_direct_batching_and_engine_parallel_export(self):
         parallel = project_for('parallel_for_each', {'source': '${input.items}', 'batchSize': 2}).model_dump()

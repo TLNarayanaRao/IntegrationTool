@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from .time_utils import log_timestamp
 from .compat import env_value, application_environment, worker_environment
 from . import activity_metric_wire, activity_metrics, library_catalog
+from .deployment_health import check_workers, prepare_worker_heartbeat
 
 def administrator_version() -> str:
     override = env_value("MINA_ADMIN_VERSION", "").strip()
@@ -72,6 +73,10 @@ RUNTIME_COMMAND = env_value("MINA_ADMIN_RUNTIME_COMMAND", "").strip()
 API_KEY = env_value("MINA_ADMIN_API_KEY", "").strip()
 STATE_LOCK = threading.RLock()
 PROCESS_HANDLES: dict[str, subprocess.Popen] = {}
+HEALTH_INTERVAL_SECONDS = max(5, int(env_value("MINA_ADMIN_HEALTH_INTERVAL_SECONDS", "30")))
+AGENT_HEALTH_STALE_SECONDS = max(15, int(env_value("MINA_ADMIN_AGENT_HEALTH_STALE_SECONDS", "180")))
+HEALTH_HISTORY_LIMIT = 30
+HEALTH_ATTENTION_STATUSES = {"UNHEALTHY", "UNRESPONSIVE", "DEGRADED", "STALE"}
 
 app = FastAPI(title="MINA Control Plane", version=ADMIN_VERSION)
 REQUEST_METRICS = {"startedAt": log_timestamp(), "total": 0, "errors": 0, "routes": {}, "recentErrors": []}
@@ -495,7 +500,7 @@ def data_plane_inventory() -> list[dict]:
     return values
 
 
-class DeploymentRequest(BaseModel):
+class DeploymentTarget(BaseModel):
     packageId: str
     teamId: str | None = None
     environment: str
@@ -504,7 +509,14 @@ class DeploymentRequest(BaseModel):
     capabilityId: str | None = None
     namespace: str = "default"
     instances: int = Field(default=1, ge=1, le=100)
+
+
+class DeploymentRequest(DeploymentTarget):
     secrets: dict[str, str] = Field(default_factory=dict)
+
+
+class DeploymentPreflightRequest(DeploymentTarget):
+    configuredSecretNames: list[str] = Field(default_factory=list)
 
 
 class MachineRequest(BaseModel):
@@ -635,6 +647,15 @@ async def activity_metrics_loop():
         await asyncio.sleep(2)
 
 
+async def deployment_health_loop():
+    while True:
+        try:
+            await asyncio.to_thread(sample_deployment_health)
+        except Exception:
+            logging.getLogger(__name__).exception("Deployment health sampling failed")
+        await asyncio.sleep(HEALTH_INTERVAL_SECONDS)
+
+
 @app.on_event("startup")
 async def initialize() -> None:
     for directory in (DATA_DIR, PACKAGES_DIR, STAGING_DIR, LOGS_DIR):
@@ -642,14 +663,16 @@ async def initialize() -> None:
     ensure_control_plane_defaults()
     reconcile_instances()
     app.state.activity_metrics_task = asyncio.create_task(activity_metrics_loop())
+    app.state.deployment_health_task = asyncio.create_task(deployment_health_loop())
 
 
 @app.on_event('shutdown')
-async def stop_activity_collection():
-    task = getattr(app.state, 'activity_metrics_task', None)
-    if task:
+async def stop_monitoring():
+    tasks = [getattr(app.state, name, None) for name in ('activity_metrics_task', 'deployment_health_task')]
+    tasks = [task for task in tasks if task is not None]
+    for task in tasks:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @app.get("/api/health")
@@ -1351,22 +1374,73 @@ def deployment_inventory():
 def deployment_health(item: dict) -> dict:
     if not item.get("healthCheckEnabled", True): return {"status":"DISABLED", "checkedAt":now(), "message":"Health checks are disabled"}
     if item.get("state") == "FAILED": return {"status":"UNHEALTHY", "checkedAt":now(), "message":item.get("lastError") or "Deployment failed"}
-    if item.get("state") != "RUNNING": return {"status":"PENDING", "checkedAt":now(), "message":f"Deployment is {item.get('state', 'UNKNOWN')}"}
-    if (item.get("dataPlaneId") or item.get("machine")) == "localhost":
-        instances = item.get("instances") or []
-        healthy = bool(instances) and all(instance_running(instance) for instance in instances)
-        return {"status":"HEALTHY" if healthy else "UNHEALTHY", "checkedAt":now(), "message":f"{len(instances)} local runtime instance(s) checked"}
     report = item.get("healthReport")
+    if item.get("state") != "RUNNING" and not (
+        item.get("state") == "DEPLOYED" and isinstance(report, dict) and report.get("status") == "DEGRADED"
+    ):
+        return {"status":"PENDING", "checkedAt":now(), "message":f"Deployment is {item.get('state', 'UNKNOWN')}"}
+    if (item.get("dataPlaneId") or item.get("machine")) == "localhost":
+        workers = ((instance["id"], instance_running(instance), LOGS_DIR / f"{instance['id']}.log")
+                   for instance in item.get("instances") or [])
+        return {**check_workers(workers), "checkedAt": now()}
     if isinstance(report, dict):
-        checked = report.get('checkedAt')
-        if checked:
-            try:
-                if datetime.now(timezone.utc) - token_expiry(checked) > timedelta(seconds=180):
-                    return {**report, 'status': 'STALE', 'message': 'The data plane has not sent a recent application health report'}
-            except (TypeError, ValueError):
-                pass
+        report = {"source": "agent-report", **report, "status": report.get("status") or "UNKNOWN"}
+        if agent_health_overdue(report.get('checkedAt')):
+            return {**report, 'status': 'STALE', 'message': 'The data plane has not sent a recent application health report'}
         return report
+    if agent_health_overdue(item.get("updatedAt") or item.get("createdAt")):
+        return {"status":"STALE", "source":"agent-report", "message":"No application health report arrived after deployment startup"}
     return {"status":"PENDING", "message":"Awaiting an application health report from the data-plane agent"}
+
+
+def agent_health_overdue(checked: str | None) -> bool:
+    if checked:
+        try:
+            return datetime.now(timezone.utc) - token_expiry(checked) > timedelta(seconds=AGENT_HEALTH_STALE_SECONDS)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return False
+
+
+def deployment_health_store() -> Path:
+    return DATA_DIR / "deployment-health.json"
+
+
+def sample_deployment_health() -> None:
+    # Process and file I/O happens outside the state lock. Lifecycle actions
+    # can continue while the monitor reads worker markers.
+    items = read_json(DEPLOYMENTS_FILE, [])
+    store = deployment_health_store()
+    previous = read_json(store, {})
+    snapshots = {}
+    sampled_at = now()
+    for item in items:
+        if item.get("state") == "UNDEPLOYED":
+            continue
+        deployment_id = item["id"]
+        health = deployment_health(item)
+        history = previous.get(deployment_id, {}).get("history", [])
+        event = {"status": health["status"], "message": health.get("message"), "observedAt": sampled_at}
+        if not history or history[-1]["status"] != event["status"]:
+            history = [*history, event][-HEALTH_HISTORY_LIMIT:]
+        snapshots[deployment_id] = {"sampledAt": sampled_at, "history": history}
+    if snapshots or previous:
+        write_json(store, snapshots)
+
+
+@app.get("/api/deployment-health")
+def deployment_health_overview(request: Request, teamId: str | None = None):
+    if teamId:
+        requested_asset_team(request, teamId)
+    snapshots = read_json(deployment_health_store(), {})
+    reports = []
+    for item in visible_assets(request, read_json(DEPLOYMENTS_FILE, []), teamId):
+        if item.get("state") != "UNDEPLOYED":
+            health = deployment_health(item)
+            reports.append({**{key: item.get(key) for key in ("id", "application", "teamId", "environment", "state")},
+                            "health": health, "sampledAt": snapshots.get(item["id"], {}).get("sampledAt"),
+                            "needsAttention": health["status"] in HEALTH_ATTENTION_STATUSES})
+    return {"intervalSeconds": HEALTH_INTERVAL_SECONDS, "deployments": reports}
 
 
 @app.get("/api/deployments")
@@ -1400,27 +1474,57 @@ def delete_application(deployment_id: str, request: Request):
     return {"deleted":True, "deploymentId":deployment_id}
 
 
+def resolve_deployment_target(payload: DeploymentTarget, request: Request):
+    asset_team = requested_asset_team(request, payload.teamId)
+    package = next((item for item in package_inventory() if item.get("packageId") == payload.packageId and item.get("teamId", TECHNOLOGY_TEAM_ID) == asset_team), None)
+    if not package:
+        raise HTTPException(404, "Package not found")
+    environments = package_environments(package)
+    if payload.environment not in environments:
+        raise HTTPException(400, f"Environment must be one of: {', '.join(environments)}")
+    data_plane_id = payload.dataPlaneId or payload.machine
+    plane = next((item for item in data_plane_inventory() if item.get("id") == data_plane_id), None)
+    if not plane: raise HTTPException(404, "Data plane not found")
+    if package.get("target") == "cloud" and plane.get("type") != "kubernetes": raise HTTPException(400, "Cloud packages require a Kubernetes data plane")
+    if payload.namespace not in plane.get("namespaces", ["default"]): raise HTTPException(400, "Namespace is not registered on the selected data plane")
+    if not team_can_use_namespace(asset_team, data_plane_id, payload.namespace): raise HTTPException(403, "The selected namespace is not assigned to this delivery team")
+    capability = next((item for item in read_json(CAPABILITIES_FILE, [])
+                       if item.get("dataPlaneId") == data_plane_id and item.get("type") == "integration-runtime"
+                       and item.get("namespace") == payload.namespace
+                       and (not payload.capabilityId or item.get("id") == payload.capabilityId)), None)
+    if not capability: raise HTTPException(409, "Provision an Integration Runtime capability in this data plane and namespace first")
+    if payload.instances > int(plane.get("capacity", 1)): raise HTTPException(409, "Requested instances exceed data-plane capacity")
+    return asset_team, package, plane, capability
+
+
+@app.post("/api/deployments/preflight")
+def deployment_preflight(payload: DeploymentPreflightRequest, request: Request):
+    require_application_manager(request)
+    with STATE_LOCK:
+        asset_team, package, plane, capability = resolve_deployment_target(payload, request)
+        configured = set(payload.configuredSecretNames)
+        missing = [name for name in required_secrets(package, payload.environment) if name not in configured]
+        warnings = []
+        if plane.get("status") != "ONLINE":
+            warnings.append("The data plane is offline or has not reported in. The deployment may have to wait for its agent.")
+        if plane["id"] == "localhost" and not package.get("pythonSource") and not RUNTIME_COMMAND:
+            warnings.append("The local runtime adapter is not configured. Configure it before starting this package.")
+        deployments = visible_assets(request, read_json(DEPLOYMENTS_FILE, []), asset_team)
+        if any(item.get("packageId") == payload.packageId and item.get("environment") == payload.environment
+               and item.get("state") != "UNDEPLOYED" and (item.get("dataPlaneId") or item.get("machine")) == plane["id"]
+               and item.get("namespace") == payload.namespace for item in deployments):
+            warnings.append("This package and environment already have an active deployment in the selected namespace.")
+        return {"ready": not missing, "missingSecrets": missing, "warnings": warnings,
+                "target": {"dataPlaneId": plane["id"], "status": plane.get("status"), "namespace": payload.namespace,
+                           "capabilityId": capability["id"], "instances": payload.instances}}
+
+
 @app.post("/api/deployments")
 def create_deployment(payload: DeploymentRequest, request: Request):
     require_application_manager(request)
     with STATE_LOCK:
-        asset_team = requested_asset_team(request, payload.teamId)
-        package = next((item for item in package_inventory() if item.get("packageId") == payload.packageId and item.get("teamId", TECHNOLOGY_TEAM_ID) == asset_team), None)
-        if not package:
-            raise HTTPException(404, "Package not found")
-        environments = package_environments(package)
-        if payload.environment not in environments:
-            raise HTTPException(400, f"Environment must be one of: {', '.join(environments)}")
-        data_plane_id = payload.dataPlaneId or payload.machine
-        plane = next((item for item in data_plane_inventory() if item.get("id") == data_plane_id), None)
-        if not plane: raise HTTPException(404, "Data plane not found")
-        if package.get("target") == "cloud" and plane.get("type") != "kubernetes": raise HTTPException(400, "Cloud packages require a Kubernetes data plane")
-        if payload.namespace not in plane.get("namespaces", ["default"]): raise HTTPException(400, "Namespace is not registered on the selected data plane")
-        if not team_can_use_namespace(asset_team, data_plane_id, payload.namespace): raise HTTPException(403, "The selected namespace is not assigned to this delivery team")
-        capabilities = [item for item in read_json(CAPABILITIES_FILE, []) if item.get("dataPlaneId") == data_plane_id and item.get("type") == "integration-runtime"]
-        capability = next((item for item in capabilities if item.get("id") == payload.capabilityId and item.get("namespace") == payload.namespace), None) if payload.capabilityId else next((item for item in capabilities if item.get("namespace") == payload.namespace), None)
-        if not capability: raise HTTPException(409, "Provision an Integration Runtime capability in this data plane and namespace first")
-        if payload.instances > int(plane.get("capacity", 1)): raise HTTPException(409, "Requested instances exceed data-plane capacity")
+        asset_team, package, plane, capability = resolve_deployment_target(payload, request)
+        data_plane_id = plane["id"]
         required = required_secrets(package, payload.environment)
         missing = [name for name in required if not payload.secrets.get(name)]
         if missing:
@@ -1442,7 +1546,16 @@ def list_applications(request: Request, dataPlaneId: str | None = None, teamId: 
     if teamId: requested_asset_team(request, teamId)
     deployments = [item for item in visible_assets(request, deployment_inventory(), teamId) if item.get("state") != "UNDEPLOYED" and (not dataPlaneId or (item.get("dataPlaneId") or item.get("machine")) == dataPlaneId)]
     packages = visible_assets(request, package_inventory(), teamId)
-    return [{**package, "deployments":[item for item in deployments if item.get("packageId") == package.get("packageId") and item.get("teamId", TECHNOLOGY_TEAM_ID) == package.get("teamId", TECHNOLOGY_TEAM_ID)], "deploymentCount":len([item for item in deployments if item.get("packageId") == package.get("packageId") and item.get("teamId", TECHNOLOGY_TEAM_ID) == package.get("teamId", TECHNOLOGY_TEAM_ID)])} for package in packages]
+    by_package = {}
+    for item in deployments:
+        key = (item.get("teamId", TECHNOLOGY_TEAM_ID), item.get("packageId"))
+        by_package.setdefault(key, []).append(item)
+    result = []
+    for package in packages:
+        key = (package.get("teamId", TECHNOLOGY_TEAM_ID), package.get("packageId"))
+        installed = by_package.get(key, [])
+        result.append({**package, "deployments": installed, "deploymentCount": len(installed)})
+    return result
 
 
 @app.put("/api/deployments/{deployment_id}/secrets")
@@ -1504,6 +1617,7 @@ def start_instance(item: dict, ordinal: int) -> dict:
     environment.update({"MINA_DEPLOYMENT_ID": item["id"], "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": item["environment"], "MINA_APPLICATION_DIR": str(deployment_package_path(item) / "application"), "MINA_ENABLED_STARTERS": json.dumps(enabled_starters), **deployment_secret_values(item["id"])})
     environment.update(application_environment({key: environment[key] for key in
         ('MINA_DEPLOYMENT_ID', 'MINA_INSTANCE_ID', 'MINA_ENVIRONMENT', 'MINA_APPLICATION_DIR', 'MINA_ENABLED_STARTERS')}))
+    environment.update(prepare_worker_heartbeat(log_path))
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with log_path.open("ab") as log_handle:
         process = subprocess.Popen(runtime_arguments(item, instance_id), cwd=deployment_package_path(item), env=environment, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, start_new_session=os.name == 'posix')
@@ -1800,10 +1914,16 @@ def starter_lifecycle(deployment_id: str, task_id: str, action: str, request: Re
     return {"deploymentId":deployment_id, "starterTaskId":task_id, "state":item["starterStates"][task_id], "starterStates":item["starterStates"]}
 
 @app.get("/api/deployments/{deployment_id}/health")
-def get_deployment_health(deployment_id: str, request: Request):
-    item = next((value for value in deployment_inventory() if value.get("id") == deployment_id), None)
+def get_deployment_health(deployment_id: str, request: Request, history: bool = False):
+    item = next((value for value in read_json(DEPLOYMENTS_FILE, []) if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
-    require_asset(request, item); return deployment_health(item)
+    require_asset(request, item)
+    health = deployment_health(item)
+    if history:
+        snapshot = read_json(deployment_health_store(), {}).get(deployment_id, {})
+        health.update(sampledAt=snapshot.get("sampledAt"), history=snapshot.get("history", []),
+                      intervalSeconds=HEALTH_INTERVAL_SECONDS)
+    return health
 
 
 @app.get('/api/deployments/{deployment_id}/activity-metrics')
@@ -1850,18 +1970,24 @@ def revision_history(asset_type: str, asset_id: str, request: Request):
 def deployment_logs(deployment_id: str, request: Request, lines: int = 300):
     item = get_deployment(deployment_id, request)
     output = []
+    limit = min(max(lines, 1), 2000)
     for entry in item.get("remoteLogs", []):
-        if isinstance(entry, dict): output.append({"instanceId": entry.get("instanceId", "remote"), "lines": entry.get("lines", [])[-min(max(lines, 1), 2000):]})
+        if isinstance(entry, dict) and isinstance(entry.get("lines"), list):
+            output.append({"instanceId": entry.get("instanceId", "remote"), "lines": entry["lines"][-limit:]})
     for instance in item.get("instances", []):
         log_path = Path(instance.get("log", ""))
-        if log_path.exists() and LOGS_DIR in log_path.resolve().parents:
+        if not log_path.is_file() or LOGS_DIR not in log_path.resolve().parents:
+            continue
+        try:
             with log_path.open('rb') as stream:
                 stream.seek(0, os.SEEK_END)
                 offset = max(0, stream.tell() - 2 * 1024 * 1024)
                 stream.seek(offset)
                 tail = stream.read(2 * 1024 * 1024).decode('utf-8', errors='replace')
-                if offset: tail = tail.partition('\n')[2]
-            output.append({"instanceId": instance["id"], "lines": tail.splitlines()[-min(max(lines, 1), 2000):]})
+        except FileNotFoundError:
+            continue  # The worker may rotate this log after the existence check.
+        if offset: tail = tail.partition('\n')[2]
+        output.append({"instanceId": instance["id"], "lines": tail.splitlines()[-limit:]})
     return output
 
 
@@ -1963,7 +2089,7 @@ def list_alerts(request: Request):
         selected_deployments = [deployment for deployment in deployments if not alert.get("dataPlaneId") or (deployment.get("dataPlaneId") or deployment.get("machine")) == alert.get("dataPlaneId")]
         if kind == "offline-data-plane": value = len([x for x in selected_planes if x.get("status") != "ONLINE"])
         elif kind == "failed-deployment": value = len([x for x in selected_deployments if x.get("state") == "FAILED"])
-        elif kind == "unhealthy-application": value = len([x for x in selected_deployments if x.get("state") == "RUNNING" and deployment_health(x).get("status") not in {"HEALTHY", "UNKNOWN"}])
+        elif kind == "unhealthy-application": value = len([x for x in selected_deployments if deployment_health(x)["status"] in HEALTH_ATTENTION_STATUSES])
         elif kind == "resource-threshold":
             metric = alert.get("metric", "cpuPercent")
             reported = [(plane.get("telemetry") or {}).get("system", {}).get(metric, plane.get(metric)) for plane in selected_planes]

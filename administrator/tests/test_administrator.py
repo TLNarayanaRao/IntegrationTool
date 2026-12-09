@@ -1,8 +1,10 @@
 import io
 import csv
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -110,6 +112,51 @@ class AdministratorTests(unittest.TestCase):
         self.assertIn("/control-desk.css", page.text)
         self.assertEqual(self.client.get("/control-desk.js").status_code, 200)
 
+    def test_health_monitor_records_stalled_worker_and_recovery_without_state_change(self):
+        from administrator.app.deployment_health import prepare_worker_heartbeat
+
+        instance = {'id': 'orders-1', 'state': 'RUNNING'}
+        deployment = {'id': 'orders', 'state': 'RUNNING', 'machine': 'localhost', 'instances': [instance]}
+        main.write_json(main.DEPLOYMENTS_FILE, [deployment])
+        marker = Path(prepare_worker_heartbeat(main.LOGS_DIR / 'orders-1.log')['MINA_WORKER_HEARTBEAT_FILE'])
+        url = '/api/deployments/orders/health?history=true'
+        with patch.object(main, 'instance_running', return_value=True):
+            self.assertEqual(self.client.get(url).json()['source'], 'process')
+            marker.touch()
+            main.sample_deployment_health()
+            old = time.time() - 60
+            os.utime(marker, (old, old))
+            main.sample_deployment_health()
+            main.sample_deployment_health()
+            health = self.client.get(url).json()
+            self.assertEqual(health['status'], 'UNRESPONSIVE')
+            self.assertEqual(health['checks'][0]['instanceId'], 'orders-1')
+            self.assertEqual([row['status'] for row in health['history']], ['HEALTHY', 'UNRESPONSIVE'])
+            self.assertTrue(health['sampledAt'])
+            report = self.client.get('/api/deployment-health').json()['deployments'][0]
+            self.assertTrue(report['needsAttention'])
+            self.assertEqual(report['state'], 'RUNNING')
+            marker.touch()
+            main.sample_deployment_health()
+            self.assertEqual(self.client.get(url).json()['history'][-1]['status'], 'HEALTHY')
+            prepare_worker_heartbeat(main.LOGS_DIR / 'orders-1.log')
+            self.assertFalse(marker.exists())
+            deployment['healthCheckEnabled'] = False
+            main.write_json(main.DEPLOYMENTS_FILE, [deployment])
+            self.assertFalse(self.client.get('/api/deployment-health').json()['deployments'][0]['needsAttention'])
+
+    def test_stale_agent_report_separate_from_worker_health(self):
+        item = {'state': 'RUNNING', 'dataPlaneId': 'remote', 'healthReport': {
+            'status': 'UNRESPONSIVE', 'checkedAt': main.now(), 'source': 'runtime-heartbeat'}}
+        self.assertEqual(main.deployment_health(item)['status'], 'UNRESPONSIVE')
+        item['healthReport']['checkedAt'] = '2000-01-01T00:00:00Z'
+        self.assertEqual(main.deployment_health(item)['status'], 'STALE')
+        item.pop('healthReport')
+        item['updatedAt'] = '2000-01-01T00:00:00Z'
+        self.assertEqual(main.deployment_health(item)['status'], 'STALE')
+        item['state'] = 'STOPPED'
+        self.assertEqual(main.deployment_health(item)['status'], 'PENDING')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         root = Path(self.temporary.name)
@@ -135,6 +182,27 @@ class AdministratorTests(unittest.TestCase):
 
     def upload(self, body=None):
         return self.client.post("/api/packages", files={"file": ("orders.mpkg", body or package_bytes(), "application/zip")})
+
+    def test_preflight_requires_secret_names_and_does_not_create_deployment(self):
+        self.assertEqual(self.upload().status_code, 200)
+        target = {"packageId": "orders:1.2.3", "environment": "dev", "dataPlaneId": "localhost"}
+        endpoint = "/api/deployments/preflight"
+        missing = self.client.post(endpoint, json=target)
+        self.assertEqual(missing.status_code, 200, missing.text)
+        self.assertFalse(missing.json()["ready"])
+        self.assertEqual(missing.json()["missingSecrets"], ["DB_PASSWORD"])
+        ready = self.client.post(endpoint, json={**target, "configuredSecretNames": ["DB_PASSWORD"]})
+        self.assertEqual(ready.status_code, 200, ready.text)
+        self.assertTrue(ready.json()["ready"])
+        self.assertEqual(self.client.get("/api/deployments").json(), [])
+        self.assertEqual(main.read_json(main.SECRETS_FILE, {}), {})
+        self.assertEqual(self.client.post(endpoint, json={**target, "environment": "unknown"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/deployments", json=target).status_code, 422)
+        deployed = self.client.post("/api/deployments", json={**target, "secrets": {"DB_PASSWORD": "example-only"}})
+        self.assertEqual(deployed.status_code, 200, deployed.text)
+        repeated = self.client.post(endpoint, json={**target, "configuredSecretNames": ["DB_PASSWORD"]}).json()
+        self.assertTrue(any("already have" in warning for warning in repeated["warnings"]))
+        self.assertEqual(len(self.client.get("/api/deployments").json()), 1)
 
     def test_package_delete_blocks_deployments_then_removes_archive(self):
         package = self.upload().json()
@@ -340,10 +408,20 @@ class AdministratorTests(unittest.TestCase):
 
         wrong_namespace = self.client.post("/api/deployments", headers=headers_a, json={"packageId":"orders:1.2.3", "environment":"dev", "dataPlaneId":plane["id"], "namespace":"team-b", "secrets":{"DB_PASSWORD":"x"}})
         self.assertEqual(wrong_namespace.status_code, 403)
+        preflight = {"packageId":"orders:1.2.3", "environment":"dev", "dataPlaneId":plane["id"], "namespace":"team-a", "configuredSecretNames":["DB_PASSWORD"]}
+        self.assertTrue(self.client.post("/api/deployments/preflight", headers=headers_a, json=preflight).json()["ready"])
+        self.assertEqual(self.client.post("/api/deployments/preflight", headers=headers_b, json=preflight).status_code, 403)
+        self.assertEqual(self.client.post("/api/deployments/preflight", headers={"x-control-plane-key":viewer}, json=preflight).status_code, 403)
         deployed = self.client.post("/api/deployments", headers=headers_a, json={"packageId":"orders:1.2.3", "environment":"dev", "dataPlaneId":plane["id"], "namespace":"team-a", "secrets":{"DB_PASSWORD":"x"}})
         self.assertEqual(deployed.status_code, 200, deployed.text)
         deployment_id = deployed.json()["id"]
         self.assertEqual(self.client.get(f"/api/deployments/{deployment_id}", headers=headers_b).status_code, 404)
+        main.sample_deployment_health()
+        self.assertEqual(self.client.get(f"/api/deployments/{deployment_id}/health?history=true", headers=headers_b).status_code, 404)
+        self.assertTrue(self.client.get(f"/api/deployments/{deployment_id}/health?history=true", headers=headers_a).json()['history'])
+        self.assertEqual(self.client.get('/api/deployment-health', headers=headers_b).json()['deployments'], [])
+        self.assertEqual(self.client.get('/api/deployment-health?teamId=delivery-a', headers=headers_b).status_code, 403)
+        self.assertEqual(self.client.get('/api/deployment-health?teamId=delivery-a').json()['deployments'][0]['id'], deployment_id)
         self.assertEqual(self.client.get("/api/data-planes", headers=headers_a).status_code, 403)
         self.assertEqual(self.client.get("/api/control-plane/overview", headers=headers_a).status_code, 403)
         self.assertEqual(self.client.get("/api/observability", headers=headers_b).json()["summary"]["applications"], 0)

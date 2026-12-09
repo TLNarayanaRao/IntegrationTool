@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import { SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { isXsdSchema } from "./schemaAssets";
 import { xsdStructures } from "./xsdSelection";
 import { newStudioId } from "./studioObjectName";
@@ -145,7 +146,7 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
     if (event.key === "Escape") close();
   }}><form className="runtime-modal task-variables-dialog" role="dialog" aria-modal="true" aria-label={title}
       onSubmit={event => { event.preventDefault(); void save(); }}>
-      <header><b>{title}</b>
+      <header><b className="resource-icon-label">{shared ? <SharedVariableIcon/> : <TaskVariableIcon aria-hidden="true"/>}{title}</b>
         <button type="button" aria-label={shared ? "Close shared variables" : "Close task variables"} onClick={close}>×</button></header>
       <main className="task-variable-fields">
         {taskOwner && <label className="task-variable-owner">
@@ -164,7 +165,8 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
             const rootValue = roots.some(root => root.id === `element|{}${row.schemaRoot}`) ? `{}${row.schemaRoot}` : row.schemaRoot;
             return <div className="task-variable-row" key={row.rowKey}>
               <div className="task-variable-metadata">
-                <label>Variable name<input ref={row.rowKey === pendingFocus.current ? newNameInput : undefined}
+                <label><span className="resource-icon-label">{shared ? <SharedVariableIcon scope={row.scope}/> : <TaskVariableIcon aria-hidden="true"/>}Variable name</span>
+                  <input ref={row.rowKey === pendingFocus.current ? newNameInput : undefined}
                   value={row.name} onChange={event => edit(index, { name: event.target.value })}/></label>
                 <label>Data type<select value={row.dataType} disabled={xml} onChange={event => edit(index, {dataType: event.target.value as VariableType})}>
                   {dataTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}

@@ -168,6 +168,9 @@ def lookup(path: str, ctx: Context) -> Any:
     if path in ctx.properties:
         return ctx.properties[path]
     head, _, rest = path.partition('.')
+    if '[' in head:
+        head = head.split('[', 1)[0]
+        rest = path[len(head):]
     if head == 'properties' and rest in ctx.properties:
         return ctx.properties[rest]
     values = {'input': ctx.input, 'last': ctx.last, 'properties': ctx.properties,
@@ -177,6 +180,14 @@ def lookup(path: str, ctx: Context) -> Any:
     if head not in values:
         if head in ctx.outputs: value = ctx.outputs[head].get('output')
         else: raise KeyError(f'Unknown expression root: {head}')
+    if '[' in rest and re.search(r'\[\d+\]', rest):
+        from .native.mapper import get_path
+
+        missing = object()
+        resolved = get_path(value, rest, missing)
+        if resolved is missing:
+            raise KeyError(f'Invalid indexed expression path: {path}')
+        return resolved
     for part in rest.split('.') if rest else []:
         try:
             if isinstance(value, dict): value = value[part]

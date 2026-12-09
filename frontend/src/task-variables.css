@@ -1,3 +1,6 @@
+.resource-icon-label { display: inline-flex; align-items: center; gap: 5px; }
+.resource-icon-label > svg { flex: none; width: 1em; height: 1em; }
+
 .viewport-modal-layer > .task-variables-dialog {
   display: flex;
   flex-direction: column;

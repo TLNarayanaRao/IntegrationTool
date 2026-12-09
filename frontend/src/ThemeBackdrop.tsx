@@ -1,12 +1,12 @@
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
-import "./dynamic-themes.css";
+import type { CSSProperties } from "react";
+import autumnWoodland from "./assets/autumn-woodland.webp";
 
 const scenes = {
-  "autumn-leaves": { count: 16, size: 11, duration: 19, drift: 95 },
-  "winter-snowfall": { count: 22, size: 4, duration: 14, drift: 42 },
+  "autumn-leaves": { count: 30, size: 10, duration: 16, drift: 95 },
+  "winter-snowfall": { count: 36, size: 3, duration: 14, drift: 42 },
   "firefly-night": { count: 14, size: 3, duration: 23, drift: 90 },
   "spring-petals": { count: 18, size: 9, duration: 17, drift: 104 },
-  "gentle-rain": { count: 20, size: 12, duration: 6, drift: 62 },
+  "gentle-rain": { count: 42, size: 16, duration: 3, drift: 62 },
   "rising-bubbles": { count: 15, size: 8, duration: 14, drift: 52 },
   "northern-lights": { count: 3, size: 0, duration: 20, drift: 120 },
   "meteor-shower": { count: 12, size: 36, duration: 12, drift: 0 },
@@ -17,6 +17,12 @@ const scenes = {
 type Scene = keyof typeof scenes;
 export function isDynamicTheme(theme: string): theme is Scene {
   return Object.prototype.hasOwnProperty.call(scenes, theme);
+}
+
+export function themeScene(theme: string): Scene | undefined {
+  if (theme === "autumn") return "autumn-leaves";
+  if (theme === "snowy") return "winter-snowfall";
+  return isDynamicTheme(theme) ? theme : undefined;
 }
 
 const particles = Object.fromEntries(Object.entries(scenes).map(([theme, scene]) => [
@@ -34,26 +40,14 @@ const particles = Object.fromEntries(Object.entries(scenes).map(([theme, scene])
   }),
 ]));
 
-export default function ThemeBackdrop({theme, enabled, canvas = false}: {theme: string; enabled: boolean; canvas?: boolean}) {
-  const anchor = useRef<HTMLDivElement>(null);
-  const active = enabled && isDynamicTheme(theme);
+export default function ThemeBackdrop({theme, enabled}: {theme: string; enabled: boolean}) {
+  const scene = themeScene(theme);
+  if (!scene) return null;
 
-  useLayoutEffect(() => {
-    const element = anchor.current;
-    const viewport = element?.parentElement;
-    if (!active || !canvas || !element || !viewport) return;
-    // The backdrop follows the canvas viewport without changing its scroll area.
-    const measure = () => element.style.setProperty("--ambient-height", `${viewport.clientHeight}px`);
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    measure();
-    return () => observer.disconnect();
-  }, [active, canvas]);
-
-  if (!active) return null;
-  return <div className={`ambient-anchor${canvas ? " ambient-canvas" : ""}`} ref={anchor} aria-hidden="true">
-    <div className={`ambient-backdrop ambient-${theme}`}>
-      {particles[theme].map((style, index) => <i key={index} style={style}/>)}
+  return <div className="ambient-anchor" data-playback={enabled ? "playing" : "paused"} aria-hidden="true">
+    <div className={`ambient-backdrop ambient-${scene}`}>
+      {scene === "autumn-leaves" && <img className="ambient-forest" src={autumnWoodland} alt="" draggable={false}/>}
+      {isDynamicTheme(theme) && particles[scene].map((style, index) => <i key={index} style={style}/>)}
     </div>
   </div>;
 }

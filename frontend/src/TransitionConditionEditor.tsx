@@ -44,14 +44,15 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
     const schemas = project.schemas.filter(item => !item.library_origin || item.library_origin.public);
     const resources = project.resources.filter(item => !item.library_origin || item.library_origin.public);
     const tasks = project.tasks.filter(item => !item.library_origin || item.library_origin.public);
-    const incoming = upstreamActivitySources(source, task, tasks, schemas, resources, true);
+    const incoming = upstreamActivitySources(source, task, tasks, schemas, resources, true,
+      task.library_origin ? [] : project.shared_variables);
     const runtimeVariables = source ? activityGroupVariables(source, task, tasks, schemas, resources) : [];
     return { sources: incoming, variables: runtimeVariables, paths: mappingCompletionPaths(incoming, [
       ...properties.map(item => `properties.${item.key}`),
       ...runtimeVariables.map(item => `vars.${item.name}`),
       "context.taskId", "context.environment", "context.activityId",
     ]) };
-  }, [source, task, project.tasks, project.schemas, project.resources, properties]);
+  }, [source, task, project.tasks, project.schemas, project.resources, project.shared_variables, properties]);
 
   const clearResult = () => {
     pending.current?.abort();
