@@ -220,7 +220,11 @@ function deskInspectorBody(item, extra) {
     body += '<h4>Administration tools</h4><div class="desk-tool-grid"><button data-desk-tool="compare">Compare configuration</button><button data-desk-tool="backup">Download backup</button><button data-desk-tool="restore">Restore backup</button><button data-desk-tool="actions">More actions</button></div>';
   } else if (desk.tab === 'configuration') {
     const choices = pkg?.environments || [item.environment];
+    const local = (item.dataPlaneId || item.machine) === 'localhost';
+    const versions = state.applications.filter(value => value.teamId === item.teamId && value.applicationId === item.applicationId && value.target === item.target && value.packageId !== item.packageId);
     body = `<p class="desk-help">Changes are validated by the Control Plane. Secret values are write-only.</p><label>Environment<select id="deskConfigEnvironment">${choices.map(env=>`<option value="${esc(env)}" ${item.environment===env?'selected':''}>${esc(env)}</option>`).join('')}</select></label><label>Desired instances<input id="deskConfigInstances" type="number" min="1" max="100" value="${esc(item.desiredInstances||1)}"></label><label class="desk-check"><input id="deskConfigHealth" type="checkbox" ${item.healthCheckEnabled!==false?'checked':''}> Enable health checks</label><label>Update secrets (JSON object; leave empty to keep current values)<textarea id="deskConfigSecrets" rows="4" placeholder='{"KEY":"new value"}'></textarea></label><div class="desk-secret-list"><small>REQUIRED SECRETS</small>${(item.secrets||[]).map(secret=>`<span>${esc(secret.name)} ${status(secret.configured?'CONFIGURED':'MISSING')}</span>`).join('')||'<em>No required secrets</em>'}</div><div class="desk-form-actions"><button data-desk-config="save">Save</button><button class="primary" data-desk-config="redeploy">Save & redeploy</button></div>`;
+    if (local) body += `<h4>Worker recovery and rolling deployment</h4><label class="desk-check"><input id="deskConfigRestart" type="checkbox" ${item.restartOnFailure?'checked':''}> Restart exited workers automatically</label>${item.state==='RUNNING'?
+      `<label>Package for rolling redeploy<select id="deskConfigPackage"><option value="">Current version (${esc(item.packageId)})</option>${versions.map(version=>`<option value="${esc(version.packageId)}">${esc(version.packageId)}</option>`).join('')}</select></label><p class="desk-help">Replace one worker at a time and restore the previous configuration if a replacement fails its startup checks.</p><button data-desk-config="rolling" ${item.configurationPending?'disabled':''}>Rolling redeploy</button>`:''}`;
   } else if (desk.tab === 'starters') {
     body = `<p class="desk-help">Start or stop an event source independently while the application remains deployed.</p>${starters.map(id=>{const task=(pkg?.taskInventory||[]).find(value=>value.id===id);const running=(item.starterStates||{})[id]!=='STOPPED';return `<div class="desk-starter"><span><b>${esc(task?.name||id)}</b><small>${esc(id)}</small></span>${status(running?'STARTED':'STOPPED')}<button data-desk-starter="${running?'stop':'start'}" data-task="${esc(id)}">${running?'Stop':'Start'}</button></div>`}).join('')||deskEmpty('No starters listed', 'The uploaded package did not include starter-task metadata.')}`;
   } else if (desk.tab === 'logs') {
@@ -267,16 +271,20 @@ async function deskInspect(id) {
   }
 }
 
-async function deskSaveConfig(redeploy) {
+async function deskSaveConfig(action) {
   const id = desk.selected;
+  const redeploy = action !== 'save';
+  const rolling = action === 'rolling';
+  const buttons = [...document.querySelectorAll('[data-desk-config]')].filter(button => !button.disabled);
+  buttons.forEach(button => { button.disabled = true; });
   try {
     const raw = q('#deskConfigSecrets').value.trim();
     const secrets = raw ? JSON.parse(raw) : {};
     if (!secrets || Array.isArray(secrets) || typeof secrets !== 'object') throw Error('Secrets must be a JSON object');
-    await api(`/api/deployments/${deskId(id)}/configuration`, {method:'PUT', headers:{'content-type':'application/json'}, body:JSON.stringify({environment:q('#deskConfigEnvironment').value,instances:Number(q('#deskConfigInstances').value),healthCheckEnabled:q('#deskConfigHealth').checked,secrets,redeploy})});
-    toast(redeploy?'Configuration saved and redeploy requested':'Configuration saved');
+    const item = await api(`/api/deployments/${deskId(id)}/configuration`, {method:'PUT', headers:{'content-type':'application/json'}, body:JSON.stringify({environment:q('#deskConfigEnvironment').value,instances:Number(q('#deskConfigInstances').value),healthCheckEnabled:q('#deskConfigHealth').checked,restartOnFailure:q('#deskConfigRestart')?.checked,packageId:rolling?q('#deskConfigPackage')?.value||null:null,secrets,redeploy,rolling})});
+    toast(item.message || 'Configuration saved');
     await load();
-  } catch (error) {toast(error.message,true)}
+  } catch (error) {toast(error.message,true)} finally {buttons.forEach(button => { button.disabled = false; });}
 }
 
 async function deskStarter(action, task) {
@@ -383,7 +391,7 @@ q('#content').addEventListener('click', async event => {
     return;
   }
   if (button.dataset.deskAction) return lifecycle(desk.selected,button.dataset.deskAction);
-  if (button.dataset.deskConfig) return deskSaveConfig(button.dataset.deskConfig==='redeploy');
+  if (button.dataset.deskConfig) return deskSaveConfig(button.dataset.deskConfig);
   if (button.dataset.deskStarter) return deskStarter(button.dataset.deskStarter,button.dataset.task);
   if (button.hasAttribute('data-desk-export-logs')) return downloadDeskLogs();
   if (button.hasAttribute('data-desk-refresh-tab')) return deskInspect(desk.selected);

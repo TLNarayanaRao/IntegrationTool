@@ -17,8 +17,16 @@ test('retry controls appear for outbound operations and exclude inbound receiver
     const defaults=vm.runInContext(`advancedDefaults(${JSON.stringify(kind)},${JSON.stringify(operation)})`,context);
     for(const key of ['retryEnabled','retryCount','retryBackoff','retryMaxIntervalSeconds','retryMaxElapsedSeconds','retryJitter','retryFaultTypes'])assert(key in defaults,key);
   }
-  for(const [kind,operation] of [['rest','receiver'],['amqp','receive'],['kafka','receive'],['jms','receive_message']]){
+  for(const [kind,operation] of [['rest','receiver'],['http','write_precondition'],['amqp','receive'],['kafka','receive'],['jms','receive_message'],['basic','sqs_ack']]){
     assert.equal(vm.runInContext(`Object.keys(advancedDefaults(${JSON.stringify(kind)},${JSON.stringify(operation)})).some(k=>k.startsWith('retry'))`,context),false);
+  }
+});
+
+test('cloud and trading partner retry enablement is opt-in',()=>{
+  for(const operation of ['s3_list','s3_get','s3_put','sqs_send','as2_send','as2_mdn_deliver']){
+    const defaults=vm.runInContext(`advancedDefaults("basic",${JSON.stringify(operation)})`,context);
+    assert.equal(defaults.retryEnabled,false);
+    assert('retryCount' in defaults);
   }
 });
 

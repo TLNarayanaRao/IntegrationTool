@@ -132,15 +132,22 @@ dependencies and deployment dependency declarations.
 
 ## Record streaming for DataCompose and Transformer
 
+Open **Samples → Streaming Order Transformation** for a complete local example. Run **Transform-Orders**. It creates a two-record XML file, normalizes both records to a JSON Lines spool and reads that spool in a second DataCompose activity. The final activity returns an output path and record count. The files are written under `~/.mina-samples` with unique names.
+
+Select **XML records** to stream a document by element. Leave **Record element** empty for direct children of the document root. Enter a local name or `{namespace}localName` to select records under an envelope. Namespaced input properties retain their expanded names. For example, `jsonPointer(${input}, "/{urn:mina:orders}id")` selects the `id` in the sample. XML entity declarations are rejected. XML output serializes one mapped value per configurable record element into a single output document.
+
+Enable **Stage a private input snapshot on disk** when a producer could modify the source in place. A preflight copy uses bounded chunks and the activity deadline, fails when it detects source changes during the copy, and is removed after use. Allow enough space for the input snapshot and the output temporary file. A published JSON Lines output can be reopened independently by downstream branches. Give concurrent runs unique output paths and use normal file retention to clean up published spools.
+
 Expand **Streaming record transformation** in DataCompose policies or Transformer
 configuration. Enable streaming, choose input/output formats and provide file
-paths. Paths can be dynamic expressions, for example `${input.sourceFile}` and
+paths. In the Input tab, map file paths to values from earlier activities or
+environment properties. Paths can be dynamic expressions, for example `${input.sourceFile}` and
 `${properties.outputFile}`. Both paths refer to the machine running the flow;
 an exported application does not carry the user's input files.
 
-- Input formats: a top-level JSON array, JSON Lines or CSV (including quoted
+- Input formats: a top-level JSON array, JSON Lines, XML records or CSV (including quoted
   multiline fields). JSON arrays use an incremental decoder, not a full-file load.
-- Output formats: JSON array, JSON Lines or CSV. Output is written one record at
+- Output formats: JSON array, JSON Lines, XML records or CSV. Output is written one record at
   a time. CSV columns come from the first output row; unexpected later columns
   fail rather than being silently discarded. The Python CSV parser's field-size
   limit also applies.
@@ -149,7 +156,7 @@ an exported application does not carry the user's input files.
   each record or use a separate aggregation step.
 - Multiple Transformer targets write a per-record JSON/JSONL envelope containing
   `payload`, `attributes` and `variables`. They do not accumulate file-sized arrays
-  in flow variables. Multiple-target envelopes cannot use the CSV writer.
+  in flow variables. Multiple-target envelopes use the JSON array or JSON Lines writer.
 - Run/Debug returns `streamed`, `recordsWritten`, `outputFile` and `outputFormat`;
   it does not load the generated file into the activity result. Map & Test tests a
   sample record without opening the configured files.

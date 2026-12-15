@@ -28,6 +28,9 @@ compliance/generated/
 
 backend/.venv/
 backend/data/
+# Keep locally generated Studio password keys out of project checkouts.
+studio-password.key
+.studio-password-*
 backend/build/
 backend/dist/
 backend/*.spec

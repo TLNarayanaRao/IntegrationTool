@@ -2,8 +2,9 @@ export function isAvroSchemaAsset(asset: { name?: string; source_path?: string }
   return /\.avsc$/i.test(asset.source_path || asset.name || "") || /\.avsc$/i.test(asset.name || "");
 }
 
-export function isXsdSchema(text: string) {
-  return text.trimStart().startsWith('<') && /<(?:[\w.-]+:)?schema\b/.test(text) && text.includes("http://www.w3.org/2001/XMLSchema");
+export function isXsdSchema(value: unknown) {
+  return typeof value === "string" && value.trimStart().startsWith('<') &&
+    /<(?:[\w.-]+:)?schema\b/.test(value) && value.includes("http://www.w3.org/2001/XMLSchema");
 }
 
 export function hasXsdDependencies(text: unknown) {

@@ -8,6 +8,7 @@ import threading
 from contextvars import ContextVar
 from typing import Annotated, Literal
 import httpx
+from ipaddress import ip_address
 from .faults import MinaFault
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,9 +22,11 @@ from pydantic import BaseModel, Field, StrictInt, ValidationError
 from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
-from .store import delete_project, get_project, list_projects, list_project_summaries, project_dir, save_project, safe_component
+from .store import delete_project, get_project, list_projects, list_project_summaries, password_cipher, project_dir, save_project, safe_component
+from .password_properties import PasswordProtectionError
 from .project_import import MAX_IMPORT_BYTES, project_payload, read_project_source
 from .runtime import WorkflowRuntime
+from .schedule_preview import preview_cron
 from .file_operations import file_poll_events
 from .flow_intake import event_available as _event_available, timer_repeat
 from .http_transport import HTTPFault
@@ -52,6 +55,10 @@ app = FastAPI(title='MINA Runtime', version='0.1.0')
 @app.exception_handler(HTTPFault)
 async def http_configuration_fault(request: Request,error: HTTPFault):
     return JSONResponse({'detail':str(error),'faultType':error.fault_type},status_code=error.status)
+
+@app.exception_handler(PasswordProtectionError)
+async def password_protection_fault(request: Request, error: PasswordProtectionError):
+    return JSONResponse({'detail': str(error)}, status_code=409, headers={'Cache-Control': 'no-store'})
 runtime = WorkflowRuntime()
 debugger = DebugManager(runtime)
 runtime_states: dict[str, dict] = {}
@@ -202,6 +209,69 @@ class StudioEntryCache:
 
 
 app.add_middleware(StudioEntryCache)
+
+
+def _local_studio_request(request: Request) -> bool:
+    try:
+        local = request.client is not None and ip_address(request.client.host).is_loopback
+    except ValueError:
+        local = False
+    site, origin = request.headers.get('sec-fetch-site'), request.headers.get('origin')
+    return bool(local and request.url.hostname in ('localhost', '127.0.0.1', '::1')
+                and site in (None, 'same-origin')
+                and (site is not None or not origin or origin == str(request.base_url).rstrip('/')))
+
+
+class PortCheckRequest(BaseModel):
+    host: str = Field(min_length=1, max_length=255)
+    port: StrictInt = Field(ge=1, le=65535)
+    timeout_seconds: StrictInt = Field(default=3, ge=1, le=10)
+
+
+@app.post('/api/studio/port-check')
+async def port_check(request: Request, payload: PortCheckRequest):
+    from .port_check import check_port
+
+    headers = {'Cache-Control': 'no-store'}
+    if not _local_studio_request(request):
+        raise HTTPException(403, 'Open TCP Port Check from the local Studio runtime.', headers=headers)
+    try:
+        result = await check_port(payload.host, payload.port, payload.timeout_seconds)
+    except ValueError as error:
+        raise HTTPException(400, str(error), headers=headers) from None
+    return JSONResponse(result, headers=headers)
+
+
+@app.post('/api/studio/passwords')
+async def password_tool(request: Request):
+    headers = {'Cache-Control': 'no-store'}
+    if not _local_studio_request(request):
+        raise HTTPException(403, 'Open the password tool from the local Studio runtime.', headers=headers)
+    if request.headers.get('content-type', '').split(';', 1)[0].lower() != 'application/json':
+        raise HTTPException(415, 'Expected a JSON request.', headers=headers)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 2 * 1024 * 1024:
+            raise HTTPException(413, 'Password tool input is too large.', headers=headers)
+        body.extend(chunk)
+    try:
+        payload = json.loads(body.decode('utf-8'))
+    except (ValueError, RecursionError):
+        raise HTTPException(400, 'Enter a password or encrypted value.', headers=headers) from None
+    if (not isinstance(payload, dict) or payload.get('mode') not in ('encrypt', 'decrypt')
+            or not isinstance(payload.get('value'), str) or not payload['value']):
+        raise HTTPException(400, 'Enter a password or encrypted value.', headers=headers)
+    value = payload['value']
+    cipher = password_cipher()
+    if payload['mode'] == 'encrypt':
+        if len(value.encode('utf-8', errors='surrogatepass')) > 1024 * 1024:
+            raise HTTPException(413, 'Use a password of up to 1 MiB.', headers=headers)
+        result = cipher.encrypt(value)
+    else:
+        result = cipher.decrypt(value.strip())
+        if not isinstance(result, str):
+            result = json.dumps(result, ensure_ascii=False)
+    return JSONResponse({'value': result}, headers=headers)
 
 
 @app.get('/api/studio-diagnostics')
@@ -874,7 +944,7 @@ async def ai_review_flow(request: FlowDesignRequest):
         raise HTTPException(422, str(exc)) from None
 
 @app.get('/api/projects')
-def projects(): return [libraries.studio_project(item) for item in list_projects()]
+def projects(): return [libraries.studio_project(item) for item in list_projects(reveal_passwords=False)]
 
 @app.get('/api/workspace/projects')
 def workspace_projects():
@@ -882,7 +952,7 @@ def workspace_projects():
 
 @app.get('/api/projects/{project_id}')
 def project(project_id: str):
-    item = get_project(project_id)
+    item = get_project(project_id, reveal_passwords=False)
     if not item: raise HTTPException(404, 'Project not found')
     return libraries.studio_project(item)
 
@@ -1141,7 +1211,7 @@ async def remove_project(project_id: str):
 
 @app.get('/api/projects/{project_id}/json')
 def project_json(project_id: str):
-    item = get_project(project_id)
+    item = get_project(project_id, reveal_passwords=False)
     if not item: raise HTTPException(404, 'Project not found')
     filename = re.sub(r'[^A-Za-z0-9_.-]+','-',item.name).strip('-') or item.id
     return Response(json.dumps(libraries.studio_project(item, workspace=True), indent=2), media_type='application/json', headers={'Content-Disposition':f'attachment; filename="{filename}.json"','X-Project-Storage':str(project_dir(project_id))})
@@ -1175,6 +1245,60 @@ def execution_history_detail(project_id: str, execution_id: str):
     entry = execution_history.get_execution(project_id, execution_id)
     if not entry: raise HTTPException(404, 'Execution is no longer in history')
     return JSONResponse(entry, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/projects/{project_id}/mypyunit')
+async def run_mypyunit(project_id: str, payload: dict):
+    from time import perf_counter
+
+    from .mypyunit import check_case, run_case, validate_suite
+
+    project = await asyncio.to_thread(get_project, project_id)
+    if not project:
+        raise HTTPException(404, 'Project not found')
+    environment = payload.get('environment', project.active_environment)
+    if not isinstance(environment, str) or environment not in project.properties:
+        raise HTTPException(400, 'Select an environment in this project')
+    try:
+        if len(json.dumps(payload, allow_nan=False).encode()) > 1024 * 1024:
+            raise ValueError('MYPYUnit request exceeds 1 MiB')
+        cases = await asyncio.to_thread(validate_suite, project, payload.get('suite'))
+        properties = _environment_values(project, environment)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    results = []
+    modes = payload.get('modes', ['Run', 'Debug'])
+    selected = payload.get('caseNumbers', list(range(1, len(cases) + 1)))
+    if (not isinstance(modes, list) or not modes or len(modes) > 2
+            or any(mode not in ('Run', 'Debug') for mode in modes) or len(set(modes)) != len(modes)):
+        raise HTTPException(400, 'Choose Run, Debug, or both')
+    if (not isinstance(selected, list) or not selected or len(selected) > len(cases)
+            or any(type(index) is not int or not 1 <= index <= len(cases) for index in selected)
+            or len(set(selected)) != len(selected)):
+        raise HTTPException(400, 'Choose valid, unique case numbers')
+    complete = True
+    try:
+        async with asyncio.timeout(60):
+            for index in sorted(selected):
+                case = cases[index - 1]
+                for mode in modes:
+                    started = perf_counter()
+                    try:
+                        observation = await run_case(project, case, environment, properties, mode, min(case.get('timeoutSeconds', 5), 30))
+                        result = check_case(case, observation)
+                    except TimeoutError:
+                        result = {'status': 'timeout', 'passed': False, 'errors': ['Case timed out'], 'coverage': []}
+                    except (ValueError, TypeError):
+                        result = {'status': 'error', 'passed': False, 'errors': ['Case could not execute'], 'coverage': []}
+                    # Report assertion outcomes and coverage without returning payloads or logs.
+                    results.append({'case': index, 'name': case.get('name', ''), 'mode': mode,
+                                    'status': result['status'], 'durationMs': round((perf_counter() - started) * 1000, 2),
+                                    'passed': result['passed'],
+                                    'errors': result['errors'], 'coverage': result['coverage']})
+    except TimeoutError:
+        complete = False
+    return {'passed': complete and all(row['passed'] for row in results),
+            'complete': complete, 'planned': len(selected) * len(modes), 'results': results}
 
 
 @app.post('/api/projects/{project_id}/run')
@@ -1297,7 +1421,7 @@ async def stop_project(project_id: str):
 
 @app.get('/api/projects/{project_id}/export')
 def export_project(project_id: str):
-    item = get_project(project_id)
+    item = get_project(project_id, reveal_passwords=False)
     if not item: raise HTTPException(404, 'Project not found')
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -1601,6 +1725,7 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
     for value in properties:
         if value.get('data_type') == 'password': value['value'] = ''
     sensitive = re.compile(r'(password|passwd|secret|token|private.?key|credential|service.?account)', re.I)
+    runtime_reference = re.compile(r'\$\{(?:input|last|activities|vars|context|attributes)(?:[./][\w:-]+|\[\d+\])*\}')
     def scrub(value, path=''):
         if isinstance(value, dict):
             output = {}
@@ -1608,6 +1733,11 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
                 child_path = f'{path}.{key}'.strip('.')
                 location = str(key).lower().endswith(('url','file','path'))
                 is_api_key_map = key == 'openApiApiKeySecrets' and isinstance(child, dict)
+                mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or '.inputMappings.' in child_path)
+                                    and runtime_reference.fullmatch(child))
+                if mapped_reference:
+                    output[key] = child
+                    continue
                 if is_api_key_map or (str(key)=='policyRedisUrl' or sensitive.search(str(key)) and not location) and isinstance(child, (str, bytes)) and not str(child).startswith('${properties.'):
                     output[key] = ''
                     if child: secret_keys.append(child_path)
@@ -2796,6 +2926,22 @@ def script_transform_generate(payload: dict):
         'recommendations': recommendations,
         'reviewRequired': True,
     }
+
+class SchedulePreviewRequest(BaseModel):
+    expression: str = Field(min_length=1, max_length=256)
+    after: datetime | None = None
+    count: StrictInt = Field(default=10, ge=1, le=25)
+
+
+@app.post('/api/schedule-preview')
+async def schedule_preview(payload: SchedulePreviewRequest):
+    start = payload.after if payload.after is not None else datetime.now(timezone.utc)
+    try:
+        result = preview_cron(payload.expression, start, payload.count)
+    except (ValueError, OverflowError) as error:
+        raise HTTPException(400, str(error)) from error
+    return {**result, 'after': start.isoformat()}
+
 
 @app.post('/api/conditions/evaluate')
 def evaluate_condition(payload: dict):

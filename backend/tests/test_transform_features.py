@@ -190,6 +190,8 @@ class TransformFeatureTests(unittest.TestCase):
         from unittest.mock import patch
         from app.transform_engine import execute_activity_async
         async def run(directory):
+            unhandled = []
+            asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unhandled.append(context))
             source = Path(directory) / 'input.jsonl'; target = Path(directory) / 'out.jsonl'
             source.write_text('{"id":1}\n' * 100); target.write_text('previous')
             started = threading.Event()
@@ -205,6 +207,7 @@ class TransformFeatureTests(unittest.TestCase):
                 with self.assertRaises(asyncio.CancelledError): await task
             self.assertEqual(target.read_text(), 'previous')
             self.assertFalse(list(Path(directory).glob('.mina-transform-*')))
+            self.assertEqual(unhandled, [])
         with tempfile.TemporaryDirectory() as directory: asyncio.run(run(directory))
 
     def test_features_run_debug_and_both_archives(self):

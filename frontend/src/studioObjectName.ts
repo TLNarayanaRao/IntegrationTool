@@ -2,6 +2,13 @@ export function studioObjectName(value: string): string {
   return value.trim().replace(/\s+/g, "-");
 }
 
+// Use the same normalized name on the canvas and in mapping references.
+export const activityReferenceName = (value: unknown) => String(value || "Activity")
+  .trim()
+  .replace(/[^A-Za-z0-9_-]+/g, "-")
+  .replace(/-+/g, "-")
+  .replace(/^-|-$/g, "") || "Activity";
+
 export function newStudioId(): string {
   return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,"0")).join("");
 }

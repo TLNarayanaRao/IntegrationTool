@@ -1,0 +1,160 @@
+{
+  "cases": [
+    {
+      "task": "Route-Order",
+      "input": {
+        "orderId": "SO-1001"
+      },
+      "expected": {
+        "accepted": true
+      },
+      "mocks": [],
+      "verify": [
+        {
+          "task": "Route-Order",
+          "activity": "Lookup",
+          "times": 1
+        },
+        {
+          "task": "Route-Order",
+          "activity": "Accepted",
+          "times": 1
+        },
+        {
+          "task": "Route-Order",
+          "activity": "Unavailable",
+          "times": 0
+        }
+      ],
+      "name": "Verify visual mapping",
+      "assertions": [
+        {
+          "on": "result",
+          "path": "/accepted",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "task": "Route-Order",
+      "input": {
+        "orderId": "SO-1001"
+      },
+      "expected": {
+        "accepted": false
+      },
+      "mocks": [
+        {
+          "task": "Route-Order",
+          "activity": "Lookup",
+          "fault": {
+            "message": "Lookup temporarily unavailable",
+            "code": "UNAVAILABLE"
+          }
+        }
+      ],
+      "verify": [
+        {
+          "task": "Route-Order",
+          "activity": "Lookup",
+          "times": 1
+        },
+        {
+          "task": "Route-Order",
+          "activity": "Accepted",
+          "times": 0
+        },
+        {
+          "task": "Route-Order",
+          "activity": "Unavailable",
+          "times": 1
+        }
+      ],
+      "name": "Route a lookup fault",
+      "assertions": [
+        {
+          "on": "fault",
+          "task": "Route-Order",
+          "activity": "Lookup",
+          "path": "/code",
+          "equals": "UNAVAILABLE"
+        }
+      ]
+    },
+    {
+      "name": "Retry once and recover",
+      "task": "Retry-Lookup",
+      "input": {
+        "orderId": "SO-1002"
+      },
+      "assertions": [
+        {
+          "on": "input",
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "attempt": 1,
+          "path": "/orderId",
+          "equals": "SO-1002"
+        },
+        {
+          "on": "fault",
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "attempt": 1,
+          "path": "/code",
+          "equals": "TEMPORARY"
+        },
+        {
+          "on": "output",
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "attempt": 2,
+          "path": "/accepted",
+          "equals": true
+        },
+        {
+          "on": "result",
+          "path": "/accepted",
+          "equals": true
+        },
+        {
+          "on": "result",
+          "path": "/fault",
+          "exists": false
+        }
+      ],
+      "mocks": [
+        {
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "sequence": [
+            {
+              "fault": {
+                "type": "ConnectionError",
+                "code": "TEMPORARY",
+                "message": "Synthetic transient failure"
+              }
+            },
+            {
+              "output": {
+                "accepted": true
+              }
+            }
+          ]
+        }
+      ],
+      "verify": [
+        {
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "times": 2
+        },
+        {
+          "task": "Retry-Lookup",
+          "activity": "Unavailable",
+          "times": 0
+        }
+      ]
+    }
+  ]
+}

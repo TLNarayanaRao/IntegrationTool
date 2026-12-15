@@ -48,3 +48,33 @@ test('the compact mapping field retains autocomplete and Enter validation', asyn
   assert.match(editor, /<MappingExpressionInput value=\{editableExpression\}[^>]*paths=\{completionPaths\}[^>]*onCommit=\{commitMapping\}/);
   assert.doesNotMatch(editor, /className="mapping-(?:constant|function)-editor"/);
 });
+
+test('nested task groups infer relative collection fields and suggest the enclosing item', async () => {
+  const editor = await readFile(new URL('../src/ActivityEditor.tsx', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('ActivityEditor.tsx', editor, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const functions = ast.statements.filter(node => ['activityGroupVariables', 'mappingFocusPaths', 'mappingIterationPaths'].includes(node.name?.text));
+  const compiled = ts.transpileModule(functions.map(node => node.getText(ast)).join('\n'), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText.replace('export function', 'function');
+  const { activityGroupVariables, mappingFocusPaths, mappingIterationPaths } = new Function('boundaryFields',
+    `${compiled}\nreturn { activityGroupVariables, mappingFocusPaths, mappingIterationPaths };`)(() => [
+    { key: 'orders.order.id', type: 'string' },
+    { key: 'orders.order.lines.line.sku', type: 'string' },
+  ]);
+  const groups = [
+    { id: 'orders', name: 'Orders', type: 'iterate', member_activity_ids: ['outer'], config: { source: '${input.orders.order}' } },
+    { id: 'lines', name: 'Lines', type: 'for_each', parent_group_id: 'orders', member_activity_ids: ['inner'], config: { source: 'current-element()/lines/line' } },
+  ];
+  const row = { kind: 'field', field: { path: 'value' }, ancestors: [] };
+  const inner = activityGroupVariables({ id: 'inner' }, { groups });
+  assert.deepEqual(inner.find(variable => variable.name === 'currentElement').fields, [{ key: 'sku', type: 'string' }]);
+  assert.deepEqual(loopFocusSuggestions(mappingFocusPaths(row, new Map(), inner), 'parent').map(item => item.insert), ['parent-item()']);
+
+  const outer = activityGroupVariables({ id: 'outer' }, { groups });
+  assert.ok(!mappingFocusPaths(row, new Map(), outer).includes('parent-item()'));
+  assert.ok(mappingFocusPaths({ ...row, ancestors: ['mappingLoop'] }, new Map([['mappingLoop', {}]]), outer).includes('parent-item()'));
+  const child = { ...row, ancestors: ['mappingLoop'] };
+  const scopes = new Map([['mappingLoop', {}]]);
+  assert.deepEqual(mappingIterationPaths([row, child], scopes, []), ['current-element()']);
+  assert.deepEqual(mappingIterationPaths([row, child], scopes, outer), ['current-element()', 'parent-item()']);
+});

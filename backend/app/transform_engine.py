@@ -112,7 +112,7 @@ def execute_activity(config, payload, attributes=None, variables=None, schemas=(
     if config.get('nativeOnly') and (config.get('xmlStylesheet') or config.get('generatedXmlBinding')):
         raise ValueError('Visual-only mapping requires visual rules. Remove the stylesheet binding from this activity.')
     if retry_boolean(config.get('streamEnabled', False)):
-        if config.get('outputs') and config.get('streamOutputFormat') == 'csv':
+        if config.get('outputs') and config.get('streamOutputFormat') in ('csv', 'xml'):
             raise ScriptTransformError('Multiple streamed targets require JSON or JSON Lines output envelopes')
         from .transform_stream import execute_file
         settings = {**config}
@@ -139,10 +139,15 @@ def execute_activity(config, payload, attributes=None, variables=None, schemas=(
 async def execute_activity_async(*args, **kwargs):
     cancelled = threading.Event()
     task = asyncio.create_task(asyncio.to_thread(execute_activity, *args, **kwargs, cancel=cancelled.is_set))
-    try: return await asyncio.shield(task)
+    try:
+        await asyncio.wait((task,))
+        return task.result()
     except asyncio.CancelledError:
         cancelled.set()
+        def finished(worker):
+            if not worker.cancelled():
+                worker.exception()
+        task.add_done_callback(finished)
         # Drain the owned worker so it cannot silently commit after Stop.
-        try: await asyncio.shield(task)
-        except Exception: pass
+        await asyncio.wait((task,))
         raise

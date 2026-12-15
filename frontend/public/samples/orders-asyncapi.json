@@ -1,0 +1,70 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Order Events",
+    "version": "1.0.0"
+  },
+  "channels": {
+    "orders": {
+      "address": "orders.created.v1",
+      "messages": {
+        "OrderCreated": {
+          "$ref": "#/components/messages/OrderCreated"
+        }
+      }
+    }
+  },
+  "operations": {
+    "publishOrderCreated": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/orders"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/orders/messages/OrderCreated"
+        }
+      ]
+    }
+  },
+  "components": {
+    "messages": {
+      "OrderCreated": {
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "#/components/schemas/OrderCreated"
+        }
+      }
+    },
+    "schemas": {
+      "OrderCreated": {
+        "type": "object",
+        "required": [
+          "eventType",
+          "orderId",
+          "sku",
+          "quantity"
+        ],
+        "properties": {
+          "eventType": {
+            "type": "string",
+            "const": "OrderCreated"
+          },
+          "orderId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sku": {
+            "type": "string",
+            "pattern": "^[A-Z0-9][A-Z0-9-]*$"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

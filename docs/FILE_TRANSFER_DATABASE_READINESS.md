@@ -70,9 +70,82 @@ preventing an oversized compressed payload from being expanded entirely first.
 Zero is unlimited. Select the correct encoding or Binary mode. Deleting a symbolic
 link removes the link itself; filesystem-root deletion is rejected.
 
-**File Checksum** hashes the stored bytes of a regular file with SHA-256 or
-SHA-512. Map the file path and an optional maximum byte limit on Input. The
-activity streams the bytes and returns `algorithm`, `checksum` and `bytesRead`.
+**File Checksum** streams the stored bytes of a regular file with SHA-256,
+SHA-384 or SHA-512. Map the file path and an optional maximum byte limit on
+**Input**. The output includes `algorithm`, `checksum` and `bytesRead`.
+To verify a downloaded file before processing it, map **Expected checksum
+(hexadecimal)** from the manifest or a trusted property. The digest may use
+upper- or lowercase hex. The activity returns `checksumMatched` as true or
+false, so a **Success with Condition** transition can send a mismatched file
+to a quarantine step. Enable **Fail on checksum mismatch** to require an
+expected digest and route mismatches through `FileChecksumMismatchError`.
+The activity only reads the file. A separate flow step handles quarantine or deletion.
+
+### Read a large file in batches
+
+Open **Explore sample projects → File Batch Readers** to load four editable
+subtasks. Select a task and use **Run** or **Debug** with `{}` as input.
+Each task creates a five-record demo file under
+`~/.mina-samples/file-batches/`, processes it in three batches, and returns
+record and batch counts. The sample leaves its small fixture available for inspection.
+
+To read an existing file, supply an absolute path on the runtime machine and an
+optional batch size. The sample skips fixture creation when you supply a path.
+Its XML task selects `{urn:mina:batch:sample}order` by default. Adjust
+**XML record element** for your document. Its JSON task defaults to an array.
+
+```json
+{"path":"D:/incoming/orders.csv","batchSize":8}
+```
+
+For local large-file qualification, run
+`python scripts/verify-file-batch-sample.py --report tmp/file-batch-sample-qualification.json`
+from the source checkout using the runtime Python environment with `psutil`
+installed. The script creates one temporary file at a time and verifies all four
+tasks through Run, Debug, and both Python archives. Use `--size-mib 8` for a
+smaller check.
+
+Use the File palette to add one of these activities.
+
+| Activity | Output records |
+| --- | --- |
+| **Read Delimited File Batches** | UTF-8 CSV or delimited rows, including quoted multiline fields. Enable the header option for objects keyed by column name. Otherwise, each row is an array of values. |
+| **Read Flat File Batches** | One UTF-8 string per line. Map fixed-width lines into fields in the next step. |
+| **Read XML File Batches** | Standalone XML strings with their namespace declarations. Select an element by local name or `{namespace}name`. Leave the selection blank for direct children of the document root. |
+| **Read JSON File Batches** | Parsed items from a top-level array or parsed records from JSON Lines. |
+
+Place the reader and the downstream processing steps inside a **Repeat Until
+True** group. Set the stop condition to the reader's **End of file** output.
+Process the records from the final batch too. A final batch can contain
+records and report `endOfFile: true` at the same time. With an empty input
+collection or no matching XML element, the result has zero records and reports EOF.
+Set the group's iteration limit high enough for your largest input.
+
+The reader resumes within the same activity and task invocation. Callers,
+parallel branches and concurrent jobs start with their own cursors. A fresh job
+starts at the beginning. Use **Restart from beginning** for an explicit rewind and
+set it back to false for subsequent batches. Cursors live in memory and do not
+resume after a process restart. File handles close between batches. The default
+limits are 500 records and 8 MiB of record data per batch, with a 1 MiB per-record
+limit. The byte limits can be adjusted up to 64 MiB for a batch and 4 MiB for a
+record. File size itself has no batch-size limit. Delimited, flat and JSON Lines
+inputs support LF and CRLF line endings.
+
+Write or download the source completely before processing it. An input that changes
+during reading or a malformed record raises an error. Earlier batches may already
+have been processed, so use idempotent downstream steps when a job can be rerun.
+The XML reader rejects DOCTYPE declarations. The batch readers do not modify the input file.
+
+**File Path Parts** extracts the parent directory, filename, stem, final extension,
+drive or share, and absolute-path flag. Choose Windows or POSIX path syntax, or
+leave it on Auto. It also works on paths from a remote system without checking the
+local filesystem.
+
+**Compare File Content** streams two files and returns `identical`, both file
+sizes, and the zero-based `firstDifferenceOffset` when they differ. Map the
+two file paths on Input. Use this activity to detect duplicate deliveries or
+compare an output file with an expected fixture before publishing it.
+
 **File Poller** reports `Created`, `Modified`, or `Deleted` on each file in a batch
 so a flow can route different changes separately.
 Use explicit **Rename File** or **Delete File** steps after successful processing

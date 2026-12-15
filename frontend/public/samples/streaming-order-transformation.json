@@ -1,0 +1,168 @@
+{
+  "id": "sample-streaming-order-transformation",
+  "name": "Streaming Order Transformation",
+  "description": "Create XML, stream its orders into JSON Lines, then replay the spool to publish a JSON summary.",
+  "active_environment": "local",
+  "active_task_id": "Transform-Orders",
+  "properties": {
+    "local": []
+  },
+  "resources": [],
+  "tasks": [
+    {
+      "id": "Transform-Orders",
+      "name": "Transform-Orders",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {}
+        },
+        {
+          "id": "Choose-Paths",
+          "name": "Choose-Paths",
+          "type": "basic",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "base",
+            "inputMappings": {
+              "value": "concat(\"~/.mina-samples/streaming-orders-\", uuid())"
+            }
+          }
+        },
+        {
+          "id": "Write-Orders",
+          "name": "Write-Orders",
+          "type": "file",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "operation": "write",
+            "createDirectories": true,
+            "inputMappings": {
+              "path": "concat(${vars.base}, \".xml\")",
+              "textContent": "\"<orders xmlns=\\\"urn:mina:orders\\\"><order><id>so-101</id><amount>12</amount></order><order><id>so-102</id><amount>43</amount></order></orders>\""
+            }
+          }
+        },
+        {
+          "id": "Normalize-Orders",
+          "name": "Normalize-Orders",
+          "type": "mapper",
+          "position": {
+            "x": 625,
+            "y": 150
+          },
+          "config": {
+            "streamEnabled": true,
+            "streamFreezeInput": true,
+            "streamInputFormat": "xml",
+            "streamRecordElement": "{urn:mina:orders}order",
+            "inputMappings": {
+              "streamInputFile": "concat(${vars.base}, \".xml\")",
+              "streamOutputFile": "concat(${vars.base}, \".jsonl\")"
+            },
+            "streamOutputFormat": "jsonl",
+            "mappings": [
+              {
+                "target": "id",
+                "source": "upper-case(jsonPointer(${input}, \"/{urn:mina:orders}id\"))"
+              },
+              {
+                "target": "amount",
+                "source": "number(jsonPointer(${input}, \"/{urn:mina:orders}amount\"))"
+              }
+            ]
+          }
+        },
+        {
+          "id": "Build-Summary",
+          "name": "Build-Summary",
+          "type": "mapper",
+          "position": {
+            "x": 810,
+            "y": 150
+          },
+          "config": {
+            "streamEnabled": true,
+            "streamInputFormat": "jsonl",
+            "streamOutputFormat": "json",
+            "inputMappings": {
+              "streamInputFile": "${activities.Normalize-Orders.output.outputFile}",
+              "streamOutputFile": "concat(${vars.base}, \"-summary.json\")"
+            },
+            "mappings": [
+              {
+                "target": "order",
+                "source": "${input.id}"
+              },
+              {
+                "target": "amount",
+                "source": "${input.amount}"
+              }
+            ]
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 995,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Choose-Paths",
+          "source": "Start",
+          "target": "Choose-Paths",
+          "type": "success"
+        },
+        {
+          "id": "Choose-Paths-Write-Orders",
+          "source": "Choose-Paths",
+          "target": "Write-Orders",
+          "type": "success"
+        },
+        {
+          "id": "Write-Orders-Normalize-Orders",
+          "source": "Write-Orders",
+          "target": "Normalize-Orders",
+          "type": "success"
+        },
+        {
+          "id": "Normalize-Orders-Build-Summary",
+          "source": "Normalize-Orders",
+          "target": "Build-Summary",
+          "type": "success"
+        },
+        {
+          "id": "Build-Summary-End",
+          "source": "Build-Summary",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

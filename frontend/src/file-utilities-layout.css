@@ -19,6 +19,7 @@
 
 .utility-workbench > main {
   display: block !important;
+  min-width: 0;
   height: 100%;
 }
 
@@ -72,6 +73,27 @@
   word-break: break-word;
 }
 
+.utility-workbench :is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.utility-workbench :is(.utility-toolbar, .compare-syncbar, .utility-pager) button:hover:enabled {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.utility-workbench .compare-headings {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.utility-workbench :is(.compare-headings, .utility-file-heading) span {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: .3rem;
+  overflow-wrap: anywhere;
+}
+
 .utility-workbench textarea.utility-code {
   box-sizing: border-box;
   width: 100%;
@@ -90,8 +112,8 @@
   align-items: center;
   gap: 7px;
   padding: 6px 10px;
-  border-bottom: 1px solid #294b61;
-  background: #081a29;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel2);
 }
 
 .compare-syncbar button {
@@ -99,10 +121,10 @@
   align-items: center;
   gap: 5px;
   padding: 6px 9px;
-  border: 1px solid #315c74;
+  border: 1px solid var(--line);
   border-radius: 5px;
-  background: #102a3c;
-  color: #c4e8f5;
+  background: var(--surface);
+  color: var(--text);
 }
 
 .compare-syncbar button:disabled { opacity: .35; }
@@ -117,9 +139,9 @@
   display: grid;
   min-height: 22px;
   place-items: center;
-  border-right: 1px solid #294556;
-  border-bottom: 1px solid #142b3b;
-  background: #0a1926;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .diff-select input { margin: 0; }
@@ -132,7 +154,7 @@
   flex: 1 1 auto;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 1px;
-  background: #294b61;
+  background: var(--line);
 }
 
 .compare-editors textarea {
@@ -145,19 +167,19 @@
   resize: none;
   border: 0;
   outline: 0;
-  color: #bcefdc;
-  background: #06111b;
+  color: var(--text);
+  background: var(--panel);
   font: 11px/1.55 "DM Mono", Consolas, monospace;
   white-space: pre;
   overflow: auto;
 }
 
-.compare-editors textarea:focus { box-shadow: inset 0 0 0 1px #39c8ef; }
+.compare-editors textarea:focus { box-shadow: inset 0 0 0 1px var(--accent); }
 
 .utility-workbench .utility-toolbar button.active {
-  border-color: #2fc7e9;
-  background: #12445a;
-  color: #ffffff;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--text);
 }
 
 @media (max-width: 1050px) {
@@ -165,7 +187,7 @@
     flex-wrap: wrap;
   }
 
-  .utility-workbench .compare-syncbar {
+  .utility-workbench :is(.compare-syncbar, .utility-pager) {
     flex-wrap: wrap;
   }
 

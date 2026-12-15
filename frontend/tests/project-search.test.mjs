@@ -7,8 +7,11 @@ const scriptUrl = source => 'data:text/javascript;base64,' + Buffer.from(
   ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext}}).outputText,
 ).toString('base64');
 const names = scriptUrl(await readFile(new URL('../src/studioObjectName.ts', import.meta.url), 'utf8'));
+const mapperRules = scriptUrl(await readFile(new URL('../src/mapperLoopMappings.ts', import.meta.url), 'utf8'));
 const source = await readFile(new URL('../src/projectSearch.ts', import.meta.url), 'utf8');
-const {projectSearchIndex, searchProject, projectReferences} = await import(scriptUrl(source.replace('"./studioObjectName"', JSON.stringify(names))));
+const {projectSearchIndex, searchProject, projectReferences} = await import(scriptUrl(source
+  .replace('"./studioObjectName"', JSON.stringify(names))
+  .replace('"./mapperLoopMappings"', JSON.stringify(mapperRules))));
 
 const fixture = {
   active_environment: 'local',
@@ -53,4 +56,47 @@ test('find references includes configured groups, Data Formats and property expr
   assert.deepEqual(projectReferences(fixture,{kind:'schema',id:'format'}).map(row=>row.name),['Parse CSV']);
   assert.deepEqual(projectReferences(fixture,{kind:'schema',id:'document'}).map(row=>row.name),['Records.json']);
   assert.deepEqual(projectReferences(fixture,{kind:'property',id:'orders.topic'}).map(row=>row.name),['Publish Order','Transition condition']);
+});
+
+test('activity output references open exact Input fields, group configuration, and transitions', () => {
+  const project = structuredClone(fixture);
+  const task = project.tasks[0];
+  task.activities.push({id:'map',name:'Map Output',type:'mapper',config:{mappings:[
+    {target:'result.id',source:'${Publish-Order.records[2].id}',occurrenceId:'dup'},
+    {target:'result.disabled',source:'${Publish-Order.records[1].id}',enabled:false},
+    {target:'result.literal',constant:'${Publish-Order.records[1].id}'},
+  ]}});
+  task.activities.push({id:'end',name:'End',type:'end',config:{
+    inputMappings:{'body.id':'${activities.publish.output.id}', '$occurrences':[
+      {target:'body.lines.id',source:'${Publish-Order.id}', occurrenceId:'line-copy'},
+    ]},
+    message:'Order ${publish.id}',
+  }});
+  task.groups.push({id:'gate', name:'Order gate', config:{condition:'${Publish-Order.ok} = true'}});
+  task.transitions.push({id:'after',source:'publish',target:'map',condition:'${publish.ok} = true'});
+  task.transitions.push({id:'literal',source:'map',target:'end',condition:'"${Publish-Order.ok}" = "true"'});
+  const index = projectSearchIndex(project,{});
+  const target = index.find(row => row.kind === 'Activity' && row.name === 'Publish Order').target;
+  assert.deepEqual(target,{kind:'activity',taskId:'main',id:'publish'});
+  const results = projectReferences(project,target);
+  assert.deepEqual(results.map(row=>row.location), [
+    {kind:'inputMapping',taskId:'main',activityId:'map',field:{path:'result.id',occurrenceId:'dup'}},
+    {kind:'inputMapping',taskId:'main',activityId:'end',field:{path:'body.id',occurrenceId:undefined}},
+    {kind:'inputMapping',taskId:'main',activityId:'end',field:{path:'body.lines.id',occurrenceId:'line-copy'}},
+    {kind:'task',id:'main',activityId:'end'},
+    {kind:'group',taskId:'main',id:'gate'},
+    {kind:'transition',taskId:'main',id:'after'},
+  ]);
+  assert.equal(new Set(results.map(row=>row.key)).size,results.length);
+});
+
+test('activity output references distinguish task-local IDs, similar names, and other namespaces', () => {
+  const project = structuredClone(fixture);
+  project.tasks[0].activities.push({id:'local',name:'Local',type:'end',config:{inputMappings:{
+    alias:'${Publish-Order-2.id}', property:'${properties.publish.id}', metadata:'${activities.publish.timing}',
+  }}});
+  project.tasks[1].activities.push({id:'publish',name:'Publish Order',type:'kafka',config:{}},
+    {id:'end',name:'End',type:'end',config:{inputMappings:{body:'${publish.id}'}}});
+  assert.deepEqual(projectReferences(project,{kind:'activity',taskId:'main',id:'publish'}),[]);
+  assert.deepEqual(projectReferences(project,{kind:'activity',taskId:'validate',id:'publish'}).map(row=>row.name),['End']);
 });

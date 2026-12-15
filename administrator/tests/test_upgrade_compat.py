@@ -28,11 +28,12 @@ class UpgradeCompatibilityTests(unittest.TestCase):
             code = '''
 from administrator.app import main
 from fastapi.testclient import TestClient
+from pathlib import Path
 import os, json
 with TestClient(main.app) as client:
     assert client.get('/api/session').status_code == 401
     assert client.get('/api/session', headers={'X-Admin-Key':'upgrade-test-key'}).status_code == 200
-    assert str(main.DATA_DIR) == os.environ['FABRIC_ADMIN_DATA_DIR']
+    assert main.DATA_DIR == Path(os.environ['FABRIC_ADMIN_DATA_DIR']).resolve()
     assert main.env_value('MINA_ADMIN_SECRET_KEY') == 'encryption-test-key'
 print('upgrade-auth-ok')
 '''

@@ -127,9 +127,9 @@ def websocket_exchange(cfg, url, headers):
     import json
     import time
     import urllib.parse
-    from websockets.exceptions import ConnectionClosedOK, WebSocketException
+    from websockets.exceptions import ConnectionClosedOK, InvalidStatus, WebSocketException
     from websockets.sync.client import connect
-    from .http_transport import HTTPFault, jwt_token, number, secure_url, tls_context, validate_authentication
+    from .http_transport import HTTPFault, http_status_fault, jwt_token, number, secure_url, tls_context, validate_authentication
 
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ('ws', 'wss'):
@@ -171,6 +171,8 @@ def websocket_exchange(cfg, url, headers):
                               else {'type':'binary','data':base64.b64encode(value).decode()})
     except TimeoutError:
         raise HTTPFault('WebSocket activity timed out', 'HTTP_TIMEOUT', 504) from None
+    except InvalidStatus as error:
+        raise http_status_fault(error.response.status_code, error.response.headers) from None
     except (OSError, WebSocketException):
         raise HTTPFault('WebSocket exchange failed', 'HTTP_CONNECTIVITY', 502) from None
     return events

@@ -17,3 +17,8 @@ test("reserves a dropdown for each section and expands the sections that fit", (
   assert.deepEqual(expandedRibbonSections(680, expanded, dropdowns), [true, false, false, false, false]);
   assert.deepEqual(expandedRibbonSections(1700, expanded, dropdowns), [true, true, true, true, true]);
 });
+
+test("keeps a designated hover dropdown collapsed even on a wide ribbon", () => {
+  assert.deepEqual(expandedRibbonSections(1300, [250, 450, 230], [76, 76, 76], [false, true, false]), [true, false, true]);
+  assert.deepEqual(expandedRibbonSections(440, [250, 450, 230], [76, 76, 76], [false, true, false]), [true, false, false]);
+});

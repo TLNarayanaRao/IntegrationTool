@@ -10,6 +10,13 @@ import unittest
 from pathlib import Path
 from app.transfer import transfer
 
+# Load the optional native bcrypt dependency before tests that temporarily
+# replace sys.modules. The extension cannot be initialized a second time.
+if importlib.util.find_spec('paramiko') is not None:
+    import paramiko
+else:
+    paramiko = None
+
 
 @contextlib.contextmanager
 def ftp_server(root,tls=None):
@@ -34,7 +41,8 @@ def ftp_server(root,tls=None):
 
 @contextlib.contextmanager
 def sftp_server(root, public_key=None):
-    import paramiko
+    if paramiko is None:
+        raise unittest.SkipTest('Requires optional paramiko adapter')
     class Auth(paramiko.ServerInterface):
         def check_auth_password(self,user,password):return paramiko.AUTH_SUCCESSFUL if (user,password)==('tester','test-only') else paramiko.AUTH_FAILED
         def get_allowed_auths(self,user):return 'password,publickey' if public_key is not None else 'password'
@@ -126,7 +134,7 @@ class TransferNetworkTests(unittest.TestCase):
     def test_ftp_binary_operations_run_debug_and_both_archives(self):
         with tempfile.TemporaryDirectory() as folder,ftp_server(Path(folder)) as connection:self.verify('ftp',connection)
 
-    @unittest.skipUnless(importlib.util.find_spec('paramiko'),'Requires optional paramiko adapter')
+    @unittest.skipUnless(paramiko is not None, 'Requires optional paramiko adapter')
     def test_sftp_binary_operations_run_debug_and_both_archives(self):
         with tempfile.TemporaryDirectory() as folder,sftp_server(Path(folder)) as connection:
             self.verify('sftp',connection)

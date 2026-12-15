@@ -19,6 +19,7 @@ import TransformationTools from "./TransformationTools";
 import TransformerFeatures, {TransformStreamEditor} from "./TransformerFeatures";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import ViewportMenu from "./ViewportMenu";
 import {
   AlertTriangle,
   ArrowRight,
@@ -52,16 +53,11 @@ import { mappingTreeRows, MappingTreeRow } from "./mappingTree";
 import { validateMapping } from "./mappingValidation";
 import DataNodeIcon from "./DataNodeIcon";
 import ActivityIcon from "./ActivityIcon";
-import { newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
+import { activityReferenceName, newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
 const Braces = DataNodeIcon;
 
-// The normalized display name is the graph ID and mapping reference.
-export const activityReferenceName = (value: unknown) => String(value || "Activity")
-  .trim()
-  .replace(/[^A-Za-z0-9_-]+/g, "-")
-  .replace(/-+/g, "-")
-  .replace(/^-|-$/g, "") || "Activity";
+export { activityReferenceName };
 
 type Field = {
   key: string;
@@ -278,20 +274,14 @@ function MappingContextMenu({ menu, value, close, change, remove, duplicate, add
   const [whenCount, setWhenCount] = useState<string | null>(null);
   const [tools, setTools] = useState<"sort" | "variables" | "child" | null>(null);
   useEffect(() => { setWhenCount(null); setTools(null); }, [menu]);
-  const panel = useRef<HTMLDivElement>(null), source = String(mappingSource(value) || "");
-  useEffect(() => {
-    if (!menu || tools) return;
-    const dismiss = (event: PointerEvent) => { if (!panel.current?.contains(event.target as globalThis.Node)) close(); };
-    window.addEventListener("pointerdown", dismiss, true);
-    return () => window.removeEventListener("pointerdown", dismiss, true);
-  }, [menu, close, tools]);
+  const source = String(mappingSource(value) || "");
   if (!menu) return null;
   const apply = (next: StructuredMapping) => { change(next); close(); };
   const loop = menu.visualTools !== false && ['for-each', 'for-each-group'].includes(value?.$rule || value?.operator);
   if (tools) return <MappingToolsDialog mode={tools} menu={menu} rule={value} close={close} save={patch => {
     apply({...value, $rule:value.$rule || value.operator, ...patch});
   }} addChild={(path, expression, custom) => { addChild(path, expression, custom); close(); }}/>;
-  const content = <div ref={panel} className="mapping-context-menu" style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 350)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 455)) }} onPointerDown={(event) => event.stopPropagation()}>
+  return <ViewportMenu className="mapping-context-menu" aria-label="Mapping commands" role="group" x={menu.x} y={menu.y} close={close}>
     <header><DataNodeIcon/><span><b>{menu.label}</b></span></header>
     <button onClick={() => apply({...(value && typeof value === 'object' ? value : {}), $rule:'for-each', operator:'for-each', source:mappingSource(value) || menu.defaultLoopSource || '', select:undefined, constant:undefined})}>For Each…</button>
     <button onClick={() => apply({...(value && typeof value === 'object' ? value : {}), $rule:'for-each-group', operator:'for-each-group', source:mappingSource(value) ?? '', select:undefined, constant:undefined, groupBy:value?.groupBy || ''})}>For Each Group…</button>
@@ -316,8 +306,7 @@ function MappingContextMenu({ menu, value, close, change, remove, duplicate, add
     </section>}
     <button disabled={duplicate ? !canDuplicate : !value} onClick={() => { if (duplicate) duplicate(); else change(typeof value === "object" ? { ...value, duplicateOf: `${menu.path}-${Date.now()}` } : { $rule: "if", source: value, condition: "true()", duplicateOf: `${menu.path}-${Date.now()}` }); close(); }}>Duplicate mapping</button>
     <button disabled={!canDelete} className="danger" onClick={() => { remove(); close(); }}>Delete mapping</button>
-  </div>;
-  return createPortal(content, document.body);
+  </ViewportMenu>;
 }
 
 function MappingToolsDialog({mode, menu, rule, close, save, addChild}: {
@@ -440,7 +429,8 @@ function TreeToggle({ path, label, collapsed, toggle }: { path: string; label: s
 }
 
 export function activityContract(n: any): Contract {
-  const op = n.config.operation || "",
+  const stream = n.config || {};
+  const op = stream.operation || "",
     base: Contract = {
       configuration: [],
       input: [],
@@ -552,6 +542,34 @@ export function activityContract(n: any): Contract {
   if (n.type === "file") {
     const path = f("path", "Filename / directory", "text", "Absolute paths and project-property expressions are supported.");
     const common = [path, f("omitTimestamp", "Omit last-modified metadata", "boolean")];
+    if (op.startsWith("read_batch_")) {
+      const settings: Field[] = [];
+      if (op === "read_batch_delimited") {
+        settings.push(f("delimiter", "Delimiter character", "text", "Defaults to a comma. Enter Tab for tab-delimited files."),
+          f("hasHeader", "First row contains column names", "boolean", "Enable to return objects keyed by column name instead of arrays of column values."));
+      } else if (op === "read_batch_xml") {
+        settings.push(f("recordElement", "XML record element", "text", "A local name or {namespace}name. Blank selects each direct child of the document root."));
+      } else if (op === "read_batch_json") {
+        settings.push({ ...f("jsonLayout", "JSON file layout", "select"), options: ["Array", "JSON Lines"] });
+      }
+      return {
+        configuration: [path, ...settings],
+        input: [d("path", "Filename", "string", true), d("batchSize", "Maximum records per batch", "integer"),
+          d("maxBatchBytes", "Maximum record bytes per batch", "integer"),
+          d("maxRecordBytes", "Maximum bytes per record", "integer"), d("restartReader", "Restart from beginning", "boolean")],
+        output: [d("records", "Records in this batch", "array"), d("count", "Batch record count", "integer"),
+          d("startRecord", "Zero-based first record offset", "integer"), d("endOfFile", "End of file", "boolean"), d("path", "Filename")],
+        errors: [{ type: "FILE_BATCH_READ", description: "Invalid file content, a size limit exceeded, or an input file changed during the read." }],
+      };
+    }
+    if (op === "path_parts") return {
+      configuration: [path, { ...f("pathStyle", "Path style", "select"), options: ["Auto", "Windows", "POSIX"] }],
+      input: [d("path", "File path", "string", true)],
+      output: [d("path", "Input path"), d("parent", "Parent directory"), d("name", "Filename"), d("stem", "Filename without final extension"),
+        d("extension", "Final extension without a dot"), d("drive", "Windows drive or share"), d("absolute", "Absolute path", "boolean"), d("pathStyle", "Resolved path style")],
+      errors: [],
+    };
+    const requireChecksum = ["true", "1", "yes", "on"].includes(String(n.config.failOnChecksumMismatch).trim().toLowerCase());
     const configs: Record<string, Field[]> = {
       read: [...common, { ...f("readAs", "Read as", "select"), options: ["Text", "Binary"] }, f("excludeFileContent", "Exclude file content", "boolean"), f("encoding", "Text encoding"),{...f("compression","Compression","select"),options:["None","GZip"]}],
       write: [...common, { ...f("writeAs", "Write as", "select"), options: ["Text", "Binary"] }, f("encoding", "Text encoding"), f("append", "Append to existing file", "boolean"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean"), f("addLineSeparator", "Add line separator", "boolean"), { ...f("compression", "Compression", "select"), options: ["None", "GZip"] }],
@@ -559,7 +577,9 @@ export function activityContract(n: any): Contract {
       delete: [path, f("recursive", "Remove non-empty directory recursively", "boolean"), f("ignoreMissing", "Ignore missing file", "boolean")],
       rename: [...common, f("destination", "To filename"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean")],
       copy: [...common, f("destination", "Destination filename / directory"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean"), f("preserveAttributes", "Preserve file attributes", "boolean")],
-      checksum: [path, {...f("checksumAlgorithm", "Checksum algorithm", "select"), options:["SHA-256", "SHA-512"]}],
+      compare_content: [path],
+      checksum: [path, { ...f("checksumAlgorithm", "Checksum algorithm", "select"), options: ["SHA-256", "SHA-384", "SHA-512"] },
+        f("failOnChecksumMismatch", "Fail on checksum mismatch", "boolean", "Requires an expected checksum on the Input tab. Routes mismatches through the error transition.")],
       mkdir: [...common, f("createDirectories", "Create missing parent directories", "boolean"),
         f("allowExisting", "Allow an existing directory", "boolean")],
       exists: common,
@@ -573,7 +593,9 @@ export function activityContract(n: any): Contract {
       delete: [d("path", "Filename / directory", "string", true), d("recursive", "Recursive", "boolean")],
       rename: [d("path", "From filename", "string", true), d("destination", "To filename", "string", true)],
       copy: [d("path", "Source filename / directory", "string", true), d("destination", "Destination filename / directory", "string", true)],
-      checksum: [d("path", "Filename", "string", true), d("maxReadBytes","Maximum bytes to hash (0 = unlimited)","integer")],
+      compare_content: [d("path", "Source file path", "string", true), d("comparisonPath", "Comparison file path", "string", true)],
+      checksum: [d("path", "Filename", "string", true), d("maxReadBytes", "Maximum bytes to hash (0 = unlimited)", "integer"),
+        d("expectedChecksum", "Expected checksum (hexadecimal)", "string", requireChecksum)],
       mkdir: [d("path", "Directory path", "string", true), d("createDirectories", "Create missing parent directories", "boolean"),
         d("allowExisting", "Allow an existing directory", "boolean")],
       exists: [d("path", "File or directory path", "string", true)],
@@ -585,8 +607,13 @@ export function activityContract(n: any): Contract {
             d("textContent", "Text file content", "string"), d("binaryContent", "Binary file content", "base64"),
             d("fileInfo.fullName", "Full filename"), d("fileInfo.fileName", "Filename"), d("fileInfo.location", "Location"), d("fileInfo.type", "File type"), d("fileInfo.readProtected", "Read protected", "boolean"), d("fileInfo.writeProtected", "Write protected", "boolean"), d("fileInfo.size", "Size", "integer"), d("fileInfo.lastModified", "Last modified", "dateTime"),
           ]
+        : op === "compare_content"
+          ? [d("path", "Source file path"), d("comparisonPath", "Comparison file path"), d("identical", "File contents match", "boolean"),
+            d("sourceBytes", "Source file size in bytes", "integer"), d("comparisonBytes", "Comparison file size in bytes", "integer"),
+            d("firstDifferenceOffset", "First differing byte offset", "integer")]
         : op === "checksum"
-          ? [d("path","File path"),d("algorithm","Checksum algorithm"),d("checksum","Hexadecimal checksum"),d("bytesRead","Bytes hashed","integer")]
+          ? [d("path", "File path"), d("algorithm", "Checksum algorithm"), d("checksum", "Hexadecimal checksum"),
+            d("bytesRead", "Bytes hashed", "integer"), d("checksumMatched", "Matches expected checksum", "boolean")]
           : op === "mkdir"
             ? [d("path","Directory path"),d("created","Created a new directory","boolean"),d("success","Operation result","boolean"),
               d("fileInfo","Directory metadata","object"),d("fileInfo.fullName","Full directory path")]
@@ -617,6 +644,10 @@ export function activityContract(n: any): Contract {
       input: inputs[op] || [d("path", "Filename / directory", "string", true)],
       output: outputs,
       errors: [
+        ...(op === "checksum" ? [{
+          type: "FileChecksumMismatchError",
+          description: "The file digest differs from the expected checksum and Fail on checksum mismatch is enabled.",
+        }] : []),
         {
           type: "FILE_NOT_FOUND",
           description: "The configured source path does not exist.",
@@ -1524,11 +1555,17 @@ export function activityContract(n: any): Contract {
       ],
     };
   }
+  const streamPaths = stream.streamEnabled ? [
+    d("streamInputFile", "Streaming input file", "string", !stream.streamInputFile),
+    d("streamOutputFile", "Streaming output file", "string", !stream.streamOutputFile),
+  ] : [];
+  const streamOutput = [d("streamed", "Streamed", "boolean"), d("recordsWritten", "Records written", "integer"),
+    d("outputFile", "Output file", "string"), d("outputFormat", "Output format", "string")];
   if (isMapperActivity(n.type))
     return {
       configuration: [],
-      input: [d("source", "Source document", "object", true)],
-      output: [d("result", "Mapped document", "object")],
+      input: stream.streamEnabled ? streamPaths : [d("source", "Source document", "object", true)],
+      output: stream.streamEnabled ? streamOutput : [d("result", "Mapped document", "object")],
       errors: [
         { type: "MAPPING", description: "A mapping expression failed." },
         {
@@ -1540,8 +1577,8 @@ export function activityContract(n: any): Contract {
   if (n.type === "script_transform")
     return {
       configuration: [],
-      input: [d("payload", "Payload", "object"), d("attributes", "Input attributes", "object"), d("variables", "Transform variables", "object")],
-      output: [d("result", "Transformed payload", "object")],
+      input: [d("payload", "Payload", "object"), d("attributes", "Input attributes", "object"), d("variables", "Transform variables", "object"), ...streamPaths],
+      output: stream.streamEnabled ? streamOutput : [d("result", "Transformed payload", "object")],
       errors: [
         { type: "SCRIPT_TRANSFORM_SYNTAX", description: "The transform script could not be parsed." },
         { type: "SCRIPT_TRANSFORM_EXECUTION", description: "A selector, function, coercion, or collection operation failed." },
@@ -1609,6 +1646,92 @@ export function activityContract(n: any): Contract {
       output: [d("result", "Python result", "object"), d("module", "Loaded module"), d("function", "Invoked function")],
       errors: [{ type: "PYTHON_IMPORT", description: "The module or package could not be imported." }, { type: "PYTHON_INVOCATION", description: "The selected Python function raised an exception." }],
     };
+  if (n.type === "basic" && ["watermark_read", "watermark_save"].includes(op)) {
+    const save = op === "watermark_save";
+    return {
+      configuration: [
+        { ...f("watermarkNamespace", "Watermark namespace", "text", "Use the same namespace in both activities. Choose a different namespace for independent integrations."), required: true },
+        f("watermarkStore", "Watermark store file", "text", "Optional runtime-local SQLite path. Both activities must use the same file."),
+      ],
+      input: [
+        d("watermarkKey", "Watermark key", "string", true),
+        d("watermarkStore", "Watermark store file override", "string", false, "Optional runtime path. Overrides the configured store for this execution."),
+        ...(save ? [
+          d("expectedVersion", "Expected version", "integer", true, "Map Version from Read Watermark. Version zero means the key is absent."),
+          d("watermark", "New watermark value", "any", true),
+        ] : []),
+      ],
+      output: [
+        ...(save ? [d("saved", "Watermark saved", "boolean", false, "False when another execution changed the version.")] : []),
+        d("found", "Watermark exists", "boolean", false, "False when this namespace and key have never been saved."),
+        d("version", "Watermark version", "integer", false, "Zero when absent. Otherwise, map this version to Save Watermark."),
+        d("watermark", "Current watermark value", "any"),
+        d("updatedAt", "Last saved time (UTC)", "dateTime", false, "ISO 8601 time of the last successful save, or null when absent."),
+      ],
+      errors: [{ type: "WatermarkStateError", description: "Invalid key, version or value, or the watermark store is unavailable." }],
+    };
+  }
+  if (n.type === "basic" && ["pack_zip_payload", "unpack_zip_payload"].includes(op)) {
+    const pack = op === "pack_zip_payload";
+    const entries = { ...d("entries", "Archive entries", "object[]", pack, "Map a collection or add one entry per file."),
+      minOccurs: "0", maxOccurs: "unbounded", repeating: true };
+    const entryPath = d("entries.entryPath", "Relative entry path", "string", pack, "Use forward slashes for nested paths.");
+    const entryBytes = d("entries.binaryContent", "Base64 file content", "base64", false, "Map Base64 bytes. When packing, map either text or Base64 for each entry.");
+    return {
+      configuration: [],
+      input: [
+        ...(pack ? [entries, entryPath, d("entries.textContent", "UTF-8 text content", "string"), entryBytes,
+          d("payloadCompressionLevel", "Compression level (0–9)", "integer", false, "Zero stores files without compression. The default is six.")]
+          : [d("payload", "ZIP bytes (Base64)", "base64", true)]),
+        d("maxArchiveEntries", "Maximum archive entries", "integer", false, "Defaults to 256. Supports up to 4,096 entries."),
+        d("maxPayloadInputBytes", "Maximum input bytes", "integer"),
+        d("maxPayloadOutputBytes", "Maximum output bytes", "integer"),
+      ],
+      output: [
+        ...(pack ? [d("binaryContent", "ZIP bytes (Base64)", "base64")]
+          : [entries, entryPath, entryBytes, d("entries.byteCount", "File size in bytes", "integer")]),
+        d("entryCount", "File count", "integer"),
+        d("inputBytes", "Input bytes", "integer"),
+        d("outputBytes", "Output bytes", "integer"),
+      ],
+      errors: [{ type: "PayloadCodecError", description: "The entry paths, content, ZIP format, or configured limits did not validate." }],
+    };
+  }
+  if (n.type === "basic" && ["compress_payload", "decompress_payload", "transcode_payload_text"].includes(op)) {
+    const compress = op === "compress_payload", transcode = op === "transcode_payload_text";
+    const encodings = ["UTF-8", "UTF-16LE", "UTF-16BE", "ISO-8859-1", "Windows-1252", "EBCDIC-CP037"];
+    const configuration: Field[] = transcode ? [
+      { ...f("sourceEncoding", "Source encoding", "select"), options: encodings },
+      { ...f("targetEncoding", "Target encoding", "select"), options: encodings },
+    ] : [
+      { ...f("payloadCompression", "Compression format", "select"), options: ["GZIP", "Zlib"] },
+      ...(compress ? [
+        { ...f("payloadSourceFormat", "Input representation", "select"), options: ["Text", "Base64"] },
+        { ...f("sourceEncoding", "Source encoding", "select"), options: encodings, when: (config: any) => config.payloadSourceFormat !== "Base64" },
+      ] : [
+        { ...f("payloadResultFormat", "Output representation", "select"), options: ["Base64", "Text"] },
+        { ...f("targetEncoding", "Output text encoding", "select"), options: encodings, when: (config: any) => config.payloadResultFormat === "Text" },
+      ]),
+    ];
+    const base64 = !compress || n.config.payloadSourceFormat === "Base64";
+    return {
+      configuration,
+      input: [
+        d("payload", base64 ? "Payload (Base64)" : "Payload text", base64 ? "base64" : "string", true),
+        d("maxPayloadInputBytes", "Maximum input bytes", "integer"),
+        d("maxPayloadOutputBytes", "Maximum output bytes", "integer"),
+        ...(compress ? [d("payloadCompressionLevel", "Compression level (0–9)", "integer")] : []),
+      ],
+      output: [
+        d("binaryContent", "Result bytes (Base64)", "base64"),
+        d("inputBytes", "Input bytes", "integer"), d("outputBytes", "Output bytes", "integer"),
+        ...(transcode ? [d("sourceEncoding", "Source encoding"), d("targetEncoding", "Target encoding")] :
+          [d("payloadCompression", "Compression format")]),
+        ...(!compress ? [d("text", "Decoded text")] : []),
+      ],
+      errors: [{ type: "PayloadCodecError", description: "Invalid binary input or compressed data, incompatible character encoding, or a byte limit was exceeded." }],
+    };
+  }
   if (n.type === "basic") {
     const tradingPartner = {...f("resourceId", "Trading Partner profile", "resource"), resourceType:"trading_partner", required:true};
     const ediGuide = [f("allowedTransactionTypes", "Allowed EDI transaction types", "text", "Comma-separated codes such as 850 or ORDERS."), f("transactionRules", "Partner EDI rules (JSON)", "textarea", "Optional requiredSegments and requiredElements keyed by transaction type.")];
@@ -2027,6 +2150,11 @@ function runtimeMappableInputs(node: any, contract: Contract): DataField[] {
   return [...inputs, ...jdbcParameters, ...dynamic];
 }
 
+function isActivityInputSetupField(type: string, field: Field) {
+  return (type !== "catch" || field.key !== "errorType") &&
+    ["text", "textarea", "number", "artifact", "schema", "requestParameters", "mediaType", "mediaTypes"].includes(field.type || "text");
+}
+
 const isParseRender = (node: any) => ["xml", "json", "flat"].includes(node.type);
 
 function formatInputMappings(config: any, contract: Contract) {
@@ -2076,6 +2204,8 @@ const activityDocumentation: Record<string, { summary: string; behavior: string 
   amqp: { summary: "Sends, receives, gets, or dead-letters AMQP messages.", behavior: "The shared connection supports RabbitMQ AMQP 0.9.1/1.0 and AMQP 1.0 broker profiles. Destinations, subscriptions, typed messages, properties, settlement handles, recovery, SSL, sessions, and Azure dead-letter behavior are configured in MINA." },
   excel: { summary: "Reads an Excel workbook and publishes every selected worksheet as nested JSON.", behavior: "Leave Worksheet blank to read every tab. The configured header row becomes field names; dotted headers such as customer.address.city create nested objects. Formula cells can return their cached calculated values." },
   basic: { summary: "Executes the selected general-purpose activity.", behavior: "External Command runs an executable without a shell, accepts stdin/environment/working-directory overrides, can capture or persist stdout and stderr, applies configured line splitting, and publishes the process return code." },
+  pack_zip_payload: { summary: "Packages named files into a ZIP payload.", behavior: "Map Archive entries as a collection or add one mapping per file. Give each entry a relative path and map either UTF-8 text or Base64 bytes. Send or save the Base64 ZIP output using the next activity." },
+  unpack_zip_payload: { summary: "Reads the files inside a ZIP payload.", behavior: "Map the Base64 ZIP bytes from a file, web request, or message. The activity returns repeating entries with paths, byte counts, and Base64 content. Use For Each to process the returned files. Nothing is extracted to disk." },
   ems: { summary: "Sends, receives, browses, or acknowledges EMS messages.", behavior: "Destination, delivery, selector, acknowledgement, and message properties follow the selected EMS operation. Client acknowledgement handles can be passed to Confirm Message." },
   kafka: { summary: "Produces, receives, or commits Apache Kafka records.", behavior: "Broker security comes from the shared Kafka connection. Topic, key, headers, value, partitions, offsets, and acknowledgement handles are available for hierarchical mapping." },
   pubsub: { summary: "Publishes, receives, or acknowledges Google Cloud Pub/Sub messages.", behavior: "Project and credential defaults come from the shared connection. Message data, attributes, ordering keys, and acknowledgement handles remain available on the execution path." },
@@ -2083,7 +2213,7 @@ const activityDocumentation: Record<string, { summary: string; behavior: string 
   mapper: { summary: "Maps execution-path data into a selected target schema.", behavior: "In Input, drop a repeating complex source onto a repeating complex target. Copy-Of copies the whole collection and hides child bindings. For-Each creates editable child bindings for matching names; SmartMap also matches names that differ by underscores or hyphens. The loop shows the collection expression once and child expressions relative to the current item. Run Map & Test to check the output." },
   transform: { summary: "Legacy DataCompose activity retained for project compatibility.", behavior: "Existing Transform nodes continue to execute with DataCompose behavior. New projects should use DataCompose for visual/XPath mappings or Transform for scripts." },
   ai_transform: { summary: "Legacy AI Mapping activity retained for project compatibility.", behavior: "Existing AI Transform nodes continue to use the consolidated DataCompose and its AI recommendation/review workflow." },
-  script_transform: { summary: "Transforms payloads with MINA's embedded transform language.", behavior: "Supports configured script libraries, atomic payload/attribute/variable outputs, visual/script expression synchronization, JSON Schema/XSD contracts and bounded JSON/JSONL/CSV file streaming. Each output reads the original message snapshot. Streaming returns file metadata and validates each record. Map & Test uses the same contracts and engine as Run, Debug and Python exports. See Help for supported module exports and syntax limits." },
+  script_transform: { summary: "Transforms payloads with MINA's embedded transform language.", behavior: "Supports configured script libraries, atomic payload/attribute/variable outputs, visual/script expression synchronization, JSON Schema/XSD contracts and bounded JSON/JSONL/XML/CSV file streaming. Each output reads the original message snapshot. Streaming returns file metadata and validates each record. Map & Test uses the same contracts and engine as Run, Debug and Python exports. See Help for supported module exports and syntax limits." },
   call_task: { summary: "Invokes a reusable Sub Task and waits for its result.", behavior: "Mapped values become the Sub Task Start input. Dynamic Sub Task ID/name is resolved per invocation; the selected Sub Task is its design-time schema and runtime fallback. The Sub Task End output returns to this activity." },
   confirm: { summary: "Acknowledges one or more client-managed messages.", behavior: "Map the acknowledgement handle emitted by an EMS, Kafka, Pub/Sub, or compatible future receiver. The runtime dispatches confirmation to the originating connector." },
   start: { summary: "Defines the task input boundary.", behavior: "For Sub Tasks, the Start schema is the callable input contract. Starter Tasks normally use one external event activity instead." },
@@ -2101,15 +2231,18 @@ function DocumentationStructure({ title, fields }: { title: string; fields: Data
 }
 
 function ActivityDocumentation({ node, contract }: { node: any; contract: Contract }) {
-  const doc = activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : node.type === "http" && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
+  const setupFields = contract.configuration.filter(field => isActivityInputSetupField(node.type, field));
+  const configurationFields = contract.configuration.filter(field => !isActivityInputSetupField(node.type, field));
+  const doc = activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : ["http", "basic"].includes(node.type) && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
     summary: `Executes the ${node.name} activity on the current task path.`,
-    behavior: "Configuration supplies design-time defaults. Input mappings, constants, property expressions, outputs, advanced policies, and documented errors are evaluated by the runtime.",
+    behavior: "Choose resources and operation options in Configuration. Edit defaults or supply runtime field mappings in Input.",
   };
   return <div className="activity-tab activity-documentation">
     <header><BookOpen/><span><h2>{node.name}</h2><small>{node.type} / {node.config?.operation || "default"}</small></span><a href={`/help/index.html#activity-${String(node.type).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${String(node.config?.operation || "default").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`} target="_blank" rel="noreferrer"><BookOpen/> Full activity reference and PDF</a></header>
     <section><h3>Purpose</h3><p>{doc.summary}</p><p>{doc.behavior}</p></section>
     {node.type === "jdbc" && <section className="jdbc-documentation"><h3>Prepared SQL examples</h3><p>Use named parameters in the SQL editor. Each <code>:name</code> is automatically created as a typed field under <b>Input → parameters</b>.</p><pre>{`SELECT id, customer_name, status\nFROM orders\nWHERE status = :status AND created_at >= :fromDate;\n\nUPDATE orders SET status = :status WHERE id = :orderId;`}</pre><p>Choose the JDBC datatype beside every derived parameter. Runtime mappings and constants are converted to that datatype before the prepared statement is executed.</p></section>}
-    <section><h3>Configuration reference</h3>{contract.configuration.length ? <div className="documentation-fields">{contract.configuration.map((field) => <article key={field.key}><b>{field.label}{field.required && " *"}</b><code>{field.type || "text"}</code><p>{field.help || `Sets the ${field.label.toLowerCase()} used by this activity.`}</p></article>)}</div> : <p>This boundary activity has no additional operation configuration.</p>}</section>
+    {([["Configuration reference", configurationFields], ["Input defaults and setup", setupFields]] as const).map(([title, fields]) =>
+      fields.length > 0 && <section key={title}><h3>{title}</h3><div className="documentation-fields">{fields.map(field => <article key={field.key}><b>{field.label}{field.required && " *"}</b><code>{field.type || "text"}</code><p>{field.help || `Sets the ${field.label.toLowerCase()} used by this activity.`}</p></article>)}</div></section>)}
     <DocumentationStructure title="Input contract" fields={runtimeMappableInputs(node, contract)}/>
     <DocumentationStructure title="Output contract" fields={contract.output}/>
     <section><h3>Errors and runtime policy</h3><div className="documentation-errors">{contract.errors.map((error) => <article key={error.type}><code>{error.type}</code><span>{error.description}</span></article>)}</div><p>Use the Errors tab to choose propagate, continue, or transition handling. The Advanced tab controls automatic payload logging and retry behavior for outbound calls.</p></section>
@@ -2205,6 +2338,12 @@ function requiredInputDefaults(
 export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:any[], resources:any[], requiredOnly = false, sharedVariables:SharedVariable[] = []) {
   const config = node.config || {}, issues: Array<{ path: string; error: string; target?: InputTarget }> = [];
   const mapper = isMapperActivity(node.type);
+  if (mapper && config.streamEnabled) {
+    for (const field of activityContract(node).input) {
+      if (field.required && !config.inputMappings?.[field.key])
+        issues.push({path:field.key, error:"Map a streaming file path or set a default in Configuration."});
+    }
+  }
   const contract = mapper ? undefined : resolvedActivityContract(node, task, tasks, schemas, resources, sharedVariables);
   const fields = contract ? dataTreeRows(runtimeMappableInputs(node, contract)) : mapperSchemaFields(config, schemas);
   const types = Object.fromEntries(fields.map(field => [field.path, ("validationType" in field && field.validationType) || field.type || "any"]));
@@ -2265,7 +2404,7 @@ export function activityMappingIssues(node:any, task:any, tasks:any[], schemas:a
 export function mappingImpactFields(node: any, task: any, tasks: any[], schemas: any[], resources: any[]) {
   const config = node.config || {};
   if (isMapperActivity(node.type)) return {
-    input: mapperSchemaFields(config, schemas), source: mapperSourceSchemaFields(config, schemas), output: mapperOutputFields(config, schemas),
+    input: [...mapperSchemaFields(config, schemas), ...(config.streamEnabled ? dataTreeRows(activityContract(node).input) : [])], source: mapperSourceSchemaFields(config, schemas), output: mapperOutputFields(config, schemas),
   };
   const contract = resolvedActivityContract(node, task, tasks, schemas, resources);
   return { input: dataTreeRows(runtimeMappableInputs(node, contract)), source: [], output: dataTreeRows(contract.output) };
@@ -2342,39 +2481,10 @@ export default function ActivityEditor({
     };
   const exceptionTypes = possibleTaskExceptions(task, tasks, schemas || []);
   const nameField = <ActivityNameField key={node.id} node={node} task={task} update={update}/>;
-  if (tab === "documentation") return <ActivityDocumentation node={node} contract={contract} />;
-  if (tab === "configuration")
-    return (
-      <div className="activity-tab contract-config">
-        <div className="contract-heading activity-configuration-heading">
-          <SettingsTitle title={builtInName} iconAsset={iconAsset}/>
-        </div>
-        <div className="contract-grid">
-          {isParseRender(node) ? <div className="activity-display-name"><small>Display name</small><strong>{node.name}</strong></div> : nameField}
-          {isSharedVariableActivity(node) && <label><span className="resource-icon-label">
-            <SharedVariableIcon scope={sharedVariableScope}/>Shared variable resource
-          </span>
-            <select value={sharedVariableResource ? sharedVariableKey(sharedVariableResource) : ""}
-              onChange={event => {
-                const selected = (sharedVariables as SharedVariable[]).find(variable => sharedVariableKey(variable) === event.target.value);
-                if (!selected) return;
-                const next = bindSharedVariableConfig(cfg, selected);
-                update({config: {...next, inputMappingTypes: activityInputMappingTypes(
-                  {...node, config: next}, task, tasks, schemas || [], resources || [], sharedVariables,
-                )}});
-              }}>
-              <option value="" disabled>Select a shared variable</option>
-              {(sharedVariables as SharedVariable[]).map(variable => <option key={sharedVariableKey(variable)} value={sharedVariableKey(variable)}>
-                {variable.name} · {variable.scope === "job" ? "Job" : "Application"}
-              </option>)}
-            </select>
-            {sharedVariableResource && <small>Scope is set in the resource.</small>}
-            {!sharedVariableResource && cfg.sharedVariableId && <small role="alert">The selected resource is missing.</small>}
-            {!sharedVariableResource && !cfg.sharedVariableId && (cfg.name || cfg.inputMappings?.name) &&
-              <small>Existing binding · {cfg.inputMappings?.name || cfg.name} · {cfg.inputMappings?.scope || cfg.scope || "application"}</small>}
-            {manageSharedVariables && <button type="button" onClick={manageSharedVariables}>Manage shared variables</button>}
-          </label>}
-          {node.type !== "timer" && contract.configuration.filter((field) => !(node.type === "call_task" && field.key === "dynamicTaskId") && (!field.when || field.when(derivedConfiguration))).map((field) => field.type === "dataFormat" ? (
+  const configurationFields = node.type === "timer" ? [] : contract.configuration.filter(field =>
+    (!(node.type === "call_task" && field.key === "dynamicTaskId")) && (!field.when || field.when(derivedConfiguration)));
+  const usesInputSetup = (field: Field) => isActivityInputSetupField(node.type, field);
+  const renderConfigurationFields = (fields: Field[]) => fields.map((field) => field.type === "dataFormat" ? (
             <label key={field.key}>{field.label}
               <select value={cfg.dataFormatId || ""} onChange={event => {
                 const mapping = { ...(cfg.inputMappings || {}) };
@@ -2470,8 +2580,15 @@ export default function ActivityEditor({
               createConnection={createConnection}
               httpRole={node.type === "http_listener" || (node.type === "rest" && cfg.operation !== "invoke") || (node.type === "soap" && cfg.operation === "service") ? "http_server" : "http_client"}
             />
-          ))}
-        </div>
+          ));
+  const inputSetupFields = configurationFields.filter(usesInputSetup);
+  const inputSetup = node.type === "basic" && cfg.operation === "get_shared_variable" ? null :
+    <details className="activity-input-setup">
+      <summary>Input defaults and setup</summary>
+      <div className="contract-grid">
+        {nameField}
+        {renderConfigurationFields(inputSetupFields)}
+      </div>
         {node.type === "jdbc" && !["metadata", "health_check"].includes(cfg.operation) && <JdbcDesigner config={cfg} resource={resources.find((resource: any) => resource.id === cfg.resourceId)} properties={properties} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
         {node.type === "timer" && <SchedulerEditor config={cfg} set={set}/>}
         {node.type === "call_task" && <CallTaskRoutingEditor config={cfg} tasks={tasks} properties={properties} set={set}/>}
@@ -2488,11 +2605,55 @@ export default function ActivityEditor({
           <TaskBoundarySchemaEditor node={node} task={task} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
         )}
 
+    </details>;
+
+  if (tab === "documentation") return <ActivityDocumentation node={node} contract={contract} />;
+  if (tab === "configuration")
+    return (
+      <div className="activity-tab contract-config">
+        <div className="contract-heading activity-configuration-heading">
+          <SettingsTitle title={builtInName} iconAsset={iconAsset}/>
+          <strong className="activity-display-name">{node.name}</strong>
+          {node.type === "basic" && cfg.operation === "get_shared_variable" &&
+            <RenameReadOnlyActivity node={node} task={task} update={update}/>}
+        </div>
+        <div className="contract-grid">
+          {isSharedVariableActivity(node) && <label><span className="resource-icon-label">
+            <SharedVariableIcon scope={sharedVariableScope}/>Shared variable resource
+          </span>
+            <select value={sharedVariableResource ? sharedVariableKey(sharedVariableResource) : ""}
+              onChange={event => {
+                const selected = (sharedVariables as SharedVariable[]).find(variable => sharedVariableKey(variable) === event.target.value);
+                if (!selected) return;
+                const next = bindSharedVariableConfig(cfg, selected);
+                update({config: {...next, inputMappingTypes: activityInputMappingTypes(
+                  {...node, config: next}, task, tasks, schemas || [], resources || [], sharedVariables,
+                )}});
+              }}>
+              <option value="" disabled>Select a shared variable</option>
+              {(sharedVariables as SharedVariable[]).map(variable => <option key={sharedVariableKey(variable)} value={sharedVariableKey(variable)}>
+                {variable.name} · {variable.scope === "job" ? "Job" : "Application"}
+              </option>)}
+            </select>
+            {sharedVariableResource && <small>Scope is set in the resource.</small>}
+            {!sharedVariableResource && cfg.sharedVariableId && <small role="alert">The selected resource is missing.</small>}
+            {!sharedVariableResource && !cfg.sharedVariableId && (cfg.name || cfg.inputMappings?.name) &&
+              <small>Existing binding · {cfg.inputMappings?.name || cfg.name} · {cfg.inputMappings?.scope || cfg.scope || "application"}</small>}
+            {manageSharedVariables && <button type="button" onClick={manageSharedVariables}>Manage shared variables</button>}
+          </label>}
+          {renderConfigurationFields(configurationFields.filter(field => !usesInputSetup(field)))}
+        </div>
+
       </div>
     );
   if (tab === "input")
     return isMapperActivity(node.type) ? (
-      <TransformInputEditor key={`${task?.id}:${node.id}`} actions={<>
+      <TransformInputEditor key={`${task?.id}:${node.id}`} before={<>{inputSetup}{cfg.streamEnabled && <details className="mapper-xpath-builder">
+        <summary>Map streaming file paths</summary><InputEditor key={`stream:${task?.id}:${node.id}`} node={node} fields={contract.input}
+          mappings={cfg.inputMappings || {}} set={(inputMappings: any) => update({config: {...cfg, inputMappings}})}
+          properties={properties} sources={upstreamSources} runtimeVariables={groupVariables} customFunctions={customFunctions}
+          inputTargetRequest={inputTargetRequest} removedInputTargets={removedInputTargets}/>
+      </details>}</>} actions={<>
         <button type="button" className="edit-input-mapping ai-mapper-launcher" aria-label="Open AI-assisted DataCompose" onClick={() => setMapperOpen(true)}>
               <WandSparkles /> AI Mapping
             </button>
@@ -2534,8 +2695,11 @@ export default function ActivityEditor({
         runtimeVariables={groupVariables}
         customFunctions={customFunctions}
         updateCustomFunctions={updateCustomFunctions}
-        before={node.type === "avro" ? <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
-          : isParseRender(node) ? <><div className="contract-grid">{nameField}</div>{cfg.operation !== "parse" && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="input" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}</> : null}
+        before={<>
+          {inputSetup}
+          {node.type === "avro" && <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+          {isParseRender(node) && cfg.operation !== "parse" && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="input" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+        </>}
       />
     );
   if (tab === "map_test" && isMapperActivity(node.type))
@@ -2543,7 +2707,7 @@ export default function ActivityEditor({
   if (tab === "map_test" && node.type === "script_transform")
     return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
-    return isMapperActivity(node.type) ? <TransformOutputEditor config={cfg} schemas={schemas}/> : <OutputEditor fields={contract.output} config={cfg} set={set} before={(["xml", "json", "flat"].includes(node.type) && cfg.operation === "parse") ? <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="output" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/> : null}/>;
+    return isMapperActivity(node.type) && !cfg.streamEnabled ? <TransformOutputEditor config={cfg} schemas={schemas}/> : <OutputEditor fields={contract.output} config={cfg} set={set} before={(["xml", "json", "flat"].includes(node.type) && cfg.operation === "parse") ? <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="output" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/> : null}/>;
   if (tab === "advanced")
     return (
       <AdvancedEditor
@@ -2854,13 +3018,19 @@ export function AIMappingAssistance({ config, setConfig, scopeOptions }: any) {
   </div>;
 }
 
+function activityNameError(draft: string, node: any, task: any) {
+  if (!draft.trim()) return "Enter an activity name.";
+  const candidate = activityReferenceName(draft).toLowerCase();
+  const conflict = (task?.activities || []).some((item:any) => item.id !== node.id &&
+    [activityReferenceName(item.name),item.id].some(name => name.toLowerCase() === candidate));
+  return conflict ? "An activity with this name already exists in this task." : "";
+}
+
 function ActivityNameField({node,task,update}: any) {
   const [draft,setDraft] = useState(node.name);
   useEffect(() => setDraft(node.name), [node.name]);
   const candidate = activityReferenceName(draft);
-  const conflict = (task.activities || []).some((item:any) => item.id !== node.id &&
-    [activityReferenceName(item.name),item.id].some(name => name.toLowerCase() === candidate.toLowerCase()));
-  const error = !draft.trim() ? "Enter an activity name." : conflict ? "An activity with this name already exists in this task." : "";
+  const error = activityNameError(draft, node, task);
   const commit = () => {
     if (error) return;
     setDraft(candidate);
@@ -2870,6 +3040,37 @@ function ActivityNameField({node,task,update}: any) {
     onChange={event => setDraft(event.target.value)} onBlur={commit}
     onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setDraft(node.name); }}/>
     {error && <small className="endpoint-setup-error" role="alert">{error}</small>}</label>;
+}
+
+function RenameReadOnlyActivity({node, task, update}: any) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(node.name);
+  const error = activityNameError(draft, node, task);
+  return <>
+    <button type="button" onClick={() => { setDraft(node.name); setOpen(true); }}>Rename activity</button>
+    {open && <ModalLayer>
+      <form className="runtime-modal" role="dialog" aria-modal="true" aria-label="Rename activity"
+        onSubmit={event => {
+          event.preventDefault();
+          if (error) return;
+          const name = activityReferenceName(draft);
+          if (name !== node.name) update({name});
+          setOpen(false);
+        }}
+        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
+        <header><h2>Rename activity</h2></header>
+        <div className="contract-grid">
+          <label>Display name<input value={draft} aria-invalid={!!error} onChange={event => setDraft(event.target.value)}/>
+            {error && <small role="alert" className="endpoint-setup-error">{error}</small>}
+          </label>
+        </div>
+        <footer>
+          <button type="button" onClick={() => setOpen(false)}>Cancel</button>
+          <button type="submit" disabled={!!error}>Rename</button>
+        </footer>
+      </form>
+    </ModalLayer>}
+  </>;
 }
 
 function TaskBoundarySchemaEditor({ node, task, config, schemas, setConfig }: any) {
@@ -3179,7 +3380,7 @@ export function upstreamActivitySources(node: any, task: any, tasks: any[] = [],
   return [...distance.entries()].map(([id, pathDistance]) => {
     const activity = (task.activities || []).find((item: any) => item.id === id);
     if (!activity) return null;
-    const fields = isMapperActivity(activity.type)
+    const fields = isMapperActivity(activity.type) && !activity.config?.streamEnabled
       ? mapperOutputFields(activity.config || {}, schemas).map((field) => ({ key: field.path, label: field.name, type: field.type, repeating: field.repeating, minOccurs: field.minOccurs, maxOccurs: field.maxOccurs, xmlName: field.xmlName, xmlNamespace: field.xmlNamespace, xmlChoices: field.xmlChoices }))
       : resolvedActivityContract(activity, task, tasks, schemas, resources, sharedVariables).output;
     const sourceReference = includeSource ? (pathDistance === 0 ? "last" : `activities.${activity.id}.output`) : undefined;
@@ -3211,37 +3412,45 @@ export function activityGroupVariables(node: any, task: any, tasks: any[] = [], 
     const {type, fields} = includeFields ? variableValueContract(variable, schemas) : {type: variable.data_type || "any", fields: []};
     add({name: variable.name, label: variable.name, type, fields, taskDeclaration: variable, scope: "Task variable", assignable: true});
   }
+  let iterationDepth = 0;
+  let currentFields: DataField[] = [];
   active.forEach((group) => {
     const config = group.config || {}, looping = ["iterate", "for_each", "parallel_for_each", "while", "repeat", "repeat_on_error"].includes(group.type);
     if (["scope", "none", "transaction_jdbc"].includes(group.type) && Array.isArray(config.localVariables)) {
       for (const variable of config.localVariables) if (variable?.name) add({ name: variable.name, label: `${group.name} · local variable`, type: "any", scope: group.name, assignable: true });
     }
     if (looping) {
+      iterationDepth += 1;
       for (const name of new Set([config.indexVariable || "index", "currentIndex"])) {
-        add({ name, label: `${group.name} · iteration index`, type: "integer", scope: group.name, iterationIndex: true });
+        add({ name, label: `${group.name} · iteration index`, type: "integer", scope: group.name, iterationIndex: true, iterationDepth });
       }
     }
     if (["iterate", "for_each", "parallel_for_each"].includes(group.type)) {
       const name = config.currentElementName || config.itemVariable || "currentElement", source = String(config.collection ?? config.source ?? ""), match = source.match(/^\$\{activities\.([^.}]+)\.output(?:\.([^}]+))?\}$/) || source.match(/^\$\{([^.}]+)(?:\.([^}]+))?\}$/);
-      let fields: any[] = [];
-      if (includeFields && match) {
-        let root = match[2] || "";
+      const relative = source.trim().match(/^(?:\.|current\(\)|current-element\(\))((?:\[\d+\])*(?:\/[\w@#%~:-]+(?:\[\d+\])*)*)$/);
+      let fields: DataField[] = [];
+      if (includeFields && (match || relative)) {
+        let root = match?.[2] || "";
         let sourceFields: DataField[] = [];
-        if (match[1] === "input") sourceFields = boundaryFields(task, "start", schemas);
-        else if (match[1] === "vars") {
+        if (relative) {
+          root = relative[1].replace(/\[\d+\]/g, "").split("/").filter(Boolean).join(".");
+          sourceFields = currentFields;
+        } else if (match?.[1] === "input") sourceFields = boundaryFields(task, "start", schemas);
+        else if (match?.[1] === "vars") {
           const [variableName, ...path] = root.split(".");
           sourceFields = variables.find(variable => variable.name === variableName)?.fields || [];
           root = path.join(".");
-        } else {
+        } else if (match) {
           const sourceActivity = (task.activities || []).find((item: any) => item.id === match[1] || activityReferenceName(item.name) === match[1]);
           if (sourceActivity) sourceFields = resolvedActivityContract(sourceActivity, task, tasks, schemas, resources).output;
         }
         fields = sourceFields.filter(field => !root || field.key.startsWith(`${root}.`))
           .map(field => ({ ...field, key: root ? field.key.slice(root.length + 1) : field.key }));
       }
+      currentFields = fields;
       const elementType = !source && group.type === "for_each" && config.start != null && config.end != null ? "integer" : fields.length ? "object" : "any";
-      add({ name, label: `${group.name} · current element`, type: elementType, scope: group.name, fields, iterationItem: true });
-      if (name !== "currentElement") add({ name: "currentElement", label: `${group.name} · current element alias`, type: elementType, scope: group.name, fields, iterationItem: true });
+      add({ name, label: `${group.name} · current element`, type: elementType, scope: group.name, fields, iterationItem: true, iterationDepth });
+      if (name !== "currentElement") add({ name: "currentElement", label: `${group.name} · current element alias`, type: elementType, scope: group.name, fields, iterationItem: true, iterationDepth });
       if (group.type !== "parallel_for_each" && config.accumulateOutput) add({ name: config.accumulatorVariable || `${group.id}Results`, label: `${group.name} · accumulated output`, type: "array", scope: group.name });
     }
     if (group.type === "repeat_on_error") add({ name: "error", label: `${group.name} · current error`, type: "object", scope: group.name });
@@ -3274,7 +3483,7 @@ function CreateFunctionDialog({ names, close, create }: {
     <footer><button type="button" onClick={close}>Cancel</button><button type="submit" className="primary" disabled={!ready}>Create function</button></footer>
   </form></ModalLayer>;
 }
-export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], coercions = {}, xpathFunctions = true, onInsert, initialInputFields }: any) {
+export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], mappingIterationPaths = [], coercions = {}, xpathFunctions = true, onInsert, initialInputFields }: any) {
   customFunctions = customFunctions.length ? customFunctions : properties?.customFunctions || [];
   updateCustomFunctions = updateCustomFunctions || properties?.updateCustomFunctions;
   const [tab, setTab] = useState<"data" | "functions" | "constants">("data"), [search, setSearch] = useState(""), [selectedSource, setSelectedSource] = useState("");
@@ -3340,10 +3549,16 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     setCreatingFunction(false);
   };
   const query = search.toLowerCase(), visibleSources = sources.map((source: ActivitySource) => ({ ...source, fields: source.fields.filter((field) => !query || field.label.toLowerCase().includes(query) || field.key.toLowerCase().includes(query) || source.activity.name.toLowerCase().includes(query)) })).filter((source: ActivitySource) => !query || source.activity.name.toLowerCase().includes(query) || source.fields.length);
+  const hasGroupItem = runtimeVariables.some((variable: any) => variable.iterationItem);
+  const iterationSources = [
+    { label: "Current item", expression: "current-element()", available: hasGroupItem || mappingIterationPaths.includes("current-element()") },
+    { label: "Parent item", expression: "parent-item()", available: (hasGroupItem && runtimeVariables.some((variable: any) => variable.iterationDepth > 1)) || mappingIterationPaths.includes("parent-item()") },
+  ].filter(({ label, expression, available }) => available && `${label} ${expression}`.toLowerCase().includes(query));
   const inputRows = dataTreeRows(initialInputFields ?? sources.find((source: ActivitySource) => source.activity.type === "start")?.inputFields ?? []);
   const inputParents = new Set(inputRows.filter(field => field.depth > 0).map(field => field.path.slice(0, field.path.lastIndexOf("."))));
   const propertyFields = properties.filter((property: any) => property.key.toLowerCase().includes(query)).map((property: any) => d(property.key, property.key.split(".").pop() || property.key, property.data_type));
   const renderData = () => <div className="source-list">
+    {iterationSources.length > 0 && <><h4>ITERATION CONTEXT</h4>{iterationSources.map(({ label, expression }) => item(label, expression, "any"))}</>}
     <h4>EXECUTION PATH OUTPUTS · {visibleSources.length}</h4>
     {!query && item("Initial task input", "${input}", "object", false, 0, !!inputRows.length, true, "input")}
     {inputRows.filter(field => query ? field.path.toLowerCase().includes(query) || field.label.toLowerCase().includes(query)
@@ -3562,7 +3777,7 @@ function ExpandedInputMappingDialog({ title, mappingCount, onClose, onApply, chi
 }
 
 function mappingLoopScopes(rows: MappingTreeRow[]) {
-  return new Map(rows.filter(row => row.kind === "loop" || row.duplicateRoot && ["for-each", "for-each-group"].includes(row.rule?.operator))
+  return new Map(rows.filter(row => row.rule?.enabled !== false && (row.kind === "loop" || row.duplicateRoot && ["for-each", "for-each-group"].includes(row.rule?.operator)))
     .map(row => [row.key, row.rule]));
 }
 
@@ -3571,13 +3786,30 @@ function mappingFocusPaths(row: MappingTreeRow, scopes: Map<string, any>, proces
   const ownScope = row.loopKey || `${row.occurrenceId || "primary"}:${row.field.path}`;
   const loops = row.ancestors.filter(key => !grouping || key !== ownScope).map(key => scopes.get(key)).filter(Boolean);
   const processItem = processVariables.some(variable => variable.iterationItem);
+  const processDepth = processVariables.reduce((depth, variable) => Math.max(depth, variable.iterationDepth || 0), 0);
   if (!loops.length && !grouping && !processItem) {
     return processVariables.some(variable => variable.iterationIndex) ? ["position()"] : [];
   }
   return [".", "current()", "current-element()", "position()", "..",
-    ...(loops.length + Number(grouping) > 1 ? ["parent-item()"] : []),
+    ...(loops.length + Number(grouping) + processDepth > 1 ? ["parent-item()"] : []),
     ...(loops.some(rule => (rule.operator || rule.$rule) === "for-each-group") ? ["current-group()", "current-grouping-key()", "vars.currentGroup", "vars.groupKey"] : []),
     ...loops.flatMap(rule => (rule.loopVariables || []).map((variable:any) => `vars.${variable.name}`))];
+}
+
+function mappingIterationPaths(rows: MappingTreeRow[], scopes: Map<string, any>, variables: any[]) {
+  if (!scopes.size) return [];
+  const paths = new Set<string>();
+  for (const row of rows) {
+    for (const expression of mappingFocusPaths(row, scopes, variables)) {
+      if (expression === "current-element()" || expression === "parent-item()") paths.add(expression);
+    }
+    if (paths.size === 2) break;
+  }
+  return [...paths];
+}
+
+function isIterationSource(expression: string) {
+  return expression === "current-element()" || expression === "parent-item()";
 }
 
 function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, duplicate, sources, focusPaths, computedGrouping = false, onContextMenu, onLoopDrop }: { row: MappingTreeRow; highlighted?: boolean; collapsed: boolean; toggle: (key: string) => void; patch: (value: any) => void; remove: () => void; duplicate?: () => void; sources: any[]; focusPaths: string[]; computedGrouping?: boolean; onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onLoopDrop?: (event: React.DragEvent) => boolean }) {
@@ -3586,6 +3818,7 @@ function LoopMappingRow({ row, highlighted, collapsed, toggle, patch, remove, du
   const paths = ["input", "last", ...focusPaths, ...(computedGrouping ? ["vars.current"] : []), ...(sources || []).flatMap((source: ActivitySource) => [activityReferenceName(source.activity.name), ...source.fields.map(field => `${activityReferenceName(source.activity.name)}.${field.key}`)])];
   return <div tabIndex={-1} data-input-row={row.key} data-input-jump={highlighted || undefined} className={`mapping-loop-row ${row.kind === "grouping" ? "mapping-grouping-row" : ""}`} data-target={row.kind === "loop" ? `${row.key}:source` : undefined} style={{ paddingLeft: 10 + row.depth * 16 }} onContextMenu={event => {event.stopPropagation(); if (row.kind === "loop") onContextMenu?.(event);}} onDragOver={event => {event.preventDefault();event.stopPropagation();}} onDrop={event => {
     event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;
+    if (isIterationSource(value) && !focusPaths.includes(value)) return;
     if(row.kind === "grouping") {
       const source = String(mappingSource(row.rule) || "").replace(/^\$\{|\}$/g, "");
       const path = value.replace(/^\$\{|\}$/g, "");
@@ -3655,6 +3888,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
   const initialInputPaths = useMemo(() => dataTreeRows(initialInputFields ?? []).map(field => `input.${field.path}`), [initialInputFields]);
   const displayRows = useMemo(() => mappingTreeRows(rows, rules, schemaRows), [rows,rules,schemaRows]);
   const focusScopes = useMemo(() => mappingLoopScopes(displayRows), [displayRows]);
+  const iterationPaths = useMemo(() => mappingIterationPaths(displayRows, focusScopes, runtimeVariables), [displayRows, focusScopes, runtimeVariables]);
   const selectInputRow = React.useCallback((row: MappingTreeRow) => setSelected(row.field.path), []);
   const targetSearch = useInputTargetSearch(displayRows, root, inputTargetRequest, tree.reveal, selectInputRow);
   const connectionMappings = useMemo(() => Object.fromEntries(displayRows.filter(row => row.rule && (row.kind === "loop" || row.kind === "field" && !row.loopKey))
@@ -3768,7 +4002,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
   };
 
   return <><div ref={root} className={`activity-tab mapping-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}>
-    <MemoizedDataSourcePane properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions}/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}/>
+    <MemoizedDataSourcePane properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions}/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}/>
     <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
       {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
       {displayRows.length > 0 && <InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
@@ -3808,6 +4042,13 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
           validationType={field.validationType || field.type} sources={sources} extraPaths={[...initialInputPaths, ...runtimeVariables.map((variable:any) => `vars.${variable.name}`), ...mappingFocusPaths(row, focusScopes, runtimeVariables)]} onChange={change}/>;
         return <div key={row.key} tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.occurrenceId ? row.key : field.path} className={`input-tree-row ${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{"--target-depth":row.depth + 1} as React.CSSProperties} onClick={() => setSelected(field.path)} onContextMenu={showMenu} onDragOver={event => {event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {
           event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;
+          if (isIterationSource(value)) {
+            if (row.loopKey || !mappingFocusPaths(row, focusScopes, runtimeVariables).includes(value)) return;
+            if ((canMapStructure || field.repeating) && !row.duplicateRoot) {
+              setRowValue(field.path, field.repeating ? {$rule:"copy-of",source:value} : value, row.occurrenceId);
+              return;
+            }
+          }
           if (offerDrop(row,event)) return;
           if (field.group && event.dataTransfer.getData("sourceComplex") === "true") {
             const sameCardinality = !!field.repeating === (event.dataTransfer.getData("sourceRepeating") === "true");
@@ -4436,7 +4677,7 @@ function mapperSourceSchemaFields(config: any, schemas: any[]) {
     targetSchema: config.sourceSchema, schemaPath: asset?.source_path || asset?.name, schemaDocuments: schemas});
 }
 
-function TransformInputEditor({ config, properties, sources, schemas = [], setSourceCoercions, runtimeVariables = [], setMappings, saveInputDraft, customFunctions, updateCustomFunctions, expanded = false, actions, editorTitle = "DataCompose · Expanded Input Editor", inputTargetRequest, removedInputTargets }: any) {
+function TransformInputEditor({ config, properties, sources, schemas = [], setSourceCoercions, runtimeVariables = [], setMappings, saveInputDraft, customFunctions, updateCustomFunctions, expanded = false, before, actions, editorTitle = "DataCompose · Expanded Input Editor", inputTargetRequest, removedInputTargets }: any) {
   const sourcePaths = useMemo(() => mapperSourceSchemaFields(config, schemas).map(field => 'last.' + field.path),
     [config.sourceSchemaText,config.sourceSchema,config.sourceSchemaId,schemas]);
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
@@ -4493,6 +4734,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
   const removeOccurrence = (occurrenceId: string) => setMappings(removeRepeatOccurrence(mappings, occurrenceId));
   const displayRows = useMemo(() => mappingTreeRows(fields, mappings), [fields, mappings]);
   const focusScopes = useMemo(() => mappingLoopScopes(displayRows), [displayRows]);
+  const iterationPaths = useMemo(() => mappingIterationPaths(displayRows, focusScopes, runtimeVariables), [displayRows, focusScopes, runtimeVariables]);
   const fieldCompletionPaths = (row: MappingTreeRow) => [...sourcePaths, ...runtimeVariables.map((variable:any) => `vars.${variable.name}`), ...mappingFocusPaths(row, focusScopes, runtimeVariables)];
   const selectRow = React.useCallback((row: MappingTreeRow) => { setSelected(row.field.path); setSelectedOccurrence(row.occurrenceId); }, []);
   const targetSearch = useInputTargetSearch(displayRows, root, inputTargetRequest, tree.reveal, selectRow);
@@ -4557,7 +4799,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     }
     setRepeatingDrop(null);
   };
-  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane properties={properties} sources={sources} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" />{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div><InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
+  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" />{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}<InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
     collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}><label><input type="checkbox" checked={selectedConnectionsOnly} onChange={event => setSelectedConnectionsOnly(event.target.checked)}/> Selected connections only</label></InputTargetSearch>
     {visualMapping && setSourceCoercions && <MapperCoercionEditor values={config.sourceCoercions || {}} schemas={schemas} sources={sources} sourcePaths={sourcePaths} mappings={mappings} update={setSourceCoercions}/>}
     {visualMapping && <MapperXPathBuilder config={config} savedSource={selectedRule?.select || selectedRule?.source} target={selected} targetType={selectedField?.type}
@@ -4566,7 +4808,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     <ComplexMappingNotice report={complexDrop} rules={mappings} onField={targetSearch.search} onClose={() => setComplexDrop(null)}/>
     <div className="target-schema-tree">{targetSearch.rows.map(row => {
     if (!targetSearch.active && row.ancestors.some(key => tree.collapsed.has(key))) return null;
-    const field = row.field, rule = row.rule, structural = structuralPaths.has(field.path) || isComplexSchemaType(field.type), canMapStructure = structural && field.repeating;
+    const field = row.field, rule = row.rule, structural = structuralPaths.has(field.path) || isComplexSchemaType(field.type), canMapStructure = structural && (field.repeating || isIterationSource(rule?.source));
     const showMenu = (event: React.MouseEvent) => {
       event.preventDefault();
       selectRow(row);
@@ -4586,6 +4828,15 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
         ...(["for-each","for-each-group"].includes(rule?.operator) ? {select:value || undefined} : {})});
     };
     return <div key={row.key} tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.key} className={`schema-tree-row ${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{paddingLeft:12+row.depth*18}} onClick={() => selectRow(row)} onContextMenu={showMenu} onDragOver={event => {if(structural&&!canMapStructure&&!structuralPaths.has(field.path))return;event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;const repeating = event.dataTransfer.getData("sourceRepeating") === "true";
+      if (isIterationSource(value)) {
+        if (row.loopKey || !mappingFocusPaths(row, focusScopes, runtimeVariables).includes(value)) return;
+        if ((structural || field.repeating) && !row.duplicateRoot) {
+          const type = field.type || "any";
+          const targetType = field.repeating && !/array|\[\]/i.test(type) ? `${type}[]` : type;
+          updateRule(field.path, row.occurrenceId, { operator:field.repeating ? "copy-of" : undefined, source:value, targetType, select:undefined, constant:undefined });
+          return;
+        }
+      }
       if (offerRepeatingDrop(row,event)) return;
       if (structuralPaths.has(field.path) && event.dataTransfer.getData("sourceComplex") === "true") {
         const planned = mapComplexSubtree(fields,mappings,field.path,value,!!field.repeating === repeating ? mappingSources : [],row.occurrenceId);
@@ -4812,7 +5063,7 @@ function AdvancedEditor({ node, value, properties, set }: any) {
   const defaults = {
       logPayload: "${properties.advanced.logPayload}",
       ...(outbound ? {
-        retryEnabled: "${properties.advanced.retryEnabled}",
+        retryEnabled: node.type === "basic" ? false : "${properties.advanced.retryEnabled}",
         retryCount: "${properties.advanced.retryCount}",
         retryIntervalSeconds: "${properties.advanced.retryIntervalSeconds}",
         retryBackoff: "fixed",
@@ -4820,11 +5071,12 @@ function AdvancedEditor({ node, value, properties, set }: any) {
         retryMaxElapsedSeconds: 0,
         retryJitter: false,
         retryFaultTypes: "",
+        retryRespectRetryAfter: properties.find((property: any) => property.key === "advanced.retryRespectRetryAfter")?.value ?? true,
       } : {}),
       ...(supportsCircuit ? activityCircuitDefaults : {}),
     },
     advanced = { ...defaults, ...value },
-    change = (key: string, next: any) => set({ ...advanced, [key]: next }),
+    change = (key: string, next: any) => set({ ...value, [key]: next }),
     mappedLogPropertyKey = String(advanced.logPayload).match(/^\$\{properties\.([^}]+)\}$/)?.[1] || "",
     mappedLogProperty = properties.find((property: any) => property.key === mappedLogPropertyKey),
     visibleLogProperties = properties.filter((property: any) => {
@@ -4920,8 +5172,9 @@ function AdvancedEditor({ node, value, properties, set }: any) {
             <label className="advanced-tree-field">Maximum retry interval (seconds)<input value={advanced.retryMaxIntervalSeconds} placeholder="300 or the base interval, whichever is greater" onChange={e => change("retryMaxIntervalSeconds", e.target.value)}/></label>
             <label className="advanced-tree-field">Retry time budget (seconds, 0 unlimited)<input value={advanced.retryMaxElapsedSeconds} onChange={e => change("retryMaxElapsedSeconds", e.target.value)}/></label>
             <label className="advanced-tree-field">Randomize retry delay<input type="checkbox" checked={advanced.retryJitter === true || String(advanced.retryJitter).toLowerCase() === "true"} onChange={e => change("retryJitter", e.target.checked)}/></label>
-            <label className="advanced-tree-field">Retry fault types or codes<input value={advanced.retryFaultTypes} placeholder="All faults, or comma-separated names" onChange={e => change("retryFaultTypes", e.target.value)}/></label>
+            <label className="advanced-tree-field">Retry fault types or codes<input value={advanced.retryFaultTypes} placeholder="All faults, or e.g. 429, 503" onChange={e => change("retryFaultTypes", e.target.value)}/></label>
           </div>
+          {["http", "rest", "soap"].includes(node.type) && <label className="advanced-tree-field">Honor Retry-After from the server<input type="checkbox" checked={["true", "1", "yes", "on"].includes(String(advanced.retryRespectRetryAfter).trim().toLowerCase())} onChange={e => change("retryRespectRetryAfter", e.target.checked)}/></label>}
           <p>Up to 100 additional attempts. The retry budget prevents starting another attempt after its limit; it does not interrupt an in-flight request. Enable retries for writes only when the destination can safely handle duplicates.</p>
         </article>}
         {supportsCircuit && <article className="advanced-tree-branch">

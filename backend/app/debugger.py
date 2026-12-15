@@ -37,7 +37,8 @@ class _DebugLogs(list):
     def __iadd__(self,values):self.extend(values);return self
 
 class DebugManager:
-    def __init__(self, runtime: WorkflowRuntime):
+    def __init__(self, runtime: WorkflowRuntime, *, step_into_calls=True):
+        self.step_into_calls = step_into_calls
         self.runtime = runtime
         self.sessions: dict[str, dict] = {}
         def limit(name,default):
@@ -65,11 +66,13 @@ class DebugManager:
     def _schedule_branches(self, state, frame, task, edges, target=None):
         trace = state['trace']
         targets = [edge.target for edge in edges]
-        if len(targets) > 1:
+        if target is not None and target != targets[0]:
+            self._redirect(state, frame, target, 'group loop')
+        elif len(targets) > 1:
             stack = frame.setdefault('parallelStack', [])
             plan = parallel_plan([(edge.source, edge.target, edge.type) for edge in task.transitions], targets,
                                  [node.id for node in task.activities if node.type in ('end', 'http_response')],
-                                 boundary=stack[-1]['join'] if stack else None, fork=frame['activityId'])
+                                 boundary=stack[-1]['join'] if stack else None, fork=edges[0].source)
             by_target = defaultdict(deque)
             for edge in edges:
                 by_target[edge.target].append(edge)
@@ -81,8 +84,6 @@ class DebugManager:
                         'branches': [traced(child, thread) for child in part['branches']]}
             self._push_parallel(state, frame, {'join': plan['join'],
                                                 'branches': [traced(part, frame.get('threadId')) for part in plan['branches']]})
-        elif target is not None and target != targets[0]:
-            self._redirect(state, frame, target, 'group loop')
         else:
             trace.edge(frame, edges[0])
             frame['activityId'] = targets[0]
@@ -97,6 +98,8 @@ class DebugManager:
 
     def _start_parallel_part(self, state, frame, part, base):
         frame['context'] = self._branch_context(base)
+        frame['context'].pop('_fileBatchCursors', None)
+        frame['context'].pop('formatCursors', None)
         frame['threadId'] = part['thread']
         trace = state['trace']
         trace.set_thread(part['thread'], 'active')
@@ -394,7 +397,7 @@ class DebugManager:
             source = frame['context']
             ctx = {**source, **{key: deepcopy(source.get(key, {})) for key in
                                ('input', 'last', 'vars', 'context', 'activities', 'tasks', 'properties', '_jobVariables')},
-                   'logs': [], 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': set()}
+                   'logs': [], 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': set(), '_fileBatchCursors': {}}
             ctx['_applicationVariables'] = self.runtime.shared_variables.copy_application(
                 source['_applicationVariables'], source['_variableEnvironment'])
             if 'value' in options:
@@ -591,10 +594,13 @@ class DebugManager:
                 await self.runtime.release_delivery_scope(state['deliveryScope'])
                 trace.finish_job(state['status'])
             if state['status'] == 'failed':
+                await self._rollback_open_groups(state)
                 for frame in state['frames']:
                     context = frame['context']
                     context.pop('_jobVariables', None)
                     context.pop('_applicationVariables', None)
+                    context.pop('_fileBatchCursors', None)
+                    context.pop('formatCursors', None)
                     for name in declared_task_variables(context.get('_process')):
                         context['vars'].pop(name, None)
                     frame.pop('parallelStack', None)
@@ -619,18 +625,7 @@ class DebugManager:
         if drivers:
             await asyncio.wait(drivers, timeout=3)
         await self.runtime.release_delivery_scope(state['deliveryScope'])
-        for frame in reversed(state.get('frames', [])):
-            plans = state.get('groupPlans', {}).get(frame['taskId'], {})
-            while frame['context'].get('groupStack'):
-                group_state = frame['context']['groupStack'].pop()
-                plan = plans.get(group_state.get('id'))
-                if not plan: continue
-                try:
-                    await self.runtime._finish_group(group_state, plan, frame['context'], False)
-                except Exception as exc:
-                    state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'lifecycle', 'message': f'Resource cleanup warning: {exc}', 'sessionId': session_id})
-            frame['context'].get('jdbcTransactions', {}).clear()
-            frame.pop('parallelQueue', None)
+        await self._rollback_open_groups(state)
         state['frames'].clear()
         state.pop('applicationVariables', None)
         state['executionState'] = {'activities': {}, 'tasks': {}}
@@ -642,6 +637,20 @@ class DebugManager:
         if not state['logs'] or state['logs'][-1].get('message') != message:
             state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': message, 'sessionId': session_id})
         return self.view(state)
+
+    async def _rollback_open_groups(self, state):
+        for frame in reversed(state['frames']):
+            plans = state['groupPlans'].get(frame['taskId'], {})
+            context = frame['context']
+            while context.get('groupStack'):
+                group_state = context['groupStack'].pop()
+                if plan := plans.get(group_state['id']):
+                    try:
+                        await self.runtime._finish_group(group_state, plan, context, False)
+                    except Exception as exc:
+                        state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'lifecycle',
+                                              'message': f'Resource cleanup warning: {exc}', 'sessionId': state['id']})
+            context.get('jdbcTransactions', {}).clear()
 
     async def step(self, state: dict, enter_subtask=False):
         trace = state.get('_httpTraceContext')
@@ -679,6 +688,9 @@ class DebugManager:
         if entered is None:
             await self._complete_frame(state, frame, task)
             return
+        if isinstance(entered, list):
+            self._schedule_branches(state, frame, task, entered)
+            return
         if entered != frame['activityId']:
             self._redirect(state, frame, entered, 'group boundary')
             return
@@ -693,7 +705,7 @@ class DebugManager:
         activity_input = ctx['last']
         mocked = '_mockOutput' in state
         try:
-            if activity.type == 'call_task' and not mocked:
+            if self.step_into_calls and activity.type == 'call_task' and not mocked:
                 config = self.runtime.resolve_activity_config(activity, ctx)
                 dynamic_id = self.runtime.resolve(config.get('dynamicTaskId', ''), ctx)
                 target_id = str(dynamic_id or config.get('taskId') or '').strip()
@@ -708,6 +720,7 @@ class DebugManager:
                     mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
                     child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': {}, 'formatCursors': {}}
                     child_context['_iterationFocus'] = {}
+                    child_context['_fileBatchCursors'] = {}
                     call_state, baseline = self.runtime.fork_call_outputs(ctx)
                     child_context.update(call_state)
                     self.runtime.begin_task_outputs(target, mapped, child_context['activities'], child_context['tasks'])
@@ -818,7 +831,7 @@ class DebugManager:
         outgoing = [edge for edge in task.transitions if edge.source == activity.id]
         edges = [] if activity.type in ('end', 'http_response') else self.runtime.select_group_transitions(
             self.runtime.eligible_success_transitions(outgoing, ctx), ctx, plans)
-        target = await self.runtime.leave_group_boundaries(activity.id, edges[0].target if edges else None, ctx, plans)
+        target = await self.runtime.leave_group_for_transitions(activity.id, edges, ctx, plans)
         if target is None:
             await self._complete_frame(state, frame, task)
             return

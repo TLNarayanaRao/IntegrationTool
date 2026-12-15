@@ -24,6 +24,9 @@ from linux_config import read_config, environment
 SOFTWARE = Path(__file__).resolve().parent.parent.parent
 BUNDLE_ROOT = 'software/'
 LAUNCHER = 'scripts/linux/start-control-plane.sh'
+# Only include JSON required by the runtime. Provider and deployment profiles
+# elsewhere in the source tree can contain machine-specific credentials.
+BUNDLED_RUNTIME_DATA = {'backend/app/ai_activity_catalog.json'}
 CHECK_PYTHON_SHARED_LIBRARY = '''
 import ctypes
 from pathlib import Path
@@ -83,7 +86,9 @@ def bundle(output):
                 path = Path(directory) / name
                 if name.startswith('.') or path.is_symlink() or path == output:
                     continue
-                if path.suffix in source_suffixes or path == SOFTWARE / 'administrator/bin/minaadmin':
+                relative = path.relative_to(SOFTWARE).as_posix()
+                if (path.suffix in source_suffixes or relative in BUNDLED_RUNTIME_DATA
+                        or relative == 'administrator/bin/minaadmin'):
                     files.append(path)
     files.extend(SOFTWARE / 'docs' / name for name in
                  ('LINUX_SETUP.md', 'SAP_INTEGRATION.md', 'sap-soak-config.example.json'))

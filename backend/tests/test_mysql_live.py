@@ -13,7 +13,9 @@ import tempfile
 import time
 import unittest
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from app.jdbc import execute,connect,JdbcAdapterError
 
 
@@ -90,6 +92,52 @@ class MySQLLiveTests(unittest.TestCase):
         finally:
             execute(self.config,{'operation':'dynamic','sql':f'DROP PROCEDURE IF EXISTS {procedure}'})
             execute(self.config,{'operation':'dynamic','sql':f'DROP TABLE {table}'})
+
+    def test_empty_loop_fans_out_to_live_mysql_and_http(self):
+        from tests.test_group_operations import group_exit_fanout_project
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        visits = []
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_GET(self):
+                visits.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        table = 'fanout_' + uuid.uuid4().hex
+        execute(self.config, {'operation': 'dynamic', 'sql': f'CREATE TABLE {table}(id INT)'})
+        try:
+            with ThreadingHTTPServer(('127.0.0.1', 0), Endpoint) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    project = group_exit_fanout_project().model_dump()
+                    project['resources'] = [{'id': 'db', 'name': 'Database', 'type': 'jdbc', 'config': self.config}]
+                    activities = {item['id']: item for item in project['tasks'][0]['activities']}
+                    activities['a'].update(type='jdbc', config={'operation': 'insert', 'resourceId': 'db',
+                                                              'sql': f'INSERT INTO {table} VALUES (1)'})
+                    activities['b'].update(type='http', config={'operation': 'request', 'method': 'GET',
+                                                              'url': f'http://127.0.0.1:{server.server_port}/audit',
+                                                              'responseMode': 'full'})
+                    activities['end']['config']['inputMappings'] = {'rows': '${activities.a.output.rowCount}',
+                                                                    'status': '${activities.b.output.statusCode}'}
+                    helper = PythonMapperParityTests()
+                    expected = {'rows': 1, 'status': 204}
+                    helper.assert_studio(project, {'items': []}, expected)
+                    helper.assert_exports(project, {'items': []}, expected, test_zip=True)
+                    rows = execute(self.config, {'sql': f'SELECT COUNT(*) AS count FROM {table}'})['rows']
+                    # Run and Debug execute once each. Each archive runs extracted and zipped.
+                    self.assertEqual(rows, [{'count': 6}])
+                    self.assertEqual(visits, ['/audit'] * 6)
+                finally:
+                    server.shutdown()
+                    thread.join()
+        finally:
+            execute(self.config, {'operation': 'dynamic', 'sql': f'DROP TABLE {table}'})
 
     def test_live_transaction_group_rolls_back_in_run_debug_and_both_archives(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests

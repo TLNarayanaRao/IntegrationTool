@@ -1,0 +1,73 @@
+{
+  "id": "sample-deployment-recovery",
+  "name": "Deployment Recovery",
+  "description": "An isolated timer flow for verifying process replacement and rolling redeploy without connectors or ports.",
+  "active_environment": "local",
+  "active_task_id": "Record-Deployment-Startup",
+  "properties": {
+    "local": []
+  },
+  "resources": [],
+  "tasks": [
+    {
+      "id": "Record-Deployment-Startup",
+      "name": "Record-Deployment-Startup",
+      "kind": "starter",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Timer",
+          "name": "Timer",
+          "type": "timer",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          }
+        },
+        {
+          "id": "Record-Startup",
+          "name": "Record-Startup",
+          "type": "log",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "message": "Deployment recovery sample started"
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {}
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Timer-Record-Startup",
+          "source": "Timer",
+          "target": "Record-Startup",
+          "type": "success"
+        },
+        {
+          "id": "Record-Startup-End",
+          "source": "Record-Startup",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+{
+  "id": "sample-mypyunit",
+  "name": "MYPYUnit Order Routing",
+  "description": "Test visual mapping, fault routing and a two-attempt HTTP retry using saved mocks.",
+  "active_environment": "local",
+  "active_task_id": "Route-Order",
+  "properties": {
+    "local": []
+  },
+  "resources": [],
+  "tasks": [
+    {
+      "id": "Route-Order",
+      "name": "Route-Order",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {}
+        },
+        {
+          "id": "Lookup",
+          "name": "Lookup",
+          "type": "mapper",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "mappings": [
+              {
+                "target": "accepted",
+                "source": "true()"
+              }
+            ]
+          }
+        },
+        {
+          "id": "Accepted",
+          "name": "Accepted",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Unavailable",
+          "name": "Unavailable",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "inputMappings": {
+              "result": "__mina_constant__:{\"accepted\":false}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Lookup",
+          "source": "Start",
+          "target": "Lookup",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Accepted",
+          "source": "Lookup",
+          "target": "Accepted",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Unavailable",
+          "source": "Lookup",
+          "target": "Unavailable",
+          "type": "error"
+        }
+      ]
+    },
+    {
+      "id": "Retry-Lookup",
+      "name": "Retry-Lookup",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {}
+        },
+        {
+          "id": "Lookup",
+          "name": "Lookup",
+          "type": "http",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "operation": "request",
+            "method": "GET",
+            "url": "http://127.0.0.1:1/test-only",
+            "advanced": {
+              "retryEnabled": true,
+              "retryCount": 1,
+              "retryIntervalSeconds": 0
+            }
+          }
+        },
+        {
+          "id": "Accepted",
+          "name": "Accepted",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Unavailable",
+          "name": "Unavailable",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "inputMappings": {
+              "result": "__mina_constant__:{\"accepted\":false}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Lookup",
+          "source": "Start",
+          "target": "Lookup",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Accepted",
+          "source": "Lookup",
+          "target": "Accepted",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Unavailable",
+          "source": "Lookup",
+          "target": "Unavailable",
+          "type": "error"
+        }
+      ]
+    }
+  ]
+}

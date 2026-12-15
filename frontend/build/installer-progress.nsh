@@ -61,15 +61,32 @@
 !ifndef BUILD_UNINSTALLER
   !include "WinMessages.nsh"
 
-  Var MinaSetupChecklist
+  Var MinaSetupPage
 
-  !if "${PRODUCT_NAME}" == "MINA Studio"
-    !define MINA_COMPONENTS_PENDING "[ ] MINA Studio app$\r$\n[ ] Local runtime$\r$\n[ ] Background worker"
-    !define MINA_COMPONENTS_DONE "[x] MINA Studio app$\r$\n[x] Local runtime$\r$\n[x] Background worker"
-  !else
-    !define MINA_COMPONENTS_PENDING "[ ] MINA Control Plane app"
-    !define MINA_COMPONENTS_DONE "[x] MINA Control Plane app"
-  !endif
+  !macro MinaCreateProgressRow ID CLASS STYLE TEXT
+    System::Call 'user32::CreateWindowExW(i 0, w "${CLASS}", w "${TEXT}", i ${STYLE}, i r4, i r5, i r6, i r7, p r0, p ${ID}, p 0, p 0) p.r2'
+    ${If} $2 != 0
+      SendMessage $2 ${WM_SETFONT} $9 1
+    ${EndIf}
+    IntOp $5 $5 + $7
+  !macroend
+
+  !macro MinaCompleteStep ID NEXT
+    ${If} $MinaSetupPage != 0
+    ${AndIfNot} ${Silent}
+      GetDlgItem $R8 $MinaSetupPage ${ID}
+      SendMessage $R8 ${BM_SETCHECK} 1 0
+      GetDlgItem $R8 $MinaSetupPage 6100
+      SendMessage $R8 ${WM_SETTEXT} 0 "STR:${NEXT}"
+      System::Call 'user32::RedrawWindow(p $MinaSetupPage, p 0, p 0, i 0x181)'
+    ${EndIf}
+  !macroend
+
+  !macro MinaSetupError MESSAGE
+    MessageBox MB_OK|MB_ICONSTOP "${MESSAGE}" /SD IDOK
+    SetErrorLevel 1603
+    Quit
+  !macroend
 
   !macro customPageAfterChangeDir
     !if "${PRODUCT_NAME}" == "MINA Studio"
@@ -85,61 +102,97 @@
       !ifdef MINA_INSTALL_KEY_HASH
         !include "${MINA_INSTALLER_HOOK_DIR}\installer-key.nsh"
       !endif
+      !include "${MINA_INSTALLER_HOOK_DIR}\installer-studio-stages.nsh"
     !endif
-    Function MinaShowSetupChecklist
-      StrCpy $MinaSetupChecklist 0
-      FindWindow $0 "#32770" "" $HWNDPARENT
-      GetDlgItem $1 $0 1016 ; NSIS install details list
-      StrCmp $1 0 checklistUnavailable
-      GetDlgItem $2 $0 1027 ; NSIS Show details button
 
-      ; Reuse the native list's DPI-scaled rectangle. Leave the progress bar,
-      ; status line and navigation buttons in their original positions.
+    Function MinaShowSetupChecklist
+      StrCpy $MinaSetupPage 0
+      FindWindow $0 "#32770" "" $HWNDPARENT
+      ${While} $0 != 0
+        GetDlgItem $1 $0 1016 ; NSIS install details list
+        ${If} $1 != 0
+          ${ExitWhile}
+        ${EndIf}
+        FindWindow $0 "#32770" "" $HWNDPARENT $0
+      ${EndWhile}
+      StrCmp $0 0 checklistUnavailable
+
+      ; Reuse the details list's DPI-scaled rectangle and the dialog font.
       System::Call '*(i 0, i 0, i 0, i 0) p.r3'
-      System::Call 'user32::GetWindowRect(p r1, p r3) i.r4'
-      StrCmp $4 0 checklistFree
+      System::Call 'user32::GetWindowRect(p r1, p r3) i.r2'
+      StrCmp $2 0 checklistFree
       System::Call 'user32::MapWindowPoints(p 0, p r0, p r3, i 2)'
       System::Call '*$3(i.r4, i.r5, i.r6, i.r7)'
       IntOp $6 $6 - $4
       IntOp $7 $7 - $5
-      ; WS_CHILD | WS_VISIBLE | SS_NOPREFIX, with the normal dialog font.
-      System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x50000080, i r4, i r5, i r6, i r7, p r0, p 0, p 0, p 0) p.s'
-      Pop $MinaSetupChecklist
-      StrCmp $MinaSetupChecklist 0 checklistFree
-      SendMessage $1 ${WM_GETFONT} 0 0 $4
-      SendMessage $MinaSetupChecklist ${WM_SETFONT} $4 1
+      IntOp $7 $7 / 6
+      StrCmp $7 0 checklistFree
+      SendMessage $1 ${WM_GETFONT} 0 0 $9
+
+      ; BS_CHECKBOX is a status indicator. It only changes via BM_SETCHECK.
+      !if "${PRODUCT_NAME}" == "MINA Studio"
+        !insertmacro MinaCreateProgressRow 6100 STATIC 0x50000080 "Preparing and unpacking the installation package..."
+        !insertmacro MinaCreateProgressRow 6101 BUTTON 0x50000002 "Prepare and unpack the installation package"
+        !insertmacro MinaCreateProgressRow 6102 BUTTON 0x50000002 "Install MINA Studio files"
+        !insertmacro MinaCreateProgressRow 6103 BUTTON 0x50000002 "Install local runtime"
+        !insertmacro MinaCreateProgressRow 6104 BUTTON 0x50000002 "Install background worker"
+      !else
+        !insertmacro MinaCreateProgressRow 6100 STATIC 0x50000080 "Unpacking and installing MINA Control Plane..."
+        !insertmacro MinaCreateProgressRow 6102 BUTTON 0x50000002 "Install MINA Control Plane files"
+      !endif
+      !insertmacro MinaCreateProgressRow 6105 BUTTON 0x50000002 "Register the application and create shortcuts"
+      StrCmp $2 0 checklistFree
+      StrCpy $MinaSetupPage $0
       ShowWindow $1 0
-      StrCmp $2 0 +2
+      GetDlgItem $2 $0 1027 ; Show details button
+      ${If} $2 != 0
         ShowWindow $2 0
-      SendMessage $MinaSetupChecklist ${WM_SETTEXT} 0 "STR:In progress: Preparing setup and installing files$\r$\n$\r$\n${MINA_COMPONENTS_PENDING}$\r$\n[ ] Windows registration and shortcuts"
+      ${EndIf}
       checklistFree:
         System::Free $3
       checklistUnavailable:
     FunctionEnd
+  !macroend
 
-    Function MinaPackagedFilesInstalled
-      StrCmp $MinaSetupChecklist "" done
-      StrCmp $MinaSetupChecklist 0 done
-      SendMessage $MinaSetupChecklist ${WM_SETTEXT} 0 "STR:In progress: Registering the app and setting up shortcuts$\r$\n$\r$\n${MINA_COMPONENTS_DONE}$\r$\n[ ] Windows registration and shortcuts"
-      System::Call 'user32::UpdateWindow(p $MinaSetupChecklist)'
-      done:
-    FunctionEnd
+  ; Studio's staged extraction hook checks its files before completing each row.
+  ; Control Plane still installs its single payload through Electron Builder.
+  !macro MinaAfterPackagedFiles
+    !if "${PRODUCT_NAME}" != "MINA Studio"
+      !insertmacro MinaCompleteStep 6102 "Registering MINA Control Plane..."
+    !endif
   !macroend
 
   !macro customFiles_x64
-    Call MinaPackagedFilesInstalled
+    !insertmacro MinaAfterPackagedFiles
   !macroend
   !macro customFiles_arm64
-    Call MinaPackagedFilesInstalled
+    !insertmacro MinaAfterPackagedFiles
   !macroend
   !macro customFiles_ia32
-    Call MinaPackagedFilesInstalled
+    !insertmacro MinaAfterPackagedFiles
   !macroend
 
   !macro customInstall
-    ${IfNot} ${Silent}
-    ${AndIf} $MinaSetupChecklist != 0
-      SendMessage $MinaSetupChecklist ${WM_SETTEXT} 0 "STR:Setup steps completed$\r$\n$\r$\n${MINA_COMPONENTS_DONE}$\r$\n[x] Windows registration and shortcuts"
-    ${EndIf}
+    !if "${PRODUCT_NAME}" == "MINA Studio"
+      ReadRegStr $R8 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${If} $R8 != $INSTDIR
+      ${OrIfNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+        !insertmacro MinaSetupError "Setup could not register MINA Studio with Windows."
+      ${EndIf}
+      ${If} $keepShortcuts == "false"
+        !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
+          ${IfNot} ${FileExists} "$newStartMenuLink"
+            !insertmacro MinaSetupError "Setup could not create the MINA Studio Start menu shortcut."
+          ${EndIf}
+        !endif
+        !ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
+          ${IfNot} ${isNoDesktopShortcut}
+          ${AndIfNot} ${FileExists} "$newDesktopLink"
+            !insertmacro MinaSetupError "Setup could not create the MINA Studio desktop shortcut."
+          ${EndIf}
+        !endif
+      ${EndIf}
+    !endif
+    !insertmacro MinaCompleteStep 6105 "Installation complete."
   !macroend
 !endif

@@ -125,6 +125,17 @@ def _service_account_info(config: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _authentication_mode(config):
+    mode = str(config.get('authenticationType') or '').strip().lower()
+    if not mode and str(config.get('emulatorHost') or '').strip():
+        return 'emulator'
+    return mode or 'service account json'
+
+
+def _connection_identity(config, mode):
+    return None if mode in {'adc', 'application default credentials', 'emulator'} else _service_account_info(config)
+
+
 def project_id(config: dict[str, Any]) -> str:
     """Resolve routing without constructing/signing credentials on every send.
 
@@ -132,16 +143,21 @@ def project_id(config: dict[str, Any]) -> str:
     client. A cached publisher must not reload its RSA private key per message.
     """
     value = str(config.get('projectId') or '').strip()
-    if not value: value = str((_service_account_info(config) or {}).get('project_id') or '').strip()
+    if not value:
+        value = _configured_project_id(config, _connection_identity(config, _authentication_mode(config)))
     if not value: raise ValueError('GCP project ID is required or must be present as project_id in the service account JSON')
     return value
 
 
+def _configured_project_id(config, info):
+    return str(config.get('projectId') or '').strip() or str((info or {}).get('project_id') or '').strip()
+
+
 def client_configuration(config: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Build Pub/Sub client kwargs and resolve the effective Google project ID."""
-    auth_type = str(config.get("authenticationType") or "Service Account JSON").strip().lower()
+    auth_type = _authentication_mode(config)
     emulator_host = str(config.get("emulatorHost") or "").strip()
-    info = _service_account_info(config)
+    info = _connection_identity(config, auth_type)
     kwargs: dict[str, Any] = {}
 
     # Corporate TLS inspection commonly replaces Google's certificate with a
@@ -172,7 +188,7 @@ def client_configuration(config: dict[str, Any]) -> tuple[dict[str, Any], str]:
         except OSError as exc:
             raise ValueError(f"Unable to read Pub/Sub CA certificate file: {exc}") from exc
 
-    if emulator_host or auth_type == "emulator":
+    if auth_type == "emulator":
         from google.auth.credentials import AnonymousCredentials
 
         kwargs["credentials"] = AnonymousCredentials()
@@ -197,7 +213,7 @@ def client_configuration(config: dict[str, Any]) -> tuple[dict[str, Any], str]:
         if endpoint:
             kwargs["client_options"] = {"api_endpoint": endpoint}
 
-    project_id = str((info or {}).get("project_id") or config.get("projectId") or "").strip()
+    project_id = _configured_project_id(config, info)
     if not project_id:
         raise ValueError(
             "GCP project ID is required or must be present as project_id in the service account JSON"
@@ -205,13 +221,26 @@ def client_configuration(config: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return kwargs, project_id
 
 
-def create_client(client_class, config: dict[str, Any]):
+def publisher_batch_delay(activity: dict, connection: dict) -> float:
+    """Keep confirmed sends responsive and preserve explicitly tuned batching."""
+    field = 'batchDelayThresholdMilliseconds'
+    for settings in (activity, connection):
+        value = settings.get(field)
+        if value not in (None, ''):
+            return float(value)
+    confirmed = str(activity.get('waitForDelivery', False)).strip().lower() in {'true', '1', 'yes', 'on'}
+    return 2.0 if confirmed else 10.0
+
+
+def create_client(client_class, config: dict[str, Any], *, publisher: bool | None = None):
     """Create a Pub/Sub client, including an optional corporate CA transport."""
     kwargs, _ = client_configuration(config)
     ssl_credentials = kwargs.pop("_ssl_channel_credentials", None)
     kwargs.pop("_ca_certificate_file", None)
+    if publisher is None:
+        publisher = 'Publisher' in client_class.__name__
     publisher_kwargs: dict[str, Any] = {}
-    if "Publisher" in client_class.__name__:
+    if publisher:
         batch_delay = config.get('batchDelayThresholdMilliseconds')
         if batch_delay in (None, ''): batch_delay = 10
         try:
@@ -233,7 +262,8 @@ def create_client(client_class, config: dict[str, Any]):
             # Older google-cloud-pubsub versions do not expose every tuning
             # type. Client reuse and asynchronous enqueue still work there.
             publisher_kwargs = {}
-    if ssl_credentials is None:
+    emulator = _authentication_mode(config) == 'emulator'
+    if ssl_credentials is None and not emulator and not os.environ.get('PUBSUB_EMULATOR_HOST'):
         try: return client_class(**kwargs, **publisher_kwargs)
         except TypeError:
             if publisher_kwargs: return client_class(**kwargs)
@@ -243,13 +273,21 @@ def create_client(client_class, config: dict[str, Any]):
 
     endpoint = str((kwargs.get("client_options") or {}).get("api_endpoint") or "pubsub.googleapis.com")
     endpoint = endpoint.removeprefix("https://").removeprefix("http://")
-    transport_class = PublisherGrpcTransport if "Publisher" in client_class.__name__ else SubscriberGrpcTransport
-    transport_kwargs = {
-        "host": endpoint,
-        "credentials": kwargs.get("credentials"),
-        "ssl_channel_credentials": ssl_credentials,
-    }
-    transport = transport_class(**transport_kwargs)
+    transport_class = PublisherGrpcTransport if publisher else SubscriberGrpcTransport
+    if emulator:
+        import grpc
+
+        channel = grpc.insecure_channel(endpoint)
+        try:
+            transport = transport_class(host=endpoint, channel=channel)
+        except BaseException:
+            channel.close()
+            raise
+    else:
+        # With a prebuilt transport, the SDK's ambient emulator setting cannot
+        # replace a hosted connection's endpoint and authenticated channel.
+        transport = transport_class(host=endpoint, credentials=kwargs.get('credentials'),
+                                    ssl_channel_credentials=ssl_credentials)
     try:
         try: return client_class(transport=transport, **publisher_kwargs)
         except TypeError:
@@ -265,8 +303,8 @@ def create_client(client_class, config: dict[str, Any]):
 
 def credential_summary(config: dict[str, Any]) -> dict[str, str]:
     """Return safe parsed identity details without exposing the private key."""
-    info = _service_account_info(config)
+    info = _connection_identity(config, _authentication_mode(config))
     return {
-        "projectId": str((info or {}).get("project_id") or config.get("projectId") or ""),
+        "projectId": _configured_project_id(config, info),
         "clientEmail": str((info or {}).get("client_email") or ""),
     }

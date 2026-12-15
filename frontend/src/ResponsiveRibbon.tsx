@@ -8,14 +8,15 @@ type RibbonSection = {
   caption?: string;
   icon: ComponentType;
   commands: ReactNode;
+  hoverDropdown?: boolean;
 };
 
 // Start with a dropdown for every section, then expand what fits in order.
-export function expandedRibbonSections(width: number, expanded: number[], collapsed: number[]) {
+export function expandedRibbonSections(width: number, expanded: number[], collapsed: number[], dropdownOnly: boolean[] = []) {
   let remaining = width - collapsed.reduce((total, size) => total + size, 0);
   return expanded.map((size, index) => {
     const extra = size - collapsed[index];
-    if (extra > remaining) return false;
+    if (dropdownOnly[index] || extra > remaining) return false;
     remaining -= extra;
     return true;
   });
@@ -30,8 +31,18 @@ export default function ResponsiveRibbon({ label, sections, status }: {
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const [expanded, setExpanded] = useState<boolean[]>([]);
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<{ index: number; viaHover: boolean } | null>(null);
   const anchor = useRef<HTMLButtonElement>(null);
+  const hoverTimer = useRef<number | undefined>(undefined);
+
+  function cancelHoverClose() { window.clearTimeout(hoverTimer.current); }
+
+  function scheduleHoverClose() {
+    cancelHoverClose();
+    hoverTimer.current = window.setTimeout(() => {
+      if (!menu.current?.contains(document.activeElement)) setOpen(current => current?.viaHover ? null : current);
+    }, 180);
+  }
 
   useLayoutEffect(() => {
     const root = ribbon.current;
@@ -45,9 +56,10 @@ export default function ResponsiveRibbon({ label, sections, status }: {
         Math.ceil(element.getBoundingClientRect().width));
       const expandedWidths = widths(".ribbon-expanded");
       const compactWidth = parseFloat(style.getPropertyValue("--ribbon-compact-width"));
-      const next = expandedRibbonSections(Math.floor(available), expandedWidths, expandedWidths.map(() => compactWidth));
+      const dropdownOnly = Array.from(root.querySelectorAll(".ribbon-group"), element => element.hasAttribute("data-hover-dropdown"));
+      const next = expandedRibbonSections(Math.floor(available), expandedWidths, expandedWidths.map(() => compactWidth), dropdownOnly);
       setExpanded(previous => previous.join() === next.join() ? previous : next);
-      setOpen(previous => previous !== null && next[previous] ? null : previous);
+      setOpen(previous => previous && next[previous.index] ? null : previous);
     };
     fit();
     const observer = new ResizeObserver(fit);
@@ -57,10 +69,12 @@ export default function ResponsiveRibbon({ label, sections, status }: {
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", fit);
+      window.clearTimeout(hoverTimer.current);
     };
   }, []);
 
   function close(restoreFocus = false) {
+    cancelHoverClose();
     if (restoreFocus) anchor.current?.focus();
     setOpen(null);
   }
@@ -81,7 +95,7 @@ export default function ResponsiveRibbon({ label, sections, status }: {
       panel.style.bottom = opensAbove ? `${window.innerHeight - bounds.top + 4}px` : "";
     };
     place();
-    (panel.querySelector<HTMLElement>("button:enabled, select:enabled") ?? panel).focus();
+    if (!open.viaHover) (panel.querySelector<HTMLElement>("button:enabled, select:enabled") ?? panel).focus();
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -96,24 +110,43 @@ export default function ResponsiveRibbon({ label, sections, status }: {
       const target = event.target as Node;
       if (!menu.current?.contains(target) && !anchor.current?.contains(target)) setOpen(null);
     };
+    const escapeHover = (event: KeyboardEvent) => {
+      if (open.viaHover && event.key === "Escape") setOpen(null);
+    };
     document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escapeHover);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escapeHover);
+    };
   }, [open]);
 
-  const active = open === null ? undefined : sections[open];
+  const active = open === null ? undefined : sections[open.index];
   return <section ref={ribbon} className={`studio-ribbon${status ? " debug-ribbon" : ""}`} aria-label={label}>
     {status}
-    {sections.map(({label, caption, icon: Icon, commands}, index) =>
-      <div className="ribbon-group" data-expanded={!!expanded[index]} role="group" aria-label={label} key={label}>
-        <button type="button" className="ribbon-trigger" aria-expanded={open === index} aria-controls={open === index ? menuId : undefined} title={label}
+    {sections.map(({label, caption, icon: Icon, commands, hoverDropdown}, index) =>
+      <div className="ribbon-group" data-expanded={!hoverDropdown && !!expanded[index]} data-hover-dropdown={hoverDropdown || undefined} role="group" aria-label={label} key={label}>
+        <button type="button" className="ribbon-trigger" aria-expanded={open?.index === index} aria-controls={open?.index === index ? menuId : undefined} title={label}
+          onPointerEnter={event => {
+            if (!hoverDropdown || event.pointerType !== "mouse") return;
+            cancelHoverClose();
+            anchor.current = event.currentTarget;
+            if (open?.index !== index) setOpen({ index, viaHover: true });
+          }}
+          onPointerLeave={() => { if (hoverDropdown && open?.index === index && open.viaHover) scheduleHoverClose(); }}
           onKeyDown={event => {
-            if (event.key === "ArrowDown" && open !== index) {
+            if (event.key === "ArrowDown" && (open?.index !== index || open.viaHover)) {
               event.preventDefault();
+              cancelHoverClose();
               anchor.current = event.currentTarget;
-              setOpen(index);
+              setOpen({ index, viaHover: false });
             }
           }}
-          onClick={event => { anchor.current = event.currentTarget; setOpen(open === index ? null : index); }}>
+          onClick={event => {
+            cancelHoverClose();
+            anchor.current = event.currentTarget;
+            setOpen(open?.index === index && !open.viaHover ? null : { index, viaHover: false });
+          }}>
           <Icon/><span>{label}</span><ChevronDown className="ribbon-chevron"/>
         </button>
         <div className="ribbon-expanded">
@@ -122,6 +155,8 @@ export default function ResponsiveRibbon({ label, sections, status }: {
         </div>
       </div>)}
     {active && createPortal(<div ref={menu} id={menuId} className="ribbon-dropdown" role="group" aria-label={active.label} tabIndex={-1}
+      onPointerEnter={cancelHoverClose}
+      onPointerLeave={() => { if (open?.viaHover) scheduleHoverClose(); }}
       onKeyDown={event => {
         if (event.key === "Escape") {
           event.preventDefault(); event.stopPropagation(); close(true); return;

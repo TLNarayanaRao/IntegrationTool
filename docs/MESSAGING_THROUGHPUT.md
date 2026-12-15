@@ -19,6 +19,7 @@ DataCompose uses eight mappings, including trim/uppercase, sum, direct paths and
 - EMS/JMS Get accepts `maxMessages` from 1 to 10,000, defaulting to one for existing projects. One total receive timeout bounds the batch. `body` and legacy headers refer to the first record; `messages` and `count` expose the complete batch. Run and generated Python adapters retain all received bodies. Use batching to amortize Java bridge startup; default single-message Gets do not meet the stated throughput target on this test host.
 - Shared native listeners wake the asyncio consumer when a delivery arrives, replacing a fixed 50 ms polling sleep. Cancellation removes its waiter without abandoning a blocked executor thread. This is correctness-tested; a high-rate receiver-starter SLA is not yet qualified.
 - Pub/Sub cached publishers no longer reconstruct service-account credentials/private keys before reusing the cached client. Authentication validation still happens when a new client is created. Pull is recognized as a receive operation, runs blocking provider work outside the event loop, and closes failed receives. Manual confirmation retains the subscriber until its last acknowledgement. These changes are regression-tested but require actual cloud measurement before a throughput claim.
+- With the Pub/Sub batch delay left blank on both the activity and connection, confirmed publishing uses a 2 ms batching window and buffered publishing uses 10 ms. An explicit activity setting takes priority over a connection setting.
 
 ## Results and scope
 

@@ -1,4 +1,5 @@
 import asyncio
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -6,14 +7,16 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import time
 import unittest
 from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile
 
 from app.debugger import DebugManager
+from app.http_transport import HTTPFault
 from app.models import Activity, Project
 from app.raw_python import engine_python_files, raw_python_files
-from app.retry_policy import RetryConfigurationError, RetryPlan
+from app.retry_policy import RetryConfigurationError, RetryPlan, resolve_advanced_settings
 from app.runtime import WorkflowRuntime
 
 
@@ -104,11 +107,20 @@ class TransitionRetryParity(unittest.TestCase):
         attempts = []
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
             def do_GET(self):
                 attempts.append(self.path)
-                self.send_response(503 if self.path == '/fail' or len(attempts) < 3 else 200)
-                self.send_header('Content-Length', '0')
+                self.send_response(503 if self.path in ('/fail', '/busy') or len(attempts) < 3 else 200)
+                if self.path == '/busy':
+                    self.send_header('Retry-After', '30')
+                    self.send_header('Content-Type', 'application/json')
+                body = b'maintenance' if self.path == '/busy' else b''
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Connection', 'close')
                 self.end_headers()
+                if body:
+                    self.wfile.write(body)
 
             def log_message(self, *_args):
                 pass
@@ -136,8 +148,15 @@ class TransitionRetryParity(unittest.TestCase):
                             attempts.clear()
                         self.assert_runtime_modes(project, {'url': root + path, 'enabled': enabled, 'count': count}, output, verify_attempts)
 
-                # An inactive count must not try to resolve an absent property.
                 request = project['tasks'][0]['activities'][1]['config']
+                request['advanced'] = {'retryEnabled': True, 'retryCount': 2, 'retryIntervalSeconds': 0,
+                                       'retryFaultTypes': '429, 503', 'retryMaxElapsedSeconds': 5}
+                for path, expected_attempts, output in (
+                    ('/flaky', 3, {'status': 200}), ('/busy', 1, failure),
+                ):
+                    self.assert_runtime_modes(project, {'url': root + path}, output, verify_attempts)
+
+                # An inactive count must not try to resolve an absent property.
                 request['advanced'] = {'retryEnabled': False, 'retryCount': '${properties.no.such.count}'}
                 expected_attempts = 1
                 path = '/fail'
@@ -156,6 +175,16 @@ class TransitionRetryParity(unittest.TestCase):
                 expected_attempts = 3
                 path = '/flaky'
                 self.assert_runtime_modes(project, {'url': root + path}, {'status': 200}, verify_attempts, properties)
+
+                expected_attempts = 1
+                path = '/busy'
+                request['advanced'] = {'retryEnabled': True, 'retryCount': 2, 'retryIntervalSeconds': 0,
+                                       'retryFaultTypes': '503', 'retryMaxElapsedSeconds': 5}
+                for operation, scheme in (('sse_read', 'http'), ('websocket_exchange', 'ws')):
+                    with self.subTest(operation=operation):
+                        request['operation'] = operation
+                        self.assert_runtime_modes(project, {'url': root.replace('http', scheme, 1) + path},
+                                                  failure, verify_attempts)
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
@@ -172,3 +201,26 @@ class TransitionRetryParity(unittest.TestCase):
         asyncio.run(exercise())
         with self.assertRaisesRegex(RetryConfigurationError, 'must resolve to true or false'):
             RetryPlan(True, {'retryEnabled': 'treu'}, {})
+
+    def test_retry_after_and_opt_in_cloud_delivery(self):
+        settings = {'retryEnabled': True, 'retryCount': 2, 'retryIntervalSeconds': 0,
+                    'retryFaultTypes': ['429'], 'retryMaxIntervalSeconds': 10}
+        retry = RetryPlan(True, settings, {})
+        busy = HTTPFault('Too many requests', status=429, retry_after='3')
+        self.assertEqual(retry.delay(0, busy, 0), 3)
+        self.assertIsNone(retry.delay(0, HTTPFault('Service unavailable', status=503), 0))
+        self.assertIsNone(retry.delay(0, HTTPFault('Too many requests', status=429, retry_after='11'), 0))
+        waiting = HTTPFault('Too many requests', status=429, retry_after=formatdate(time() + 5, usegmt=True))
+        self.assertGreater(retry.delay(0, waiting, 0), 0)
+        self.assertEqual(RetryPlan(True, {**settings, 'retryRespectRetryAfter': False}, {}).delay(0, busy, 0), 0)
+        properties = {'advanced.retryEnabled': True, 'advanced.retryCount': 2}
+        self.assertEqual(resolve_advanced_settings({}, properties, True, {}, lambda value: value,
+                                                   inherit_enabled=False)['retryEnabled'], False)
+        enabled = resolve_advanced_settings({'retryEnabled': True}, properties, True, {}, lambda value: value,
+                                            inherit_enabled=False)
+        self.assertEqual(RetryPlan(True, enabled, {}).count, 2)
+        throttled = RuntimeError('Service throttled the request')
+        throttled.response = {'Error': {'Code': 'ThrottlingException'}, 'ResponseMetadata': {'HTTPStatusCode': 429}}
+        self.assertEqual(retry.delay(0, throttled, 0), 0)
+        cloud_retry = RetryPlan(True, {**settings, 'retryFaultTypes': 'ThrottlingException'}, {})
+        self.assertEqual(cloud_retry.delay(0, throttled, 0), 0)

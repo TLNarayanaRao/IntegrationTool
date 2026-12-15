@@ -10,7 +10,7 @@ MINA has three independently distributable components:
 
 ## Windows installation progress
 
-The assisted Windows installers display a checklist during setup. Studio lists the app, local runtime, and background worker. Control Plane lists the desktop app. The installer checks off the bundled components together after extraction, then marks Windows registration and shortcuts complete.
+Studio's assisted Windows installer shows the active step above a live checklist. It prepares and unpacks the package, installs the Studio application, installs the local runtime, installs the background worker, and registers the application and shortcuts. A checkbox is marked after its step succeeds. The Studio build command enables these stages when it packages the installer. Control Plane uses a single application payload and displays a shorter checklist.
 
 ## Build Studio on Windows
 

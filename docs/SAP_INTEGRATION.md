@@ -88,9 +88,7 @@ Java 8, 11, 17, 21, and 25; re-check SAP's support page when qualifying a build.
 In JSON mode, the IDoc Parser and Converter expose one schema-shaped document
 under `SAPIDoc`, for example `SAPIDoc.ARTMAS05.IDOC`. Map `SAPIDoc` to a Kafka
 JSON payload to send that document once. Older direct runtime mapping paths
-such as `SAPIDoc.IDOC` and `ARTMAS05.IDOC` remain available as lookup aliases;
-they are not additional serialized JSON branches. Actual repeating IDocs and
-segments remain in the payload.
+such as `SAPIDoc.IDOC` and `ARTMAS05.IDOC` also resolve in DataCompose. The aliases are lookup-only. Actual repeating IDocs and segments remain in the payload. When type validation is enabled, the parser checks the basic type and any configured extension on each control record, including records in wrapped JSON and repeating `IDOC` elements.
 
 The built-in parser reads canonical EDI_DD40 byte fields (`SEGNAM`, `MANDT`,
 `DOCNUM`, `SEGNUM`, `PSGNUM`, `HLEVEL`, and `SDATA`) and EDI_DC40 control fields.

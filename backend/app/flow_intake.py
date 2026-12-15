@@ -1,5 +1,75 @@
 """Starter classification, event handoff and scheduling shared by execution modes."""
 
+from bisect import bisect_right
+from datetime import timedelta, timezone
+from functools import lru_cache
+import re
+
+
+CRON_SEARCH_DAYS = 366
+CRON_FIELDS = (
+    ('Minute', 0, 59), ('Hour', 0, 23), ('Day of month', 1, 31),
+    ('Month', 1, 12), ('Day of week', 0, 6),
+)
+CRON_ITEM = re.compile(r'(?:\*|[0-9]+(?:-[0-9]+)?)(?:/[0-9]+)?')
+
+
+class CronScheduleError(ValueError):
+    fault_type = 'SCHEDULER'
+
+
+@lru_cache(maxsize=128)
+def compile_cron(fields):
+    if len(fields) != len(CRON_FIELDS):
+        raise CronScheduleError('Enter five cron fields: minute, hour, day of month, month, and day of week.')
+    allowed = []
+    for field, (label, low, high) in zip(fields, CRON_FIELDS):
+        values = set()
+        for item in field.split(','):
+            if not CRON_ITEM.fullmatch(item):
+                raise CronScheduleError(f'{label}: use numbers, ranges, lists, wildcards, or steps.')
+            base, _, raw_step = item.partition('/')
+            step = int(raw_step or 1)
+            if step < 1:
+                raise CronScheduleError(f'{label}: Cron step must be greater than zero.')
+            start, end = low, high
+            if base != '*':
+                first, _, last = base.partition('-')
+                start, end = int(first), int(last or first)
+            if not low <= start <= end <= high:
+                raise CronScheduleError(f'{label}: Cron value {item!r} is outside {low}-{high}.')
+            values.update(range(start, end + 1, step))
+        allowed.append(values)
+    minutes, hours, month_days, months, week_days = allowed
+    return (tuple(sorted(hour * 60 + minute for hour in hours for minute in minutes)),
+            frozenset(month_days), frozenset(months), frozenset(week_days))
+
+
+def next_cron_fire(schedule, after):
+    minutes, month_days, months, week_days = schedule
+    cursor = after.astimezone(timezone.utc) if after.utcoffset() is not None else after
+    cursor = cursor.replace(second=0, microsecond=0)
+    limit = cursor + timedelta(days=CRON_SEARCH_DAYS)
+    day = cursor.replace(hour=0, minute=0)
+    after_minute = cursor.hour * 60 + cursor.minute
+    while day <= limit:
+        if day.month in months and day.day in month_days and (day.weekday() + 1) % 7 in week_days:
+            position = bisect_right(minutes, after_minute)
+            if position < len(minutes):
+                fire = day + timedelta(minutes=minutes[position])
+                return fire if fire <= limit else None
+        day += timedelta(days=1)
+        after_minute = -1
+    return None
+
+
+def next_cron_time(expression, after):
+    fire = next_cron_fire(compile_cron(tuple(expression.split())), after)
+    if fire is None:
+        raise CronScheduleError('Cron expression did not produce an execution time within one year')
+    return fire
+
+
 CONTINUOUS_EVENT_OPERATIONS = {
     'basic': ('sqs_receive', 's3_event', 'cdc_receive'),
     'timer': ('schedule',),

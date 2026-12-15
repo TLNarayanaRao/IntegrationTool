@@ -1,6 +1,6 @@
 # MINA Integration Libraries
 
-Use **Integration Libraries** in the **File** menu or **Libraries** on the ribbon to publish reusable subtasks, connections,
+Use **Integration Libraries** in the **File** menu or hover over **Libraries** on the ribbon to open its dropdown. You can also click **Libraries** or focus it and press Down Arrow. Use these commands to publish reusable subtasks, connections,
 and schemas, or to add a released version to an application.
 
 ## Create and export a library

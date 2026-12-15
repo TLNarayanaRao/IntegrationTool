@@ -1,0 +1,630 @@
+{
+  "id": "sample-mypyunit-test-workbench",
+  "name": "MYPYUnit Test Workbench",
+  "description": "Synthetic flow tests for mapping, retries, contracts, orchestration and failure reports.",
+  "active_environment": "local",
+  "active_task_id": "Route-Order",
+  "properties": {
+    "local": []
+  },
+  "resources": [
+    {
+      "id": "Sample-SQLite",
+      "name": "Sample-SQLite",
+      "type": "jdbc",
+      "config": {
+        "databaseType": "sqlite",
+        "url": ":memory:"
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "Route-Order",
+      "name": "Route-Order",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {}
+        },
+        {
+          "id": "Lookup",
+          "name": "Lookup",
+          "type": "mapper",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "mappings": [
+              {
+                "target": "accepted",
+                "source": "true()"
+              }
+            ]
+          }
+        },
+        {
+          "id": "Accepted",
+          "name": "Accepted",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Unavailable",
+          "name": "Unavailable",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "inputMappings": {
+              "result": "__mina_constant__:{\"accepted\":false}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Lookup",
+          "source": "Start",
+          "target": "Lookup",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Accepted",
+          "source": "Lookup",
+          "target": "Accepted",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Unavailable",
+          "source": "Lookup",
+          "target": "Unavailable",
+          "type": "error"
+        }
+      ]
+    },
+    {
+      "id": "Retry-Lookup",
+      "name": "Retry-Lookup",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {}
+        },
+        {
+          "id": "Lookup",
+          "name": "Lookup",
+          "type": "http",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "operation": "request",
+            "method": "GET",
+            "url": "http://127.0.0.1:1/test-only",
+            "advanced": {
+              "retryEnabled": true,
+              "retryCount": 1,
+              "retryIntervalSeconds": 0
+            }
+          }
+        },
+        {
+          "id": "Accepted",
+          "name": "Accepted",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Unavailable",
+          "name": "Unavailable",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "inputMappings": {
+              "result": "__mina_constant__:{\"accepted\":false}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Lookup",
+          "source": "Start",
+          "target": "Lookup",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Accepted",
+          "source": "Lookup",
+          "target": "Accepted",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Unavailable",
+          "source": "Lookup",
+          "target": "Unavailable",
+          "type": "error"
+        }
+      ]
+    },
+    {
+      "id": "Call-Order-Route",
+      "name": "Call-Order-Route",
+      "kind": "subtask",
+      "package_path": "MYPYUnit-Examples",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "config": {},
+          "name": "Start",
+          "position": {
+            "x": 100,
+            "y": 175
+          }
+        },
+        {
+          "id": "Call-Route",
+          "type": "call_task",
+          "config": {
+            "taskId": "Route-Order",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          },
+          "name": "Call-Route",
+          "position": {
+            "x": 320,
+            "y": 175
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          },
+          "name": "End",
+          "position": {
+            "x": 540,
+            "y": 175
+          }
+        }
+      ],
+      "groups": [],
+      "transitions": [
+        {
+          "id": "Start-to-Call-Route",
+          "source": "Start",
+          "target": "Call-Route",
+          "type": "success"
+        },
+        {
+          "id": "Call-Route-to-End",
+          "source": "Call-Route",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Iterate-Orders",
+      "name": "Iterate-Orders",
+      "kind": "subtask",
+      "package_path": "MYPYUnit-Examples",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "config": {},
+          "name": "Start",
+          "position": {
+            "x": 100,
+            "y": 175
+          }
+        },
+        {
+          "id": "Review-Order",
+          "type": "log",
+          "config": {
+            "message": "Review order"
+          },
+          "name": "Review-Order",
+          "position": {
+            "x": 320,
+            "y": 175
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "config": {
+            "inputMappings": {
+              "result": "${input}"
+            }
+          },
+          "name": "End",
+          "position": {
+            "x": 540,
+            "y": 175
+          }
+        }
+      ],
+      "groups": [
+        {
+          "id": "Orders",
+          "name": "For each order",
+          "type": "iterate",
+          "member_activity_ids": [
+            "Review-Order"
+          ],
+          "config": {
+            "source": "${input.orders}",
+            "batchSize": 1
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Review-Order",
+          "source": "Start",
+          "target": "Review-Order",
+          "type": "success"
+        },
+        {
+          "id": "Review-Order-to-End",
+          "source": "Review-Order",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Validate-JSON",
+      "name": "Validate-JSON",
+      "kind": "subtask",
+      "package_path": "MYPYUnit-Examples",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "config": {
+            "interfaceSchemaText": "{\"type\": \"object\", \"properties\": {\"orderId\": {\"type\": \"integer\"}}, \"required\": [\"orderId\"]}"
+          },
+          "name": "Start",
+          "position": {
+            "x": 100,
+            "y": 175
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          },
+          "name": "End",
+          "position": {
+            "x": 320,
+            "y": 175
+          }
+        }
+      ],
+      "groups": [],
+      "transitions": [
+        {
+          "id": "Start-to-End",
+          "source": "Start",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Validate-XML",
+      "name": "Validate-XML",
+      "kind": "subtask",
+      "package_path": "MYPYUnit-Examples",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "config": {
+            "interfaceSchemaText": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"order\"><xs:complexType><xs:sequence><xs:element name=\"id\" type=\"xs:int\"/></xs:sequence></xs:complexType></xs:element></xs:schema>"
+          },
+          "name": "Start",
+          "position": {
+            "x": 100,
+            "y": 175
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          },
+          "name": "End",
+          "position": {
+            "x": 320,
+            "y": 175
+          }
+        }
+      ],
+      "groups": [],
+      "transitions": [
+        {
+          "id": "Start-to-End",
+          "source": "Start",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Reject-Order",
+      "name": "Reject-Order",
+      "kind": "subtask",
+      "package_path": "MYPYUnit-Examples",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "config": {},
+          "name": "Start",
+          "position": {
+            "x": 100,
+            "y": 175
+          }
+        },
+        {
+          "id": "Reject",
+          "type": "throw",
+          "config": {
+            "message": "Synthetic order rejection",
+            "code": "REJECTED",
+            "errorType": "OrderFault"
+          },
+          "name": "Reject",
+          "position": {
+            "x": 320,
+            "y": 175
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          },
+          "name": "End",
+          "position": {
+            "x": 540,
+            "y": 175
+          }
+        }
+      ],
+      "groups": [],
+      "transitions": [
+        {
+          "id": "Start-to-Reject",
+          "source": "Start",
+          "target": "Reject",
+          "type": "success"
+        },
+        {
+          "id": "Reject-to-End",
+          "source": "Reject",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Retry-Lookup-Slow",
+      "name": "Retry-Lookup-Slow",
+      "kind": "subtask",
+      "package_path": "Demo",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 70,
+            "y": 150
+          },
+          "config": {}
+        },
+        {
+          "id": "Lookup",
+          "name": "Lookup",
+          "type": "http",
+          "position": {
+            "x": 255,
+            "y": 150
+          },
+          "config": {
+            "operation": "request",
+            "method": "GET",
+            "url": "http://127.0.0.1:1/test-only",
+            "advanced": {
+              "retryEnabled": true,
+              "retryCount": 1,
+              "retryIntervalSeconds": 5
+            }
+          }
+        },
+        {
+          "id": "Accepted",
+          "name": "Accepted",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Unavailable",
+          "name": "Unavailable",
+          "type": "end",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "inputMappings": {
+              "result": "__mina_constant__:{\"accepted\":false}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-Lookup",
+          "source": "Start",
+          "target": "Lookup",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Accepted",
+          "source": "Lookup",
+          "target": "Accepted",
+          "type": "success"
+        },
+        {
+          "id": "Lookup-Unavailable",
+          "source": "Lookup",
+          "target": "Unavailable",
+          "type": "error"
+        }
+      ]
+    },
+    {
+      "id": "Isolate-JDBC",
+      "name": "Isolate-JDBC",
+      "kind": "subtask",
+      "package_path": "MYPYUnit-Examples",
+      "activities": [
+        {
+          "id": "Start",
+          "type": "start",
+          "config": {},
+          "name": "Start",
+          "position": {
+            "x": 100,
+            "y": 175
+          }
+        },
+        {
+          "id": "Query",
+          "type": "jdbc",
+          "config": {
+            "operation": "query",
+            "resourceId": "Sample-SQLite",
+            "sql": "select 1"
+          },
+          "name": "Query",
+          "position": {
+            "x": 320,
+            "y": 175
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          },
+          "name": "End",
+          "position": {
+            "x": 540,
+            "y": 175
+          }
+        }
+      ],
+      "groups": [
+        {
+          "id": "Transaction",
+          "name": "Transaction",
+          "type": "transaction_jdbc",
+          "member_activity_ids": [
+            "Query"
+          ],
+          "config": {
+            "resourceId": "Sample-SQLite"
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Query",
+          "source": "Start",
+          "target": "Query",
+          "type": "success"
+        },
+        {
+          "id": "Query-to-End",
+          "source": "Query",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

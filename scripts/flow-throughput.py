@@ -224,11 +224,10 @@ async def measure(args, profile):
                     result = await executor.execute('receive', {'destination': subscriptions[i],
                         'maximum': len(values) - len(received), 'offset': offset + len(received), 'group': run + str(i)})
                     messages = result.get('messages', [])
-                    # Direct Kafka exposes raw string values; the engine
-                    # exposes message envelopes. Validate the same payload in
-                    # both without changing either public output contract.
                     for message in messages:
-                        value = message.get('data', message.get('body')) if isinstance(message, dict) else message
+                        if not isinstance(message, dict) or 'data' not in message:
+                            raise AssertionError('Receive activity omitted the mapped message data')
+                        value = message['data']
                         received.append(json.loads(value) if isinstance(value, str) else value)
                     if time.perf_counter() - started > args.deadline: raise TimeoutError('Full-flow deadline exceeded')
                 offset += len(received)

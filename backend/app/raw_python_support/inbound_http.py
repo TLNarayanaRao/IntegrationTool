@@ -2,7 +2,7 @@
 import os
 
 from .config import environment
-from .core import Context, resolve
+from .core import Context, release_broker_deliveries, resolve
 from .registry import EVENT_STARTERS, TASKS
 from .native.http_server import serve
 
@@ -20,5 +20,9 @@ async def serve_http(task_ids,environment_name):
         routes.append(((task_id,activity_id),connection,config))
     async def handle(metadata,payload):
         task_id,activity_id=metadata
-        return await TASKS[task_id](Context(payload,properties,resources,environment_name=environment_name),start_after=activity_id,event_output=payload)
+        request_context = Context(payload, properties, resources, environment_name=environment_name)
+        try:
+            return await TASKS[task_id](request_context, start_after=activity_id, event_output=payload)
+        finally:
+            await release_broker_deliveries(request_context)
     await serve(routes,handle)

@@ -14,7 +14,8 @@ SPEC.loader.exec_module(compiler)
 
 class EngineExportTests(unittest.TestCase):
     BASE = {'runtime', 'models', 'transform_compat', 'mapper', 'mapping_literals', 'time_utils', 'flow_graph', 'flow_intake', 'group_execution', 'data_formats',
-            'faults', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapper_document_xslt', 'observability'}
+            'faults', 'schema_validation', 'retry_policy', 'mapper_binding', 'mapper_coercions', 'mapper_xml', 'xml_names', 'xsd_catalog', 'mapping_documents', 'mapper_document_xslt', 'observability',
+            'variable_state', 'task_variable_schema', 'schema_import'}
 
     def project(self, kind='log'):
         return dict(id='sample', name='Sample', resources=[], tasks=[dict(
@@ -45,11 +46,20 @@ class EngineExportTests(unittest.TestCase):
             ('sap', {'sap', 'java_bridge'}), ('jdbc', {'jdbc', 'java_bridge', 'snowflake', 'sql_bindings'}),
             ('ems', {'java_bridge'}), ('jms', {'java_bridge'}),
             ('pubsub', {'google_pubsub'}), ('amqp', {'amqp'}),
-            ('snowflake', {'snowflake', 'sql_bindings'}), ('script_transform', {'script_transform','transform_libraries','transform_engine','transform_stream','xsd_openapi'}), ('kafka', set()),
+            ('snowflake', {'snowflake', 'sql_bindings'}),
+            ('script_transform', {'script_transform', 'transform_libraries', 'transform_engine',
+                                  'transform_stream', 'file_batches', 'xsd_openapi'}),
+            ('kafka', {'kafka_payload'}),
             ('file', {'file_operations'}), ('ftp', {'transfer','sftp','file_operations'}), ('sftp', {'transfer','sftp','file_operations'}),
+            ('excel', {'excel_activity'}),
         ]:
             with self.subTest(kind=kind):
                 self.assertEqual(self.modules(self.project(kind)), base | extra)
+
+    def test_sap_over_kafka_includes_kafka_payload_codec(self):
+        project = self.project('sap')
+        project['tasks'][0]['activities'][0]['config'] = {'operation': 'idoc_listener', 'messagingSource': 'Kafka'}
+        self.assertIn('kafka_payload', self.modules(project))
 
     def test_format_activities_link_the_xsd_projection(self):
         for kind in ('xml', 'json', 'flat'):
@@ -80,6 +90,20 @@ class EngineExportTests(unittest.TestCase):
                 '["sap", "jdbc", "amqp", "snowflake", "java_bridge", "google_pubsub", "script_transform"])'],
                 cwd=directory, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cli_reports_activity_failure_instead_of_final_job_summary(self):
+        project = self.project('throw')
+        project['tasks'][0]['activities'][0]['config'] = {'message': 'Expected archive activity failure'}
+        files = compiler.engine_python_files(project, {'local': []})
+        with tempfile.TemporaryDirectory() as directory:
+            for name, body in files.items():
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+            result = subprocess.run([sys.executable, 'run.py', '--task', 'main'],
+                                    cwd=directory, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('RuntimeError: Task Main failed: Expected archive activity failure', result.stderr)
 
     def test_selected_adapter_executes_after_lazy_import(self):
         project = self.project('jdbc')

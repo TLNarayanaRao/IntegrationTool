@@ -8,13 +8,13 @@ import os
 import re
 import copy
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any
 from .native.mapping_literals import mapped_boundary, parse_literal
 from .observability import instrument
-from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, resolve_advanced_settings, retry_boolean
-from .flow_intake import timer_enabled
+from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, payload_text, resolve_advanced_settings, retry_boolean
+from .flow_intake import next_cron_time, timer_enabled
 from time import perf_counter
 from traceback import format_exception
 from uuid import uuid4
@@ -90,6 +90,7 @@ class Context:
     task_variable_names: frozenset[str] = field(default_factory=frozenset)
     iteration_focus: dict = field(default_factory=dict)
     format_cursors: dict[str, Any] = field(default_factory=dict)
+    file_batch_cursors: dict[str, Any] = field(default_factory=dict)
     task_id: str = ''
     activity_id: str = ''
     timing_run_id: str = ''
@@ -251,33 +252,6 @@ def resolve_sap_connection(raw: dict, ctx: Context) -> dict:
     return resolve(active, ctx)
 
 
-def _cron_matches(field: str, value: int, minimum: int, maximum: int) -> bool:
-    for item in field.split(','):
-        base, _, step_text = item.strip().partition('/')
-        step = int(step_text or 1)
-        if step < 1: raise ValueError('Cron step must be positive')
-        if base == '*': start, end = minimum, maximum
-        elif '-' in base: start, end = (int(piece) for piece in base.split('-', 1))
-        else: start = end = int(base)
-        if start < minimum or end > maximum or start > end: raise ValueError(f'Invalid cron field {item!r}')
-        if start <= value <= end and (value - start) % step == 0: return True
-    return False
-
-
-def _next_cron(expression: str, now: datetime) -> datetime:
-    fields = expression.split()
-    if len(fields) != 5: raise ValueError('Cron schedule needs five fields')
-    candidate = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    for _ in range(527040):
-        weekday = (candidate.weekday() + 1) % 7
-        if all(_cron_matches(field, value, minimum, maximum) for field, value, minimum, maximum in zip(
-            fields, (candidate.minute, candidate.hour, candidate.day, candidate.month, weekday),
-            (0, 0, 1, 1, 0), (59, 23, 31, 12, 6))):
-            return candidate
-        candidate += timedelta(minutes=1)
-    raise ValueError('Cron schedule has no occurrence within one year')
-
-
 def mapped(config: dict, ctx: Context) -> dict:
     entries = config.get('inputMappings') or {}
     occurrences = entries.get('$occurrences')
@@ -373,7 +347,9 @@ async def _execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: 
     policy = resolve(raw.get('errorPolicy') or {}, ctx)
     operation = raw.get('operation', '')
     outbound = outbound_activity(kind, operation)
-    advanced = resolve_advanced_settings(raw.get('advanced') or {}, ctx.properties, outbound, policy, lambda value: resolve(value, ctx))
+    advanced = resolve_advanced_settings(raw.get('advanced') or {}, ctx.properties, outbound, policy,
+                                         lambda value: resolve(value, ctx), inherit_enabled=kind != 'basic')
+    log_payload = retry_boolean(advanced.get('logPayload'))
     retry = RetryPlan(outbound, advanced, policy)
     circuit = CircuitPlan(kind, operation, advanced)
     if circuit.enabled:
@@ -382,6 +358,8 @@ async def _execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: 
         def circuit_event(state):
             logging.log(logging.INFO if state == 'closed' else logging.WARNING, '%s circuit %s', name, state)
     started = perf_counter()
+    if log_payload and logging.getLogger().isEnabledFor(logging.INFO):
+        logging.info('%s input payload: %s', name, payload_text(ctx.last))
     for attempt in range(retry.count + 1):
         ticket = None
         try:
@@ -390,13 +368,16 @@ async def _execute_with_policy(kind: str, raw: dict, ctx: Context, activity_id: 
             with _ACTIVITY_CIRCUITS.attempt(key, circuit, circuit_event) if circuit.enabled else nullcontext() as ticket:
                 result = await execute(kind, raw, ctx, activity_id, name)
             if raw.get('outputName'): ctx.variables[str(raw['outputName'])] = result
+            if log_payload and logging.getLogger().isEnabledFor(logging.INFO):
+                logging.info('%s output payload: %s', name, payload_text(result))
             return result
         except Exception as error:
             delay = None if ticket and ticket.stops_retry else retry.delay(attempt, error, perf_counter() - started)
             if delay is not None:
                 logging.warning('%s failed; retry %s of %s in %s seconds', name, attempt + 1, retry.count, delay)
                 if delay: await asyncio.sleep(delay)
-                continue
+                if not retry.elapsed_limit or perf_counter() - started < retry.elapsed_limit:
+                    continue
             fault = {'type': getattr(error, 'fault_type', type(error).__name__), 'description': str(error), 'activityId': activity_id}
             if retry_boolean(policy.get('includeInput', True)): fault['input'] = ctx.last
             if fault_variable := policy.get('outputVariable'):
@@ -454,7 +435,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         if run_once:
             scheduled, trigger_mode = now, 'local-run-once'
         elif mode == 'cron':
-            scheduled, trigger_mode = _next_cron(str(cfg.get('cronExpression') or ''), now), 'cron'
+            scheduled, trigger_mode = next_cron_time(str(cfg.get('cronExpression') or ''), now), 'cron'
         else:
             raw_time = str(cfg.get('scheduledDateTime') or '')
             if not raw_time: raise ValueError('Scheduler needs a date/time or a local Run once setting')
@@ -500,8 +481,13 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY confirm END
     # CAPABILITY faults START
     if kind in {'throw', 'rethrow'}:
-        if kind == 'rethrow' and ctx.error: raise ctx.error
-        raise RuntimeError(str(cfg.get('message') or 'Business fault'))
+        from .native.faults import MinaFault, configured_fault
+
+        if kind == 'throw':
+            raise configured_fault(cfg)
+        if ctx.error:
+            raise ctx.error
+        raise MinaFault('Rethrow requires an active caught exception', fault_type='RethrowException')
     # CAPABILITY faults END
     # CAPABILITY log START
     if kind == 'log':
@@ -514,6 +500,12 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     # CAPABILITY log END
     # CAPABILITY basic START
     if kind == 'basic':
+        if operation in {'watermark_read', 'watermark_save'}:
+            from .native.watermark_state import execute as execute_watermark
+            return await asyncio.to_thread(execute_watermark, operation, cfg)
+        if operation in {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
+            from .native.payload_codecs import execute as execute_payload_codec
+            return await asyncio.to_thread(execute_payload_codec, operation, cfg, cfg.get('payload', ctx.last))
         if operation in {'edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'}:
             from .native.trading_partner import execute as execute_partner
             partner = ctx.resources.get(cfg.get('resourceId'))
@@ -610,7 +602,9 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
             child.output_owners = dict(ctx.output_owners)
         child.job_variables = ctx.job_variables
         try:
-            return await TASKS[target](child)
+            result = await TASKS[target](child)
+            # Call Sub Task exposes the same output envelope as Studio Run.
+            return result if isinstance(result, dict) else {'result': result}
         finally:
             if expose_outputs:
                 ctx.publish_call_outputs(child, baseline)
@@ -619,6 +613,9 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
     if kind == 'file':
         from . import activities
         from .native.file_operations import run_io
+        if operation.startswith('read_batch_'):
+            from .native.file_batches import read_file_batch
+            return await run_io(read_file_batch, operation, cfg, ctx.file_batch_cursors, activity_id)
         return await run_io(activities.file_activity, operation, cfg, ctx.last)
     # CAPABILITY file END
     # CAPABILITY data_formats START
@@ -707,8 +704,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         resource_id = str(cfg.get('resourceId') or '')
         resource = ctx.resources.get(resource_id)
         if not resource: raise ValueError(f'{name} requires a shared Pub/Sub connection')
-        return await connectors.pubsub(operation, resolve(resource.config, ctx), cfg, ctx.last,
-                                       **({'ctx': ctx} if cfg.get('confirmOnSuccess') else {}))
+        return await connectors.pubsub(operation, resolve(resource.config, ctx), cfg, ctx.last, ctx=ctx)
     # CAPABILITY pubsub END
     # CAPABILITY sap START
     if kind == 'sap':

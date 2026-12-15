@@ -230,7 +230,7 @@ Binary replies with no configured or mapped content type use
 
 ## Swagger documentation and Postman
 
-Studio's **Samples → HTTP & REST examples** opens twenty editable host/caller projects directly. Each opening creates a new copy. Cards show provider dependencies and setup requirements. The Samples footer downloads the API setup guide and helper kit, including certificate preparation and local OAuth fixtures. For secure examples, prepare the helper kit and set the opened project's local `demo.directory` property to its generated `local` folder. No machine-specific certificate paths or generated private keys are bundled in the gallery.
+In **Samples → Projects**, search for **HTTP & REST** to find twenty editable host and caller projects. Each opening creates a new copy. Cards show provider dependencies and setup requirements. The Samples footer downloads the API setup guide and helper kit, including certificate preparation and local OAuth fixtures. For secure examples, prepare the helper kit and set the opened project's local `demo.directory` property to its generated `local` folder.
 
 Hosted HTTP and REST listeners automatically serve **MINA API Explorer**, with bundled Swagger UI and **Try it out**, at `http(s)://host:port/_mina/docs`. Run and Debug show the actual listener endpoint, an **Open Swagger** link and a **Download Postman collection** button. The download is a Postman v2.1 collection JSON; import it into Postman and supply any credential variables locally. The API Explorer also has a collection download button. No CDN is needed.
 

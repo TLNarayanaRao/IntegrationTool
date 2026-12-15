@@ -90,8 +90,11 @@ class RawPythonTests(unittest.TestCase):
         self.assertNotIn(b'http_listener', files['application/main.py'])
         self.assertNotIn('application/activities.py', files)
         self.assertFalse(any(name.startswith('application/native/') for name in files))
+        self.assertIn('application/kafka_payload.py', files)
+        self.assertIn('application/faults.py', files)
         connector_source = files['application/connectors.py']
         self.assertIn(b'async def kafka', connector_source)
+        self.assertIn(b'from .kafka_payload import encode_kafka_value', connector_source)
         self.assertIn(b'async def close_kafka', connector_source)
         self.assertIn(b'await connectors.close_kafka()', files['application/main.py'])
         self.assertNotIn(b'async def jms', connector_source)
@@ -112,6 +115,34 @@ class RawPythonTests(unittest.TestCase):
                 for name in list(sys.modules):
                     if name == 'application' or name.startswith('application.'):
                         sys.modules.pop(name)
+
+    def test_advanced_payload_logging_honors_default_property_and_activity_override(self):
+        project = {'id': 'logging', 'name': 'Logging', 'tasks': [{
+            'id': 'main', 'name': 'Main', 'kind': 'subtask', 'activities': [
+                {'id': 's', 'type': 'start', 'name': 'Start', 'config': {}},
+                {'id': 'e', 'type': 'end', 'name': 'End', 'config': {'advanced': {'logPayload': False}}},
+            ], 'transitions': [{'source': 's', 'target': 'e'}],
+        }]}
+        command = ('import asyncio,logging,sys;sys.path.insert(0,sys.argv[1]);'
+                   'logging.basicConfig(level=logging.INFO);from application.main import run_task;'
+                   'asyncio.run(run_task("main", {"xml": "<order/>"}, sys.argv[2]))')
+        profiles = {'local': [], 'qa': [{'key': 'advanced.logPayload', 'value': True, 'data_type': 'boolean'}]}
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'logging.pyifpkg'
+            with zipfile.ZipFile(archive, 'w') as package:
+                for name, body in compiler.raw_python_files(project, profiles).items():
+                    package.writestr(name, body)
+            for profile in profiles:
+                with self.subTest(profile=profile):
+                    child = subprocess.run([sys.executable, '-c', command, str(archive), profile], cwd=directory,
+                                           capture_output=True, text=True, timeout=30)
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    if profile == 'qa':
+                        self.assertIn('Start input payload: <order/>', child.stderr)
+                        self.assertIn('Start output payload: <order/>', child.stderr)
+                        self.assertNotIn('End input payload', child.stderr)
+                    else:
+                        self.assertNotIn('payload: ', child.stderr)
 
     def test_generated_python_resolves_concise_connection_property_references(self):
         """`${connections.*}` remains valid in direct Python deployments."""
@@ -218,6 +249,12 @@ class RawPythonTests(unittest.TestCase):
         missing = [(kind, operation) for kind, operation in compiler.SUPPORTED
                    if compiler._activity_capabilities(kind, operation) is None]
         self.assertEqual(missing, [])
+        catalog_path = Path(__file__).resolve().parents[1] / 'app' / 'ai_activity_catalog.json'
+        catalog = json.loads(catalog_path.read_text(encoding='utf-8'))
+        unmapped = [item['label'] for item in catalog
+                    if item['type'] not in compiler.STRUCTURAL
+                    and (item['type'], item['operation']) not in compiler.SUPPORTED]
+        self.assertEqual(unmapped, [], 'Studio activities missing from Direct Python support')
         self.assertEqual(compiler.SUPPORTED_GROUP_TYPES, {
             'if', 'for_each', 'iterate', 'while', 'repeat', 'repeat_on_error',
             'critical_section', 'transaction_jdbc', 'scope', 'none',
@@ -279,6 +316,48 @@ class RawPythonTests(unittest.TestCase):
             self.assertEqual(external, [])
             toolchain = next(check for check in checks if check['name'] == 'Java Invoke toolchain')
             self.assertEqual(toolchain['executables'], ['java', 'javac'])
+
+    def test_preflight_declares_each_linked_amqp_provider(self):
+        project = {
+            'properties': {'local': [{'key': 'amqp.broker', 'value': 'RabbitMQ'}],
+                           'qa': [{'key': 'amqp.broker', 'value': 'AzureSB-1-0'}]},
+            'resources': [
+                {'type': 'amqp', 'config': {'mode': 'memory'}},
+                {'type': 'amqp', 'config': {'brokerType': '${properties.amqp.broker}'}},
+                {'type': 'amqp', 'config': {'brokerType': 'RabbitMQ', 'amqpVersion': 'AMQP-1-0'}},
+            ],
+            'tasks': [{'activities': [{'type': 'amqp', 'config': {'operation': 'send'}}]}],
+        }
+        for mode in ('engine', 'direct'):
+            checks, _ = compiler.raw_python_requirements(project, mode=mode)
+            modules = {check['name']: check['modules'] for check in checks}
+            self.assertEqual(modules['RabbitMQ AMQP 0.9.1 client'], ['pika'])
+            self.assertEqual(modules['Azure Service Bus AMQP client'], ['azure.servicebus', 'azure.identity'])
+            self.assertEqual(modules['AMQP 1.0 client'], ['proton'])
+
+    def test_preflight_declares_sftp_artifacts_and_property_bound_http2(self):
+        for version in ('${properties.http.version}', '${http.version}'):
+            project = {
+                'properties': {'local': [{'key': 'http.version', 'value': '2'}]},
+                'resources': [
+                    {'type': 'http', 'config': {'httpVersion': version}},
+                    {'type': 'sftp', 'config': {'knownHostsFile': '${properties.sftp.hosts}',
+                                                'privateKeyPath': '/runtime/sftp.key'}},
+                ],
+                'tasks': [{'activities': [
+                    {'type': 'soap', 'config': {'operation': 'service'}},
+                    {'type': 'sftp', 'config': {'operation': 'get', 'privateKeyFile': '/runtime/override.key',
+                                                'privateKeyPath': '/unused.key'}},
+                ]}],
+            }
+            for mode in ('engine', 'direct'):
+                with self.subTest(mode=mode, version=version):
+                    checks, external = compiler.raw_python_requirements(project, mode=mode)
+                    dependencies = {check['name']: check['modules'] for check in checks}
+                    self.assertEqual(dependencies['HTTP/2'], ['h2'])
+                    self.assertEqual(dependencies['HTTP/2 server'], ['hypercorn'])
+                    self.assertEqual(dependencies['SFTP client'], ['paramiko'])
+                    self.assertEqual(external, ['${properties.sftp.hosts}', '/runtime/override.key', '/runtime/sftp.key'])
 
     def test_preflight_resolves_artifacts_in_the_selected_profile(self):
         activity = {'id': 'invoke', 'name': 'Invoke', 'type': 'python', 'config': {
@@ -867,9 +946,10 @@ asyncio.run(verify())
         project['tasks'] = [{'id': 'main', 'name': 'Catches', 'kind': 'starter', 'groups': [],
             'activities': [
                 {'id': 's', 'type': 'start', 'name': 'Start', 'config': {}},
-                {'id': 'throw', 'type': 'throw', 'name': 'Throw', 'config': {'message': 'boom'}},
-                {'id': 'catch', 'type': 'catch', 'name': 'Catch', 'config': {'catchAll': True}},
-                {'id': 'end', 'type': 'end', 'name': 'End', 'config': {'inputMappings': {'result': '${catch.message}'}}}],
+                {'id': 'throw', 'type': 'throw', 'name': 'Throw', 'config': {
+                    'message': 'boom', 'code': 'REJECTED', 'errorType': 'OrderFault', 'details': '{"reason":"demo"}'}},
+                {'id': 'catch', 'type': 'catch', 'name': 'Catch', 'config': {'catchAll': False, 'errorCode': 'REJECTED'}},
+                {'id': 'end', 'type': 'end', 'name': 'End', 'config': {'inputMappings': {'result': '${catch}'}}}],
             'transitions': [{'source': 's', 'target': 'throw'}, {'source': 'catch', 'target': 'end'}]}]
         files = compiler.raw_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
@@ -880,7 +960,11 @@ asyncio.run(verify())
                 path.write_bytes(body)
             result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout), 'boom')
+            fault = json.loads(result.stdout)
+            self.assertEqual(fault['message'], 'boom')
+            self.assertEqual(fault['code'], 'REJECTED')
+            self.assertEqual(fault['type'], 'OrderFault')
+            self.assertEqual(fault['details'], {'reason': 'demo'})
 
     def test_direct_general_data_activities_and_runtime_preflight(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -943,6 +1027,37 @@ asyncio.run(verify())
             root = Path(folder)
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
+            settlement_check = subprocess.run([sys.executable, '-c', '''
+import asyncio
+from application import inbound_http
+
+released = []
+
+async def workflow(ctx, *, start_after, event_output):
+    async def settle(success):
+        released.append((event_output['fails'], success))
+    ctx.transport['brokerDeliveries'] = {'token': settle}
+    if event_output['fails']:
+        raise RuntimeError('expected failure')
+    return {'accepted': True}
+
+async def serve(routes, handle):
+    metadata = routes[0][0]
+    assert await handle(metadata, {'fails': False}) == {'accepted': True}
+    assert released == [(False, False)]
+    try:
+        await handle(metadata, {'fails': True})
+    except RuntimeError as exc:
+        assert str(exc) == 'expected failure'
+    else:
+        raise AssertionError('workflow fault was swallowed')
+    assert released == [(False, False), (True, False)]
+
+inbound_http.TASKS['main'] = workflow
+inbound_http.serve = serve
+asyncio.run(inbound_http.serve_http(['main'], 'local'))
+'''], cwd=root, capture_output=True, text=True, timeout=30)
+            self.assertEqual(settlement_check.returncode, 0, settlement_check.stderr)
             process = subprocess.Popen([sys.executable, str(root / 'run.py'), '--environment', 'local'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 response = None

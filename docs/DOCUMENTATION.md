@@ -6,6 +6,8 @@ The documentation includes a searchable, expandable index and deep links to indi
 
 ## Coverage and accuracy
 
+Open the [Studio samples and flow walkthroughs](STUDIO_SAMPLE_PROJECTS.md) for a route through design, testing, execution and deployment. The [installed project catalog](../frontend/public/help/index.html#project-sample-catalog), [tool examples](../frontend/public/help/index.html#tool-sample-catalog) and [MYPYUnit examples](../frontend/public/help/index.html#mypyunit-sample-catalog) are built from the catalogs used by Studio. In the PDF, look for the same titles in the Samples chapter.
+
 Activity Configuration, Input, Output, Advanced and Errors sections are generated from Studio's base contracts and documentation definitions. Tasks, groups, mapping, functions, shared connections, deployment, debugging, administration and security guides are included. Project-selected schemas, provider modes and JDBC parameters can change the fields shown in Studio: the reference does not substitute for those project-specific schemas. Provider prerequisites and production qualification still apply.
 
 Select an activity on the orchestration canvas to open **Configuration**.
@@ -17,9 +19,9 @@ Only explicitly selected product source files and guides are read. The generator
 
 ## Project Explorer and task canvas
 
-Open a Studio menu with a click or the Down Arrow. Use the arrow keys to move through available commands, Enter to activate one, and Escape to return to the menu button. Menus scroll when the window is too short to display all commands.
+Open a Studio menu with a click or the Down Arrow. Right-click an item in Project Explorer, a task tab, or the canvas for its commands. Menus stay in front and shift inside the window near an edge. If the full list exceeds the window height, scroll inside the menu or use the arrow keys, Home, and End to reach a command. Press Enter to activate the command or Escape to close the menu.
 
-In **Samples → MINA Templates**, open **Router–Main Integration Template**.
+In **Samples → Projects**, open **Router–Main Integration Template**.
 Select a starter to import an editable copy with that activity at the head of
 Router, or select **Import as is** to keep Router callable from **Test Subtask**.
 The imported Main and its child tasks stay intact. Configure the chosen transport
@@ -82,7 +84,16 @@ Within a task's repeating group, `current-element()`, `current()`, and `.`
 refer to the current item, and `position()` gives the one-based iteration.
 If the current item is a sequence, `.[1]` returns its first value.
 In nested task loops, `..` and `parent-item()` refer to the enclosing
-iteration's item. Each pass starts with fresh activity outputs inside the
+iteration's item. For example, give the outer group an orders collection and
+set the inner group's collection to `current-element()/lines/line` if that is
+the repeating path in your schema. Inside the inner group,
+`current-element()/sku` reads the line and `parent-item()/orderId` reads the
+order. In the Input tab, open **Data → Iteration Context** to drag the current
+or parent item into a mapping. The parent item is available in nested loops.
+Batch size `1` visits every item individually. Larger batch sizes make
+`current-element()` an array, including on the final partial batch.
+
+Each pass starts with fresh activity outputs inside the
 loop. Use Task Variables or accumulated output to carry values across passes.
 An inner accumulator with the same name as an outer one is local to the inner
 loop. The outer accumulator is restored when the inner loop exits.
@@ -92,8 +103,8 @@ mapping and remain available to nested mappings inside it.
 In Project Explorer, go to **Resources → Task Variables → Manage task variables**
 and select the **Owning task**. The task toolbar and the Configuration pane for a
 blank canvas also open this editor with the current task selected.
-Studio uses a variable symbol for Task Variables, a briefcase for Job Shared
-Variables, stacked layers for Application Shared Variables, and sliders for
+Studio uses a boxed code symbol for Task Variables, a timer for Job Shared
+Variables, blocks for Application Shared Variables, and sliders for
 environment Properties. The same symbols identify these values in the Input
 mapping tree and the variable scopes in Debug. If a Shared Variable’s scope is
 determined at runtime, the mapping tree shows the general Shared Variables symbol.
@@ -225,11 +236,49 @@ Task, connection, and schema names must be unique within the same package. Studi
 
 Package contents appear below their folder. If a name is shortened in a narrow Project Explorer, hover over it to see the full name or drag the pane divider to widen it.
 
+Before changing an activity's output, right-click it on the canvas and choose
+**Find Output References**. You can also use **Find References** on the activity
+in **Project Search**. Select a result to open the consuming Input field,
+activity configuration, group, or transition condition. The search covers
+explicit references within the task. To follow implicit values such as
+`${last}`, inspect the execution path in Debug.
+
 Open a JSON or XML file under **Schemas** to see a syntax-highlighted **Preview**. Use the arrows beside nested objects, arrays, or XML elements to expand and collapse them. **Expand all** shows the complete formatted document. Use **Source** to edit or copy the original file.
 
 When you first add a protocol activity or shared connection, Studio adds the relevant missing environment properties. Connection setup also offers those properties for binding. Review the generated defaults in the active environment before running the task.
 
 Use **Magnify orchestrator** on the canvas and hover to see a 2× preview. Press Escape to turn it off. Select a transition to set its **Line color** or choose **Reset color** to restore the default. Close task tabs individually or use **Close All** to clear the canvas.
+
+**Developer tools**
+
+Find these utilities under **Tools** next to **Run** on the menu bar or in the ribbon's **Tools** section.
+
+Open the **Tools** menu next to **Run**. Commands are listed alphabetically.
+
+- **Query String Builder** encodes names and values for a URL query. Add one row per parameter. Repeated names stay in order and empty values are preserved. Use percent-encoded spaces or form-style plus signs.
+- **Checksum** calculates SHA-256, SHA-384, or SHA-512 locally for UTF-8 text or a file up to 16 MiB. Paste an expected hexadecimal checksum to check for a match. The browser needs a localhost or HTTPS Studio address.
+- **UUID Generator** creates up to 100 random version 4 UUIDs at a time. Copy the results one per line for fixtures and correlation IDs.
+
+- **XML Editor**, **JSON Editor**, **Compare Files**, and **Large File Viewer** open in the same file workspace. Large File Viewer handles logs, text, and binary files in bounded windows. [File utilities guide](FILE_UTILITIES.md)
+- **URL Inspector** shows the origin, path, raw query and fragment of an HTTP or HTTPS URL. It decodes query parameters in order and keeps duplicate names. Inspection runs locally.
+- **CSV Preview** accepts pasted text or a UTF-8 file up to 2 MiB. Choose comma, semicolon, or tab and preview the first 100 records with source line numbers. Quoted delimiters and multiline values stay inside their fields.
+
+- **Schedule Lab** previews a five-field Timer cron expression. Enter an optional UTC starting time and choose how many triggers to show. Schedule Lab, Run, Debug, and both Python archive formats validate the same cron syntax and calculate triggers in UTC. The display time zone is a second view of those same instants, useful when checking daylight-saving changes. Export the result as JSON to share the expression and timestamps.
+- **Payload Budget** measures a pasted UTF-8 payload or an on-disk file. Enter the destination's byte limit and any envelope or header overhead. The tool shows the raw and padded Base64 totals, remaining space, and the maximum raw payload for each encoding. It measures files from their byte size and runs locally in Studio.
+- **Payload Masking** prepares a JSON test fixture or incident sample for sharing. Paste JSON or load a UTF-8 file. Enter one case-sensitive field path per line, such as `/customer/email` or `/orders/*/shipTo/phone`, and a replacement JSON value. Use `*` for each child, `~1` for `/`, `~0` for `~`, and `~2` for a literal `*` in a key. Preview the match count and unmatched paths, review the output, then copy or download the masked JSON. The tool uses the paths you enter and preserves the formatting and numeric precision of untouched values. Payloads stay in the dialog and processing runs locally.
+- **Event Fixture Lab** creates a CloudEvents 1.0 sample with JSON data. Structured HTTP mode puts metadata and data in one JSON envelope. Binary HTTP mode places metadata in `ce-*` headers and uses the JSON data as the body. Export the JSON envelope or an `.http` file, then replace the example endpoint with your test listener in your HTTP client. Keep the same source and event ID to test duplicate delivery. Generate a new ID to test a distinct event. The lab creates files locally. [CloudEvents HTTP binding](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md)
+- **Encoding Lab** converts UTF-8 text, Base64, Base64URL, and hex locally. It reports the byte count and gives you copyable output. Use hex or Base64 for binary data that cannot be decoded as UTF-8.
+- **Retry Planner** estimates the time a sequence of attempts could take if all reach their timeout. Set the retry count after the first attempt, the per-attempt timeout, and the fixed or exponential delay with a cap. An optional deadline shows the time left or the amount by which the plan exceeds it. The planner calculates a timeline without applying settings to the project.
+- **Timestamp Converter** converts between ISO timestamps with explicit offsets, Unix seconds, and Unix milliseconds. Results include UTC and a time zone of your choice. Select the epoch unit explicitly and use up to three fractional digits for seconds.
+- **JSON Lines Validator** checks pasted records or a UTF-8 `.jsonl` or `.ndjson` file up to 2 MiB. It reports invalid records by line number, can ignore blank lines or require JSON objects, and can export just the valid lines. Export preserves record order and the original JSON values, including large numbers.
+- **JSON Pointer Inspector** extracts a value from pasted JSON up to 2 MiB. Use a pointer such as `/orders/0/id`, or leave it blank to select the root. Escape slashes in keys with `~1` and tildes with `~0`. The tool returns the original JSON text for the selected value, preserving large numbers and formatting.
+- **Line Ending Converter** counts CRLF, LF, and CR line endings in pasted text or a UTF-8 file up to 2 MiB and downloads a copy with LF or CRLF endings. Load the file directly to count its original endings. Conversion preserves the UTF-8 BOM and whether the input ends with a newline.
+- **TCP Port Check** opens one TCP connection to a hostname or IPv4/IPv6 address and port from the local Studio runtime. It reports whether the connection succeeded, was refused, timed out, or failed during hostname resolution or connection setup. Enter a timeout from 1 to 10 seconds. This is the port-reachability check you would use `nc -z` for. It sends no application data and checks connectivity from the machine running Studio.
+
+Open **Samples → Tools** for examples of all 21 tools. Select **Try Example** to open the tool with sample input or files loaded. Expand an example to see the expected result and download its sample files where available.
+- **Password Encryption** encrypts or decrypts Password properties with the current Studio runtime key. In **Properties**, choose the **password** data type, enter the value, select **Apply**, and save the project. Studio saves an encrypted `mina-password:v1:` value to workspace files, saved project folders, JSON and `.mpackage` exports. To reveal it, copy the full encrypted value from the file or Properties editor, then choose **Tools → Password Encryption → Decrypt**. You can also encrypt a value in the tool and paste the result into a Password property. Legacy plaintext Password properties are rewritten on the next save.
+
+To protect a connector credential through this workflow, bind the connector field to a Password property with `${properties.yourKey}`. Run and Debug resolve the property using the Studio key. Deployment packages keep their existing secret injection workflow. Keep the Studio key separate from project files and backups. A different workspace needs the original key to read these values. [Studio key configuration](ENVIRONMENT_VARIABLES.md)
 
 For branching, select a transition, choose **Success with condition**, then
 select **Edit condition**. Browse **Data**, **Functions**, and **Constants**
@@ -267,7 +316,88 @@ The bottom-right **Runtime status** shows startup stages, current Studio operati
 
 The footer and details use the same live runtime health check. If an older runtime does not provide activity-progress details, Studio reports that limitation separately. It does not mark a healthy runtime as unavailable.
 
-The welcome screen shows packets moving along the integration routes. Use **Pause route animation** to stop them or **Play route animation** to start them. Until you choose a setting, the packets follow the Windows or browser reduced-motion preference. Studio remembers your choice.
+The welcome screen shows packets moving along the integration routes. Use the **Live MINA** controls below the diagram to pause or play the route animation. Until you choose a setting, the packets follow the Windows or browser reduced-motion preference. Studio remembers your choice. Morning Sun and Night Moon use a still diagram.
+
+## Transform payload bytes inside a flow
+
+Use an activity’s **Input** tab to map runtime values. Open **Input defaults and
+setup** in the same tab to edit saved values such as a listener route, SQL
+statement, or file path. Saved listener settings are available at startup.
+**Configuration** shows the activity name, resource selectors and operation
+choices. **Get Shared Variable** has no editable inputs. Use its Configuration
+tab to choose the resource or rename the activity.
+
+Open the **Data** activity palette to use these activities between a mapping and
+a connector.
+
+- **Compress Payload** accepts text or Base64 bytes and produces GZIP or Zlib
+  bytes. Map a rendered document as text or pass an upstream binary field as
+  Base64. Map the result's `binaryContent` to the destination's binary input.
+- **Decompress Payload** reads GZIP or Zlib bytes from a Base64 input. Select
+  **Text** if the next step needs decoded text for parsing. The binary result is
+  available as `binaryContent` in either mode. GZIP supports concatenated
+  members. Invalid, truncated or over-limit streams raise a payload codec fault.
+- **Transcode Text** decodes Base64 bytes using the source encoding and encodes
+  the text using the target encoding. It returns the decoded `text` and the
+  re-encoded `binaryContent`. Use UTF-8, UTF-16LE, UTF-16BE, ISO-8859-1,
+  Windows-1252 or EBCDIC CP037. Unrepresentable characters raise a fault so the
+  flow can route the original message for review.
+- **Pack ZIP Archive** maps repeating file names and either UTF-8 text or
+  Base64 content. **Unpack ZIP Archive** reads Base64 archive bytes and returns
+  repeating file records with their relative paths, sizes and Base64 content.
+  It checks the archive’s paths and declared expanded size before reading files.
+
+Each activity reports the input and output byte counts before Base64
+serialization. The default input and output limit is 16 MiB each, adjustable
+on **Input** up to 64 MiB. Decompression enforces its output limit while
+expanding the stream. For HTTP integrations, set any required **Content-Encoding**
+header in the HTTP activity.
+
+## Resume incremental imports with watermarks
+
+Open **Explore sample projects → Incremental Import with Watermarks**, then run
+**Import-Next-Page**. The sample takes two orders at a time from a five-order
+fixture and writes each page as JSON. With empty input it stores the database
+and page files in `~/.mina-samples/watermark-import`. Use **sampleDirectory**
+in the task input to choose a fresh writable directory and keep using that
+same directory after a restart.
+
+1. Run the task with `{}`. On a fresh store, it writes orders 1 and 2 and
+   returns `status: "saved"`, `watermark: 2`, and `version: 1`.
+2. Restart the runtime or archive process. Run with
+   `{"simulateConflict":true}` and the same store. The flow resumes at offset
+   2, writes orders 3 and 4, then simulates a competing save. The original save
+   returns a conflict with the winning offset 4 and version 2.
+3. Run again with `{}`. It reads the winning offset, writes order 5, and
+   advances to offset 5. Subsequent runs return `status: "up-to-date"`
+   without writing another page or advancing the version.
+
+The sample uses a deterministic filename per page. If a page is retried, it
+replaces the same sample output file. With your own sink, choose an equivalent
+idempotency strategy before advancing the watermark.
+
+Use **Read Watermark** and **Save Watermark** in the **General** activity
+palette to keep a processing position between executions. Use a stable
+namespace for the integration and a key for each source feed or partition.
+Both activities must use the same database, namespace and key.
+
+1. **Read Watermark** returns the saved cursor, timestamp, offset or JSON
+   value. When a key is new, it returns `found: false` and `version: 0`.
+   Use your source's initial position for the first run.
+2. Fetch data after that position and complete the downstream writes.
+3. **Save Watermark** takes the new position and the version returned by
+   Read Watermark. Save advances the version by one. If another execution
+   saved a newer version first, the activity returns `saved: false` and the
+   current position and version. Use a conditional transition to handle the
+   conflict. To try again, read the source again from the returned position.
+
+The store uses a local SQLite file and retains its state across runtime
+restarts and archive executions. Back the file with a persistent local volume
+for deployed flows. Each value can contain up to 16 KiB of JSON. Store position
+metadata and keep credentials in your secret configuration. Version checking
+protects the saved position. Downstream operations still need idempotency if
+executions can overlap or stop after writing and before saving the watermark.
+[Watermark store configuration](ENVIRONMENT_VARIABLES.md)
 
 ## Run the Group Operations sample
 

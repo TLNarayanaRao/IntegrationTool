@@ -62,7 +62,7 @@ try {
     & $buildPython "$root\scripts\artifact-sbom.py" $payload --output $softwareManifest --version $Version --software-only
     if ($LASTEXITCODE -ne 0) { throw 'Studio artifact compliance verification failed.' }
     if ($Target -eq 'nsis') {
-        & .\node_modules\.bin\electron-builder.cmd --win nsis --prepackaged $payload "-c.extraMetadata.version=$Version"
+        & node .\scripts\build-studio-nsis.cjs --win nsis --prepackaged $payload "-c.extraMetadata.version=$Version"
         if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
     }
     # NSIS adds/signs its elevation helper. Hash the final delivered payload,

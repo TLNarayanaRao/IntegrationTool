@@ -29,4 +29,4 @@ Packaged desktop installations place the Mina data directory under the Studio us
 - `MINA_PROJECT_LOG_MAX_BYTES`: maximum bytes per active or archived file; default `10485760` (10 MB).
 - `MINA_PROJECT_LOG_BACKUP_COUNT`: number of rolling archives; default `4`.
 
-Payload bodies are written only when the activity's **Automatic payload logging** option is enabled. Passwords and secrets should never be deliberately mapped into log messages.
+Run, Debug, and both Python archive formats honor **Automatic payload logging**. Enable it for an activity or set the environment property `advanced.logPayload`, which activities can override. Passwords and secrets should never be deliberately mapped into log messages.

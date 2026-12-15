@@ -219,6 +219,9 @@ class SapListenerThroughputTests(unittest.TestCase):
             run = runtime.run
 
             async def checked(*args, **kwargs):
+                # Let listener workers overlap as they would while a workflow
+                # waits for an outbound activity. The replay's parser is synchronous.
+                await asyncio.sleep(0)
                 result = await run(*args, **kwargs)
                 if result.status == 'completed':
                     bridge.check(result.output, kwargs['transport']['deliveryId'])

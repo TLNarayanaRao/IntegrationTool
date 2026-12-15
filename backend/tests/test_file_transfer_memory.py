@@ -143,6 +143,8 @@ class FileTransferMemoryTests(unittest.TestCase):
                 while time.monotonic()<deadline:check_cancel(cancel);time.sleep(.005)
                 raise AssertionError('Copy cancellation was not observed')
             async def test():
+                unhandled = []
+                asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unhandled.append(context))
                 with patch('app.file_operations._copy_file',side_effect=copying):
                     activity=Activity(id='Copy',name='Copy',type='file',config={'operation':'copy','path':str(source),'destination':str(target),'overwrite':True})
                     task=asyncio.create_task(WorkflowRuntime().execute(activity,{'input':{},'last':{},'resources':{},'properties':{},'vars':{}}))
@@ -151,6 +153,8 @@ class FileTransferMemoryTests(unittest.TestCase):
                     deadline=time.monotonic()+2
                     while list(root.glob('.mina-*')) and time.monotonic()<deadline:await asyncio.sleep(.005)
                 self.assertEqual(target.read_text(),'old');self.assertFalse(list(root.glob('.mina-*')))
+                await asyncio.sleep(0)
+                self.assertEqual(unhandled, [])
             asyncio.run(test())
 
     def test_cancelled_io_preserves_destination_and_closes_resources_in_both_archives(self):
@@ -208,3 +212,5 @@ asyncio.run(test());print('cancelled safely')
                 if compiler is None:env['PYTHONPATH']=str(Path(__file__).resolve().parents[1])
                 result=subprocess.run([sys.executable,'-c',code,folder],cwd=folder,env=env,capture_output=True,text=True,timeout=15)
                 self.assertEqual(result.returncode,0,result.stderr);self.assertIn('cancelled safely',result.stdout)
+                self.assertNotIn('shielded future', result.stderr)
+                self.assertNotIn('Task exception was never retrieved', result.stderr)

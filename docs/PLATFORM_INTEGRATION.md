@@ -85,14 +85,15 @@ Initial snapshots and WAL-based capture are separate workflows.
 
 ## Saved flow tests and CI
 
-Save a JSON suite alongside the Studio project in Git. Each case contains a
-task ID, an input object, and an expected JSON output.
+Save a MYPYUnit JSON suite alongside the Studio project in Git. A case can
+verify task output, supply mock outputs or faults, and assert invocation counts.
+[MYPYUnit suite format, Studio walkthrough and reports](MYPYUNIT.md)
 
 ```text
 python scripts/ci/test-project.py scripts/ci/fixtures/platform-flow.json scripts/ci/fixtures/platform-flow.mina-tests.json --environment qa
 ```
 
-The runner executes each case against the Studio runtime and both generated
+The runner executes each case in Run, Debug and both generated
 Python formats. Mismatches and failed executions return a nonzero exit code.
 Set the EAR workflow’s `test_suite` and `test_environment` inputs to gate
 packaging. Use synthetic data and isolated dependencies for tests that

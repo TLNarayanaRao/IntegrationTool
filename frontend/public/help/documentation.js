@@ -13,7 +13,9 @@
   const pattern=/\[([^\]]+)\]\(([^)]+)\)/g;let end=0;
   for(const match of String(text).matchAll(pattern)){
    parent.append(document.createTextNode(safeText(text.slice(end,match.index))));
-   const target=model.pages.find(p=>p.source===`docs/${match[2]}`);
+   const url=match[2];
+   const helpLink=/^\.\.\/frontend\/public\/help\/index\.html#([a-z0-9-]+)$/.exec(url);
+   const target=helpLink ? pages.get(helpLink[1]) : model.pages.find(p=>p.source===`docs/${url}`);
    if(target||/^https:\/\//i.test(match[2])){const a=node('a',match[1]);a.href=target?`#${target.id}`:match[2];if(!target){a.target='_blank';a.rel='noopener noreferrer';}parent.append(a);}else parent.append(document.createTextNode(`${match[1]} (${match[2]})`));
    end=match.index+match[0].length;
   }

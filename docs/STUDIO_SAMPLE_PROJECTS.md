@@ -1,6 +1,52 @@
-# Four runnable Studio sample projects
+# Studio samples and flow walkthroughs
 
-Open **Samples** from the Studio home screen and select a project by name, or use **Import existing project** with the linked JSON file. In **local**, click **Run** or **Debug** and select the tasks listed for the sample. Each demo timer fires once with built-in example data. Inspect the **End** activity output in the execution panel. While the execution is active, the ribbon shows its mode and a red **Stop** button.
+Open **Samples** from Home or the ribbon. In **Projects**, search by the project’s name, activity or protocol. Choose **Open editable sample** to create a new workspace copy. If you have the sample JSON, **Import existing project** also opens it. See the [installed project catalog](../frontend/public/help/index.html#project-sample-catalog) for every project, its setup label and task names.
+
+Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose **Try Example** to load an example directly into its tool. Open [MYPYUnit](../frontend/public/help/index.html#mypyunit-sample-catalog) and choose **Try in MYPYUnit** to load the example project and tests. Use [MYPYUnit automated flow testing](MYPYUNIT.md) to take the same test format into CI.
+
+## Run and inspect a sample
+
+1. Open the project and select its environment. Use the **local** profile where the flow has a self-contained demo. Check the individual sample’s notes for a broker, database, certificates, available listener port, or writable files.
+2. Click **Run** or **Debug** and select the tasks to execute. For a Subtask, supply the input requested by its Start contract. For a listener, send an event after it starts. To study a branch, add a breakpoint before running in Debug.
+3. Inspect **End → Output** for Subtask results, or inspect the response and connector outputs for a listener flow. Use **Execution task** to switch between running tasks, and **Execution analytics** for invocation counts and timings. Use **Stop** when you finish experimenting with a listener.
+
+## Choose a walkthrough
+
+| Scenario | Where to start |
+| --- | --- |
+| Build a new integration around Router and Main | See **Router–Main Integration Template** below. Use [AI Build](DOCUMENTATION.md) or the [Jira story guide](JIRA_STORY.md) to generate a flow from requirements. |
+| Try transformation variants and error handling | Run **DataCompose Map & Test**, then explore [transformation contracts and streaming](TRANSFORM_RUNTIME_FEATURES.md), [Parse and Render](PARSE_RENDER_ACTIVITIES.md) and [nested Data records](DATA_NESTED_STREAMING.md). |
+| Explore loops, retries and joins | Use **Group Operations** and the [Group Operations walkthrough](DOCUMENTATION.md). The [groups reference](GROUPS.md) explains each group type. |
+| Read a large CSV, flat, XML or JSON file | Run **File Batch Readers**. The [batch reader setup and EOF behavior](FILE_TRANSFER_DATABASE_READINESS.md) explains how to use your own file and size the batch. |
+| Process files across restarts | Run **Incremental Import with Watermarks** and follow the [restart and conflict walkthrough](DOCUMENTATION.md). The saved offset advances after the sample writes its page. |
+| Stream and replay a transformation | Run **Transform-Orders** in **Streaming Order Transformation**. The first DataCompose writes JSON Lines from two XML records, and the second reads that spool and returns a count. See [streaming transformations](TRANSFORM_RUNTIME_FEATURES.md). |
+| Run a local API or configure secure HTTP | Open the **HTTP & REST / Hosting** or client samples under **Projects**. For certificates and the local server, use **API setup guide** and **Download API helper kit** at the bottom of Samples. See [HTTP and REST capabilities](HTTP_REST_CAPABILITIES.md). |
+| Run database and messaging examples | Use the [database and transfer guide](FILE_TRANSFER_DATABASE_READINESS.md), [SAP guide](SAP_INTEGRATION.md), [Kafka publishing guide](KAFKA_PUBLISHING.md) or the RabbitMQ-to-EMS walkthrough below. |
+| Test deployment recovery | Export the **Deployment Recovery** sample and follow the [rolling deployment and worker recovery guide](DEPLOYMENT_RECOVERY.md) in a QA Control Plane. |
+
+## Router–Main Integration Template
+
+In **Samples → Projects**, open **Router–Main Integration Template**. Choose a starter from the list to wire Router to a transport, or select **Import as is** to keep its callable Subtask Start. The default template parses the request once and passes the resulting object to Main. Main calls **Filters**, **Validation**, **Enrichment**, **Transformation** and **Publication**. Filters and Validation can short-circuit before Publication. Publication receives the transformed payload. A configured transport that requires explicit confirmation can confirm after the successful call.
+
+For a local trial, import as is and run **Router**. Open Router’s **Start** to inspect its input before running. Replace the pass-through Enrichment and Transformation and configure the Publication connector when adapting the template to a real interface.
+
+```json
+{"payload":"{\"orderId\":\"ORD-101\",\"quantity\":2}"}
+```
+
+Add `"filterOut": true` to exercise the filtered branch, or `"validationPassed": false` to exercise the rejected branch. Check that Publication is skipped in both cases.
+
+## Orders API to Kafka
+
+1. Open **Orders API to Kafka** and select the **local** environment to use the in-process Kafka transport. Run or Debug **POST-orders**, then send the example below to port 9076 on the runtime host. Adjust the listener port in the project if it is already in use.
+2. API Blueprint hosts the HTTP operation and checks the request against OpenAPI. The flow builds the event, checks the AsyncAPI contract through **Validate Event**, then publishes to Kafka. Expect HTTP 202 with the order ID, accepted status and topic. A missing quantity gives HTTP 400. A lowercase SKU passes the request contract but fails event validation with HTTP 422.
+3. For a real broker, select the **kafka** environment, configure the Kafka connection and topic, then check for an **OrderCreated** record on the topic. The **local** broker is isolated in the flow runtime. Use **Publish → Output** or execution analytics to inspect that path in Studio.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:9076/orders -ContentType 'application/json' -Body '{"orderId":"ORD-101","sku":"WIDGET-7","quantity":2}'
+```
+
+The [OpenAPI contract](../frontend/public/samples/orders-openapi.json) describes the request and response. The [AsyncAPI contract](../frontend/public/samples/orders-asyncapi.json) describes the event and its channel. See [Event Contracts](PLATFORM_INTEGRATION.md) for their roles.
 
 ## Shared and Task Variables
 

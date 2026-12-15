@@ -122,6 +122,25 @@ class PythonMapperParityTests(unittest.TestCase):
         self.assert_studio(end_project, sample, expected)
         self.assert_exports(end_project, sample, expected, test_zip=True)
 
+    def test_datacompose_reads_canonical_and_legacy_sap_idoc_paths(self):
+        project = self.project([
+            {'target': 'selectedRoot', 'source': '${last.ARTMAS05.IDOC.EDI_DC40.DOCNUM}'},
+            {'target': 'legacyPath', 'source': '${last.SAPIDoc.IDOC.EDI_DC40.DOCNUM}'},
+            {'target': 'canonicalPath', 'source': '${last.SAPIDoc.ARTMAS05.IDOC.EDI_DC40.DOCNUM}'},
+        ])
+        project['resources'] = [dict(id='sap', name='SAP', type='sap', config={'mode': 'mock'})]
+        task = project['tasks'][0]
+        task['activities'].insert(1, dict(id='ParseIDoc', name='ParseIDoc', type='sap', config={
+            'operation': 'idoc_parser', 'idocType': 'ARTMAS05', 'resourceId': 'sap',
+        }))
+        task['transitions'][0]['target'] = 'ParseIDoc'
+        task['transitions'].append(dict(id='parse-next', source='ParseIDoc', target='DataCompose'))
+        sample = {'payload': '<ARTMAS05><IDOC><EDI_DC40><IDOCTYP>ARTMAS05</IDOCTYP>'
+                             '<DOCNUM>000123</DOCNUM></EDI_DC40></IDOC></ARTMAS05>'}
+        expected = dict.fromkeys(('selectedRoot', 'legacyPath', 'canonicalPath'), '000123')
+        self.assert_studio(project, sample, expected)
+        self.assert_exports(project, sample, expected, test_zip=True)
+
     def test_input_conversion_sort_children_and_variables(self):
         from app.main import mapper_test
 

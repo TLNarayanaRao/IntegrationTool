@@ -1,0 +1,858 @@
+{
+  "id": "sample-file-batch-readers",
+  "name": "File Batch Readers",
+  "description": "Four runnable file readers process bounded batches until EOF. Each task prepares a five-record fixture when no input path is supplied.",
+  "active_environment": "local",
+  "active_task_id": "Read-Delimited-CSV",
+  "packaging": {
+    "artifact_name": "file-batch-readers",
+    "version": "1.0.0",
+    "format": "mpkg"
+  },
+  "tasks": [
+    {
+      "id": "Read-Delimited-CSV",
+      "name": "Read-Delimited-CSV",
+      "kind": "subtask",
+      "package_path": "File-Batch-Examples",
+      "description": "Read CSV records in bounded batches. Pass an absolute path and an optional batchSize to read an existing file.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "batchSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "sourcePath",
+          "data_type": "string",
+          "value": ""
+        },
+        {
+          "name": "recordsProcessed",
+          "data_type": "integer",
+          "value": 0
+        },
+        {
+          "name": "batchesProcessed",
+          "data_type": "integer",
+          "value": 0
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 60,
+            "y": 165
+          },
+          "config": {}
+        },
+        {
+          "id": "Choose-Source",
+          "name": "Choose-Source",
+          "type": "basic",
+          "position": {
+            "x": 240,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "sourcePath",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/path\", concat(\"~/.mina-samples/file-batches/csv-\", uuid(), \".csv\"))"
+            }
+          }
+        },
+        {
+          "id": "Create-Sample",
+          "name": "Create-Sample",
+          "type": "file",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "operation": "write",
+            "createDirectories": true,
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "textContent": "\"id,description\\n1,Alpha\\n2,Beta\\n3,Gamma\\n4,Delta\\n5,Epsilon\\n\""
+            }
+          }
+        },
+        {
+          "id": "Read-Batch",
+          "name": "Read-Batch",
+          "type": "file",
+          "position": {
+            "x": 645,
+            "y": 165
+          },
+          "config": {
+            "operation": "read_batch_delimited",
+            "delimiter": ",",
+            "hasHeader": true,
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "batchSize": "jsonPointer(${input}, \"/batchSize\", 2)"
+            }
+          }
+        },
+        {
+          "id": "Count-Records",
+          "name": "Count-Records",
+          "type": "basic",
+          "position": {
+            "x": 835,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "recordsProcessed",
+            "inputMappings": {
+              "value": "add(${vars.recordsProcessed}, count(${Read-Batch.records}))"
+            }
+          }
+        },
+        {
+          "id": "Count-Batch",
+          "name": "Count-Batch",
+          "type": "basic",
+          "position": {
+            "x": 1025,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "batchesProcessed",
+            "inputMappings": {
+              "value": "add(${vars.batchesProcessed}, 1)"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1240,
+            "y": 165
+          },
+          "config": {
+            "inputMappings": {
+              "path": "${Read-Batch.path}",
+              "endOfFile": "${Read-Batch.endOfFile}",
+              "recordsProcessed": "${vars.recordsProcessed}",
+              "batchesProcessed": "${vars.batchesProcessed}",
+              "lastBatchStart": "${Read-Batch.startRecord}",
+              "lastBatchCount": "${Read-Batch.count}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Choose-Source",
+          "source": "Start",
+          "target": "Choose-Source",
+          "type": "success"
+        },
+        {
+          "id": "Use-Existing-File",
+          "source": "Choose-Source",
+          "target": "Read-Batch",
+          "type": "success_condition",
+          "condition": "jsonPointer(${input}, \"/path\", \"\") != \"\""
+        },
+        {
+          "id": "Use-Sample-File",
+          "source": "Choose-Source",
+          "target": "Create-Sample",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Use-Created-File",
+          "source": "Create-Sample",
+          "target": "Read-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Count-Records",
+          "source": "Read-Batch",
+          "target": "Count-Records",
+          "type": "success"
+        },
+        {
+          "id": "Count-Batch",
+          "source": "Count-Records",
+          "target": "Count-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Return-Summary",
+          "source": "Count-Batch",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "groups": [
+        {
+          "id": "Read-Until-EOF",
+          "name": "Read-Until-EOF",
+          "type": "repeat",
+          "config": {
+            "condition": "${Read-Batch.endOfFile} = true()",
+            "maxIterations": 10000
+          },
+          "member_activity_ids": [
+            "Read-Batch",
+            "Count-Records",
+            "Count-Batch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Read-Flat-Lines",
+      "name": "Read-Flat-Lines",
+      "kind": "subtask",
+      "package_path": "File-Batch-Examples",
+      "description": "Read TXT records in bounded batches. Pass an absolute path and an optional batchSize to read an existing file.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "batchSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "sourcePath",
+          "data_type": "string",
+          "value": ""
+        },
+        {
+          "name": "recordsProcessed",
+          "data_type": "integer",
+          "value": 0
+        },
+        {
+          "name": "batchesProcessed",
+          "data_type": "integer",
+          "value": 0
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 60,
+            "y": 165
+          },
+          "config": {}
+        },
+        {
+          "id": "Choose-Source",
+          "name": "Choose-Source",
+          "type": "basic",
+          "position": {
+            "x": 240,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "sourcePath",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/path\", concat(\"~/.mina-samples/file-batches/txt-\", uuid(), \".txt\"))"
+            }
+          }
+        },
+        {
+          "id": "Create-Sample",
+          "name": "Create-Sample",
+          "type": "file",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "operation": "write",
+            "createDirectories": true,
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "textContent": "\"0001Alpha\\n0002Beta\\n0003Gamma\\n0004Delta\\n0005Epsilon\\n\""
+            }
+          }
+        },
+        {
+          "id": "Read-Batch",
+          "name": "Read-Batch",
+          "type": "file",
+          "position": {
+            "x": 645,
+            "y": 165
+          },
+          "config": {
+            "operation": "read_batch_text",
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "batchSize": "jsonPointer(${input}, \"/batchSize\", 2)"
+            }
+          }
+        },
+        {
+          "id": "Count-Records",
+          "name": "Count-Records",
+          "type": "basic",
+          "position": {
+            "x": 835,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "recordsProcessed",
+            "inputMappings": {
+              "value": "add(${vars.recordsProcessed}, count(${Read-Batch.records}))"
+            }
+          }
+        },
+        {
+          "id": "Count-Batch",
+          "name": "Count-Batch",
+          "type": "basic",
+          "position": {
+            "x": 1025,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "batchesProcessed",
+            "inputMappings": {
+              "value": "add(${vars.batchesProcessed}, 1)"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1240,
+            "y": 165
+          },
+          "config": {
+            "inputMappings": {
+              "path": "${Read-Batch.path}",
+              "endOfFile": "${Read-Batch.endOfFile}",
+              "recordsProcessed": "${vars.recordsProcessed}",
+              "batchesProcessed": "${vars.batchesProcessed}",
+              "lastBatchStart": "${Read-Batch.startRecord}",
+              "lastBatchCount": "${Read-Batch.count}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Choose-Source",
+          "source": "Start",
+          "target": "Choose-Source",
+          "type": "success"
+        },
+        {
+          "id": "Use-Existing-File",
+          "source": "Choose-Source",
+          "target": "Read-Batch",
+          "type": "success_condition",
+          "condition": "jsonPointer(${input}, \"/path\", \"\") != \"\""
+        },
+        {
+          "id": "Use-Sample-File",
+          "source": "Choose-Source",
+          "target": "Create-Sample",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Use-Created-File",
+          "source": "Create-Sample",
+          "target": "Read-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Count-Records",
+          "source": "Read-Batch",
+          "target": "Count-Records",
+          "type": "success"
+        },
+        {
+          "id": "Count-Batch",
+          "source": "Count-Records",
+          "target": "Count-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Return-Summary",
+          "source": "Count-Batch",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "groups": [
+        {
+          "id": "Read-Until-EOF",
+          "name": "Read-Until-EOF",
+          "type": "repeat",
+          "config": {
+            "condition": "${Read-Batch.endOfFile} = true()",
+            "maxIterations": 10000
+          },
+          "member_activity_ids": [
+            "Read-Batch",
+            "Count-Records",
+            "Count-Batch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Read-XML-Records",
+      "name": "Read-XML-Records",
+      "kind": "subtask",
+      "package_path": "File-Batch-Examples",
+      "description": "Read XML records in bounded batches. Pass an absolute path and an optional batchSize to read an existing file.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "batchSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "sourcePath",
+          "data_type": "string",
+          "value": ""
+        },
+        {
+          "name": "recordsProcessed",
+          "data_type": "integer",
+          "value": 0
+        },
+        {
+          "name": "batchesProcessed",
+          "data_type": "integer",
+          "value": 0
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 60,
+            "y": 165
+          },
+          "config": {}
+        },
+        {
+          "id": "Choose-Source",
+          "name": "Choose-Source",
+          "type": "basic",
+          "position": {
+            "x": 240,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "sourcePath",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/path\", concat(\"~/.mina-samples/file-batches/xml-\", uuid(), \".xml\"))"
+            }
+          }
+        },
+        {
+          "id": "Create-Sample",
+          "name": "Create-Sample",
+          "type": "file",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "operation": "write",
+            "createDirectories": true,
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "textContent": "\"<orders xmlns=\\\"urn:mina:batch:sample\\\"><order id=\\\"1\\\"/><order id=\\\"2\\\"/><order id=\\\"3\\\"/><order id=\\\"4\\\"/><order id=\\\"5\\\"/></orders>\""
+            }
+          }
+        },
+        {
+          "id": "Read-Batch",
+          "name": "Read-Batch",
+          "type": "file",
+          "position": {
+            "x": 645,
+            "y": 165
+          },
+          "config": {
+            "operation": "read_batch_xml",
+            "recordElement": "{urn:mina:batch:sample}order",
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "batchSize": "jsonPointer(${input}, \"/batchSize\", 2)"
+            }
+          }
+        },
+        {
+          "id": "Count-Records",
+          "name": "Count-Records",
+          "type": "basic",
+          "position": {
+            "x": 835,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "recordsProcessed",
+            "inputMappings": {
+              "value": "add(${vars.recordsProcessed}, count(${Read-Batch.records}))"
+            }
+          }
+        },
+        {
+          "id": "Count-Batch",
+          "name": "Count-Batch",
+          "type": "basic",
+          "position": {
+            "x": 1025,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "batchesProcessed",
+            "inputMappings": {
+              "value": "add(${vars.batchesProcessed}, 1)"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1240,
+            "y": 165
+          },
+          "config": {
+            "inputMappings": {
+              "path": "${Read-Batch.path}",
+              "endOfFile": "${Read-Batch.endOfFile}",
+              "recordsProcessed": "${vars.recordsProcessed}",
+              "batchesProcessed": "${vars.batchesProcessed}",
+              "lastBatchStart": "${Read-Batch.startRecord}",
+              "lastBatchCount": "${Read-Batch.count}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Choose-Source",
+          "source": "Start",
+          "target": "Choose-Source",
+          "type": "success"
+        },
+        {
+          "id": "Use-Existing-File",
+          "source": "Choose-Source",
+          "target": "Read-Batch",
+          "type": "success_condition",
+          "condition": "jsonPointer(${input}, \"/path\", \"\") != \"\""
+        },
+        {
+          "id": "Use-Sample-File",
+          "source": "Choose-Source",
+          "target": "Create-Sample",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Use-Created-File",
+          "source": "Create-Sample",
+          "target": "Read-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Count-Records",
+          "source": "Read-Batch",
+          "target": "Count-Records",
+          "type": "success"
+        },
+        {
+          "id": "Count-Batch",
+          "source": "Count-Records",
+          "target": "Count-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Return-Summary",
+          "source": "Count-Batch",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "groups": [
+        {
+          "id": "Read-Until-EOF",
+          "name": "Read-Until-EOF",
+          "type": "repeat",
+          "config": {
+            "condition": "${Read-Batch.endOfFile} = true()",
+            "maxIterations": 10000
+          },
+          "member_activity_ids": [
+            "Read-Batch",
+            "Count-Records",
+            "Count-Batch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Read-JSON-Records",
+      "name": "Read-JSON-Records",
+      "kind": "subtask",
+      "package_path": "File-Batch-Examples",
+      "description": "Read JSON records in bounded batches. Pass an absolute path and an optional batchSize to read an existing file.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "batchSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "sourcePath",
+          "data_type": "string",
+          "value": ""
+        },
+        {
+          "name": "recordsProcessed",
+          "data_type": "integer",
+          "value": 0
+        },
+        {
+          "name": "batchesProcessed",
+          "data_type": "integer",
+          "value": 0
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 60,
+            "y": 165
+          },
+          "config": {}
+        },
+        {
+          "id": "Choose-Source",
+          "name": "Choose-Source",
+          "type": "basic",
+          "position": {
+            "x": 240,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "sourcePath",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/path\", concat(\"~/.mina-samples/file-batches/json-\", uuid(), \".json\"))"
+            }
+          }
+        },
+        {
+          "id": "Create-Sample",
+          "name": "Create-Sample",
+          "type": "file",
+          "position": {
+            "x": 440,
+            "y": 300
+          },
+          "config": {
+            "operation": "write",
+            "createDirectories": true,
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "textContent": "\"[{\\\"id\\\":1},{\\\"id\\\":2},{\\\"id\\\":3},{\\\"id\\\":4},{\\\"id\\\":5}]\""
+            }
+          }
+        },
+        {
+          "id": "Read-Batch",
+          "name": "Read-Batch",
+          "type": "file",
+          "position": {
+            "x": 645,
+            "y": 165
+          },
+          "config": {
+            "operation": "read_batch_json",
+            "jsonLayout": "Array",
+            "inputMappings": {
+              "path": "${vars.sourcePath}",
+              "batchSize": "jsonPointer(${input}, \"/batchSize\", 2)"
+            }
+          }
+        },
+        {
+          "id": "Count-Records",
+          "name": "Count-Records",
+          "type": "basic",
+          "position": {
+            "x": 835,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "recordsProcessed",
+            "inputMappings": {
+              "value": "add(${vars.recordsProcessed}, count(${Read-Batch.records}))"
+            }
+          }
+        },
+        {
+          "id": "Count-Batch",
+          "name": "Count-Batch",
+          "type": "basic",
+          "position": {
+            "x": 1025,
+            "y": 165
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "batchesProcessed",
+            "inputMappings": {
+              "value": "add(${vars.batchesProcessed}, 1)"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1240,
+            "y": 165
+          },
+          "config": {
+            "inputMappings": {
+              "path": "${Read-Batch.path}",
+              "endOfFile": "${Read-Batch.endOfFile}",
+              "recordsProcessed": "${vars.recordsProcessed}",
+              "batchesProcessed": "${vars.batchesProcessed}",
+              "lastBatchStart": "${Read-Batch.startRecord}",
+              "lastBatchCount": "${Read-Batch.count}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Choose-Source",
+          "source": "Start",
+          "target": "Choose-Source",
+          "type": "success"
+        },
+        {
+          "id": "Use-Existing-File",
+          "source": "Choose-Source",
+          "target": "Read-Batch",
+          "type": "success_condition",
+          "condition": "jsonPointer(${input}, \"/path\", \"\") != \"\""
+        },
+        {
+          "id": "Use-Sample-File",
+          "source": "Choose-Source",
+          "target": "Create-Sample",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Use-Created-File",
+          "source": "Create-Sample",
+          "target": "Read-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Count-Records",
+          "source": "Read-Batch",
+          "target": "Count-Records",
+          "type": "success"
+        },
+        {
+          "id": "Count-Batch",
+          "source": "Count-Records",
+          "target": "Count-Batch",
+          "type": "success"
+        },
+        {
+          "id": "Return-Summary",
+          "source": "Count-Batch",
+          "target": "End",
+          "type": "success"
+        }
+      ],
+      "groups": [
+        {
+          "id": "Read-Until-EOF",
+          "name": "Read-Until-EOF",
+          "type": "repeat",
+          "config": {
+            "condition": "${Read-Batch.endOfFile} = true()",
+            "maxIterations": 10000
+          },
+          "member_activity_ids": [
+            "Read-Batch",
+            "Count-Records",
+            "Count-Batch"
+          ]
+        }
+      ]
+    }
+  ]
+}

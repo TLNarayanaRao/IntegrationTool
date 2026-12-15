@@ -66,14 +66,24 @@ jobs:
           sed '/^[[:space:]]*ibm-db[<=>!~]/d' backend/requirements.txt > "$RUNNER_TEMP/mina-requirements.txt"
           python -m pip install -r "$RUNNER_TEMP/mina-requirements.txt"
           python -m pip check
-      - name: Run saved flow tests against runtime and both Python formats
+      - name: Run MYPYUnit in Run, Debug and both Python formats
         if: inputs.test_suite != ''
         env:
           MINA_PROJECT: ${{ inputs.project }}
           MINA_PROFILE: ${{ inputs.test_environment }}
           MINA_TEST_SUITE: ${{ inputs.test_suite }}
           MINA_DATA_DIR: ${{ runner.temp }}/mina-test
-        run: python scripts/ci/test-project.py --environment "$MINA_PROFILE" -- "$MINA_PROJECT" "$MINA_TEST_SUITE"
+        run: |
+          mkdir -p "$RUNNER_TEMP/mypyunit-reports"
+          python scripts/ci/test-project.py --environment "$MINA_PROFILE" \
+            --report "$RUNNER_TEMP/mypyunit-reports/results.json" \
+            --junit "$RUNNER_TEMP/mypyunit-reports/results.xml" -- "$MINA_PROJECT" "$MINA_TEST_SUITE"
+      - name: Upload MYPYUnit reports
+        if: always() && inputs.test_suite != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mypyunit-results
+          path: ${{ runner.temp }}/mypyunit-reports/
       - name: Build the EAR and checksum
         shell: bash
         env:

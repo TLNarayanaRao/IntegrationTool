@@ -1,0 +1,430 @@
+{
+  "id": "sample-orders-api-kafka",
+  "name": "Sample - Orders API to Kafka",
+  "description": "Post orders to an API Blueprint endpoint and publish validated OrderCreated events. The local profile uses MINA memory transport and the kafka profile uses a broker.",
+  "active_task_id": "post-orders",
+  "active_environment": "local",
+  "tasks": [
+    {
+      "id": "post-orders",
+      "name": "POST-orders",
+      "kind": "starter",
+      "description": "API Blueprint endpoint that builds OrderCreated, validates the AsyncAPI payload, and publishes to Kafka.",
+      "groups": [],
+      "activities": [
+        {
+          "id": "Receive",
+          "name": "REST-API-Receiver",
+          "type": "rest",
+          "position": {
+            "x": 150,
+            "y": 160
+          },
+          "config": {
+            "operation": "receiver",
+            "resourceId": "orders-api-http",
+            "operationId": "createOrder",
+            "apiBlueprintId": "orders-api",
+            "validateRequest": true,
+            "validateResponse": true
+          }
+        },
+        {
+          "id": "Compose",
+          "name": "Build-OrderCreated",
+          "type": "mapper",
+          "position": {
+            "x": 355,
+            "y": 160
+          },
+          "config": {
+            "targetSchema": {
+              "type": "object",
+              "required": [
+                "eventType",
+                "orderId",
+                "sku",
+                "quantity"
+              ],
+              "properties": {
+                "eventType": {
+                  "type": "string"
+                },
+                "orderId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sku": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "quantity": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "additionalProperties": false
+            },
+            "mappings": [
+              {
+                "target": "eventType",
+                "targetType": "string",
+                "constant": "OrderCreated",
+                "enabled": true
+              },
+              {
+                "target": "orderId",
+                "targetType": "string",
+                "source": "${activities.Receive.output.body.orderId}",
+                "enabled": true
+              },
+              {
+                "target": "sku",
+                "targetType": "string",
+                "source": "${activities.Receive.output.body.sku}",
+                "enabled": true
+              },
+              {
+                "target": "quantity",
+                "targetType": "integer",
+                "source": "${activities.Receive.output.body.quantity}",
+                "enabled": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "Validate",
+          "name": "Validate-OrderCreated",
+          "type": "basic",
+          "position": {
+            "x": 570,
+            "y": 160
+          },
+          "config": {
+            "operation": "asyncapi_validate",
+            "asyncApiDocument": "{\n  \"asyncapi\": \"3.0.0\",\n  \"info\": {\n    \"title\": \"Order Events\",\n    \"version\": \"1.0.0\"\n  },\n  \"channels\": {\n    \"orders\": {\n      \"address\": \"orders.created.v1\",\n      \"messages\": {\n        \"OrderCreated\": {\n          \"$ref\": \"#/components/messages/OrderCreated\"\n        }\n      }\n    }\n  },\n  \"operations\": {\n    \"publishOrderCreated\": {\n      \"action\": \"send\",\n      \"channel\": {\n        \"$ref\": \"#/channels/orders\"\n      },\n      \"messages\": [\n        {\n          \"$ref\": \"#/channels/orders/messages/OrderCreated\"\n        }\n      ]\n    }\n  },\n  \"components\": {\n    \"messages\": {\n      \"OrderCreated\": {\n        \"contentType\": \"application/json\",\n        \"payload\": {\n          \"$ref\": \"#/components/schemas/OrderCreated\"\n        }\n      }\n    },\n    \"schemas\": {\n      \"OrderCreated\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"eventType\",\n          \"orderId\",\n          \"sku\",\n          \"quantity\"\n        ],\n        \"properties\": {\n          \"eventType\": {\n            \"type\": \"string\",\n            \"const\": \"OrderCreated\"\n          },\n          \"orderId\": {\n            \"type\": \"string\",\n            \"minLength\": 1\n          },\n          \"sku\": {\n            \"type\": \"string\",\n            \"pattern\": \"^[A-Z0-9][A-Z0-9-]*$\"\n          },\n          \"quantity\": {\n            \"type\": \"integer\",\n            \"minimum\": 1\n          }\n        },\n        \"additionalProperties\": false\n      }\n    }\n  }\n}",
+            "operationId": "publishOrderCreated",
+            "messageName": "OrderCreated",
+            "inputMappings": {
+              "payload": "${activities.Compose.output}"
+            }
+          }
+        },
+        {
+          "id": "Publish",
+          "name": "Publish-OrderCreated",
+          "type": "kafka",
+          "position": {
+            "x": 785,
+            "y": 160
+          },
+          "config": {
+            "operation": "publish",
+            "resourceId": "orders-kafka",
+            "topic": "${properties.orders.kafka.topic}",
+            "valueSerializer": "JSON",
+            "keySerializer": "String",
+            "acks": "all",
+            "waitForDelivery": true,
+            "inputMappings": {
+              "message": "${activities.Validate.output}",
+              "key": "${activities.Validate.output.orderId}"
+            }
+          }
+        },
+        {
+          "id": "Reply",
+          "name": "HTTP-Response",
+          "type": "http_response",
+          "position": {
+            "x": 1000,
+            "y": 160
+          },
+          "config": {
+            "operation": "response",
+            "statusCode": 202,
+            "contentType": "application/json",
+            "jsonValue": true,
+            "inputMappings": {
+              "body.orderId": "${activities.Validate.output.orderId}",
+              "body.status": "'accepted'",
+              "body.topic": "${activities.Publish.output.topic}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1220,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "InvalidEvent",
+          "name": "Return-Invalid-Event",
+          "type": "http_response",
+          "position": {
+            "x": 785,
+            "y": 330
+          },
+          "config": {
+            "operation": "response",
+            "statusCode": 422,
+            "contentType": "application/json",
+            "jsonValue": true,
+            "inputMappings": {
+              "body.error": "'Order event does not match the OrderCreated contract'"
+            }
+          }
+        },
+        {
+          "id": "Unavailable",
+          "name": "Return-Kafka-Failure",
+          "type": "http_response",
+          "position": {
+            "x": 1000,
+            "y": 330
+          },
+          "config": {
+            "operation": "response",
+            "statusCode": 503,
+            "contentType": "application/json",
+            "jsonValue": true,
+            "inputMappings": {
+              "body.error": "'Kafka could not publish OrderCreated'"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Receive-Compose",
+          "source": "Receive",
+          "target": "Compose",
+          "type": "success"
+        },
+        {
+          "id": "Compose-Validate",
+          "source": "Compose",
+          "target": "Validate",
+          "type": "success"
+        },
+        {
+          "id": "Validate-Publish",
+          "source": "Validate",
+          "target": "Publish",
+          "type": "success"
+        },
+        {
+          "id": "Publish-Reply",
+          "source": "Publish",
+          "target": "Reply",
+          "type": "success"
+        },
+        {
+          "id": "Reply-End",
+          "source": "Reply",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Validate-InvalidEvent",
+          "source": "Validate",
+          "target": "InvalidEvent",
+          "type": "error"
+        },
+        {
+          "id": "Publish-Unavailable",
+          "source": "Publish",
+          "target": "Unavailable",
+          "type": "error"
+        }
+      ],
+      "package_path": "Orders"
+    }
+  ],
+  "resources": [
+    {
+      "id": "orders-api-http",
+      "type": "http",
+      "name": "Orders-API-Server",
+      "config": {
+        "connectorMode": "server",
+        "host": "127.0.0.1",
+        "port": 9076,
+        "authentication": "None",
+        "openApiDocument": {
+          "openapi": "3.0.3",
+          "info": {
+            "title": "Order Events API",
+            "version": "1.0.0"
+          },
+          "paths": {
+            "/orders": {
+              "post": {
+                "operationId": "createOrder",
+                "summary": "Publish an OrderCreated event",
+                "requestBody": {
+                  "required": true,
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "type": "object",
+                        "required": [
+                          "orderId",
+                          "sku",
+                          "quantity"
+                        ],
+                        "properties": {
+                          "orderId": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "sku": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "quantity": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "202": {
+                    "description": "Order event published",
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object",
+                          "required": [
+                            "orderId",
+                            "status",
+                            "topic"
+                          ],
+                          "properties": {
+                            "orderId": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "accepted"
+                              ]
+                            },
+                            "topic": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      }
+                    }
+                  },
+                  "400": {
+                    "description": "Invalid HTTP request"
+                  },
+                  "422": {
+                    "description": "Order event failed the AsyncAPI contract",
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object",
+                          "required": [
+                            "error"
+                          ],
+                          "properties": {
+                            "error": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      }
+                    }
+                  },
+                  "503": {
+                    "description": "Kafka publish failed",
+                    "content": {
+                      "application/json": {
+                        "schema": {
+                          "type": "object",
+                          "required": [
+                            "error"
+                          ],
+                          "properties": {
+                            "error": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "apiBlueprintId": "orders-api"
+      },
+      "package_path": "Orders"
+    },
+    {
+      "id": "orders-kafka",
+      "name": "Orders-Kafka",
+      "type": "kafka",
+      "package_path": "Orders",
+      "config": {
+        "mode": "${properties.orders.kafka.mode}",
+        "bootstrapServers": "${properties.orders.kafka.bootstrapServers}",
+        "securityProtocol": "PLAINTEXT"
+      }
+    }
+  ],
+  "properties": {
+    "local": [
+      {
+        "key": "orders.kafka.mode",
+        "data_type": "string",
+        "value": "memory"
+      },
+      {
+        "key": "orders.kafka.bootstrapServers",
+        "data_type": "string",
+        "value": "127.0.0.1:9092"
+      },
+      {
+        "key": "orders.kafka.topic",
+        "data_type": "string",
+        "value": "orders.created.v1"
+      }
+    ],
+    "kafka": [
+      {
+        "key": "orders.kafka.mode",
+        "data_type": "string",
+        "value": "external"
+      },
+      {
+        "key": "orders.kafka.bootstrapServers",
+        "data_type": "string",
+        "value": "127.0.0.1:9092"
+      },
+      {
+        "key": "orders.kafka.topic",
+        "data_type": "string",
+        "value": "orders.created.v1"
+      }
+    ]
+  }
+}

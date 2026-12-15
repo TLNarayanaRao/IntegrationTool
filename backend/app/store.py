@@ -5,12 +5,17 @@ from functools import wraps
 from pathlib import Path
 from uuid import uuid4
 from .models import Project
+from .password_properties import PasswordCipher, transform_passwords
 from .retry_policy import outbound_activity
 
 DATA_DIR = Path(os.environ.get('MINA_DATA_DIR', Path(__file__).parents[1] / 'data')).expanduser().resolve()
 PROJECTS_DIR = DATA_DIR / 'projects'
 LEGACY_DB = DATA_DIR / 'mina.db'
 STORE_LOCK = threading.RLock()
+
+
+def password_cipher() -> PasswordCipher:
+    return PasswordCipher(DATA_DIR)
 
 
 def synchronized(operation):
@@ -78,7 +83,7 @@ def save_project(project: Project, *, enforce_names: bool = False) -> Project:
         validate_project_references(project)
     if enforce_names:
         conflicts = {scope: entries for scope, entries in _object_names(project).items() if len(entries) > 1}
-        previous = _object_names(get_project(project.id)) if conflicts else {}
+        previous = _object_names(get_project(project.id, reveal_passwords=False)) if conflicts else {}
         for scope, entries in conflicts.items():
             if not entries.keys() <= previous.get(scope, {}).keys():
                 item = next(iter(entries.values()))
@@ -90,6 +95,12 @@ def save_project(project: Project, *, enforce_names: bool = False) -> Project:
         if len({item.id.casefold() for item in items}) != len(items): raise ValueError('Task and resource identifiers must be unique within their collection')
     clean_activity_policies(project)
     folder = project_dir(project.id); tasks_dir = folder / 'tasks'; resources_dir = folder / 'resources'
+    descriptor = folder / 'project.json'
+    try:
+        previous_properties = json.loads(descriptor.read_text(encoding='utf-8')).get('properties', {})
+    except (FileNotFoundError, json.JSONDecodeError):
+        previous_properties = {}
+    project = transform_passwords(project, password_cipher(), previous=previous_properties)
     metadata = project.model_dump(exclude={'tasks','resources','process'})
     if project.libraries:
         metadata['schemas'] = [item.model_dump() for item in project.schemas if not item.library_origin]
@@ -106,28 +117,31 @@ def save_project(project: Project, *, enforce_names: bool = False) -> Project:
         if path.resolve() not in active_task_files: path.unlink()
     for path in resources_dir.glob('*.json') if resources_dir.exists() else []:
         if path.resolve() not in active_resource_files: path.unlink()
-    write_json(folder / 'project.json', metadata)
+    write_json(descriptor, metadata)
     return project
 
 @synchronized
-def get_project(project_id: str) -> Project | None:
+def get_project(project_id: str, *, reveal_passwords=True) -> Project | None:
     folder = project_dir(project_id); descriptor = folder / 'project.json'
     if not descriptor.exists():
         migrated = legacy_project(project_id)
-        if migrated: save_project(migrated)
-        return migrated
+        if migrated is None: return None
+        saved = save_project(migrated)
+        return transform_passwords(saved, password_cipher(), reveal=True) if reveal_passwords else saved
     metadata = json.loads(descriptor.read_text(encoding='utf-8'))
     metadata['tasks'] = [json.loads(path.read_text(encoding='utf-8')) for path in sorted((folder/'tasks').glob('*.json'))] if (folder/'tasks').exists() else []
     metadata['resources'] = [json.loads(path.read_text(encoding='utf-8')) for path in sorted((folder/'resources').glob('*.json'))] if (folder/'resources').exists() else []
-    return Project.model_validate(metadata)
+    return transform_passwords(Project.model_validate(metadata), password_cipher(), reveal=reveal_passwords)
 
 @synchronized
-def list_projects() -> list[Project]:
+def list_projects(*, reveal_passwords=True) -> list[Project]:
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
-    projects = [item for folder in sorted(PROJECTS_DIR.iterdir()) if folder.is_dir() and (item := get_project(folder.name))]
+    projects = [item for folder in sorted(PROJECTS_DIR.iterdir()) if folder.is_dir() and (item := get_project(folder.name, reveal_passwords=reveal_passwords))]
     known = {item.id for item in projects}
     for item in legacy_projects():
-        if item.id not in known: save_project(item); projects.append(item)
+        if item.id not in known:
+            saved = save_project(item)
+            projects.append(transform_passwords(saved, password_cipher(), reveal=True) if reveal_passwords else saved)
     return sorted(projects, key=lambda item: item.name.lower())
 
 @synchronized

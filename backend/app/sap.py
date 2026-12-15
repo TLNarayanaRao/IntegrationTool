@@ -13,6 +13,23 @@ def idoc_delivery_details(output: dict) -> dict:
     return {'documentNumber': control.get('DOCNUM'), 'transactionId': output.get('TID'),
             'packageSize': output.get('packageSize')}
 
+
+def _idoc_control_records(value, idoc_type):
+    if not isinstance(value, dict):
+        return
+    if 'IDOC' not in value and 'EDI_DC40' not in value:
+        wrapped = value.get(idoc_type)
+        if isinstance(wrapped, dict):
+            value = wrapped
+        elif len(value) == 1:
+            wrapped = next(iter(value.values()))
+            if isinstance(wrapped, dict) and 'IDOC' in wrapped:
+                value = wrapped
+    envelope = value.get('IDOC', value)
+    for record in envelope if isinstance(envelope, list) else (envelope,):
+        if isinstance(record, dict) and isinstance(record.get('EDI_DC40'), dict):
+            yield record['EDI_DC40']
+
 @lru_cache(maxsize=16)
 def _idoc_schema_root(schema: str) -> ET.Element:
     """Share immutable schema trees across documents using the same XSD."""
@@ -612,8 +629,8 @@ class SapAdapter:
         return {'control': document.get('control') or {}, 'data': document.get('data') or []}
 
     @classmethod
-    def _idoc_structured_to_xml(cls, structured: dict, idoc_type: str = '', fields: list[dict] | None = None, segments: list[dict] | None = None, schema: str | None = None, encoding: str = 'utf-8') -> str:
-        """Convert the JCo IDOC_INBOUND_ASYNCHRONOUS result to IDoc XML.
+    def _idoc_structured_tree(cls, structured: dict, idoc_type: str, fields, segments, schema, encoding) -> ET.Element:
+        """Build the IDoc tree from the JCo IDOC_INBOUND_ASYNCHRONOUS result.
 
         JCo exposes an inbound IDoc as an import structure plus rows in
         IDOC_DATA_REC_40/30.  That is an RFC representation, not the XML
@@ -623,8 +640,6 @@ class SapAdapter:
         without pretending that the fixed-width SDATA can safely be split
         into fields without the matching SAP segment definition.
         """
-        if not isinstance(structured, dict):
-            return cls._json_to_xml(structured, idoc_type or 'IDoc')
         root_name = re.sub(r'[^A-Za-z0-9_.-]', '_', str(idoc_type or 'IDoc')) or 'IDoc'
         root = ET.Element(root_name)
         idoc_node = ET.SubElement(root, 'IDOC')
@@ -696,7 +711,7 @@ class SapAdapter:
             verified.update(chain)
         for number, node in nodes.items():
             nodes.get(parents[number], idoc_node).append(node)
-        return ET.tostring(root, encoding='unicode')
+        return root
 
     @staticmethod
     def _release(value: Any) -> str:
@@ -995,7 +1010,7 @@ class SapAdapter:
             idoc_type = cfg.get('idocType') or (cfg.get('selectedIdoc') or {}).get('idocType') or 'IDoc'
             selected_idoc = cfg.get('selectedIdoc') or {}
             metadata_fields, metadata_segments = self._metadata_for_idoc(selected_idoc)
-            xml_payload = self._idoc_structured_to_xml(
+            idoc_root = self._idoc_structured_tree(
                 structured,
                 str(idoc_type),
                 metadata_fields,
@@ -1006,10 +1021,8 @@ class SapAdapter:
             # Expose the same named-field representation in both formats.  The
             # raw RFC rows remain available separately for low-level JCo
             # diagnostics, but must not be the primary JSON IDoc payload.
-            try:
-                parsed_payload = self._normalize_idoc_arrays(self._xml_to_json(ET.fromstring(xml_payload)), cfg)
-            except ET.ParseError:
-                parsed_payload = structured
+            xml_payload = ET.tostring(idoc_root, encoding='unicode')
+            parsed_payload = self._normalize_idoc_arrays(self._xml_to_json(idoc_root), cfg)
             idoc_record = parsed_payload.get('IDOC', {}) if isinstance(parsed_payload, dict) else {}
             if isinstance(idoc_record, list): idoc_record = idoc_record[0] if idoc_record else {}
             control_record = idoc_record.get('EDI_DC40', {}) if isinstance(idoc_record, dict) else {}
@@ -1245,7 +1258,7 @@ class SapAdapter:
             # the Input tab contract executable instead of merely visual,
             # while retaining the normal listener -> parser previous-output
             # shortcut for existing projects.
-            mapped_raw = cfg.get('IDoc') or cfg.get('RawIDoc') or cfg.get('rawIDoc')
+            mapped_raw = next((cfg[key] for key in ('IDoc', 'RawIDoc', 'rawIDoc') if cfg.get(key) is not None), None)
             raw = mapped_raw if mapped_raw is not None else (payload.get('payload', payload.get('IDocXML', payload.get('SAPIDoc', payload.get('rawIDoc', payload.get('IDoc', payload))))) if isinstance(payload,dict) else payload)
             mapped_control = cfg.get('SAPIDoc')
             if mapped_control is not None and isinstance(raw, dict) and 'control' not in raw and isinstance(mapped_control, dict):
@@ -1281,8 +1294,8 @@ class SapAdapter:
                             raise RuntimeError(f'Malformed SAP IDoc XML: {exc}') from exc
                         try:
                             flat = self._parse_flat_idoc(raw, cfg, metadata_fields, metadata_segments)
-                            xml_text = self._idoc_structured_to_xml(flat, str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc'), metadata_fields, metadata_segments, selected_idoc.get('schema'), encoding)
-                            xml_root = ET.fromstring(xml_text)
+                            xml_root = self._idoc_structured_tree(flat, str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc'), metadata_fields, metadata_segments, selected_idoc.get('schema'), encoding)
+                            expanded_xml = True
                             json_value = self._xml_to_json(xml_root)
                         except _IdocIntegrityError:
                             raise
@@ -1295,7 +1308,7 @@ class SapAdapter:
                     idoc_type_hint = cfg.get('idocType') or (cfg.get('selectedIdoc') or {}).get('idocType') or 'IDoc'
                     selected_idoc = cfg.get('selectedIdoc') or {}
                     metadata_fields, metadata_segments = self._metadata_for_idoc(selected_idoc)
-                    xml_text = self._idoc_structured_to_xml(
+                    xml_root = self._idoc_structured_tree(
                         raw,
                         str(idoc_type_hint),
                         metadata_fields,
@@ -1303,10 +1316,8 @@ class SapAdapter:
                         selected_idoc.get('schema'),
                         encoding,
                     )
-                    try:
-                        xml_root = ET.fromstring(xml_text)
-                        json_value = self._xml_to_json(xml_root)
-                    except ET.ParseError: json_value = raw
+                    expanded_xml = True
+                    json_value = self._xml_to_json(xml_root)
                 elif isinstance(raw, dict) and any(isinstance(item, (dict, list)) and ('SDATA' in item or (isinstance(item, list) and any(isinstance(row, dict) and 'SDATA' in row for row in item))) for item in raw.values()):
                     # Captured listener payloads and older projects may store
                     # the IDoc as a named JSON object keyed by physical E2
@@ -1325,10 +1336,8 @@ class SapAdapter:
                     except ET.ParseError:
                         json_value = raw
             idoc_type = cfg.get('idocType') or cfg.get('selectedIdoc',{}).get('idocType')
-            if idoc_type and cfg.get('validateIdocType', True) and isinstance(json_value, dict):
-                envelope = json_value.get('IDOC') if isinstance(json_value.get('IDOC'), dict) else json_value
-                control_record = envelope.get('EDI_DC40') if isinstance(envelope, dict) else None
-                if isinstance(control_record, dict):
+            if idoc_type and cfg.get('validateIdocType', True):
+                for control_record in _idoc_control_records(json_value, idoc_type):
                     actual_type = str(control_record.get('IDOCTYP') or '').strip()
                     actual_extension = str(control_record.get('CIMTYP') or '').strip()
                     expected_extension = str(cfg.get('extensionType') or cfg.get('selectedIdoc',{}).get('extensionType') or '').strip()

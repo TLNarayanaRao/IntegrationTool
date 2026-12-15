@@ -79,9 +79,31 @@ class IdocArrayTests(unittest.TestCase):
         cfg = {**CFG, 'mode': 'external', 'programId': 'test', 'gatewayHost': 'test', 'gatewayService': 'sapgw00'}
         listener = Mock()
         listener.process.poll.return_value = None
-        listener.next_event = AsyncMock(return_value={'payload': {}})
-        with patch.object(adapter, '_listener_key', return_value='test'), patch.object(adapter, '_idoc_structured_to_xml', return_value=XML):
+        listener.next_event = AsyncMock(return_value={'payload': {'tables': {
+            'IDOC_CONTROL_REC_40': [{'IDOCTYP': 'CUSTOM01'}],
+            'IDOC_DATA_REC_40': [{'SEGNAM': 'ROW', 'SEGNUM': '1', 'SDATA': 'content'}],
+        }}})
+        with patch.object(adapter, '_listener_key', return_value='test'):
             adapter.listeners['test'] = listener
             result = asyncio.run(adapter.receive_idoc(cfg))
-        self.assertIsInstance(result['SAPIDoc']['IDOC']['ROW'], list)
-        self.assertEqual(result['IDocXML'], XML)
+        self.assertEqual(result['SAPIDoc']['IDOC']['ROW'], [{'SDATA': 'content', '_attributes': {'SEGMENT': '1'}}])
+        self.assertEqual(result['IDocXML'], result['payload'])
+        self.assertEqual(adapter.execute('idoc_parser', CFG, result['IDocXML'])['SAPIDoc']['IDOC'], result['SAPIDoc']['IDOC'])
+
+    def test_validation_checks_control_records_in_wrapped_json_and_repeating_idocs(self):
+        adapter = SapAdapter()
+        valid = {'EDI_DC40': {'IDOCTYP': 'CUSTOM01', 'CIMTYP': 'ZVALID'}}
+        wrong_type = {'EDI_DC40': {'IDOCTYP': 'DIFFERENT', 'CIMTYP': 'ZVALID'}}
+        wrong_extension = {'EDI_DC40': {'IDOCTYP': 'CUSTOM01', 'CIMTYP': 'ZWRONG'}}
+        cfg = {**CFG, 'extensionType': 'ZVALID'}
+        for payload, error in [({'CUSTOM01': {'IDOC': [valid, wrong_type]}}, 'type mismatch'),
+                               ({'DIFFERENT': {'IDOC': wrong_type}}, 'type mismatch'),
+                               ({'CUSTOM01': {'IDOC': wrong_extension}}, 'extension mismatch')]:
+            with self.subTest(payload=payload), self.assertRaisesRegex(RuntimeError, error):
+                adapter.execute('idoc_parser', cfg, payload)
+        self.assertEqual(adapter.execute('idoc_parser', cfg, {'CUSTOM01': {'IDOC': valid}})['idocType'], 'CUSTOM01')
+
+    def test_explicit_empty_idoc_does_not_fall_back_to_predecessor_payload(self):
+        adapter = SapAdapter()
+        result = adapter.execute('idoc_parser', {**CFG, 'IDoc': {}, 'idocOutputMode': 'RAW'}, XML)
+        self.assertEqual(result['SAPIDoc'], {})

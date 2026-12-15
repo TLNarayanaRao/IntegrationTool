@@ -10,8 +10,24 @@ from .http_policy import (cache_only_request, cached_http_response, circuit_ente
                           retry_delay, retryable, shared_cache_request, store_http_response)
 
 class HTTPFault(ValueError):
-    def __init__(self, message, fault_type='HTTP_SECURITY', status=401):
-        super().__init__(message); self.fault_type=fault_type; self.status=status
+    def __init__(self, message, fault_type='HTTP_SECURITY', status=401, *, retry_after=None):
+        super().__init__(message); self.fault_type=fault_type; self.status=status; self.retry_after=retry_after
+
+
+def http_status_fault(status, headers):
+    retry_after = None
+    if status in (429, 503):
+        try:
+            retry_after = headers.get('retry-after')
+        except LookupError:
+            # An ambiguous multi-value header cannot provide a retry time.
+            pass
+    return HTTPFault(
+        f'HTTP response status {status}',
+        'HTTP_CLIENT_ERROR' if status < 500 else 'HTTP_SERVER_ERROR',
+        status,
+        retry_after=retry_after,
+    )
 
 def boolean(value, default=False):
     if value is None or value == '': return default
@@ -580,6 +596,8 @@ def request(cfg,connection=None):
                 try:
                     if operation == 'sse_read':
                         from .http_streams import read_sse
+                        if response.status_code >= 400:
+                            raise http_status_fault(response.status_code, response.headers)
                         if response.status_code != 200 or response.headers.get('content-type','').split(';',1)[0].strip().lower() != 'text/event-stream':
                             raise HTTPFault('Endpoint did not return a successful SSE stream','HTTP_BAD_RESPONSE',502)
                         events = read_sse(response, int(number(cfg,'maxEvents',1,1,1000)), maximum, deadline)
@@ -592,6 +610,9 @@ def request(cfg,connection=None):
                         response.close()
                         if time.monotonic()+delay>=deadline:raise HTTPFault('HTTP retry exceeds activity timeout','HTTP_TIMEOUT',504)
                         time.sleep(delay);continue
+                    accepted = any(start <= response.status_code <= end for start, end in accepted_status_ranges)
+                    if boolean(cfg.get('raiseForStatus'), True) and not accepted:
+                        raise http_status_fault(response.status_code, response.headers)
                     has_body=method!='HEAD' and response.status_code not in (204,205,304)
                     destination=cfg.get('responseFile') if has_body else None
                     temporary=None;sink=None
@@ -630,13 +651,9 @@ def request(cfg,connection=None):
                         except ValueError:
                             if data and response_type:raise HTTPFault('Invalid JSON response body','HTTP_BAD_RESPONSE',502) from None
                     if str(cfg.get('responseBodyMode') or '')=='binary' or response_type=='application/octet-stream':value=data
-                    accepted=any(start <= response.status_code <= end for start, end in accepted_status_ranges)
                     schema=response_schema(cfg,response.status_code,actual_media)
                     if has_body and boolean(cfg.get('validateResponse'),bool(cfg.get('openApiDocument'))) and response_content(cfg,response.status_code) and media_schema(response_content(cfg,response.status_code),actual_media)[0] is None:raise HTTPFault('Undeclared response content type','REST_VALIDATION',502)
                     if has_body and boolean(cfg.get('validateResponse'),bool(cfg.get('openApiDocument'))) and schema is not None and schema_errors(value,schema):raise HTTPFault('Response schema validation failed','REST_VALIDATION',502)
-                    if boolean(cfg.get('raiseForStatus'),True) and not accepted:
-                        if temporary:temporary.unlink(missing_ok=True)
-                        raise HTTPFault(f'HTTP response status {response.status_code}','HTTP_CLIENT_ERROR' if response.status_code<500 else 'HTTP_SERVER_ERROR',response.status_code)
                     if temporary:
                         try:
                             if boolean(cfg.get('overwriteResponseFile')):temporary.replace(target)

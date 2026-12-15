@@ -207,9 +207,11 @@ async def receive_message(config, activity):
 
 
 def _rabbit_receiver(config, activity):
+    operation = activity.get('operation')
+    manual = str(activity.get('acknowledgeMode') or 'Auto').strip().lower() not in ('auto', 'automatic')
     return (config.get('brokerType') == 'RabbitMQ' and
             (config.get('amqpVersion') or 'AMQP-0-9-1') == 'AMQP-0-9-1' and
-            activity.get('operation') == 'receive')
+            (operation == 'receive' or operation == 'get' and manual))
 
 
 def _address(config: dict, activity: dict) -> str:
@@ -331,6 +333,9 @@ def send(config: dict, activity: dict) -> dict:
             raise AmqpAdapterError(str(exc), "AMQPPluginException") from exc
     if broker == "RabbitMQ" and str(config.get("amqpVersion") or "AMQP-0-9-1") == "AMQP-0-9-1":
         import pika
+        ttl_ms = int(activity.get("expiration") or 0)
+        if ttl_ms < 0:
+            raise AmqpAdapterError("RabbitMQ message expiration must be zero or a positive duration in milliseconds")
         connection = _rabbit_connection(config)
         try:
             channel = connection.channel()
@@ -338,7 +343,17 @@ def send(config: dict, activity: dict) -> dict:
             exchange = str(activity.get("exchangeName") or "") if destination_type == "Exchange" else ""
             routing_key = str(activity.get("routingKey") or activity.get("queueName") or config.get("entityName") or "")
             if destination_type == "Queue" and routing_key: channel.queue_declare(queue=routing_key, durable=activity.get("deliveryMode", "Persistent") == "Persistent")
-            channel.basic_publish(exchange=exchange, routing_key=routing_key, body=body if isinstance(body, bytes) else str(body).encode(), properties=pika.BasicProperties(message_id=message_id, content_type=activity.get("contentType"), correlation_id=activity.get("correlationID"), type=activity.get("type"), priority=int(activity.get("priority") or 4), expiration=str(activity.get("expiration") or 0) or None, delivery_mode=2 if activity.get("deliveryMode", "Persistent") == "Persistent" else 1, headers=properties))
+            channel.confirm_delivery()
+            properties = pika.BasicProperties(message_id=message_id, content_type=activity.get("contentType"),
+                correlation_id=activity.get("correlationID"), type=activity.get("type"),
+                priority=int(activity.get("priority") or 4), expiration=str(ttl_ms) if ttl_ms else None,
+                delivery_mode=2 if activity.get("deliveryMode", "Persistent") == "Persistent" else 1, headers=properties)
+            channel.basic_publish(exchange=exchange, routing_key=routing_key, mandatory=True,
+                                  body=body if isinstance(body, bytes) else str(body).encode(), properties=properties)
+        except pika.exceptions.UnroutableError as exc:
+            raise AmqpAdapterError("RabbitMQ message could not be routed to a queue") from exc
+        except pika.exceptions.NackError as exc:
+            raise AmqpAdapterError("RabbitMQ did not acknowledge the published message") from exc
         finally: connection.close()
         return {"sendResult": True, "MessageId": message_id}
     try:

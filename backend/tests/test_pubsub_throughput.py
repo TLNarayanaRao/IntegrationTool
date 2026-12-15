@@ -6,12 +6,20 @@ from threading import Event
 from unittest.mock import MagicMock, patch
 import types
 import unittest
+from app.google_pubsub import publisher_batch_delay
 from app.runtime import WorkflowRuntime
 from app.models import SharedResource
 from app.raw_python_support import connectors
 
 
 class PubsubThroughputTests(unittest.TestCase):
+    def test_publisher_batch_delay_preserves_explicit_settings(self):
+        self.assertEqual(publisher_batch_delay({'waitForDelivery': 'true'}, {}), 2)
+        self.assertEqual(publisher_batch_delay({'waitForDelivery': 'false'}, {}), 10)
+        self.assertEqual(publisher_batch_delay({'waitForDelivery': True}, {'batchDelayThresholdMilliseconds': 18}), 18)
+        self.assertEqual(publisher_batch_delay({'batchDelayThresholdMilliseconds': 5},
+                                               {'batchDelayThresholdMilliseconds': 18}), 5)
+
     def test_publish_bypasses_a_saturated_receiver_pool_in_both_runtimes(self):
         client = MagicMock()
         confirmation = Future()
@@ -46,8 +54,11 @@ class PubsubThroughputTests(unittest.TestCase):
                 await connectors.close_pubsub()
                 runtime.close_publishers()
 
-        with patch('app.runtime.create_pubsub_client', return_value=client), patch('google.cloud.pubsub_v1.PublisherClient', return_value=client):
+        with patch('app.runtime.create_pubsub_client', return_value=client) as engine_client, \
+                patch('google.cloud.pubsub_v1.PublisherClient', return_value=client) as direct_client:
             asyncio.run(exercise())
+        self.assertEqual(engine_client.call_args.args[1]['batchDelayThresholdMilliseconds'], 2)
+        self.assertEqual(direct_client.call_args.kwargs['batch_settings'].max_latency, 0.002)
 
     def test_fully_qualified_topic_is_not_prefixed_twice(self):
         client=MagicMock();future=Future();future.set_result('id');client.publish.return_value=future
@@ -132,5 +143,30 @@ class PubsubThroughputTests(unittest.TestCase):
         self.assertEqual(result['MessageID'], 'id-1')
         self.assertEqual(result['Attributes'], {'category': 'orders'})
         self.assertEqual(result['Data'], 'body')
+
+    def test_direct_manual_batch_confirms_one_delivery_and_releases_the_other(self):
+        client = MagicMock()
+        client.pull.return_value.received_messages = [
+            types.SimpleNamespace(ack_id=handle, message=types.SimpleNamespace(data=b'payload'))
+            for handle in ('first', 'second')
+        ]
+        ctx = types.SimpleNamespace(transport={})
+        subscription = 'projects/qa/subscriptions/test'
+
+        async def exercise():
+            result = await connectors.pubsub('pull', {'projectId': 'qa'},
+                {'subscription': subscription, 'acknowledgeMode': 'Client', 'maxMessages': 2}, None, ctx)
+            pending = ctx.transport['brokerDeliveries']
+            client.acknowledge.assert_not_called()
+            await pending[result['messages'][0]['ackId']](True)
+            client.transport.close.assert_not_called()
+            await pending[result['messages'][1]['ackId']](False)
+
+        with patch('google.cloud.pubsub_v1.SubscriberClient', return_value=client):
+            asyncio.run(exercise())
+        client.acknowledge.assert_called_once_with(request={'subscription': subscription, 'ack_ids': ['first']})
+        client.modify_ack_deadline.assert_called_once_with(request={'subscription': subscription,
+                                                                    'ack_ids': ['second'], 'ack_deadline_seconds': 0})
+        client.transport.close.assert_called_once()
 
 if __name__=='__main__':unittest.main()

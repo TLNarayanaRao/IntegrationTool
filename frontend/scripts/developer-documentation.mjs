@@ -37,10 +37,14 @@ export const developerSources=[ui,ed,rt,raw,core,connectors,acts,avro,java,
  'backend/app/file_operations.py','backend/app/transfer.py','backend/app/sftp.py','backend/app/jdbc.py','backend/tests/test_input_xpath_and_connectors.py','backend/tests/test_transfer_network.py','frontend/src/MappingExpressionInput.tsx',
  'frontend/src/xpath-catalog.ts','frontend/src/xpathPalette.ts','frontend/src/XPathFunctionPalette.tsx','frontend/src/FunctionHelpDialog.tsx','frontend/src/mapper-function-examples.json','backend/app/mapper_xml.py','backend/tests/test_xpath_designer_palette.py','scripts/build-xpath-catalog.py','scripts/xpath_help_examples.py',
  'frontend/src/xsdSelection.ts','frontend/src/XsdStructurePicker.tsx','frontend/src/EndpointSchemaPicker.tsx','backend/app/xsd_catalog.py','backend/app/xsd_openapi.py','backend/tests/test_xsd_structure_selection.py',
- formats,'backend/app/data_stream.py','backend/app/data_groups.py','backend/tests/test_data_groups.py','scripts/data-group-qa.py','backend/tests/test_data_stream.py','scripts/data-stream-qa.py','backend/app/faults.py','backend/app/schema_validation.py','backend/app/retry_policy.py','backend/tests/test_integration_resilience.py','backend/tests/test_format_activities.py','backend/tests/test_data_activity_gaps.py','backend/tests/test_http_dynamic_contracts.py',
+ formats,'backend/app/excel_activity.py','backend/app/data_stream.py','backend/app/data_groups.py','backend/tests/test_data_groups.py','scripts/data-group-qa.py','backend/tests/test_data_stream.py','scripts/data-stream-qa.py','backend/app/faults.py','backend/app/schema_validation.py','backend/app/retry_policy.py','backend/tests/test_integration_resilience.py','backend/tests/test_format_activities.py','backend/tests/test_data_activity_gaps.py','backend/tests/test_http_dynamic_contracts.py',
  'frontend/scripts/developer-documentation.mjs','frontend/src/ActivityPicker.tsx','frontend/src/MapperStudio.tsx',
  'frontend/src/ModalLayer.tsx','frontend/src/modal-layer.css','frontend/src/FontControls.tsx','frontend/src/TransitionConditionEditor.tsx',
  'frontend/src/taskEditors.ts',
+ 'frontend/src/MypyUnitDialog.tsx','frontend/src/ToolSampleCards.tsx','frontend/src/toolSamples.ts',
+ 'frontend/src/mypyUnitSampleCards.ts','frontend/scripts/sample-documentation.mjs',
+ 'backend/app/mypyunit.py','scripts/ci/test-project.py','scripts/ci/mypyunit-archive.py','backend/tests/test_mypyunit_streaming.py',
+ 'backend/app/file_batches.py','backend/app/watermark_state.py','backend/tests/test_file_batches.py','backend/tests/test_watermark_state.py',
  'frontend/src/TransformationTools.tsx','frontend/src/transformation-tools.css','backend/app/transformation.py','backend/app/message_state.py','backend/tests/test_transformation_capabilities.py','frontend/src/MappingExpressionInput.tsx','frontend/src/mappingCompletion.ts','frontend/src/mapper-functions.ts',
  'frontend/src/copyTask.ts','frontend/src/repairCopiedTask.ts','frontend/src/DebugJobData.tsx',
  'frontend/src/DebugActivityTree.tsx','frontend/src/debugTaskTree.ts','frontend/src/DebugPayloadEditor.tsx',
@@ -101,7 +105,7 @@ export function developerPages(activities,groups,functions,sources){
   json:[formats,'def json_activity(','JSON parse/render and validation',acts,'def data_activity('],
   avro:[avro,'def run_avro(','Avro container and binary datum encoding, decoding and schema resolution',acts,'def data_activity_async('],
   flat:[formats,'def flat_data(','Flat record parse/render',acts,'def data_activity('],
-  excel:[rt,'def read_excel(','Workbook reading',acts,'def excel_read('],
+  excel:['backend/app/excel_activity.py','def read_excel(','Workbook reading',acts,'def excel_read('],
   mapper:['backend/app/mapper.py','def execute(','Schema mapping engine',core,'async def execute('],
   script_transform:['backend/app/script_transform.py','def execute_details(','Transformation script parser and evaluator',core,'async def execute('],
   java:[rt,'async def java_worker(','Java invocation worker',java,'async def java_invoke('],
@@ -207,6 +211,36 @@ export function developerPages(activities,groups,functions,sources){
   'execute_with_policy / Log activity -> runtime.log -> project_logging\nAPI runtime-state / logs -> Studio panels',
   'Keep secrets and large payloads out of logs by default. Preserve timestamps, activity identity, error codes, environment path selection and rolling-file behavior. Test write permissions and failure logging as well as successful execution.',[
    r(rt,'def log(self,','Runtime event emission'),r(rt,"if activity.type == 'log':",'Log activity body'),r(rt,'def fault_payload(','Fault envelope'),r('backend/app/project_logging.py','', 'Persistent log files/rotation'),r('backend/app/main.py','def project_logs(','Logs API'),...tests('project_logging','debug_input_capture')]);
+ feature('samples','Sample projects and tool fixtures','The gallery opens editable project copies, preloads tool examples and selects named cases from the MYPYUnit workbench.',
+  'Project catalog and project JSON -> SampleGallery\ntoolSamples -> ToolSampleCards -> tool dialog\nMYPYUnit cards -> workbench project and suite -> MYPYUnit dialog',
+  'Keep catalog task names and example input aligned with the shipped project. Update the tool’s action, input and expected result together. Both Studio Help and the PDF extract the same definitions.',[
+   r(ui,'function SampleGallery(','Project, tool and test tabs'),
+   r('frontend/src/ToolSampleCards.tsx','export default function ToolSampleCards','Runnable tool fixtures'),
+   r('frontend/src/toolSamples.ts','export const toolSamples','Input and expected results'),
+   r('frontend/src/mypyUnitSampleCards.ts','export const mypyUnitSampleCards','Named workbench cases'),
+   r('frontend/scripts/sample-documentation.mjs','export function sampleReference','Shared documentation generation')]);
+ feature('mypyunit','MYPYUnit suite execution and portable reports','Each case starts with fresh runtime state. Validate the suite before execution, then measure outcomes and attempted invocations through the probes.',
+  'MypyUnitDialog -> suite validation and execution -> probes and result report\nCI runner -> Studio modes or the generated archive adapter',
+  'Test each case in Run and Debug and exercise both archive paths for portable suites. Keep mock outcome consumption and assertion scope consistent across retry, error paths and nested calls. Use deliberate failed cases to test report and rerun behavior.',[
+   r('frontend/src/MypyUnitDialog.tsx','export default function MypyUnitDialog','Suite editor, mode selection and reports'),
+   r('backend/app/mypyunit.py','def validate_suite(','Suite schema, task IDs and mock targets'),
+   r('backend/app/mypyunit.py','class Probes:','Attempt and assertion tracking'),
+   r('scripts/ci/test-project.py','','CI runner and report generation'),
+   r('scripts/ci/mypyunit-archive.py','async def run(','Archive test entry'),
+   r('backend/tests/test_mypyunit_streaming.py','','Suite and stream regressions')]);
+ feature('batch-resume','File batch cursors and durable watermarks','File readers track cursors within an invocation. Watermarks store application checkpoints across restarts and protect writes with an expected version.',
+  'Repeat Until True -> read_file_batch -> records and endOfFile\nDownstream write succeeds -> Save Watermark -> expected version check',
+  'Cover final nonempty batches, empty files, source changes between batches and cursor cleanup. Test restart from a persisted watermark, concurrent saves and safe replay of downstream writes in both archive modes.',[
+   r('backend/app/file_batches.py','def read_file_batch(','Bounded file readers and per-activity cursors'),
+   r('backend/app/watermark_state.py','def execute(','Durable state and version checks'),
+   r('backend/tests/test_file_batches.py','','File reader cases'),
+   r('backend/tests/test_watermark_state.py','','Watermark cases')]);
+ feature('deployment-recovery','Deployment health and rolling recovery','The Control Plane samples deployment health, exposes it to operators and can replace exited workers under the configured localhost policy.',
+  'Health sampling -> worker state -> restart policy\nRolling redeploy -> replace a slot -> check readiness -> continue or restore',
+  'Keep operator Stop separate from unexpected exits. Verify liveness across Control Plane restart, a failed replacement, and a successful rolling update with multiple worker slots.',[
+   r('administrator/app/main.py','def sample_deployment_health()','Health sampling'),
+   r('administrator/app/main.py','def roll_local_workers(','Rolling replacement and recovery'),
+   r('administrator/web/control-desk.js','','Operator controls')]);
  add('developer-function-index','Every built-in function: implementation index','Functions',[
   section('Where to edit',[p('Every catalog function is listed below. Most built-ins share apply_function rather than having one Python function per name. Search the quoted function name or its aliases inside apply_function; changing the catalog does not add execution support. Runtime expression parsing and custom functions also pass through evaluate_function_expression.'),refTable([r('backend/app/mapper.py','def apply_function(','Implementation/aliases'),r(rt,'def evaluate_function_expression(','Expression call parsing'),r('frontend/src/mapper-functions.ts','', 'Signatures/templates')])]),
   section('Catalog index',[table(['Function / signature','Frontend definition / backend entry'],functions.map(fn=>{const name=fn.title;const ref=r('frontend/src/mapper-functions.ts',`"${name}"`,`Function catalog: ${name}`);return [name+'\n'+fn.sections.find(s=>s.title==='Signature').blocks[0].text,`${ref.file}:${ref.line}\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ${name}`];}))]),

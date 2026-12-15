@@ -25,6 +25,9 @@ class LinuxSetupTests(unittest.TestCase):
             root = Path(folder)
             archive = root / 'transfer.zip'
             setup.bundle(archive)
+            with zipfile.ZipFile(archive) as transfer:
+                catalog = 'backend/app/ai_activity_catalog.json'
+                self.assertEqual(transfer.read('software/' + catalog), (setup.SOFTWARE / catalog).read_bytes())
             cfg = root / 'control.ini'
             cfg.write_text(f'[setup]\ninstall_root={root / "install with spaces"}\npython={sys.executable}\nversion=1.0.5\n'
                            '[control-plane]\nhost=127.0.0.1\nport=19080\napi_key=qa-key\nsecret_key=qa-secret\n', encoding='utf-8')
@@ -147,9 +150,11 @@ class LinuxSetupTests(unittest.TestCase):
             config = configparser.ConfigParser(interpolation=None)
             config.read_string('[setup]\nstart=false\n[control-plane]\ncontrol_plane_url=http://localhost:19080\nadmin_key=test\n[data-plane]\nid=plane\nname=Plane\nhost=host\nnamespace=orders\n')
             with config_file.open('w') as handle: config.write(handle)
-            env = {'MINA_AGENT_ROOT': str(root/'agent/plane')}
-            with patch.object(setup, 'Api'), patch.object(setup, 'bash') as bash, patch.object(setup, 'register_plane') as register:
+            env = {'MINA_AGENT_ROOT': str(root/'agent/plane'), 'ADMIN_KEY': 'test'}
+            with patch.object(setup, 'Api') as api, patch.object(setup, 'bash') as bash, patch.object(setup, 'register_plane') as register:
                 setup.data_plane(config, config_file, 'setup', root, source, env)
+            api.assert_called_once_with('http://localhost:19080', 'test', '')
+            api.return_value.request.assert_called_once_with('GET', '/api/health')
             self.assertEqual(bash.call_args.args[0], source/'scripts/linux/install-runtime.sh')
             register.assert_called_once()
             self.assertTrue((root/'agent/plane/data-plane.ini').exists())

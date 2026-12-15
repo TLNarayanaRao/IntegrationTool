@@ -46,9 +46,17 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
     output = None;size=0
     def receive(chunk):
         nonlocal size
-        check_cancel(cancel)
-        if limit and size+len(chunk)>limit: raise ValueError('Download exceeds maximum download bytes')
-        output.write(chunk)
+        try:
+            check_cancel(cancel)
+            if limit and size+len(chunk)>limit: raise ValueError('Download exceeds maximum download bytes')
+            output.write(chunk)
+        except Exception:
+            if kind == 'ftp':
+                # Explicitly abort while the data channel is still open. The
+                # OOB command used by FTP.abort() is incompatible with TLS.
+                with suppress(Exception):
+                    client.putcmd('ABOR')
+            raise
         size+=len(chunk)
     value = config.get('content', payload)
     if operation == 'put' and local is None:

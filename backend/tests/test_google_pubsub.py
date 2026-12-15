@@ -2,9 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from app.google_pubsub import client_configuration, credential_summary
+from app.google_pubsub import client_configuration, create_client, credential_summary, project_id
 from app.main import deployment_package_files
 from app.models import Project, SharedResource
 
@@ -24,6 +24,41 @@ SERVICE_ACCOUNT = {
 
 
 class GooglePubSubConnectionTests(unittest.TestCase):
+    @patch('app.google_pubsub._credentials_from_info', return_value=object())
+    def test_explicit_project_overrides_service_account_home_project(self, _credentials):
+        config = {'projectId': 'resource-project', 'serviceAccountJson': SERVICE_ACCOUNT}
+        self.assertEqual(project_id(config), 'resource-project')
+        self.assertEqual(client_configuration(config)[1], 'resource-project')
+        self.assertEqual(credential_summary(config)['projectId'], 'resource-project')
+
+    def test_explicit_emulator_does_not_need_process_environment(self):
+        client = MagicMock()
+        with patch.dict('os.environ', {'PUBSUB_EMULATOR_HOST': ''}), patch('grpc.insecure_channel') as channel:
+            with patch('google.pubsub_v1.services.subscriber.transports.SubscriberGrpcTransport') as transport:
+                self.assertIs(create_client(client, {'projectId': 'qa', 'emulatorHost': '127.0.0.1:18085'},
+                                            publisher=False), client.return_value)
+            channel.assert_called_once_with('127.0.0.1:18085')
+            transport.assert_called_once_with(host='127.0.0.1:18085', channel=channel.return_value)
+
+    @patch('app.google_pubsub._credentials_from_info', return_value=object())
+    def test_hosted_connection_ignores_ambient_emulator_host(self, credentials):
+        config = {'projectId': 'resource-project', 'serviceAccountJson': SERVICE_ACCOUNT,
+                  'authenticationType': 'Service Account JSON', 'emulatorHost': '127.0.0.1:3850',
+                  'endpoint': 'pubsub.googleapis.com:443'}
+        with patch.dict('os.environ', {'PUBSUB_EMULATOR_HOST': '127.0.0.1:18085'}), \
+             patch('google.pubsub_v1.services.publisher.transports.PublisherGrpcTransport') as transport:
+            client = MagicMock()
+            create_client(client, config, publisher=True)
+            transport.assert_called_once_with(host='pubsub.googleapis.com:443', credentials=credentials.return_value,
+                                              ssl_channel_credentials=None)
+            self.assertIs(client.call_args.kwargs['transport'], transport.return_value)
+
+    def test_adc_does_not_load_previous_service_account_or_emulator_settings(self):
+        config = {'projectId': 'resource-project', 'authenticationType': 'ADC',
+                  'credentialsFile': 'previous-credential.json', 'emulatorHost': '127.0.0.1:18085'}
+        self.assertEqual(client_configuration(config), ({}, 'resource-project'))
+        self.assertEqual(credential_summary(config), {'projectId': 'resource-project', 'clientEmail': ''})
+
     @patch("app.google_pubsub._credentials_from_info")
     def test_inline_service_account_json_builds_credentials_and_derives_project(self, create_credentials):
         credentials = object()

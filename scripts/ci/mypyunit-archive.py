@@ -1,0 +1,51 @@
+"""Run one isolated test in an extracted archive process."""
+import asyncio
+from importlib.util import find_spec
+import json
+from pathlib import Path
+import sys
+
+sys.path[:0] = [str(Path.cwd()), str(Path(__file__).resolve().parents[2] / 'backend')]
+
+from app.faults import MinaFault
+from app.mypyunit import Probes, check_case
+
+
+async def run(mode, environment, request):
+    from application import main
+
+    case = request['case']
+    probes = Probes(case, mock_only=request['mockOnly'])
+    if mode == 'engine':
+        from application.engine.faults import MinaFault as ArchiveFault
+
+        probes.bind_runtime(main.RUNTIME, ArchiveFault)
+        call = main._run_cli_task(case['task'], case.get('input', {}), environment)
+    else:
+        from application import core
+
+        execute = core.execute
+
+        async def hooked(kind, raw, context, activity_id, name):
+            return await probes.invoke((context.task_id, activity_id), kind, raw,
+                                       lambda: execute(kind, raw, context, activity_id, name), MinaFault, context.last)
+
+        core.execute = hooked
+        if probes.mock_only and find_spec('application.native') and find_spec('application.native.jdbc'):
+            from application.native.jdbc import jdbc_adapter
+
+            jdbc_adapter.connect = probes.block_transaction
+        call = main.managed_run(main.run_task(case['task'], case.get('input', {}), environment))
+    try:
+        output = await call
+    except Exception:
+        return probes.observation('failed')
+    return probes.observation('completed', output)
+
+
+if __name__ == '__main__':
+    # Keep archive output and logging from contaminating the result protocol.
+    result_stream, sys.stdout = sys.stdout, sys.stderr
+    request = json.load(sys.stdin)
+    result = check_case(request['case'], asyncio.run(run(*sys.argv[1:], request)))
+    print(json.dumps({key: result[key] for key in ('status', 'passed', 'errors', 'coverage')}), file=result_stream)

@@ -1,10 +1,16 @@
 """Shared local file operations for Studio and both Python archives."""
 import base64, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid
 import fnmatch
+import hmac
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+
+
+class FileChecksumMismatchError(ValueError):
+    """The file's digest differed from the expected digest."""
+
 
 def _boolean(value, default=False):
     if value is None: return default
@@ -27,12 +33,48 @@ def check_cancel(cancel):
     if cancel is not None and cancel.is_set():raise InterruptedError('File/transfer operation cancelled')
 
 
+def compare_file_content(path, comparison, cancel):
+    def identity(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    for source in (path, comparison):
+        if not stat.S_ISREG(source.stat().st_mode):
+            raise ValueError('Compare File Content requires regular files')
+    with path.open('rb') as left, comparison.open('rb') as right:
+        before = [os.fstat(stream.fileno()) for stream in (left, right)]
+        if not all(stat.S_ISREG(info.st_mode) for info in before):
+            raise ValueError('Compare File Content requires regular files')
+        offset, difference = 0, None
+        while True:
+            check_cancel(cancel)
+            a, b = left.read(65536), right.read(65536)
+            if a != b:
+                index = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                difference = offset + index
+                break
+            if not a:
+                break
+            offset += len(a)
+        for source, stream, info in zip((path, comparison), (left, right), before):
+            if identity(info) != identity(os.fstat(stream.fileno())) or identity(info) != identity(source.stat()):
+                raise ValueError('A file changed while comparing its contents')
+    result = {'path': str(path), 'comparisonPath': str(comparison), 'identical': difference is None,
+              'sourceBytes': before[0].st_size, 'comparisonBytes': before[1].st_size}
+    if difference is not None:
+        result['firstDifferenceOffset'] = difference
+    return result
+
+
 async def run_io(function,*args):
     """Propagate coroutine cancellation to off-thread I/O checkpoints."""
     import asyncio,threading
     cancel=threading.Event()
     task=asyncio.create_task(asyncio.to_thread(function,*args,cancel=cancel))
-    try:return await asyncio.shield(task)
+    try:
+        # Waiting for the task does not cancel its worker. After cancellation
+        # the callback below owns its result, including the expected interrupt.
+        await asyncio.wait((task,))
+        return task.result()
     except asyncio.CancelledError:
         cancel.set()
         def finished(result):
@@ -168,8 +210,24 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
     check_cancel(cancel)
     raw_path = str(cfg.get('path') or cfg.get('filePath') or '').strip()
     if not raw_path: raise ValueError('File path is required')
-    if operation not in {'read','write','list','poll','delete','rename','copy','checksum','mkdir','exists'}: raise ValueError('Unsupported File operation '+str(operation))
+    if operation == 'path_parts':
+        style = cfg.get('pathStyle') or 'Auto'
+        windows = PureWindowsPath(raw_path)
+        if style == 'Auto':
+            style = 'Windows' if windows.drive or '\\' in raw_path else 'POSIX'
+        if style not in ('Windows', 'POSIX'):
+            raise ValueError('File path style must be Auto, Windows, or POSIX')
+        parsed = windows if style == 'Windows' else PurePosixPath(raw_path)
+        return {'path': raw_path, 'parent': str(parsed.parent), 'name': parsed.name, 'stem': parsed.stem,
+                'extension': parsed.suffix.removeprefix('.'), 'drive': parsed.drive,
+                'absolute': parsed.is_absolute(), 'pathStyle': style}
+    if operation not in {'read','write','list','poll','delete','rename','copy','checksum','mkdir','exists','compare_content'}: raise ValueError('Unsupported File operation '+str(operation))
     path = Path(raw_path).expanduser()
+    if operation == 'compare_content':
+        comparison = cfg.get('comparisonPath')
+        if not comparison:
+            raise ValueError('Comparison file path is required')
+        return compare_file_content(path, Path(comparison).expanduser(), cancel)
     include_timestamp = not _boolean(cfg.get('omitTimestamp'))
     if operation == 'exists':
         try:
@@ -188,12 +246,24 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         return {'path': str(path), 'created': created, 'success': True, 'fileInfo': _file_info(path, path, include_timestamp=include_timestamp)}
     if operation == 'checksum':
         algorithm = str(cfg.get('checksumAlgorithm') or 'SHA-256').strip().lower().replace('-', '')
-        if algorithm not in {'sha256', 'sha512'}:
-            raise ValueError('Checksum algorithm must be SHA-256 or SHA-512')
+        if algorithm not in {'sha256', 'sha384', 'sha512'}:
+            raise ValueError('Checksum algorithm must be SHA-256, SHA-384, or SHA-512')
+        algorithm_label = 'SHA-' + algorithm[3:]
+        digest = hashlib.new(algorithm)
+        expected = cfg.get('expectedChecksum')
+        if expected is not None and not isinstance(expected, str):
+            raise ValueError('Expected checksum must be hexadecimal text')
+        expected = (expected or '').strip().lower()
+        fail_on_mismatch = _boolean(cfg.get('failOnChecksumMismatch'))
+        if not expected and fail_on_mismatch:
+            raise ValueError('Expected checksum is required when Fail on checksum mismatch is enabled')
+        if expected:
+            length = digest.digest_size * 2
+            if len(expected) != length or any(char not in '0123456789abcdef' for char in expected):
+                raise ValueError(f'Expected {algorithm_label} checksum must contain exactly {length} hexadecimal characters')
         limit = byte_limit(cfg.get('maxReadBytes'))
         if not stat.S_ISREG(path.stat().st_mode):
             raise ValueError('Checksum requires a regular file')
-        digest = hashlib.new(algorithm)
         size = 0
         with path.open('rb') as stream:
             before = os.fstat(stream.fileno())
@@ -213,7 +283,14 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
             after = os.fstat(stream.fileno())
             if size != after.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                 raise ValueError('File changed while calculating its checksum')
-        return {'path': str(path), 'algorithm': 'SHA-' + algorithm[3:], 'checksum': digest.hexdigest(), 'bytesRead': size}
+        checksum = digest.hexdigest()
+        result = {'path': str(path), 'algorithm': algorithm_label, 'checksum': checksum, 'bytesRead': size}
+        if expected:
+            matched = hmac.compare_digest(checksum, expected)
+            if not matched and fail_on_mismatch:
+                raise FileChecksumMismatchError(f'File checksum does not match the expected {algorithm_label} digest')
+            result['checksumMatched'] = matched
+        return result
     if operation == 'write':
         append,overwrite=_boolean(cfg.get('append')),_boolean(cfg.get('overwrite'))
         if path.exists() and not _boolean(cfg.get('overwrite')) and not _boolean(cfg.get('append')):

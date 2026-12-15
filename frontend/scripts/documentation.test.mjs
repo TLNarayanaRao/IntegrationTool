@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import ts from 'typescript';
 const base = new URL('../public/help/', import.meta.url);
 const read = name => fs.readFileSync(new URL(name, base), 'utf8');
 const model = JSON.parse(read('documentation-data.json'));
@@ -23,6 +24,11 @@ test('every activity has all six reference tabs', () => {
   if (circuitBreaker !== -1) {
    assert.equal(tabs[circuitBreaker - 1], 'Advanced', p.id);
    tabs.splice(circuitBreaker, 1);
+  }
+  const inputSetup = tabs.indexOf('Input defaults and setup');
+  if (inputSetup !== -1) {
+   assert.equal(tabs[inputSetup + 1], 'Input', p.id);
+   tabs.splice(inputSetup, 1);
   }
   assert.deepEqual(tabs, ['Overview','Configuration','Input','Output','Advanced','Errors'], p.id);
  }
@@ -49,11 +55,11 @@ test('field reference tables contain authored guidance rather than missing-help 
  }
 });
 
-test('DataCompose configuration documents its custom schema and policy controls', () => {
+test('DataCompose Input setup documents its custom schema and policy controls', () => {
  const mapper=model.pages.find(p=>p.type==='mapper');
  assert.equal(mapper.title,'DataCompose');
  assert.equal(mapper.id,'activity-mapper-map');
- const rows=mapper.sections.find(s=>s.title==='Configuration').blocks.find(b=>b.kind==='table').rows;
+ const rows=mapper.sections.find(s=>s.title==='Input defaults and setup').blocks.find(b=>b.kind==='table').rows;
  for (const key of ['targetSchemaId','targetSchemaText','nullPolicy','typeCoercion','onMappingError','maxOutputSizeKb','validateOutput','trimStrings','removeEmptyStructures','copyNil']) {
   assert.ok(rows.some(row=>row[0].endsWith(`\n${key}`)),key);
  }
@@ -62,9 +68,54 @@ test('DataCompose documents its XSD XML output as a single activity', () => {
  assert.ok(!model.pages.some(page => page.type === 'native_map'));
  const compose = model.pages.find(page => page.type === 'mapper');
  assert.equal(compose?.title, 'DataCompose');
- const rows = compose.sections.find(section => section.title === 'Configuration').blocks.find(block => block.kind === 'table').rows;
+ const rows = compose.sections.find(section => section.title === 'Input defaults and setup').blocks.find(block => block.kind === 'table').rows;
  assert.ok(rows.some(row => row[0].endsWith('\nnativeXmlOutput')));
  assert.ok(rows.some(row => row[0].endsWith('\ntargetSchemaId')));
+});
+
+test('Studio Help includes the automated testing, streaming and recovery walkthroughs', () => {
+ for (const title of ['MYPYUnit automated flow testing', 'Transformation libraries, outputs, streaming and contracts', 'Rolling deployment and worker recovery']) {
+  assert.ok(model.pages.some(page => page.title === title), title);
+ }
+});
+test('installed sample, tool and MYPYUnit catalogs are fully represented in Studio Help', async () => {
+ const catalog = JSON.parse(fs.readFileSync(new URL('../public/samples/catalog.json', import.meta.url), 'utf8'));
+ const page = id => model.pages.find(topic => topic.id === id);
+ const projectRows = page('project-sample-catalog').sections.flatMap(section =>
+  section.blocks.flatMap(block => block.rows ?? []));
+ assert.equal(projectRows.length, catalog.length);
+ for (const sample of catalog) {
+  const row = projectRows.find(row => row[0].split('\n')[0] === sample.name);
+  assert.ok(row, sample.name);
+  const project = JSON.parse(fs.readFileSync(new URL(`../public${sample.file}`, import.meta.url), 'utf8'));
+  assert.equal(row[2].split('\n').length, project.tasks.length, sample.name);
+  for (const task of project.tasks) {
+   assert.ok(row[2].split('\n').some(text => text.startsWith(task.name + ' (')), task.name);
+   const activities = new Set(task.activities.map(activity => activity.id));
+   for (const transition of task.transitions) {
+    assert.ok(activities.has(transition.source) && activities.has(transition.target), `${sample.name} / ${task.name}: ${transition.source} → ${transition.target}`);
+   }
+  }
+ }
+ const load = file => {
+  const source = fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+  const {outputText} = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.ESNext}});
+  return import('data:text/javascript,' + encodeURIComponent(outputText));
+ };
+ const {toolSamples} = await load('toolSamples.ts');
+ const toolSections = page('tool-sample-catalog').sections.slice(1);
+ assert.equal(toolSections.length, toolSamples.length);
+ for (const tool of toolSamples) {
+  const section = toolSections.find(section => section.title === tool.name);
+  assert.ok(section?.blocks.some(block => block.kind === 'code' && block.text === tool.input), tool.name);
+  assert.ok(section?.blocks.some(block => block.text.endsWith(tool.expected)), tool.name);
+ }
+ const {mypyUnitSampleCards} = await load('mypyUnitSampleCards.ts');
+ const caseRows = page('mypyunit-sample-catalog').sections.find(section => section.title === 'Workbench cards').blocks[0].rows;
+ assert.deepEqual(caseRows.map(row => row[0]), mypyUnitSampleCards.map(card => card.title));
+ for (const [index, card] of mypyUnitSampleCards.entries()) {
+  for (const name of card.cases) assert.ok(caseRows[index][1].includes(name + ' ('), name);
+ }
 });
 test('function, connection and group coverage matches generated counts', () => {
  for (const [prefix,key] of [['group-','groups'],['function-','functions'],['connection-','connections']]) {

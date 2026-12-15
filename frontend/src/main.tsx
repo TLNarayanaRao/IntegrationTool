@@ -5,13 +5,15 @@ import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
+import MypyUnitDialog from "./MypyUnitDialog";
+import {mypyUnitSampleCards} from "./mypyUnitSampleCards";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
 import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
-import { createPortal } from "react-dom";
+import ViewportMenu from "./ViewportMenu";
 import DeploymentExplorer from "./DeploymentExplorer";
 import "./workspace-tabs.css";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
@@ -33,17 +35,17 @@ import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
 import { newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
-import { ArrowLeft, ArrowRight, Focus, Maximize, Server } from "lucide-react";
+import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
 import EditorNavigation, { RecentLocations } from "./EditorNavigation";
 import ProjectSearch from "./ProjectSearchDialog";
 import { describeGroupWiring, groupCatalog, groupCategories, groupTypes, type GroupType } from "./groupDesigner";
 import type { InputTargetRequest } from "./InputTargetSearch";
 import type { InputTarget } from "./inputTargetNavigation";
 import ValidationReview, { type ValidationIssue } from "./ValidationReview";
-import type { ReferenceTarget, SearchLocation } from "./projectSearch";
+import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./projectSearch";
 import ExecutionAnalytics from "./ExecutionAnalytics";
 import { transitionLanes } from "./transitionIndex";
-import React, { Component, ErrorInfo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
 import { createRoot } from "react-dom/client";
@@ -86,6 +88,7 @@ import {
   Search,
   Scissors,
   Settings2,
+  Shield,
   ShieldCheck,
   ShieldAlert,
   SkipForward,
@@ -98,6 +101,7 @@ import {
   Redo2,
   Workflow,
   WandSparkles,
+  X,
   Zap,
 } from "lucide-react";
 import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
@@ -120,7 +124,10 @@ import DebugJobData from "./DebugJobData";
 import DebugPayloadEditor from "./DebugPayloadEditor";
 import { copyTask } from "./copyTask";
 import { repairCopiedTask } from "./repairCopiedTask";
-import FileUtilities, { UtilityMode } from "./FileUtilities";
+import DeveloperToolDialogs from "./DeveloperToolDialogs";
+import ToolSampleCards from "./ToolSampleCards";
+import type { DeveloperTool, ToolSample } from "./toolSamples";
+import { PASSWORD_PREFIX } from "./PasswordTool";
 import "./styles.css";
 import "./designer.css";
 import "./properties.css";
@@ -461,14 +468,20 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
     icon: HardDrive,
     items: [
       ["read", "Read File", "FileRead"],
+      ["read_batch_delimited", "Read Delimited File Batches", "FileRead"],
+      ["read_batch_text", "Read Flat File Batches", "FileRead"],
+      ["read_batch_xml", "Read XML File Batches", "xml-parse.svg"],
+      ["read_batch_json", "Read JSON File Batches", "json-parse.svg"],
       ["write", "Write File", "FileWrite"],
       ["list", "List Files", "file-list"],
       ["delete", "Delete File", "file-delete"],
       ["rename", "Rename File", "file-rename"],
       ["copy", "Copy File", "file-copy"],
       ["checksum", "File Checksum", "file-list"],
+      ["compare_content", "Compare File Content", "file-list"],
       ["mkdir", "Create Directory", "file-tools"],
       ["exists", "File Exists", "file-list"],
+      ["path_parts", "File Path Parts", "file-tools"],
       ["poll", "File Poller", "file-poller"],
     ].map(
       ([operation, label, asset]) =>
@@ -688,6 +701,11 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
         asset: "data-render.svg",
       },
       { type: "excel", operation: "read", label: "Read Excel Workbook", asset: "excel-read.svg" },
+      { type: "basic", operation: "compress_payload", label: "Compress Payload", asset: "data-render.svg" },
+      { type: "basic", operation: "decompress_payload", label: "Decompress Payload", asset: "data-parse.svg" },
+      { type: "basic", operation: "pack_zip_payload", label: "Pack ZIP Archive", asset: "data-render.svg" },
+      { type: "basic", operation: "unpack_zip_payload", label: "Unpack ZIP Archive", asset: "data-parse.svg" },
+      { type: "basic", operation: "transcode_payload_text", label: "Transcode Text", asset: "script-transform.svg" },
     ],
   },
   {
@@ -710,8 +728,10 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "python", operation: "invoke", label: "Python Invoke", asset: "python-invoke.svg" },
       { type: "basic", operation: "external_command", label: "External Command", asset: "external-command.svg" },
       { type: "basic", operation: "assign", label: "Assign", asset: "general-assign.svg" },
-      { type: "basic", operation: "get_process_variable", label: "Get Task Variable", asset: "general-assign.svg" },
+      { type: "basic", operation: "get_process_variable", label: "Get Task Variable", asset: "general-task-variable-get.svg" },
       { type: "basic", operation: "checkpoint", label: "Checkpoint", asset: "general-checkpoint.svg" },
+      { type: "basic", operation: "watermark_read", label: "Read Watermark", asset: "general-task-variable-get.svg" },
+      { type: "basic", operation: "watermark_save", label: "Save Watermark", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "deduplicate", label: "Deduplicate Message", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "message_receipt", label: "Message Receipt", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "replay_messages", label: "Replay Messages", asset: "general-checkpoint.svg" },
@@ -1135,7 +1155,7 @@ const envs = Object.fromEntries(
 const advancedDefaults = (type = "", operation = "") => ({
   logPayload: "${properties.advanced.logPayload}",
   ...(supportsOutboundRetry(type, operation) ? {
-    retryEnabled: "${properties.advanced.retryEnabled}",
+    retryEnabled: type === "basic" ? false : "${properties.advanced.retryEnabled}",
     retryCount: "${properties.advanced.retryCount}",
     retryIntervalSeconds: "${properties.advanced.retryIntervalSeconds}",
     retryBackoff: "fixed",
@@ -1670,7 +1690,7 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
 type ProjectSaveLocation =
   | { format: "folder"; destination: string | FileSystemDirectoryHandle }
   | { format: "package" | "json"; destination: string | FileSystemFileHandle; filename: string };
-type WorkspaceEntry = { project: Project; saved: boolean; location?: ProjectSaveLocation; message?: string };
+type WorkspaceEntry = { project: Project; saved: boolean; location?: ProjectSaveLocation; message?: string; mypyUnitSuite?: string };
 
 function rememberedProjectLocation(projectId: string): ProjectSaveLocation | null {
   if (!window.minaDesktop) return null;
@@ -1787,7 +1807,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     [newGroup, setNewGroup] = useState<{ draft: GroupDefinition; children: string[] } | null>(null),
     [openTaskIds, setOpenTaskIds] = useState<string[]>([initialProject.active_task_id]),
     [taskTabMenu, setTaskTabMenu] = useState<{ taskId: string; x: number; y: number } | null>(null);
-  const [utilityMode, setUtilityMode] = useState<UtilityMode | null>(null);
+  const [developerTool, setDeveloperToolSession] = useState<{ tool: DeveloperTool; example?: ToolSample } | null>(null);
+  const setDeveloperTool = (tool: DeveloperTool) => setDeveloperToolSession({ tool });
+  const openToolExample = (example: ToolSample) => setDeveloperToolSession({ tool: example.tool, example });
+  const closeDeveloperTool = () => setDeveloperToolSession(null);
   const breakpointRules = useMemo(() => breakpointProfile?.projectId === project.id ? breakpointProfile.rules : [], [breakpointProfile, project.id]);
   const [executionPanelOpen, setExecutionPanelOpen] = useState(false);
   const [taskVariablesFor, setTaskVariablesFor] = useState<string | null>(null);
@@ -1802,6 +1825,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const debugActionRevision = useRef(0);
   const keyboardDebugAction = useRef<string | null>(null);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [mypyUnitOpen, setMypyUnitOpen] = useState(!!entry?.mypyUnitSuite);
   const [historyProject, setHistoryProject] = useState<string>();
   const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget } | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
@@ -2154,12 +2178,6 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setOpenTaskIds(current => current.filter(id => available.has(id)));
     setClosedTaskIds(current => current.filter(id => available.has(id)));
   }, [project.id, project.active_task_id, project.tasks.map((item) => item.id).join("|")]);
-  useEffect(() => {
-    if (!taskTabMenu) return;
-    const dismiss = () => setTaskTabMenu(null);
-    window.addEventListener("pointerdown", dismiss);
-    return () => window.removeEventListener("pointerdown", dismiss);
-  }, [taskTabMenu]);
   const finishedDebug = ["completed", "failed", "stopped"].includes(debugState?.status);
   const batchId = executionBatch?.id;
   const batchActive = executionBatch?.active;
@@ -2530,6 +2548,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setPropertyEditor(location.environment);
     } else if (location.kind === "library") {
       openLibraries("install");
+    } else if (location.kind === "inputMapping") {
+      openInputMapping(location.taskId, location.activityId, location.field);
+    } else if (location.kind === "transition") {
+      const edge = project.tasks.find(item => item.id === location.taskId)?.transitions.find(item => item.id === location.id);
+      if (edge) openTransitionConfiguration(location.taskId, edge.id);
+    } else if (location.kind === "group") {
+      selectTask(location.taskId);
+      setGroupEditor(location.id);
     } else {
       navigateTo(location);
     }
@@ -2633,7 +2659,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (d.type === "ems") Object.assign(config, { messagingStyle: d.operation?.includes("topic") ? "Topic" : "Queue", messageType: "Text", acknowledgeMode: ["queue_receiver", "topic_subscriber"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, queue: d.operation === "queue_receiver" ? "${properties.connections.ems.destination}" : undefined, topic: d.operation === "topic_subscriber" ? "${properties.connections.ems.destination}" : undefined, maxSessions: "${properties.connections.ems.sessionCount}", flowLimit: "${properties.connections.ems.flowLimit}", receiveTimeout: "${properties.connections.ems.receiveTimeoutMs}", dynamicProperties: "{}" });
     if (d.type === "jms") Object.assign(config, { messagingStyle: "Queue", messageType: "Text", acknowledgeMode: ["get_queue_message", "receive_message", "wait_request"].includes(d.operation || "") ? "Auto" : undefined, deliveryMode: "Persistent", priority: 4, expiration: 0, maxSessions: 1, receiveTimeout: 30000, requestTimeout: 30000, dynamicProperties: "{}" });
     if (d.type === "kafka") Object.assign(config, { acknowledgeMode: d.operation === "receive" || d.operation === "get" ? "Auto" : undefined, keySerializer: "String", valueSerializer: "String", keyDeserializer: "String", valueDeserializer: "String", waitForDelivery: false, acks: "all", compressionType: "none", retries: 3, bufferMemory: 33554432, batchSize: 16384, lingerMs: 0, maxRequestSize: 1048576, enableIdempotence: false, enableAutoCommit: true, autoOffsetReset: "earliest", fetchMinBytes: 1, maxPollRecords: 1, sessionTimeoutMs: 45000, heartbeatIntervalMs: 3000, additionalProperties: "{}" });
-    if (d.type === "pubsub") Object.assign(config, { acknowledgeMode: d.operation === "subscribe" ? "Auto" : undefined, receiveTimeout: 10, publishTimeout: 60, waitForDelivery: false, batchMaxMessages: 100, batchMaxBytes: 1048576, batchDelayThresholdMilliseconds: 10, attributes: {}, data: "${last}" });
+    if (d.type === "pubsub") Object.assign(config, { acknowledgeMode: d.operation === "subscribe" ? "Auto" : undefined, receiveTimeout: 10, publishTimeout: 60, waitForDelivery: false, batchMaxMessages: 100, batchMaxBytes: 1048576, attributes: {}, data: "${last}" });
     if (d.type === "sap")
       Object.assign(config, {
         resourceId: project.resources.find((r) => r.type === "sap")?.id || "",
@@ -2982,6 +3008,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setInputTarget(request);
     }
   };
+  const openTransitionConfiguration = (taskId: string, edgeId: string) => {
+    selectTask(taskId);
+    setSelectedEdge(edgeId);
+    setSelected("");
+    setSelectedIds([]);
+    setExecutionPanelOpen(false);
+    setMonitorMode("normal");
+    setActiveTab("configuration");
+  };
   const openFinding = ({ taskId, activityId, target }: ValidationIssue) => {
     closeValidation();
     if (target?.kind === "properties") setPropertyEditor(target.id);
@@ -2989,17 +3024,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     else if (target?.kind === "application") setRenameOpen(true);
     else if (target?.kind === "resource" || target?.kind === "schema") navigateTo({ kind: target.kind, id: target.id });
     else if (taskId && target?.kind === "input") openInputMapping(taskId, activityId, target.field);
-    else if (taskId) {
-      selectTask(taskId, activityId);
-      if (target?.kind === "transition") {
-        setSelectedEdge(target.id);
-        setSelected("");
-        setSelectedIds([]);
-        setExecutionPanelOpen(false);
-        setMonitorMode("normal");
-        setActiveTab("configuration");
-      }
-    }
+    else if (taskId && target?.kind === "transition") openTransitionConfiguration(taskId, target.id);
+    else if (taskId) selectTask(taskId, activityId);
   };
   const newProject = (requestedName?: string) => {
     if (typeof requestedName !== "string") { setCreateName("project"); return; }
@@ -3662,7 +3688,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setRuntimeState({status:"failed",logs:entries}); setLogs(entries);
     } finally { if (attempt === executionAttempt.current) setWorkStatus(""); }
   };
-  const importProject = async (file: File, destination?: string | FileSystemFileHandle) => {
+  const importProject = async (file: File, destination?: string | FileSystemFileHandle, mypyUnitSuite?: string) => {
     setWorkStatus(`Loading project ${file.name}…`);
     try {
       const data = new FormData();
@@ -3686,7 +3712,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           localStorage.removeItem(`mina-project-save-location:${normalized.id}`);
           localStorage.removeItem(`mina-project-path:${normalized.id}`);
         }
-        workspace.open({ project: normalized, saved: true, location,
+        workspace.open({ project: normalized, saved: true, location, mypyUnitSuite,
           message: String(out.id).startsWith("bw-") ? String(out.description || "") : `Imported complete project ${out.name}.` });
         return out;
       } else setLogs([{ level: "ERROR", message: out.detail }]);
@@ -4097,6 +4123,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const runCommands: StudioCommand[] = [
       { label: "Run Task", detail: "Choose a task and environment to run", icon: Zap, shortcut: "F5", action: () => openExecutionSetup("run"), disabled: executionActive },
       { label: "Start Debugging", detail: "Choose a task to debug with configured breakpoints", icon: Bug, shortcut: "F6", action: () => openExecutionSetup("debug"), disabled: executionActive },
+      { label: "MYPYUnit", detail: "Run automated flow suites with mocks and invocation checks", icon: ShieldCheck, action: () => setMypyUnitOpen(true), disabled: executionActive },
       { label: "Debug Breakpoints", detail: "Configure task breakpoints, hit counts, and logpoints", icon: Bug,
         action: () => { setDebugToolsSection(0); setDebugToolsOpen(true); } },
       { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
@@ -4119,10 +4146,33 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Execution History", detail: "Open previous Run and Debug executions", icon: BookOpen, action: () => setHistoryProject(project.id) },
       { label: "Debug Trace & Metrics", detail: "Inspect the latest debug session's paths and timings", icon: Activity, action: () => setDebugTraceTab("threads"), disabled: !traceSessionId },
       { label: "Execution Analytics", detail: "Timings, bottlenecks and graph reports", icon: Activity, action: () => setAnalyticsOpen(true) },
-      { label: "XML Viewer", detail: "Windowed large-file XML viewer and pretty printer", icon: CodeXml, action: () => setUtilityMode("xml") },
-      { label: "JSON Viewer", detail: "Windowed large-file JSON viewer and pretty printer", icon: Braces, action: () => setUtilityMode("json") },
-      { label: "Compare Files", detail: "Side-by-side text or binary file comparison", icon: Scissors, action: () => setUtilityMode("compare") },
   ];
+  const toolCommands: StudioCommand[] = [
+      { label: "XML Editor", detail: "Open, edit, and format XML, XSD, and WSDL files", icon: CodeXml, action: () => setDeveloperTool("xml") },
+      { label: "JSON Editor", detail: "Open, edit, and format JSON files", icon: Braces, action: () => setDeveloperTool("json") },
+      { label: "Compare Files", detail: "Side-by-side text or binary file comparison", icon: Scissors, action: () => setDeveloperTool("compare") },
+      { label: "Large File Viewer", detail: "Open large logs, text, and binary files in bounded windows", icon: FolderOpen, action: () => setDeveloperTool("text") },
+      { label: "URL Inspector", detail: "Inspect HTTP URLs and decode query parameters locally", icon: Globe, action: () => setDeveloperTool("url") },
+      { label: "CSV Preview", detail: "Preview comma-, semicolon-, and tab-delimited records", icon: Database, action: () => setDeveloperTool("csv") },
+      { label: "Schedule Lab", detail: "Preview UTC cron triggers and check local time offsets", icon: CalendarClock, action: () => setDeveloperTool("schedule") },
+      { label: "Payload Budget", detail: "Measure UTF-8 or file bytes and check Base64 overhead against a message limit", icon: Ruler, action: () => setDeveloperTool("budget") },
+      { label: "Payload Masking", detail: "Mask selected JSON fields locally before sharing test data", icon: Shield, action: () => setDeveloperTool("mask") },
+      { label: "Event Fixture Lab", detail: "Build CloudEvents JSON and HTTP test fixtures", icon: Radio, action: () => setDeveloperTool("event") },
+      { label: "Encoding Lab", detail: "Convert UTF-8 text, Base64, Base64URL, and hex", icon: Binary, action: () => setDeveloperTool("encoding") },
+      { label: "Retry Planner", detail: "Estimate retry timing, backoff, and deadline headroom", icon: Clock, action: () => setDeveloperTool("retry") },
+      { label: "Timestamp Converter", detail: "Convert offset timestamps and Unix seconds or milliseconds", icon: Clock, action: () => setDeveloperTool("timestamp") },
+      { label: "JSON Lines Validator", detail: "Validate JSONL and NDJSON by line and export valid records", icon: ShieldCheck, action: () => setDeveloperTool("json-lines") },
+      { label: "Password Encryption", detail: "Encrypt passwords or decrypt values saved by this Studio runtime", icon: Shield, action: () => setDeveloperTool("password") },
+  ].sort((left, right) => left.label.localeCompare(right.label, "en"));
+  const menuToolCommands: StudioCommand[] = [
+      { label: "TCP Port Check", detail: "Check whether a hostname or IP address accepts a TCP connection on a port", icon: Cable, action: () => setDeveloperTool("tcp-port") },
+      { label: "JSON Pointer Inspector", detail: "Find and copy the exact JSON value at a field path", icon: Braces, action: () => setDeveloperTool("json-pointer") },
+      { label: "Line Ending Converter", detail: "Count mixed line endings and convert UTF-8 text to LF or CRLF", icon: ArrowDown, action: () => setDeveloperTool("line-endings") },
+      { label: "Query String Builder", detail: "Encode URL parameters with repeated names and empty values", icon: Link2, action: () => setDeveloperTool("query") },
+      { label: "Checksum", detail: "Calculate and verify SHA-2 hashes for text or files", icon: Hash, action: () => setDeveloperTool("checksum") },
+      { label: "UUID Generator", detail: "Generate random version 4 UUIDs for test data and correlation IDs", icon: Fingerprint, action: () => setDeveloperTool("uuid") },
+      ...toolCommands,
+  ].sort((left, right) => left.label.localeCompare(right.label, "en"));
   const helpCommands: StudioCommand[] = [
       { label: "MINA Documentation", detail: "Searchable product reference, activity tabs and downloadable PDF", icon: BookOpen, action: () => window.open("/help/index.html", "_blank", "noopener") },
       { label: "Keyboard Shortcuts", detail: "Designer and runtime commands", icon: Settings2, action: () => setHelpDialog("shortcuts") },
@@ -4248,7 +4298,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         openDeployments={workspace.deployments}
         appearance={appearance}
         runtimeWork={workStatus}
+        onTryTool={openToolExample}
       />
+      {developerTool && <DeveloperToolDialogs key={developerTool.tool} {...developerTool} onClose={closeDeveloperTool} onDownload={browserDownload}/>}
       {homeBuildOpen && <HomeProjectBuildDialog onClose={() => setHomeBuildOpen(false)} onDownload={browserDownload}
         onJiraApply={change => { applyJiraStory(change); setHomeBuildOpen(false); }}
         onCreate={(draft, source) => {
@@ -4272,7 +4324,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <FileMenu dismiss={() => setMenu(null)} newProject={newProject} exitStudio={exitStudio} save={save} saveJson={saveJsonFile} exportProject={exportGenericProject} importProject={openGenericProject} importProjectFolder={importProjectFolder} openLibraries={openLibraries} openProjects={workspace.savedProjects} deployments={workspace.deployments} sampleProjects={() => setSampleGalleryOpen(true)} catchAI={openCatchAI} closeProject={closeProject} deleteProject={deleteCurrent}/>
         </StudioMenu>
         {([["Edit", "edit", editCommands], ["View", "view", viewCommands], ["Run", "run", runCommands],
-          ["Window", "window", windowCommands], ["Help", "help", helpCommands]] as const).map(([label, id, commands]) =>
+          ["Tools", "tools", menuToolCommands], ["Window", "window", windowCommands], ["Help", "help", helpCommands]] as const).map(([label, id, commands]) =>
           <StudioMenu key={id} label={label} open={menu === id} toggle={() => setMenu(menu === id ? null : id)} close={() => setMenu(null)}>
             {commands.map(command => <button type="button" key={command.label} disabled={command.disabled} onClick={() => { setMenu(null); command.action(); }}>
               <command.icon/><span><b>{command.label}</b><small>{command.detail}</small></span>{command.shortcut && <kbd>{command.shortcut}</kbd>}
@@ -4310,6 +4362,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         executionMonitor={openExecutionMonitor}
         executionHistory={() => setHistoryProject(project.id)}
         executionAnalytics={() => setAnalyticsOpen(true)}
+        mypyUnit={() => setMypyUnitOpen(true)}
         executionSetup={() => openExecutionSetup("run")}
         navigation={navigationActions}
         projectSearch={() => setProjectSearch({})}
@@ -4318,6 +4371,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         jiraStory={() => setJiraStoryOpen(true)}
         apiBlueprint={() => setApiBlueprintOpen(true)}
         eventContracts={() => setEventContractsOpen(true)}
+        tools={toolCommands}
         catchAI={openCatchAI}
         validateTask={() => runValidation("task")}
         validateProject={() => runValidation("project")}
@@ -4636,17 +4690,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           })}
           {!!openTaskIds.length && <button className="task-tabs-close-all" onClick={() => closeTaskTabs(project.active_task_id, "all")}>Close All</button>}
         </nav>
-        {taskTabMenu && createPortal(<div className="task-tab-context"
-          style={{"--task-menu-x": `${taskTabMenu.x}px`, "--task-menu-y": `${taskTabMenu.y}px`} as React.CSSProperties}
-          onPointerDown={event => event.stopPropagation()}
-          onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") setTaskTabMenu(null); }}>
-          <button autoFocus onClick={() => closeTaskTabs(taskTabMenu.taskId, "one")}>Close Tab</button>
+        {taskTabMenu && <ViewportMenu className="task-tab-context" aria-label="Task tab commands" role="group"
+          x={taskTabMenu.x} y={taskTabMenu.y} close={() => setTaskTabMenu(null)}>
+          <button onClick={() => closeTaskTabs(taskTabMenu.taskId, "one")}>Close Tab</button>
           <button onClick={() => closeTaskTabs(taskTabMenu.taskId, "others")}>Close Other Tabs</button>
           <button onClick={() => closeTaskTabs(taskTabMenu.taskId, "all")}>Close All Tabs</button>
           <button disabled={openTaskIds.indexOf(taskTabMenu.taskId) === 0} onClick={() => closeTaskTabs(taskTabMenu.taskId, "left")}>Close Tabs to the Left</button>
           <button disabled={openTaskIds.indexOf(taskTabMenu.taskId) === openTaskIds.length - 1} onClick={() => closeTaskTabs(taskTabMenu.taskId, "right")}>Close Tabs to the Right</button>
           {lastClosedTask && <button onClick={reopenTaskTab}>Reopen Closed Task Tab</button>}
-        </div>, document.body)}
+        </ViewportMenu>}
         {editorOpen ? <><div className="canvas-toolbar">
           <span>
             <Activity /> Task Designer{" "}
@@ -5041,6 +5093,18 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setActiveTab("configuration");
           setEventContractsOpen(false);
         } : undefined}/>}
+      {mypyUnitOpen && <MypyUnitDialog taskId={project.active_task_id} environment={project.active_environment} environments={Object.keys(project.properties)} initialSuite={entry?.mypyUnitSuite} example={!entry?.mypyUnitSuite && project.active_task_id === 'Route-Order' && project.tasks.some(task => task.id === 'Route-Order' && task.activities.some(item => item.id === 'Lookup'))} close={() => setMypyUnitOpen(false)} run={async (suite, options) => {
+        const current = latestProject.current;
+        const saved = await writeProject(current.id, JSON.stringify(current), true);
+        if (!saved.ok) throw new Error('Unable to synchronize the project with the runtime');
+        const response = await fetch(`/api/projects/${encodeURIComponent(current.id)}/mypyunit`, {
+          method: 'POST', headers: {'content-type': 'application/json'},
+          body: JSON.stringify({suite, ...options}),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Unable to run the MYPYUnit suite');
+        return result;
+      }}/>}
       {analyticsOpen && <ExecutionAnalytics key={project.id} projectId={project.id} projectName={project.name} tasks={project.tasks} logs={logs} runtimeState={runtimeState} debugState={debugState} onClose={() => setAnalyticsOpen(false)} onInspect={(taskId: string, activityId: string) => { const target = project.tasks.find(item => item.id === taskId && item.activities.some(activity => activity.id === activityId)) || project.tasks.find(item => item.activities.some(activity => activity.id === activityId)); if (target) { selectTask(target.id, activityId); setAnalyticsOpen(false); } }}/>}
       {historyProject === project.id && <ExecutionHistory key={project.id} projectId={project.id}
         taskIds={project.tasks.filter(item => !item.library_origin).map(item => item.id)} environments={Object.keys(project.properties)} busy={executionActive}
@@ -5077,7 +5141,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         activeThreadId={debugState?.sessionId === traceSessionId ? debugState.activeThreadId : undefined}
         live={debugState?.sessionId === traceSessionId && !["completed", "failed", "stopped"].includes(debugState.status)}
         tasks={project.tasks} initialTab={debugTraceTab} onClose={() => setDebugTraceTab(null)} onInspect={inspectDebugActivity}/>}
-      {utilityMode && <FileUtilities initialMode={utilityMode} onClose={() => setUtilityMode(null)}/>}
+      {developerTool && <DeveloperToolDialogs key={developerTool.tool} {...developerTool} onClose={closeDeveloperTool} onDownload={browserDownload}/>}
       <footer className="studio-status-bar">
         <span className="status-product"><Workflow/> MINA Studio</span>
         <span className="status-context">{project.name}{editorOpen ? ` · ${task.name}` : ""}</span>
@@ -5110,7 +5174,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           actions={{
             newProject, importProject: importFromFileSystem, exportProject, save, refresh: explorerRefresh,
             rename: explorerRename, copy: explorerCopy, paste: explorerPaste, remove: explorerRemove,
-            references: (kind: ReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
+            references: (kind: AssetReferenceTarget["kind"], id: string) => setProjectSearch({ target: { kind, id } }),
+            activityReferences: (id: string) => setProjectSearch({ target: { kind: "activity", taskId: task.id, id } }),
             newObjectPackage: (category: PackageCategory) => setObjectPackageDialog({category, parent:menu.path}),
             renameObjectPackage: (category: PackageCategory) => {
               const path = menu.path;
@@ -5379,6 +5444,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {sampleGalleryOpen && <SampleGallery
         onClose={() => setSampleGalleryOpen(false)}
         onImport={importProject}
+        onTryTool={openToolExample}
       />}
       {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={(updated,warnings)=>{const saved=normalizeProject(updated);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);setLogs([{level:"INFO",message:"API contract updated. Start an API task to host the updated routes."},...(warnings||[]).map(message=>({level:"WARN",message}))]);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
       {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}
@@ -5538,6 +5604,8 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   const invalidLocals = localVariables.some(({ name }) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) ||
     new Set(localVariables.map(({ name }) => name)).size !== localVariables.length;
   const collectionGroup = ["iterate", "for_each", "parallel_for_each"].includes(draft.type);
+  const enclosingItem = collectionGroup && draft.parent_group_id && activityGroupVariables(undefined, {...task, groups},
+    tasks, schemas, resources, false, draft.parent_group_id).some(variable => variable.iterationItem);
   const routedGroup = ["parallel_for_each", "scatter_gather", "first_successful", "async"].includes(draft.type);
   const scopeGroup = ["scope", "none", "transaction_jdbc"].includes(draft.type);
   const editLocal = (index: number, patch: Partial<typeof localVariables[number]>) =>
@@ -5647,9 +5715,9 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
           tasks, schemas, resources, true, draft.id)}/>}
       <div className="group-condition-targets">
       {["if", "while"].includes(draft.type) && <GroupExpressionTarget label={draft.type === "if" ? "If condition" : "While True condition"} kind="boolean" value={draft.config.condition} onChange={(value: any) => patchConfig("condition", value)} placeholder="${input.enabled} == true" help={draft.type === "if" ? "Evaluated before entering the group." : "Evaluated before every pass. The index and position() refer to the upcoming pass and start at 1."}/>}
-      {(collectionGroup && (draft.type !== "for_each" || draft.config.iterationMode !== "range")) && <GroupExpressionTarget label="Collection to iterate" kind="collection" value={collection} onChange={(value: any) => patchConfig("source", value)} placeholder="${Read.records}" help="Resolved at group entry. The group processes one item or batch at a time per iteration."/>}
+      {(collectionGroup && (draft.type !== "for_each" || draft.config.iterationMode !== "range")) && <GroupExpressionTarget label="Collection to iterate" kind="collection" value={collection} onChange={(value: any) => patchConfig("source", value)} placeholder={enclosingItem ? "current-element()/lines/line" : "${Read.records}"} help={enclosingItem ? "At group entry, current-element() is the enclosing item. Inside this group, it refers to the inner item or batch." : "Resolved once at group entry. The group visits every item in the collection."}/>}
       {draft.type === "for_each" && draft.config.iterationMode === "range" && <><GroupExpressionTarget label="Start counter" kind="number" value={draft.config.start} onChange={(value: any) => patchConfig("start", value)} placeholder="1" help="Inclusive first counter value."/><GroupExpressionTarget label="End counter" kind="number" value={draft.config.end} onChange={(value: any) => patchConfig("end", value)} placeholder="${properties.batch.end}" help="Inclusive final counter value."/><GroupExpressionTarget label="Increment" kind="number" value={draft.config.increment ?? 1} onChange={(value: any) => patchConfig("increment", value)} placeholder="1" help="Positive or negative counter step; zero is rejected."/></>}
-      {collectionGroup && <GroupExpressionTarget label="Batch size" kind="number" value={draft.config.batchSize ?? 1} onChange={(value: any) => patchConfig("batchSize", value)} help="Values above one pass an array of items to each iteration."/>}
+      {collectionGroup && <GroupExpressionTarget label="Batch size" kind="number" value={draft.config.batchSize ?? 1} onChange={(value: any) => patchConfig("batchSize", value)} help="Use 1 for one item per iteration. A larger value passes an array each time, including the final partial batch."/>}
       {routedGroup && draft.type !== "first_successful" && <GroupExpressionTarget label="Maximum concurrency" kind="number" value={draft.config.maxConcurrency ?? 4} onChange={(value: any) => patchConfig("maxConcurrency", value)} help="Maximum simultaneous routes or background jobs, from 1 to 64."/>}
       {routedGroup && <GroupExpressionTarget label="Route timeout (seconds)" kind="number" value={draft.config.routeTimeoutSeconds ?? 0} onChange={(value: any) => patchConfig("routeTimeoutSeconds", value)} help="Zero waits for the route to finish using its activity timeouts."/>}
       {draft.type === "repeat" && (countMode
@@ -6617,7 +6685,8 @@ function StudioRibbon(props: any) {
       {command("Event Contracts", CodeXml, props.eventContracts)}
       {command("Close", Square, props.closeProject)}
     </>},
-    {label:"Libraries", icon:BookOpen, commands:<>
+    {label:"Edit", icon:Scissors, commands:<>{command("Undo", Undo2, props.undo)}{command("Cut", Scissors, props.cut, !props.selectedCount)}{command("Copy", ClipboardCopy, props.copy, !props.selectedCount)}{command("Paste", ClipboardPaste, props.paste)}</>},
+    {label:"Libraries", icon:BookOpen, hoverDropdown:true, commands:<>
       {command("Create Integration Library", BookOpen, () => props.openLibraries("publish"))}
       {command("Import Integration Library", Download, () => props.openLibraries("install"))}
       {command("Export Integration Library", Upload, () => props.openLibraries("export"))}
@@ -6647,13 +6716,15 @@ function StudioRibbon(props: any) {
       {command("Execution Setup", Settings2, props.executionSetup, props.executionActive)}
       {command("Run", Zap, props.run, props.executionActive)}
       {command("Debug", Bug, props.debug, props.executionActive)}
+      {command("MYPYUnit", ShieldCheck, props.mypyUnit, props.executionActive)}
       {command("Debug Breakpoints", Bug, props.debugBreakpoints)}
       {command("Stop", Square, props.stop, !props.executionActive, props.executionActive)}
       {command("Execution Monitor", BookOpen, props.executionMonitor)}
       {command("Execution History", BookOpen, props.executionHistory)}
       {command("Execution Analytics", Activity, props.executionAnalytics)}
     </>},
-    {label:"Edit", icon:Scissors, commands:<>{command("Undo", Undo2, props.undo)}{command("Cut", Scissors, props.cut, !props.selectedCount)}{command("Copy", ClipboardCopy, props.copy, !props.selectedCount)}{command("Paste", ClipboardPaste, props.paste)}</>},
+    {label:"Tools", icon:Wrench, commands:<>{(props.tools as StudioCommand[]).map(tool =>
+      <React.Fragment key={tool.label}>{command(tool.label, tool.icon, tool.action, tool.disabled, false, tool.detail)}</React.Fragment>)}</>},
     {label:"Arrange", caption:"Arrange " + props.selectedCount + " selected", icon:AlignVerticalSpaceAround, commands:<>{command("Align Vertical", AlignVerticalSpaceAround, props.alignVertical, props.selectedCount < 2)}{command("Align Horizontal", AlignHorizontalSpaceAround, props.alignHorizontal, props.selectedCount < 2)}{command("Move Up", ArrowUp, props.moveUp, !props.selectedCount)}{command("Move Down", ArrowDown, props.moveDown, !props.selectedCount)}</>},
   ]}/>;
 }
@@ -6857,7 +6928,11 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
               <b>Data type</b>
               <span />
             </header>
-            {draft.map((p, i) => (
+            {draft.map((p, i) => {
+              const encrypted = p.data_type === "password" && typeof p.value === "string" && p.value.startsWith(PASSWORD_PREFIX)
+                && /^[A-Za-z\d_-]{98,}={0,2}$/.test(p.value.slice(PASSWORD_PREFIX.length));
+              const changeValue = (value: string) => setDraft(current => current.map((item, index) => index === i ? { ...item, value } : item));
+              return (
               <div key={i}>
                 <input
                   ref={p.key === initialProperty ? focusedProperty : undefined}
@@ -6871,7 +6946,15 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
                     )
                   }
                 />
-                <input
+                {encrypted ? <div className="saved-password-property">
+                  <input type="password" aria-label={`Replace password for ${p.key}`} autoComplete="new-password" value=""
+                    placeholder="Encrypted · type to replace" onChange={event => changeValue(event.target.value)}/>
+                  <button type="button" title="Copy encrypted value" aria-label={`Copy encrypted value for ${p.key}`} onClick={async () => {
+                    try { await navigator.clipboard.writeText(String(p.value)); setError(""); }
+                    catch { setError("Clipboard unavailable. Copy the encrypted value from the JSON tab."); }
+                  }}><ClipboardCopy aria-hidden="true"/></button>
+                  <button type="button" title="Clear password" aria-label={`Clear password for ${p.key}`} onClick={() => changeValue("")}><X aria-hidden="true"/></button>
+                </div> : <input
                   type={
                     p.data_type === "password"
                       ? "password"
@@ -6884,14 +6967,9 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
                       ? JSON.stringify(p.value)
                       : String(p.value)
                   }
-                  onChange={(e) =>
-                    setDraft((x) =>
-                      x.map((v, j) =>
-                        j === i ? { ...v, value: e.target.value } : v,
-                      ),
-                    )
-                  }
-                />
+                  autoComplete={p.data_type === "password" ? "new-password" : undefined}
+                  onChange={event => changeValue(event.target.value)}
+                />}
                 <select
                   value={p.data_type}
                   onChange={(e) =>
@@ -6919,7 +6997,7 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
                   <Trash2 />
                 </button>
               </div>
-            ))}
+            ); })}
             <button
               className="add-property"
               onClick={() =>
@@ -7105,18 +7183,30 @@ function ThemePicker({ appearance }: { appearance: WorkspaceAppearance }) {
   );
 }
 type SampleProject = { id: string; name: string; category: string; description: string; activities: string[]; file: string; ready: boolean; family?: string; kit?: string };
-function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (file: File) => Promise<any> }) {
+const sampleTabs = ["Projects", "Tools", "MYPYUnit"] as const;
+function SampleGallery({ onClose, onImport, onTryTool }: {
+  onClose: () => void;
+  onImport: (file: File, destination?: undefined, mypyUnitSuite?: string) => Promise<unknown>;
+  onTryTool: (sample: ToolSample) => void;
+}) {
   const [samples, setSamples] = useState<SampleProject[]>([]), [search, setSearch] = useState(""), [loading, setLoading] = useState(true), [opening, setOpening] = useState(""), [error, setError] = useState("");
   const [routerSample, setRouterSample] = useState<SampleProject | null>(null);
+  const [tab, setTab] = useState<(typeof sampleTabs)[number]>("Projects");
+  const tabsId = useId();
   useEffect(() => {
     let active = true;
     fetch(`/samples/catalog.json?v=${encodeURIComponent(String(import.meta.env.VITE_APP_VERSION || "current"))}`, { cache: "no-store" }).then((response) => {
       if (!response.ok) throw new Error("The installed sample catalog is unavailable.");
       return response.json();
-    }).then((items) => active && setSamples(items)).catch((reason) => active && setError(reason.message)).finally(() => active && setLoading(false));
+    }).then((items: SampleProject[]) => {
+      if (!active) return;
+      const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+      setSamples(items.sort((a, b) => byName.compare(a.name, b.name)));
+    }).catch((reason) => active && setError(reason.message)).finally(() => active && setLoading(false));
     return () => { active = false; };
   }, []);
   const visible = samples.filter((sample) => `${sample.name} ${sample.category} ${sample.description} ${sample.activities.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const visibleTests = mypyUnitSampleCards.filter(card => [card.title, card.description, ...card.cases].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const open = async (sample: SampleProject, starter?: Def) => {
     setOpening(sample.id); setError("");
     try {
@@ -7132,11 +7222,31 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
     } catch (reason: any) { setError(reason?.message || "Unable to open sample project."); }
     finally { setOpening(""); }
   };
+  const openTest = async (card: (typeof mypyUnitSampleCards)[number]) => {
+    setOpening(card.title); setError("");
+    try {
+      const [projectResponse, suiteResponse] = await Promise.all([
+        fetch("/samples/mypyunit-test-workbench.json"), fetch("/samples/mypyunit-test-workbench-suite.json"),
+      ]);
+      if (!projectResponse.ok || !suiteResponse.ok) throw new Error("The installed MYPYUnit sample files could not be loaded.");
+      const [project, suite] = await Promise.all([projectResponse.json(), suiteResponse.json()]);
+      const cases = card.cases.map(name => suite.cases.find((item: {name: string}) => item.name === name));
+      if (cases.some(item => !item)) throw new Error("The selected example is missing a test case.");
+      project.id = `sample-mypyunit-${newStudioId()}`;
+      project.name = `MYPYUnit ${card.title}`;
+      project.active_task_id = cases[0].task;
+      const file = new File([JSON.stringify(project)], "mypyunit-test-workbench.json", {type: "application/json"});
+      const imported = await onImport(file, undefined, JSON.stringify({cases}, null, 2));
+      if (!imported) throw new Error("Unable to open the MYPYUnit project. Check the Studio log for details.");
+      onClose();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to open the MYPYUnit sample."); }
+    finally { setOpening(""); }
+  };
   const back = () => {setRouterSample(null); setError("");};
   return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !opening) onClose(); }}
     onKeyDown={event => {if (event.key === "Escape" && !opening) {event.stopPropagation(); routerSample ? back() : onClose();}}}>
     <div className={`sample-gallery${routerSample ? " router-starter-picker" : ""}`} role="dialog" aria-modal="true" aria-labelledby="sample-gallery-title">
-    <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed sample projects"}</b><small>{routerSample ? routerSample.name : "Learn with editable projects bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={onClose} disabled={!!opening}>×</button></div>
+    <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed samples"}</b><small>{routerSample ? routerSample.name : "Explore editable projects, tools and tests bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={onClose} disabled={!!opening}>×</button></div>
     {routerSample ? <>
       <p className="router-starter-description">Choose an activity to import Router as a Starter Task. Use Import as is to keep Router callable as a Subtask.</p>
       <div className="sample-gallery-content router-starter-options">{routerStarterChoices.map((starter, index) =>
@@ -7144,15 +7254,38 @@ function SampleGallery({ onClose, onImport }: { onClose: () => void; onImport: (
       </div>
       <div className="sample-gallery-footer"><span role="status">{opening ? "Importing Router…" : "Configure the selected transport before running."}</span><button type="button" onClick={back} disabled={!!opening}>Back</button><button type="button" onClick={() => void open(routerSample)} disabled={!!opening}>Import as is</button></div>
     </> : <>
-    <div className="sample-gallery-search"><Search/><input autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search samples, activities, or technologies…"/><button onClick={() => setSearch("HTTP & REST")}>HTTP &amp; REST examples</button></div>
-    <div className="sample-gallery-content">{loading ? <div className="sample-gallery-empty"><LoaderCircle/> Loading installed samples…</div> : visible.map((sample) => <article key={sample.id}>
+    <div className="sample-gallery-search">
+      <div className="sample-gallery-tabs" role="tablist" aria-label="Sample type" onKeyDown={event => {
+        if (opening || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const direction = event.key === "ArrowLeft" ? -1 : 1;
+        const next = event.key === "Home" ? sampleTabs[0] : event.key === "End" ? sampleTabs[sampleTabs.length - 1]
+          : sampleTabs[(sampleTabs.indexOf(tab) + direction + sampleTabs.length) % sampleTabs.length];
+        setTab(next); setSearch("");
+        document.getElementById(tabsId + next)?.focus();
+      }}>
+        {sampleTabs.map(name => <button type="button" role="tab" id={tabsId + name} key={name}
+          aria-selected={tab === name} aria-controls={tabsId + "-panel"} tabIndex={tab === name ? 0 : -1} disabled={!!opening}
+          onClick={() => { setTab(name); setSearch(""); }}>{name}</button>)}
+      </div>
+      <Search/><input autoFocus value={search} onChange={(event) => setSearch(event.target.value)}
+        aria-label={tab === "Tools" ? "Search tool examples" : tab === "MYPYUnit" ? "Search MYPYUnit cases" : "Search sample projects"}
+        placeholder={tab === "Tools" ? "Search tool examples…" : tab === "MYPYUnit" ? "Search MYPYUnit cases…" : "Search samples, activities, or technologies…"}/>
+    </div>
+    <div className="sample-gallery-content" key={tab} role="tabpanel" id={tabsId + "-panel"} aria-labelledby={tabsId + tab} tabIndex={0}>
+      {tab === "MYPYUnit" ? (visibleTests.length ? visibleTests.map(card => <article key={card.title}>
+        <div className="sample-card-heading"><span><ShieldCheck/></span><div><h3>{card.title}</h3></div></div>
+        <p>{card.description}</p>
+        <div className="sample-activities">{card.cases.map(name => <code key={name}>{name}</code>)}</div>
+        <button type="button" disabled={!!opening} onClick={() => void openTest(card)}>{opening === card.title ? <><LoaderCircle/> Opening…</> : <><CirclePlay/> Try in MYPYUnit</>}</button>
+      </article>) : <div className="sample-gallery-empty">No MYPYUnit cases match your search.</div>) : tab === "Tools" ? <ToolSampleCards search={search} onTry={sample => { onClose(); onTryTool(sample); }}/> : loading ? <div className="sample-gallery-empty"><LoaderCircle/> Loading installed samples…</div> : visible.map((sample) => <article key={sample.id}>
       <div className="sample-card-heading"><span><Package/></span><div><em>{sample.category}</em><h3>{sample.name}</h3></div><i className={sample.ready ? "ready" : "setup"}>{sample.ready ? "READY TO RUN" : "CONNECTION SETUP"}</i></div>
       <p>{sample.description}</p>
       <div className="sample-activities">{sample.activities.map((activity) => <code key={activity}>{activity}</code>)}</div>
       <button disabled={!!opening} onClick={() => {setError(""); if (isRouterSample(sample)) setRouterSample(sample); else void open(sample);}}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> {isRouterSample(sample) ? "Choose Router starter" : "Open editable sample"}</>}</button>
       {sample.kit && <a className="sample-kit-download" href={sample.kit} download>Download sample kit</a>}
-    </article>)}{!loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
-    <div className="sample-gallery-footer"><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a><button onClick={onClose} disabled={!!opening}>Close</button></div></>}{error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
+    </article>)}{tab === "Projects" && !loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
+    <div className="sample-gallery-footer">{tab === "Projects" ? <><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a></> : <span>{tab === "MYPYUnit" ? "Open a case to load its project and test suite. Choose Run suite when you are ready." : "Open the matching command from Studio’s Tools menu to try an example."}</span>}<button onClick={onClose} disabled={!!opening}>Close</button></div></>}{tab !== "Tools" && error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
   </div></ModalLayer>;
 }
 function IntegrationBrandArtwork({ className = "", animated = true }: { className?: string; animated?: boolean }) {
@@ -7185,7 +7318,7 @@ function IntegrationBrandArtwork({ className = "", animated = true }: { classNam
     </svg>}
   </div>;
 }
-function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, appearance, runtimeWork }: any) {
+function ProjectWelcome({ createProject, buildProject, importProject, importFromFileSystem, importProjectFolder, openSavedProjects, openDeployments, appearance, runtimeWork, onTryTool }: any) {
   const input = useRef<HTMLInputElement>(null), [createOpen, setCreateOpen] = useState(false), [samplesOpen, setSamplesOpen] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [name, setName] = useState("New Integration Application"), [importing, setImporting] = useState(false);
   const beginImport = async () => {
     if (!window.minaDesktop && !(window as any).showOpenFilePicker) { input.current?.click(); return; }
@@ -7247,6 +7380,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
     {samplesOpen && <SampleGallery
       onClose={() => setSamplesOpen(false)}
       onImport={importProject}
+      onTryTool={onTryTool}
     />}
     {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
   </div>;
@@ -7289,17 +7423,15 @@ function Context({
       />
     );
   const targetFolder = menu.type === "task" ? "tasks" : (menu.type === "resource" || menu.type === "resources-root") ? "resources" : menu.type === "schema" ? "schemas" : menu.type === "property" ? "properties" : menu.type;
-  const explorerMenuTop = Math.max(8, Math.min(menu.y, Math.max(8, window.innerHeight - 240)));
-  const explorerMenuMaxHeight = Math.max(0, window.innerHeight - explorerMenuTop - 8);
-  const menuLeft = Math.max(8, Math.min(menu.x, window.innerWidth - 340));
   const act = (callback: () => void) => () => { callback(); close(); };
   const item = (label: string, detail: string, Icon: any, callback: () => void, disabled = false, pressed?: boolean) => <button disabled={disabled} aria-pressed={pressed} onClick={act(callback)}><Icon/><span><b>{label}</b><small>{detail}</small></span></button>;
   if (menu.type === "activity") {
     const activity = projectActivity(menu.id);
     const phases = new Set<DebugBreakpointPhase>(taskBreakpoints.get(menu.id)?.map((rule: DebugBreakpointRule) => rule.phase));
-    return <div className="canvas-menu resource-menu activity-context-menu" style={{ left: menuLeft, top: explorerMenuTop, maxHeight: explorerMenuMaxHeight }} onClick={(e) => e.stopPropagation()}>
+    return <ViewportMenu className="canvas-menu resource-menu activity-context-menu" role="group" aria-label="Activity commands" x={menu.x} y={menu.y} close={close}>
       <b>{activity?.name || "Activity"}</b>
       {item("Edit Configuration", "Open activity configuration", Settings2, () => actions.properties("activity", menu.id))}
+      {item("Find Output References", "Open mappings and conditions that use this output", Search, () => actions.activityReferences(menu.id))}
       {item("Copy", "Copy activity and its transitions", ClipboardCopy, actions.copyActivity)}
       {item("Cut", "Copy then remove activity", Scissors, actions.cutActivity)}
       {item("Paste", "Paste copied activity", ClipboardPaste, actions.pasteActivity)}
@@ -7310,7 +7442,7 @@ function Context({
       <div className="context-submenu-heading">Groups</div>
       {item("Add to Group…", "If, While, For Each, Repeat, Scope, Transaction, and more", Workflow, actions.groupActivity)}
       {item("Delete", "Remove activity and its transitions", Trash2, actions.deleteActivity)}
-    </div>;
+    </ViewportMenu>;
   }
   const fileCommands = <div className="explorer-context-commands">
     {["task", "resource", "schema"].includes(menu.type) &&
@@ -7327,10 +7459,10 @@ function Context({
     {item("Save", "Save the current project folder", Save, actions.save)}
   </div>;
   return (
-    <div
+    <ViewportMenu
       className={`canvas-menu resource-menu ${menu.type === "resources" ? "connection-create-menu" : ""}`}
-      style={{ left: menuLeft, top: explorerMenuTop, maxHeight: explorerMenuMaxHeight }}
-      onClick={(e) => e.stopPropagation()}
+      role="group" aria-label={menu.type === "resources" ? "Connection commands" : "Project Explorer commands"}
+      x={menu.x} y={menu.y} close={close}
     >
       {["tasks", "resources", "resources-root", "schemas"].includes(menu.type) &&
         item("New Package", menu.path ? `Create a package inside ${menu.path}` : "Create a top-level package", Folder, () => actions.newObjectPackage(targetFolder))}
@@ -7402,7 +7534,7 @@ function Context({
         </>
       )}
       {menu.type !== "canvas" && <><div className="explorer-context-separator"/>{fileCommands}</>}
-    </div>
+    </ViewportMenu>
   );
 }
 function TaskDialog({ kind, packages, initialPackage, validateName, resources, schemas, createConnection, connectionOpen, onClose, onCreate }: {
@@ -7876,7 +8008,7 @@ function connectionDefaults(type: string) {
   if (type === "jms") Object.assign(values, { connectionFactoryType: "Direct", connectionTimeoutSeconds: 30 });
   if (type === "snowflake") Object.assign(values, { mode: "external", authenticationType: "Username/Password", provider: "Snowflake" });
   if (type === "amqp") Object.assign(values, { brokerType: "RabbitMQ", amqpVersion: "AMQP-0-9-1", authenticationType: "SAS", connectionRecovery: "true", sslEnabled: "false" });
-  if (type === "pubsub") Object.assign(values, { authenticationType: "Service Account JSON", projectId: "", serviceAccountJson: "", batchMaxMessages: 100, batchMaxBytes: 1048576, batchDelayThresholdMilliseconds: 10, flowControlMaxMessages: 1000, flowControlMaxBytes: 10485760 });
+  if (type === "pubsub") Object.assign(values, { authenticationType: "Service Account JSON", projectId: "", serviceAccountJson: "", batchMaxMessages: 100, batchMaxBytes: 1048576, flowControlMaxMessages: 1000, flowControlMaxBytes: 10485760 });
   return values;
 }
 function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole, validateName, properties, onClose, onCreate, onSapSchemaFetched, navigation, reviewEnvironment }: any) {
@@ -8074,8 +8206,8 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
   }, [status, statusOk]);
   const resolvedConfig = runtimeResource().config;
   const nameError = validateName?.(draft.name || "");
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal connection-dialog" role="dialog" aria-modal="true">
-    <header><span className="connection-dialog-title"><Cable/><span><b>{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
+  return <ModalLayer className="modal-backdrop"><div className="runtime-modal connection-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-connection-dialog-title">
+    <header><span className="connection-dialog-title"><Cable/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
     <main>
       <label>Name<input value={draft.name} aria-invalid={!!nameError} onChange={(event) => setDraft({ ...draft, name: event.target.value })}/>{nameError && <small className="endpoint-setup-error" role="alert">{nameError}</small>}</label>
       {target && <section className="connection-property-picker">

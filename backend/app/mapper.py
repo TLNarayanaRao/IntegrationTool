@@ -10,10 +10,12 @@ import threading
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from difflib import SequenceMatcher
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any
 from xml.etree import ElementTree
 
 _OMIT = object()
+_PATH_MISSING = object()
 
 
 class MappingExecutionLimit(ValueError):
@@ -241,20 +243,31 @@ def recommend(source_schema: Any, target_schema: Any, threshold: float = 0.7, we
         result.append({'target': target['path'], 'targetType': target['type'], 'targetRepeating': bool(target.get('repeating')), 'targetRepeatPath': target.get('repeatPath', ''), 'selected': selected['source'] if selected else None, 'sourceRepeating': bool(selected and selected.get('sourceRepeating')), 'sourceRepeatPath': selected.get('sourceRepeatPath', '') if selected else '', 'operator': 'for-each' if selected and selected.get('sourceRepeating') and target.get('repeating') else None, 'confidence': top[0]['score'] if top else 0, 'alternatives': top})
     return result
 
-def _path_tokens(path: str) -> list[tuple[str, bool]]:
-    """Return (token, was_bracket_index) pairs for mapper/XPath-like paths."""
-    text = str(path or '').strip().removeprefix('${').removesuffix('}')
-    tokens: list[tuple[str, bool]] = []
+def _path_tokens(text: str) -> tuple[str, tuple[tuple[str, bool, int | None], ...]]:
+    """Prepare path tokens and literal dotted-key candidates."""
+    tokens = []
     for name, index in re.findall(r'([^\.\[\]]+)|\[(\d+)\]', text):
         tokens.append((name or index, bool(index)))
-    return tokens
+    dotted = '.'.join(token for token, _ in tokens)
+    offset = len(dotted) + 1
+    literal = True
+    result = []
+    for token, bracket in reversed(tokens):
+        offset -= len(token) + 1
+        literal &= not bracket
+        result.append((token, bracket, offset if literal else None))
+    return dotted, tuple(reversed(result))
+
+
+_cached_path_tokens = lru_cache(maxsize=2048)(_path_tokens)
 
 
 def get_path(value: Any, path: str, missing=None):
-    tokens = _path_tokens(path)
+    text = str(path or '').strip().removeprefix('${').removesuffix('}')
+    dotted, tokens = (_cached_path_tokens if len(text) <= 256 else _path_tokens)(text)
     def walk(current, index):
         if index == len(tokens): return current
-        part, bracket_index = tokens[index]
+        part, bracket_index, literal_offset = tokens[index]
         if isinstance(current, list):
             if not part.isdigit():
                 # XPath-style traversal through a sequence preserves the sequence.
@@ -265,10 +278,12 @@ def get_path(value: Any, path: str, missing=None):
             if position < 0 or position >= len(current): return missing
             current = current[position]
         elif isinstance(current, dict):
-            remaining = '.'.join(token for token, bracket in tokens[index:] if not bracket)
-            if all(not bracket for _, bracket in tokens[index:]) and remaining in current: return current[remaining]
-            if part not in current: return missing
-            current = current[part]
+            if literal_offset is not None:
+                literal_key = dotted[literal_offset:]
+                literal_value = current.get(literal_key, _PATH_MISSING)
+                if literal_value is not _PATH_MISSING: return literal_value
+            current = current.get(part, _PATH_MISSING)
+            if current is _PATH_MISSING: return missing
         else: return missing
         return walk(current, index + 1)
     return walk(value, 0)
@@ -1182,6 +1197,17 @@ def _function_arguments(raw: str) -> list[str]:
     return arguments
 
 
+def _function_call(text: str):
+    match = re.fullmatch(r'([\w:-]+)\((.*)\)', text, re.S)
+    if match is None:
+        return None
+    name, raw = match.groups()
+    return name, name.lower().replace('-', '').replace('_', ''), tuple(_function_arguments(raw))
+
+
+_cached_function_call = lru_cache(maxsize=1024)(_function_call)
+
+
 def rewrite_references(expression: str, rewrite) -> str:
     """Normalize references while preserving quoted string constants verbatim."""
     result = []; index = 0; quote = None; escaped = False
@@ -1684,10 +1710,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if text.startswith(('{', '[')):
                 try: return json.loads(text)
                 except ValueError: pass
-            call = re.fullmatch(r'([\w:-]+)\((.*)\)', text, re.S)
+            call = (_cached_function_call if len(text) <= 512 else _function_call)(text)
             if call:
-                name = call.group(1).lower().replace('-', '').replace('_', '')
-                arguments = _function_arguments(call.group(2))
+                function_name, name, arguments = call
                 def argument(index):
                     return evaluate_source(arguments[index], bindings, depth + 1) if index < len(arguments) else None
                 if name == 'ifthenelse':
@@ -1699,17 +1724,17 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                             return value
                     return None
                 values = [argument(index) for index in range(len(arguments))]
-                if call.group(1) in {'xpath', 'xpath1', 'xpath2'}:
+                if function_name in {'xpath', 'xpath1', 'xpath2'}:
                     from .mapper_xml import parse_xml, xpath_value
                     if not 1 <= len(values) <= 2: raise ValueError('xpath expects an expression and optional XML source')
                     root = get_xml_root() if len(values) == 1 else parse_xml(values[1])
-                    version = {'xpath1': '1.0', 'xpath2': '2.0'}.get(call.group(1), str(options.get('xpathVersion') or '1.0'))
+                    version = {'xpath1': '1.0', 'xpath2': '2.0'}.get(function_name, str(options.get('xpathVersion') or '1.0'))
                     result = xpath_value(root, values[0], version, options.get('xmlNamespaces'), xml_bindings(),
                                          document.get('properties') if isinstance(document, dict) else None)
                     tick()
                     return result
-                if call.group(1).startswith('custom:'):
-                    name = call.group(1).split(':', 1)[1]
+                if function_name.startswith('custom:'):
+                    name = function_name.split(':', 1)[1]
                     definition = custom_functions.get(name)
                     if not definition: raise ValueError(f'Custom function {name!r} was not found in this project')
                     parameters = definition.get('parameters') or []
@@ -1718,7 +1743,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 if name == 'lookuptable' and len(values) > 1 and isinstance(values[1], str):
                     if values[1] not in lookup_tables: raise ValueError(f'Lookup table {values[1]!r} was not found')
                     values[1] = lookup_tables[values[1]]
-                return apply_function(call.group(1), values[0] if values else None, values[1:])
+                return apply_function(function_name, values[0] if values else None, values[1:])
             source_path = _clean_path(text)
             if loop_contexts and (source_path == 'vars.currentGroup' or source_path.startswith(('vars.currentGroup.', 'vars.currentGroup['))):
                 current, group = loop_contexts[-1][:2]

@@ -50,6 +50,7 @@ if (Test-Path $runtime) {
         }
     }
 }
-& (Join-Path $javaHome 'bin\jlink.exe') --add-modules java.base,java.sql,java.naming,java.logging,java.management,java.security.jgss,java.xml,jdk.crypto.ec,jdk.naming.dns --strip-debug --no-header-files --no-man-pages --output $runtime
+# JMS providers can load JavaBeans classes such as PropertyChangeEvent during connection setup.
+& (Join-Path $javaHome 'bin\jlink.exe') --add-modules java.base,java.desktop,java.sql,java.naming,java.logging,java.management,java.security.jgss,java.xml,jdk.crypto.ec,jdk.naming.dns --strip-debug --no-header-files --no-man-pages --output $runtime
 if ($LASTEXITCODE -ne 0) { throw "Bundled Java runtime creation failed with exit code $LASTEXITCODE" }
 Write-Host "Java connector bridge ready: $output"

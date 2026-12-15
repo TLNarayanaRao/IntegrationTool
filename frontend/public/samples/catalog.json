@@ -1,5 +1,50 @@
 [
   {
+    "id": "deployment-recovery",
+    "name": "Deployment Recovery",
+    "category": "Orchestration",
+    "description": "Package a one-shot timer and practice worker recovery and rolling redeploy without opening a listener port.",
+    "activities": ["Timer", "Log"],
+    "file": "/samples/deployment-recovery.json",
+    "ready": true
+  },
+  {
+    "id": "mypyunit-order-routing",
+    "name": "MYPYUnit Order Routing",
+    "category": "Orchestration",
+    "description": "Test visual mapping, lookup fault routing and HTTP retry recovery without a live dependency.",
+    "activities": ["DataCompose", "HTTP", "Success", "Error", "MYPYUnit"],
+    "file": "/samples/mypyunit-order-routing.json",
+    "ready": true
+  },
+  {
+    "id": "streaming-order-transformation",
+    "name": "Streaming Order Transformation",
+    "category": "Mapping",
+    "description": "Create a sample XML file, stream and normalize its orders, then replay the JSON Lines output in a second DataCompose activity.",
+    "activities": ["Write File", "DataCompose"],
+    "file": "/samples/streaming-order-transformation.json",
+    "ready": true
+  },
+  {
+    "id": "incremental-watermark",
+    "name": "Incremental Import with Watermarks",
+    "category": "Orchestration",
+    "description": "Import five sample orders over several runs. Restart and resume from the saved offset, or simulate a competing save to exercise conflict handling.",
+    "activities": ["Read Watermark", "Save Watermark", "Write File", "Success with Condition"],
+    "file": "/samples/incremental-watermark.json",
+    "ready": true
+  },
+  {
+    "id": "file-batch-readers",
+    "name": "File Batch Readers",
+    "category": "File",
+    "description": "Four runnable Repeat Until True flows read CSV, flat text, XML, and JSON in batches. They create tiny test files automatically or accept your own file path.",
+    "activities": ["Read Delimited File Batches", "Read Flat File Batches", "Read XML File Batches", "Read JSON File Batches", "Repeat Until True"],
+    "file": "/samples/file-batch-readers.json",
+    "ready": true
+  },
+  {
     "id": "group-operations",
     "name": "Group Operations",
     "category": "Orchestration",
@@ -140,6 +185,21 @@
       "HTTP Response"
     ],
     "file": "/samples/rest-service.json",
+    "ready": true
+  },
+  {
+    "id": "orders-api-kafka",
+    "name": "Orders API to Kafka",
+    "category": "APIs",
+    "description": "Host POST /orders with API Blueprint, validate OrderCreated against AsyncAPI, and publish to Kafka. Runs locally with an in-memory transport or against your Kafka broker.",
+    "activities": [
+      "REST Receiver",
+      "DataCompose",
+      "Validate AsyncAPI Message",
+      "Kafka Send",
+      "HTTP Response"
+    ],
+    "file": "/samples/orders-api-kafka.json",
     "ready": true
   },
   {

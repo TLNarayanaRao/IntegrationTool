@@ -75,17 +75,34 @@ class MessagingExportRegressions(unittest.TestCase):
             async def start(self):pass
             def assign(self,partitions):self.partitions=partitions
             def seek(self,partition,offset):self.offset=offset
-            async def getmany(self,**kwargs):return {'partition':[types.SimpleNamespace(value=b'token')]}
+            async def getmany(self,**kwargs):
+                self.poll_options = kwargs
+                return {'partition':[types.SimpleNamespace(topic='events', partition=0, offset=7,
+                    timestamp=12345, headers=[('source', b'mina')], key=b'\x00\xff', value=b'{"id":7}')]}
+            async def commit(self, offsets): self.committed = offsets
             async def stop(self):self.stopped=True
         sdk=types.ModuleType('aiokafka')
         sdk.AIOKafkaProducer=object;sdk.AIOKafkaConsumer=Consumer;sdk.TopicPartition=lambda topic,index:(topic,index)
         import sys
         with exported_adapter('kafka','get') as module, patch.dict(sys.modules,{'aiokafka':sdk}):
-            result=asyncio.run(module.kafka('get',{}, {'topic':'events','assignCustomPartition':True,
-                'partitionIds':'0','seekPosition':'custom','customOffset':7},None))
-        self.assertEqual(result['messages'],['token'])
+            async def exercise():
+                ctx = types.SimpleNamespace(transport={})
+                result = await module.kafka('get', {}, {'topic':'events', 'assignCustomPartition':True,
+                    'partitionIds':'0', 'seekPosition':'custom', 'customOffset':7, 'timeout':0.125,
+                    'keyDeserializer':'Byte Array', 'valueDeserializer':'JSON', 'acknowledgeMode':'Client'}, None, ctx)
+                token = result['ackId']
+                self.assertFalse(Consumer.instance.stopped)
+                self.assertEqual(result['ackIds'], [token])
+                self.assertEqual(result['messages'], [{'id':'events:0:7', 'topic':'events', 'partition':0,
+                    'offset':7, 'timestamp':12345, 'headers':{'source':b'mina'}, 'key':'AP8=',
+                    'data':{'id':7}, 'ackId':token}])
+                await ctx.transport['brokerDeliveries'][token](True)
+            asyncio.run(exercise())
         self.assertEqual(Consumer.instance.offset,7)
+        self.assertEqual(Consumer.instance.poll_options['timeout_ms'],125)
         self.assertEqual(Consumer.instance.options['auto_offset_reset'],'earliest')
+        self.assertFalse(Consumer.instance.options['enable_auto_commit'])
+        self.assertEqual(Consumer.instance.committed,{('events',0):8})
         self.assertTrue(Consumer.instance.stopped)
 
     def test_subscribe_alias_retains_pull_and_releases_transport(self):

@@ -675,35 +675,33 @@ body[data-seasonal-glass] .viewport-modal-layer > * > :is(header, footer) {
 }
 body[data-seasonal-glass] .viewport-modal-layer > * > header small { color: var(--muted); }
 body[data-seasonal-glass] .viewport-modal-layer .runtime-modal > footer { background: var(--panel2) !important; }
-body[data-seasonal-glass] .viewport-modal-layer :is(.sample-gallery-search, .sample-gallery-content,
-  .sample-gallery article, .package-preview, .package-artifacts, .package-environments, .package-starters,
+body[data-seasonal-glass] .viewport-modal-layer :is(.package-preview, .package-artifacts, .package-environments, .package-starters,
   .package-runtime-options, .package-targets > button, .connection-field-required, .validation-summary) {
   background: var(--seasonal-field);
   color: var(--text);
   border-color: var(--line);
 }
-body[data-seasonal-glass] .viewport-modal-layer :is(.sample-gallery article > p, .sample-card-heading em,
-  .sample-gallery-footer > span, .connection-field-label > small, .resolved-property-value, .package-preview small) {
+body[data-seasonal-glass] .viewport-modal-layer :is(.connection-field-label > small, .resolved-property-value, .package-preview small) {
   color: var(--muted);
 }
 body[data-seasonal-glass] .viewport-modal-layer :is(.connection-field-required .connection-field-label > span,
-  .resolved-property-value code, .package-modal label, .sample-gallery-header small) { color: var(--text); }
+  .resolved-property-value code, .package-modal label) { color: var(--text); }
 body[data-seasonal-glass] .viewport-modal-layer :is(header, footer) > button:not(.primary, .danger) {
   color: var(--text);
   background: var(--seasonal-field);
   border-color: var(--line);
 }
-body[data-seasonal-glass] .viewport-modal-layer :is(header, footer, .validation-review-controls, .sample-gallery-search)
+body[data-seasonal-glass] .viewport-modal-layer :is(header, footer, .validation-review-controls)
   button:not(.primary, .danger, :disabled):is(:hover, :focus-visible) {
   color: var(--text);
   background: var(--seasonal-hover);
 }
-body[data-seasonal-glass] .viewport-modal-layer :is(footer .primary, .sample-gallery article > button) {
+body[data-seasonal-glass] .viewport-modal-layer footer .primary {
   background: var(--accent);
   border-color: var(--accent);
   color: white;
 }
-body[data-seasonal-glass] .viewport-modal-layer :is(footer .primary, .sample-gallery article > button):hover:not(:disabled) {
+body[data-seasonal-glass] .viewport-modal-layer footer .primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 82%, black);
 }
 
@@ -1160,12 +1158,12 @@ body[data-theme="morning-sun"] :is(.ribbon-group, .ribbon-dropdown, .studio-top-
   color: var(--text);
   border-color: var(--accent);
 }
-body[data-theme="morning-sun"][data-seasonal-glass] :is(.viewport-modal-layer footer .primary, .sample-gallery article > button,
+body[data-theme="morning-sun"][data-seasonal-glass] :is(.viewport-modal-layer footer .primary,
   .transform-map-test .run-map-test, .active-execution-stop) {
   background: var(--morning-action);
   color: var(--text);
 }
-body[data-theme="morning-sun"][data-seasonal-glass] :is(.viewport-modal-layer footer .primary, .sample-gallery article > button,
+body[data-theme="morning-sun"][data-seasonal-glass] :is(.viewport-modal-layer footer .primary,
   .transform-map-test .run-map-test, .active-execution-stop):is(:hover, :focus-visible):not(:disabled) {
   background: var(--seasonal-active);
   color: var(--text);

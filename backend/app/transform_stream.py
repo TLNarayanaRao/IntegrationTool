@@ -6,6 +6,12 @@ from pathlib import Path
 import tempfile
 import time
 import math
+from contextlib import contextmanager
+from xml.etree import ElementTree
+
+from .data_formats import DataFormats, xml_from_value
+from .file_batches import Source, iter_xml_records
+from .retry_policy import retry_boolean
 
 
 def invalid_constant(value):
@@ -59,7 +65,18 @@ def json_array_records(source, maximum):
             break
 
 
-def records(path, format, maximum):
+def records(path, format, maximum, selector='', check=None):
+    if format == 'xml':
+        class XmlSource(Source):
+            def checkpoint(self):
+                if check is not None:
+                    check()
+
+        reader = XmlSource()
+        with Path(path).open('rb') as reader.stream:
+            for xml, _ in iter_xml_records(reader, maximum, selector):
+                yield DataFormats.xml_element_value(ElementTree.fromstring(xml), nil_as_null=True)
+        return
     with Path(path).open('r', encoding='utf-8-sig', newline='') as source:
         if format == 'csv':
             # csv permits quoted multiline fields; bound each logical record as well as each field.
@@ -73,12 +90,14 @@ def records(path, format, maximum):
                     if self.size > maximum: raise ValueError('CSV record exceeds stream record limit')
                     return line
             lines = Lines()
-            reader = csv.DictReader(lines)
+            reader = csv.DictReader(lines, strict=True)
             reader.fieldnames
             if reader.fieldnames and len(set(reader.fieldnames)) != len(reader.fieldnames): raise ValueError('Duplicate CSV input headers')
             lines.size = 0
             for item in reader:
                 lines.size = 0
+                if None in item or any(value is None for value in item.values()):
+                    raise ValueError('CSV record field count does not match its header')
                 yield item
         elif format == 'jsonl':
             while True:
@@ -88,20 +107,46 @@ def records(path, format, maximum):
                 if line.strip(): yield json.loads(line, parse_constant=invalid_constant)
         elif format == 'json':
             yield from json_array_records(source, maximum)
-        else: raise ValueError('Streaming input supports json, jsonl or csv')
+        else: raise ValueError('Streaming input supports json, jsonl, csv or xml')
+
+
+@contextmanager
+def stable_input(source, freeze, check):
+    if not freeze:
+        yield source
+        return
+    with tempfile.TemporaryDirectory(prefix='mina-stream-') as directory:
+        staged = Path(directory) / 'input'
+        with source.open('rb') as original, staged.open('wb') as snapshot:
+            before = os.fstat(original.fileno())
+            while chunk := original.read(1024 * 1024):
+                check()
+                snapshot.write(chunk)
+            after = os.fstat(original.fileno())
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError('Streaming input changed while the snapshot was being captured')
+        yield staged
 
 
 def execute_file(config, transform, cancelled=None):
     """Consume and write one record at a time; failed output never replaces the target."""
-    source = Path(str(config.get('streamInputFile') or '')).resolve()
-    target = Path(str(config.get('streamOutputFile') or '')).resolve()
+    source = Path(str(config.get('streamInputFile') or '')).expanduser().resolve()
+    target = Path(str(config.get('streamOutputFile') or '')).expanduser().resolve()
     if not config.get('streamInputFile') or not config.get('streamOutputFile'): raise ValueError('Streaming input and output paths are required')
     if source == target: raise ValueError('Streaming input and output must be different files')
     maximum = int(config.get('streamMaxRecordBytes', 1048576))
     if not 256 <= maximum <= 8388608: raise ValueError('Stream record limit must be between 256 bytes and 8 MiB')
     input_format = config.get('streamInputFormat') or 'jsonl'
     output_format = config.get('streamOutputFormat') or 'jsonl'
-    if output_format not in ('jsonl', 'json', 'csv'): raise ValueError('Streaming output supports jsonl, json or csv')
+    if output_format not in ('jsonl', 'json', 'csv', 'xml'):
+        raise ValueError('Streaming output supports jsonl, json, csv or xml')
+    if output_format == 'xml':
+        from lxml import etree
+
+        root = str(config.get('streamOutputRoot') or 'records')
+        record_tag = str(config.get('streamOutputRecord') or 'record')
+        if any(etree.QName(name).namespace for name in (root, record_tag)):
+            raise ValueError('XML output wrapper and record require unqualified element names')
     count = 0
     started = time.monotonic()
     timeout = float(config.get('streamTimeoutSeconds', 600))
@@ -112,14 +157,20 @@ def execute_file(config, transform, cancelled=None):
         if time.monotonic() - started > timeout: raise ValueError('Streaming transformation deadline exceeded')
     descriptor, temporary = tempfile.mkstemp(prefix='.mina-transform-', suffix='.tmp', dir=target.parent)
     try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as sink:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as sink, \
+                stable_input(source, retry_boolean(config.get('streamFreezeInput', False)), check) as input_path:
             writer = None
             if output_format == 'json': sink.write('[')
-            for item in records(source, input_format, maximum):
+            if output_format == 'xml': sink.write(f'<?xml version="1.0" encoding="UTF-8"?>\n<{root}>\n')
+            for item in records(input_path, input_format, maximum, str(config.get('streamRecordElement') or '').strip(), check):
                 check()
                 if count >= record_limit: raise ValueError('Streaming record count limit exceeded')
-                value = transform(item)
-                rendered = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                try:
+                    value = transform(item)
+                except (ValueError, TypeError, ArithmeticError) as exc:
+                    raise ValueError(f'Stream record {count + 1}: {exc}') from exc
+                rendered = (etree.tostring(xml_from_value(record_tag, value), encoding='unicode') if output_format == 'xml'
+                            else json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
                 if len(rendered.encode()) > maximum: raise ValueError('Output record exceeds stream record limit')
                 if output_format == 'csv':
                     if not isinstance(value, dict): raise ValueError('CSV streaming output requires object records')
@@ -130,9 +181,10 @@ def execute_file(config, transform, cancelled=None):
                 else:
                     if output_format == 'json' and count: sink.write(',')
                     sink.write(rendered)
-                    if output_format == 'jsonl': sink.write('\n')
+                    if output_format in ('jsonl', 'xml'): sink.write('\n')
                 count += 1
             if output_format == 'json': sink.write(']')
+            if output_format == 'xml': sink.write(f'</{root}>\n')
             sink.flush(); os.fsync(sink.fileno())
         check()
         os.replace(temporary, target)

@@ -26,7 +26,8 @@ export default function ProjectSearch({ project, initialTarget, onOpen, onClose 
   }), [project]);
   const references = useMemo(() => target ? projectReferences(project, target) : rows, [project, rows, target]);
   const matching = useMemo(() => searchProject(references, query, target ? "" : kind), [references, query, kind, target]);
-  const current = target && rows.find(row => row.target?.kind === target.kind && row.target?.id === target.id);
+  const current = target && rows.find(row => row.target?.kind === target.kind && row.target.id === target.id &&
+    (target.kind !== "activity" || (row.target.kind === "activity" && row.target.taskId === target.taskId)));
   const switchTarget = (next?: ReferenceTarget) => {
     setTarget(next);
     setQuery("");
@@ -63,7 +64,7 @@ export default function ProjectSearch({ project, initialTarget, onOpen, onClose 
           onClick={() => switchTarget(row.target)}>Find References</button>}
       </li>)}</ul>}
     </div>
-    <footer>{target && <small>Shows configured references. Runtime-generated targets require runtime inspection.</small>}
+    <footer>{target && <small>{target.kind === "activity" ? "Shows explicit references within this task. Implicit inputs such as last depend on the execution path." : "Shows configured references. Runtime-generated targets require runtime inspection."}</small>}
       <button type="button" onClick={onClose}>Close</button></footer>
   </section></ModalLayer>;
 }

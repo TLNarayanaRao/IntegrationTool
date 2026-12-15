@@ -628,11 +628,14 @@ class ProfileUpdateRequest(BaseModel):
     redeploy: bool = False
 
 class DeploymentConfigurationRequest(BaseModel):
+    packageId: str | None = None
     environment: str | None = None
     instances: int | None = Field(default=None, ge=1, le=100)
     secrets: dict[str, str] = Field(default_factory=dict)
     redeploy: bool = True
     healthCheckEnabled: bool | None = None
+    restartOnFailure: bool | None = None
+    rolling: bool = False
 
 
 class ActivityMetricsSettings(BaseModel):
@@ -688,11 +691,12 @@ async def activity_metrics_loop():
 
 async def deployment_health_loop():
     while True:
+        await asyncio.sleep(HEALTH_INTERVAL_SECONDS)
         try:
+            await asyncio.to_thread(reconcile_instances)
             await asyncio.to_thread(sample_deployment_health)
         except Exception:
             logging.getLogger(__name__).exception("Deployment health sampling failed")
-        await asyncio.sleep(HEALTH_INTERVAL_SECONDS)
 
 
 @app.on_event("startup")
@@ -702,6 +706,7 @@ async def initialize() -> None:
     ensure_control_plane_defaults()
     migrate_deployment_names()
     reconcile_instances()
+    await asyncio.to_thread(sample_deployment_health)
     app.state.activity_metrics_task = asyncio.create_task(activity_metrics_loop())
     app.state.deployment_health_task = asyncio.create_task(deployment_health_loop())
 
@@ -1717,14 +1722,26 @@ def list_applications(request: Request, dataPlaneId: str | None = None, teamId: 
 
 @app.put("/api/deployments/{deployment_id}/secrets")
 def update_secrets(deployment_id: str, payload: SecretRequest, request: Request):
+    with STATE_LOCK:
+        return apply_deployment_secrets(deployment_id, payload, request)
+
+
+def apply_deployment_secrets(deployment_id: str, payload: SecretRequest, request: Request):
     require_application_manager(request)
-    item = get_deployment(deployment_id, request)
+    deployments = read_json(DEPLOYMENTS_FILE, [])
+    item = next((value for value in deployments if value.get('id') == deployment_id), None)
+    if not item: raise HTTPException(404, 'Deployment not found')
+    require_application_write(request, item)
     unknown = set(payload.values) - set(item.get("requiredSecrets", []))
     if unknown:
         raise HTTPException(400, f"Unknown secret keys: {', '.join(sorted(unknown))}")
     current = deployment_secret_values(deployment_id)
+    changed = any(current.get(key) != value for key, value in payload.values.items())
     current.update(payload.values)
     save_deployment_secrets(deployment_id, current)
+    if changed and item.get('state') == 'RUNNING':
+        item.update(configurationPending=True, updatedAt=now())
+        write_json(DEPLOYMENTS_FILE, deployments)
     caller = identity(request); audit("deployment.secrets.update", deployment_id, detail=f"Updated {len(payload.values)} secret values", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
     record_revision("deployment", deployment_id, "deployment.secrets.update", {"configuredSecretKeys":sorted(current)}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=f"Updated {len(payload.values)} secret values")
     return {"updated": sorted(payload.values), "valuesExposed": False}
@@ -1800,6 +1817,66 @@ def start_instances(item: dict) -> None:
         raise
 
 
+def wait_for_replacement(item: dict, instance: dict) -> None:
+    heartbeat = Path(instance['log']).with_suffix('.heartbeat')
+    started = time.monotonic()
+    first_signal = None
+    requires_heartbeat = (item.get('pythonSource') or {}).get('entrypoint') == 'application/main.py'
+    while time.monotonic() - started < 15:
+        if not instance_running(instance):
+            raise RuntimeError('Replacement worker exited during startup')
+        try:
+            signal_at = heartbeat.stat().st_mtime_ns
+        except FileNotFoundError:
+            if not requires_heartbeat and first_signal is None and time.monotonic() - started >= 2:
+                return
+        else:
+            if first_signal is not None and first_signal != signal_at:
+                return
+            first_signal = signal_at
+        time.sleep(.2)
+    raise RuntimeError('Replacement worker did not produce two startup heartbeats')
+
+
+def roll_local_workers(item, previous, old_secrets):
+    """Swap one slot at a time, retaining untouched workers if a slot fails."""
+    instances = item['instances']
+    changed = []
+    try:
+        for index, worker in enumerate(instances):
+            terminate_instance(worker)
+            changed.append(index)
+            replacement = start_instance(item, worker['ordinal'])
+            instances[index] = replacement
+            wait_for_replacement(item, replacement)
+    except Exception as exc:
+        save_deployment_secrets(item['id'], old_secrets)
+        restored = []
+        for index in changed:
+            worker = instances[index]
+            try:
+                terminate_instance(worker, force=True)
+                instances[index] = start_instance(previous, worker['ordinal'])
+                wait_for_replacement(previous, instances[index])
+            except Exception:
+                try:
+                    terminate_instance(instances[index], force=True)
+                except Exception:
+                    logging.getLogger(__name__).exception('Could not stop the unsuccessful rollback worker')
+                instances[index].update(state='FAILED')
+                logging.getLogger(__name__).exception('Could not restore worker slot %s', worker['ordinal'])
+                continue
+            restored.append(index)
+        item.clear()
+        item.update(previous, instances=instances, updatedAt=now(), lastError=str(exc))
+        if len(restored) == len(changed):
+            item['message'] = 'Rolling redeploy failed; previous configuration restored'
+        else:
+            item.update(state='FAILED', message='Rolling redeploy and worker rollback failed')
+        return False
+    return True
+
+
 def terminate_instance(instance: dict, force: bool = False) -> None:
     instance_id = instance.get("id", "")
     if instance.get('ownerRunId') != RUN_ID:
@@ -1863,12 +1940,36 @@ def reconcile_local_workers() -> None:
             continue
         dead = []
         for instance in item.get("instances", []):
-            if instance.get("state") != "RUNNING":
+            if instance.get('state') not in {'RUNNING', 'RESTART_PENDING'}:
                 continue
             if not instance.get("deploymentId"):
                 instance["deploymentId"] = item["id"]
                 changed = True
-            if not instance_running(instance):
+            if instance_running(instance):
+                continue
+            if item.get('restartOnFailure') and not item.get('configurationPending'):
+                if instance.get('state') == 'RUNNING':
+                    started = instance.get('startedAt')
+                    if started and datetime.now(timezone.utc) - token_expiry(started) >= timedelta(minutes=5):
+                        instance.pop('restartAttempts', None)
+                    delay = 2 ** min(instance.get('restartAttempts', 0), 3)
+                    instance.update(state='RESTART_PENDING', restartAfter=(datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat())
+                    changed = True
+                if instance.get('restartAttempts', 0) < 3:
+                    if token_expiry(instance['restartAfter']) > datetime.now(timezone.utc):
+                        continue
+                    attempt = instance.get('restartAttempts', 0) + 1
+                    try:
+                        replacement = start_instance(item, instance['ordinal'])
+                    except Exception:
+                        instance.update(restartAttempts=attempt, restartAfter=(datetime.now(timezone.utc) + timedelta(seconds=2 ** attempt)).isoformat())
+                        logging.getLogger(__name__).exception('Failed to restart a deployment worker')
+                    else:
+                        instance.update(replacement, restartAttempts=attempt)
+                        instance.pop('restartAfter', None)
+                    changed = True
+                    continue
+            if instance.get('state') != 'FAILED':
                 instance.update(state="FAILED", stoppedAt=now())
                 dead.append(instance["id"])
                 changed = True
@@ -1883,6 +1984,11 @@ ALLOWED_ACTIONS = {"start": {"DEPLOYED", "STOPPED", "FAILED"}, "stop": {"RUNNING
 
 @app.post("/api/deployments/{deployment_id}/revert")
 def revert_deployment_action(deployment_id: str, payload: dict[str, Any], request: Request):
+    with STATE_LOCK:
+        return apply_deployment_revert(deployment_id, payload, request)
+
+
+def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request: Request):
     require_application_manager(request)
     deployments = read_json(DEPLOYMENTS_FILE, [])
     item = next((value for value in deployments if value.get("id") == deployment_id), None)
@@ -1893,9 +1999,15 @@ def revert_deployment_action(deployment_id: str, payload: dict[str, Any], reques
     revision = next((value for value in revisions if str(value.get("revision")) == str(selected) or value.get("id") == selected), None)
     if not revision: raise HTTPException(404, "Deployment revision not found")
     snapshot = revision.get("snapshot") or {}
+    if snapshot.get('packageId') and snapshot['packageId'] != item.get('packageId'):
+        return apply_deployment_configuration(deployment_id, DeploymentConfigurationRequest(
+            packageId=snapshot['packageId'], environment=snapshot.get('environment'),
+            instances=snapshot.get('instances'), healthCheckEnabled=snapshot.get('healthCheckEnabled'),
+            restartOnFailure=snapshot.get('restartOnFailure'), rolling=True), request)
     if snapshot.get("environment"): item["environment"] = snapshot["environment"]
     if snapshot.get("instances") is not None: item["desiredInstances"] = int(snapshot["instances"])
     if snapshot.get("healthCheckEnabled") is not None: item["healthCheckEnabled"] = bool(snapshot["healthCheckEnabled"])
+    if snapshot.get('restartOnFailure') is not None: item['restartOnFailure'] = bool(snapshot['restartOnFailure'])
     if isinstance(snapshot.get("starterStates"), dict): item["starterStates"] = snapshot["starterStates"]
     if item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost": terminate_instances(item); start_instances(item)
     item.update(updatedAt=now(), lastError=None, message=f"Reverted to deployment revision {revision.get('revision')}")
@@ -1930,9 +2042,10 @@ def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request
         check_machine_capacity(plane, item["environment"], slots, reserved_by_deployment=slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
         item.pop("forceStop", None)
     try:
-        if action in {"stop", "kill", "restart"} and item.get("state") == "RUNNING" and (item.get('dataPlaneId') or item.get('machine')) == 'localhost':
+        if action in {"stop", "kill", "restart", "undeploy"} and (item.get('dataPlaneId') or item.get('machine')) == 'localhost':
             terminate_instances(item, action == "kill")
         if action in {"start", "restart"}:
+            item.pop('configurationPending', None)
             if item.get("machine") == "localhost":
                 start_instances(item)
                 item.update(state="RUNNING", message=f"{len(item['instances'])} runtime instance(s) started", lastError=None)
@@ -2067,34 +2180,67 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
     deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
     require_application_write(request, item)
-    package = next((value for value in package_inventory() if value.get("packageId") == item.get("packageId") and value.get("teamId", TECHNOLOGY_TEAM_ID) == item.get("teamId", TECHNOLOGY_TEAM_ID)), None)
+    package_id = payload.packageId or item.get('packageId')
+    package = next((value for value in package_inventory() if value.get("packageId") == package_id and value.get("teamId", TECHNOLOGY_TEAM_ID) == item.get("teamId", TECHNOLOGY_TEAM_ID)), None)
     if not package: raise HTTPException(404, "Deployment package not found")
+    upgrading = package_id != item.get('packageId')
+    if upgrading and (not payload.rolling or package.get('applicationId') != item.get('applicationId')
+                      or package.get('target') != item.get('target')):
+        raise HTTPException(409, 'Select a version of the same application and deployment target for rolling upgrade')
     environment = payload.environment or item["environment"]
     if environment not in package_environments(package): raise HTTPException(400, "Environment is not available in this package")
     required = required_secrets(package, environment)
     unknown = set(payload.secrets) - set(required)
     if unknown: raise HTTPException(400, f"Unknown secret keys: {', '.join(sorted(unknown))}")
-    secret_values = deployment_secret_values(deployment_id); secret_values.update(payload.secrets)
+    old_secrets = deployment_secret_values(deployment_id)
+    secret_values = {**old_secrets, **payload.secrets}
     missing = [key for key in required if not secret_values.get(key)]
     if missing: raise HTTPException(422, f"Required secrets are missing: {', '.join(missing)}")
     was_running = item.get("state") == "RUNNING"
     current_slots = int(item.get("desiredInstances") or 1)
+    local = (item.get('dataPlaneId') or item.get('machine')) == 'localhost'
+    if payload.restartOnFailure and not local:
+        raise HTTPException(409, 'Automatic worker restart is available on the local command adapter')
+    if payload.rolling and (not was_running or not payload.redeploy or not local or deployment_health(item)['status'] != 'HEALTHY'
+                            or payload.healthCheckEnabled is False or item.get('configurationPending')
+                            or (payload.instances is not None and current_slots != payload.instances)
+                            or len(item.get('instances', [])) != current_slots
+                            or not all(instance_running(worker) for worker in item['instances'])):
+        raise HTTPException(409, 'Rolling redeploy requires a running local deployment with healthy workers, unchanged instance count, and no pending configuration')
     if environment != item["environment"] or (payload.instances is not None and current_slots != payload.instances) or payload.redeploy:
         machine = item.get("dataPlaneId") or item.get("machine")
         plane = next((value for value in data_plane_inventory() if value["id"] == machine), None)
         if plane is None: raise HTTPException(409, "The deployment machine is no longer registered")
         check_machine_capacity(plane, environment, payload.instances or current_slots,
                                reserved_by_deployment=current_slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
-    if was_running and payload.redeploy and (item.get("dataPlaneId") or item.get("machine")) == "localhost": terminate_instances(item)
+    previous = dict(item)
+    if was_running and payload.redeploy and local and not payload.rolling: terminate_instances(item)
     item.update(environment=environment, requiredSecrets=required, updatedAt=now())
+    if upgrading:
+        item.update(packageId=package_id, packageStoragePath=package.get('storagePath'), pythonSource=package.get('pythonSource'),
+                    starterStates={task_id: item.get('starterStates', {}).get(task_id, 'STARTED')
+                                   for task_id in package.get('starterTaskIds', [])})
     if payload.instances is not None: item["desiredInstances"] = payload.instances
     if payload.healthCheckEnabled is not None: item["healthCheckEnabled"] = payload.healthCheckEnabled
+    if payload.restartOnFailure is not None: item['restartOnFailure'] = payload.restartOnFailure
     save_deployment_secrets(deployment_id, secret_values)
-    if was_running and payload.redeploy and (item.get("dataPlaneId") or item.get("machine")) == "localhost": start_instances(item)
+    if payload.rolling:
+        if not roll_local_workers(item, previous, old_secrets):
+            write_json(DEPLOYMENTS_FILE, deployments)
+            caller = identity(request)
+            audit('deployment.rollout', deployment_id, 'failure', item['message'], actor=caller['name'], team_id=item.get('teamId', TECHNOLOGY_TEAM_ID))
+            raise HTTPException(409, item['message'])
+    elif was_running and payload.redeploy and local: start_instances(item)
     elif was_running and payload.redeploy: item['runtimeGeneration'] = uuid4().hex
-    item["message"] = "Configuration saved and redeployed" if payload.redeploy else "Configuration saved; redeploy pending"
+    if payload.redeploy:
+        item.pop('configurationPending', None)
+    elif was_running and (environment != previous['environment'] or current_slots != item['desiredInstances'] or payload.secrets):
+        item['configurationPending'] = True
+    item['message'] = ('Rolling redeploy completed' if payload.rolling else 'Configuration saved and redeployed'
+                       if payload.redeploy else 'Configuration saved; redeploy pending' if item.get('configurationPending')
+                       else 'Configuration saved')
     write_json(DEPLOYMENTS_FILE, deployments)
-    caller = identity(request); snapshot = {"environment":environment, "instances":item["desiredInstances"], "healthCheckEnabled":item.get("healthCheckEnabled", True), "configuredSecretKeys":sorted(secret_values)}
+    caller = identity(request); snapshot = {"environment":environment, "instances":item["desiredInstances"], "healthCheckEnabled":item.get("healthCheckEnabled", True), "restartOnFailure":item.get('restartOnFailure', False), "rolling":payload.rolling, "packageId":item['packageId'], "configuredSecretKeys":sorted(secret_values)}
     revision = record_revision("deployment", deployment_id, "deployment.configuration", snapshot, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"])
     audit("deployment.configuration", deployment_id, detail=f"revision {revision['revision']}", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
     return {**item, "health":deployment_health(item), "revision":revision["revision"]}
@@ -2413,7 +2559,7 @@ def bulk_deployment_action(payload: dict[str, Any], request: Request):
 def compare_deployment(deployment_id: str, request: Request, revision: int | None = None):
     item = get_deployment(deployment_id, request); revisions = [x for x in read_json(REVISIONS_FILE, []) if x.get("assetType") == "deployment" and x.get("assetId") == deployment_id]
     target = next((x for x in revisions if revision is not None and int(x.get("revision", 0)) == revision), None) if revision is not None else (revisions[-1] if revisions else None)
-    current = {"environment":item.get("environment"), "instances":item.get("desiredInstances"), "healthCheckEnabled":item.get("healthCheckEnabled", True), "starterStates":item.get("starterStates", {})}; previous = target.get("snapshot", {}) if target else {}
+    current = {"packageId":item.get('packageId'), "environment":item.get("environment"), "instances":item.get("desiredInstances"), "healthCheckEnabled":item.get("healthCheckEnabled", True), "restartOnFailure":item.get('restartOnFailure', False), "starterStates":item.get("starterStates", {})}; previous = target.get("snapshot", {}) if target else {}
     return {"deploymentId":deployment_id, "current":current, "revision":target, "changes":{key:{"from":previous.get(key), "to":value} for key,value in current.items() if previous.get(key) != value}}
 
 

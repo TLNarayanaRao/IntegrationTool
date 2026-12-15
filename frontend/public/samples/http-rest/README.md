@@ -6,9 +6,46 @@ Import these projects into Studio to learn API hosting, outbound requests, HTTPS
 
 ### Open directly from Studio Samples
 
-In Studio choose **Samples → HTTP & REST examples**, then select **Open editable sample** on the desired host or caller card. Each opening creates a new project, preserving any edited copy you already have. You do not need to browse for or import a package. The cards identify the matching host, port and required setup.
+In Studio open **Samples → Projects**, search for **HTTP & REST**, and select **Open editable sample** on the desired host or caller card. Each opening creates an editable copy. The cards identify the matching host, port and required setup.
 
 HTTP host samples run immediately. For HTTPS/authentication examples, use **Download API helper kit** in the Samples window, extract it and run `prepare.py` as described below. In each opened secure sample set **Properties → local → demo.directory** to the full path of the helper kit's generated `local` folder. This one property supplies the trusted-root folder and certificate/key paths. Start the OAuth fixture from that same helper kit before using samples 06/15. **API setup guide** downloads this guide from the Samples window.
+
+### Orders API to Kafka
+
+In **Samples**, search for **Orders API to Kafka** and open the editable project.
+The **local** environment runs immediately with MINA’s in-memory Kafka transport.
+Choose **POST-orders** in **Run** or start it in **Debug** listener mode. Send
+a request from PowerShell while the listener is running.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:9076/orders -ContentType 'application/json' -Body (@{
+  orderId = 'ORD-101'
+  sku = 'WIDGET-7'
+  quantity = 2
+} | ConvertTo-Json)
+```
+
+The API returns **202 Accepted** with the order ID, acceptance status, and topic.
+DataCompose builds the event and **Validate AsyncAPI Message** checks its schema
+before publishing. Set `sku` to `lowercase` to see a **422** event rejection.
+Omit `quantity` to see the API reject the request with **400** before the flow runs.
+In Debug, set a breakpoint on **Validate-OrderCreated** and continue the session
+while the HTTP request is waiting.
+
+To try a Kafka broker, create the topic `orders.created.v1` and select the
+**kafka** environment. Set `orders.kafka.bootstrapServers` to your broker and
+`orders.kafka.topic` to the topic in that environment’s Properties. If you
+change the topic, update the AsyncAPI channel address as well. The sample uses
+PLAINTEXT for local broker testing. Kafka Send uses the order ID as the key and
+waits for broker acknowledgement before returning **202**. A publisher fault
+returns **503**.
+
+The [OpenAPI contract](../orders-openapi.json) can be loaded into
+**Design → API Blueprint**. The [AsyncAPI contract](../orders-asyncapi.json) can
+be loaded into **Project → Event Contracts** and applied to the selected
+**Validate AsyncAPI Message** activity. Both contracts are already embedded in
+the sample. To run either standalone Python export, include the target environment
+when packaging and launch the extracted archive with `python run.py`.
 
 ### Import the standalone packages
 

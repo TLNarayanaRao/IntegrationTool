@@ -1,11 +1,13 @@
 import asyncio
 import os
 import sys
+import types
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+from app import amqp
 from app.jdbc import (
     JdbcAdapterError, _connection_url, _databricks_settings, _db2_connection_string,
     _java_driver_class, _java_jdbc_url, _normalize_sql, _parameters, _sqlserver_connection_string, _uses_java, execute as jdbc_execute,
@@ -194,6 +196,33 @@ class AmqpJdbcExcelCommandTests(unittest.TestCase):
         self.assertEqual(settings["catalog"], "main")
         sql, values = _normalize_sql("SELECT * FROM orders WHERE state=:state", {"state": "OPEN"}, "databricks")
         self.assertEqual((sql, values), ("SELECT * FROM orders WHERE state=?", ["OPEN"]))
+
+    def test_rabbit_send_checks_routing_and_only_sets_positive_expiration(self):
+        connection = MagicMock()
+        channel = connection.channel.return_value
+        sdk = types.ModuleType('pika')
+        sdk.BasicProperties = lambda **fields: fields
+        sdk.exceptions = types.SimpleNamespace(UnroutableError=type('UnroutableError', (Exception,), {}),
+                                              NackError=type('NackError', (Exception,), {}))
+        config = {'brokerType': 'RabbitMQ'}
+        with patch.dict(sys.modules, {'pika': sdk}), patch.object(amqp, '_rabbit_connection', return_value=connection):
+            for ttl, expected in ((None, None), (0, None), (120, '120')):
+                with self.subTest(ttl=ttl):
+                    self.assertTrue(amqp.send(config, {'queueName': 'queue', 'body': 'message', 'expiration': ttl})['sendResult'])
+                    self.assertTrue(channel.basic_publish.call_args.kwargs['mandatory'])
+                    self.assertEqual(channel.basic_publish.call_args.kwargs['properties']['expiration'], expected)
+            self.assertEqual(channel.confirm_delivery.call_count, 3)
+            channel.basic_publish.side_effect = sdk.exceptions.UnroutableError()
+            with self.assertRaisesRegex(amqp.AmqpAdapterError, 'could not be routed'):
+                amqp.send(config, {'exchangeName': 'exchange', 'destinationType': 'Exchange'})
+        self.assertEqual(connection.close.call_count, 4)
+
+    def test_rabbit_manual_get_uses_workflow_managed_delivery(self):
+        config = {'brokerType': 'RabbitMQ'}
+        activity = {'operation': 'get', 'acknowledgeMode': 'Client'}
+        with patch.object(amqp, '_rabbit_receive', return_value=('message', 'settlement')) as receive:
+            self.assertEqual(amqp.get(config, activity), ('message', 'settlement'))
+        receive.assert_called_once_with(config, activity, True)
 
     def test_amqp_memory_send_receive_confirm_and_dead_letter(self):
         runtime = WorkflowRuntime()

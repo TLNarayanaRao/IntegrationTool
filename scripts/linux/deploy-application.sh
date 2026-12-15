@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Upload, create, and start an MINA application deployment.
 # No systemctl is used.
-# Usage: ./deploy-application.sh <package.mpkg|package.ear> <environment> [delivery-team-id]
+# Usage: ./deploy-application.sh <package.mpkg|package.ear|package.pympkg> <environment> [delivery-team-id]
 # Required: MINA_CONTROL_PLANE_KEY (or MINA_ADMIN_API_KEY)
 # Optional: MINA_CONTROL_PLANE_URL, MINA_DATA_PLANE, MINA_NAMESPACE,
 #           MINA_CAPABILITY_ID, MINA_TEAM_ID, MINA_INSTANCES,
@@ -15,7 +15,11 @@ BASE_URL="${MINA_CONTROL_PLANE_URL:-${CONTROL_PLANE_URL:-http://localhost:19080}
 KEY="${MINA_CONTROL_PLANE_KEY:-${MINA_ADMIN_API_KEY:-${ADMIN_KEY:-}}}"
 PACKAGE_FILE="${1:-}"; ENVIRONMENT="${2:-dev}"
 DATA_PLANE="${MINA_DATA_PLANE:-${DATA_PLANE_ID:-localhost}}"; NAMESPACE="${MINA_NAMESPACE:-${DATA_PLANE_NAMESPACE:-default}}"
-CAPABILITY_ID="${MINA_CAPABILITY_ID:-${MINA_CAPABILITY_ID_OVERRIDE:-integration-runtime-${DATA_PLANE}-${NAMESPACE}}}"; TEAM_ID="${3:-${MINA_TEAM_ID:-${DELIVERY_TEAM_ID:-}}}"
+DEFAULT_CAPABILITY="integration-runtime-${DATA_PLANE}-${NAMESPACE}"
+if [[ "$DATA_PLANE" == localhost && "$NAMESPACE" == default ]]; then
+  DEFAULT_CAPABILITY=integration-runtime-local
+fi
+CAPABILITY_ID="${MINA_CAPABILITY_ID:-${MINA_CAPABILITY_ID_OVERRIDE:-$DEFAULT_CAPABILITY}}"; TEAM_ID="${3:-${MINA_TEAM_ID:-${DELIVERY_TEAM_ID:-}}}"
 INSTANCES="${MINA_INSTANCES:-1}"; SECRETS_FILE="${MINA_SECRETS_FILE:-}"
 START="${MINA_START_AFTER_DEPLOY:-true}"
 die() { echo "ERROR: $*" >&2; exit 1; }

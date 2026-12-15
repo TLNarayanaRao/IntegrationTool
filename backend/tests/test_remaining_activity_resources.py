@@ -100,9 +100,12 @@ class RemainingActivityResources(unittest.TestCase):
 
     def test_excel_direct_closes_workbook_even_when_selection_fails(self):
         workbook = MagicMock()
-        workbook.__getitem__.side_effect = KeyError('missing sheet')
-        with patch('openpyxl.load_workbook', return_value=workbook):
-            with self.assertRaises(KeyError): excel_read({'filePath': 'test.xlsx', 'sheetName': 'missing'})
+        workbook.sheetnames = ['Sheet']
+        with tempfile.TemporaryDirectory() as directory, patch('openpyxl.load_workbook', return_value=workbook):
+            path = Path(directory) / 'test.xlsx'
+            path.touch()
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                excel_read({'filePath': str(path), 'sheetName': 'missing'})
         workbook.close.assert_called_once()
 
     def test_excel_default_rows_in_run_debug_and_both_executable_archives(self):
@@ -110,18 +113,26 @@ class RemainingActivityResources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'records.xlsx'
             book = Workbook()
-            book.active.append(['id', 'customer.name'])
-            book.active.append([1, 'MINA'])
+            records = book.create_sheet('Records')
+            records.append([' id ', None, 'customer.name'])
+            records.append([0, 'before start', 'Other'])
+            records.append([1, 'fallback heading', 'MINA'])
+            records.append([2, 'row limit', 'Other'])
             book.save(path)
             book.close()
             project = Project.model_validate({'id': 'excel-resources', 'name': 'Excel', 'tasks': [{
                 'id': 'main', 'name': 'Main', 'kind': 'subtask', 'activities': [
                     {'id': 'start', 'name': 'Start', 'type': 'start'},
-                    {'id': 'excel', 'name': 'Excel', 'type': 'excel', 'config': {'operation': 'read', 'filePath': str(path)}},
+                    {'id': 'excel', 'name': 'Excel', 'type': 'excel', 'config': {
+                        'operation': 'read', 'filePath': str(path), 'sheetName': 'Records', 'startRow': 3, 'maximumRows': 1}},
                     {'id': 'end', 'name': 'End', 'type': 'end'}],
                 'transitions': [{'id': 'a', 'source': 'start', 'target': 'excel'}, {'id': 'b', 'source': 'excel', 'target': 'end'}]}]})
             def check(output):
-                self.assertEqual(output['workbook']['sheets'][0]['rows'], [{'id': 1, 'customer': {'name': 'MINA'}}])
+                sheet = output['workbook']['sheets'][0]
+                self.assertEqual(sheet['headers'], ['id', 'column2', 'customer.name'])
+                self.assertEqual(sheet['rows'], [{'id': 1, 'column2': 'fallback heading', 'customer': {'name': 'MINA'}}])
+                self.assertEqual((sheet['index'], sheet['rowCount'], sheet['columnCount']), (1, 1, 3))
+                self.assertEqual(output['sheets'], [sheet])
             runtime = WorkflowRuntime()
             result = asyncio.run(runtime.run(project.tasks[0], {}, project=project))
             self.assertEqual(result.status, 'completed', result.logs)

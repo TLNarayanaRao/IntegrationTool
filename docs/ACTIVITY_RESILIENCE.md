@@ -9,6 +9,18 @@ seconds. When retries are disabled, the saved count and interval can still
 be edited. A non-Boolean retry-enable value reports a configuration fault.
 The separate Errors-tab retry policy takes precedence when explicitly set.
 
+Use fixed or exponential delays with optional jitter. Fault filters accept
+fault names and HTTP status codes such as `429, 503`. **Honor Retry-After from
+the server** is enabled by default. When a failed HTTP 429 or 503 response
+asks for a wait beyond either configured limit, the activity stops retrying
+and routes the original fault. Other status codes remain available as filters.
+SSE connection failures and rejected WebSocket handshakes expose the server
+status to the same retry filters.
+
+Enable retries explicitly for S3 List, Get and Put, SQS Send, AS2 Send and
+AS2 MDN Delivery. Existing projects that enable those operations through an
+explicit activity-level expression can continue to use the environment value.
+
 | Transition | When it runs |
 | --- | --- |
 | Success | After successful completion, including success after a retry. |

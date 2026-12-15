@@ -76,6 +76,45 @@ test('all activity input fields suggest versioned XPath expressions and namespac
  assert.ok(!xpathSuggestions('xpath1("mat').some(item=>item.label.includes('matches')));
 });
 
+test('the shared Data tab exposes scoped iteration sources and drags the literal expressions', () => {
+ const ast=ts.createSourceFile('editor.tsx',awaitSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const pane=ast.statements.find(node=>node.name?.text==='DataSourcePane');
+ const component=ts.transpileModule(pane.getText(ast).replace(/^export /,''),{
+  compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022},
+ }).outputText;
+ const states=['data','', '',false,null];
+ let index=0;
+ const context=vm.createContext({
+  React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
+  useState:()=>[states[index++],()=>{}], useRef:()=>({current:null}),
+  useTreeCollapse:()=>({visible:()=>true}), dataTreeRows:fields=>fields,
+  mapperFunctionCatalog:[], Braces:'braces', TaskVariableIcon:'task-variable', PropertiesIcon:'properties',
+ });
+ vm.runInContext(component,context);
+ const all=node=>node&&typeof node==='object'?[node,...node.children.flatMap(all)]:[];
+ const iterationRows=(settings={})=>{
+  index=0;
+  return all(context.DataSourcePane({properties:[], ...settings})).filter(node=>
+   ['current-element()', 'parent-item()'].includes(node.props?.['data-expression']));
+ };
+ assert.deepEqual(iterationRows(),[]);
+ const group=(depth)=>({runtimeVariables:[{name:'item',iterationItem:true,iterationDepth:depth}]});
+ assert.deepEqual(iterationRows(group(1)).map(node=>node.props['data-expression']),['current-element()']);
+ for (const settings of [group(2), {mappingIterationPaths:['current-element()', 'parent-item()']}]) {
+  const rows=iterationRows(settings);
+  assert.equal(rows.length,2);
+  for (const [index,expression] of ['current-element()', 'parent-item()'].entries()) {
+   const {props}=rows[index];
+   assert.equal(props.draggable,true);
+   const data=new Map();
+   props.onDragStart({dataTransfer:{setData:(type,value)=>data.set(type,value)}});
+   assert.equal(data.get('expression'),expression);
+  }
+ }
+ states[1]='parent-item';
+ assert.deepEqual(iterationRows(group(2)).map(node=>node.props['data-expression']),['parent-item()']);
+});
+
 test('the designer has the full categorized catalog without a runtime request',()=>{
  const one=bundledXPathFunctions('1.0'),two=bundledXPathFunctions('2.0');
  assert.ok(one.length>=48);assert.ok(two.length>=200);

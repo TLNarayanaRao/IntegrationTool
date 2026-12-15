@@ -8,8 +8,14 @@ export function TransformStreamEditor({config, setConfig}: any) {
     {config.streamEnabled && <div className="transform-policy-grid">
       <label>Input file (path or expression)<input value={config.streamInputFile || ''} onChange={event=>setConfig({streamInputFile:event.target.value})}/></label>
       <label>Output file (path or expression)<input value={config.streamOutputFile || ''} onChange={event=>setConfig({streamOutputFile:event.target.value})}/></label>
-      <label>Input format<select value={config.streamInputFormat || 'jsonl'} onChange={event=>setConfig({streamInputFormat:event.target.value})}><option value="jsonl">JSON Lines</option><option value="json">JSON array</option><option value="csv">CSV</option></select></label>
-      <label>Output format<select value={config.streamOutputFormat || 'jsonl'} onChange={event=>setConfig({streamOutputFormat:event.target.value})}><option value="jsonl">JSON Lines</option><option value="json">JSON array</option><option value="csv">CSV</option></select></label>
+      <label>Input format<select value={config.streamInputFormat || 'jsonl'} onChange={event=>setConfig({streamInputFormat:event.target.value})}><option value="jsonl">JSON Lines</option><option value="json">JSON array</option><option value="csv">CSV</option><option value="xml">XML records</option></select></label>
+      {config.streamInputFormat === 'xml' && <label>Record element<input value={config.streamRecordElement || ''} placeholder="{namespace}name or name" onChange={event=>setConfig({streamRecordElement:event.target.value})}/><small>Leave blank to use each direct child of the document root.</small></label>}
+      <label><input type="checkbox" checked={!!config.streamFreezeInput} onChange={event=>setConfig({streamFreezeInput:event.target.checked})}/> Stage a private input snapshot on disk</label>
+      <label>Output format<select value={config.streamOutputFormat || 'jsonl'} onChange={event=>setConfig({streamOutputFormat:event.target.value})}><option value="jsonl">JSON Lines</option><option value="json">JSON array</option><option value="csv">CSV</option><option value="xml">XML records</option></select></label>
+      {config.streamOutputFormat === 'xml' && <>
+        <label>Output document element<input value={config.streamOutputRoot || ''} placeholder="records" onChange={event=>setConfig({streamOutputRoot:event.target.value})}/></label>
+        <label>Output record element<input value={config.streamOutputRecord || ''} placeholder="record" onChange={event=>setConfig({streamOutputRecord:event.target.value})}/></label>
+      </>}
       <label>Maximum record bytes<input type="number" min="256" max="8388608" value={config.streamMaxRecordBytes || 1048576} onChange={event=>setConfig({streamMaxRecordBytes:Number(event.target.value)})}/></label>
       <label>Maximum records<input type="number" min="1" value={config.streamMaxRecords || 1000000} onChange={event=>setConfig({streamMaxRecords:Number(event.target.value)})}/></label>
       <label>Deadline seconds<input type="number" min="1" value={config.streamTimeoutSeconds || 600} onChange={event=>setConfig({streamTimeoutSeconds:Number(event.target.value)})}/></label>

@@ -7,24 +7,27 @@ import ts from 'typescript';
 const source = await readFile(new URL('../src/ActivityEditor.tsx', import.meta.url), 'utf8');
 const validationSource = await readFile(new URL('../src/mappingValidation.ts', import.meta.url), 'utf8');
 const loopSource = await readFile(new URL('../src/mapperLoopMappings.ts', import.meta.url), 'utf8');
+const menuSource = await readFile(new URL('../src/ViewportMenu.tsx', import.meta.url), 'utf8');
 const importTs = text => import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64')}`);
 const {validateMapping} = await importTs(validationSource);
 const {relativeLoopExpression,expandLoopExpression} = await importTs(loopSource);
 const ast = ts.createSourceFile('editor.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const names = ['MappingBindingContent', 'MappingContextMenu'];
+const menuAst = ts.createSourceFile('menu.tsx', menuSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const menuDeclaration = menuAst.statements.find(s => s.name?.text === 'ViewportMenu');
 const mappingSourceDeclaration = ast.statements.find(s => ts.isVariableStatement(s) && s.declarationList.declarations.some(d => d.name.getText(ast) === 'mappingSource'));
-const compiled = ts.transpileModule([mappingSourceDeclaration, ...ast.statements.filter(s => names.includes(s.name?.text))].map(s => s.getText(ast)).join('\n'), {
+const compiled = ts.transpileModule([mappingSourceDeclaration, ...ast.statements.filter(s => names.includes(s.name?.text))].map(s => s.getText(ast)).concat(menuAst.statements.find(s => ts.isVariableStatement(s)).getText(menuAst), menuDeclaration.getText(menuAst).replace(/^export default /, '')).join('\n'), {
   compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-function harness({effects = [], eventWindow = {}} = {}) {
+function harness({effects = [], layoutEffects = [], eventDocument = {}, eventWindow = {}, observer = class {}} = {}) {
   let cursor = 0; const state = [];
   const context = vm.createContext({
     React: { createElement: (type, props, ...children) => ({type, props: props || {}, children: children.flat(Infinity)}) },
     useState: initial => { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => { state[i] = typeof v === 'function' ? v(state[i]) : v; }]; },
-    useEffect: effect => effects.push(effect), useRef: () => ({current: null}), useMemo: compute => compute(),
+    useEffect: effect => effects.push(effect), useLayoutEffect: effect => layoutEffects.push(effect), useRef: () => ({current: null}), useMemo: compute => compute(),
     mappingCompletionPaths: () => ['input', 'last'], relativeLoopExpression, expandLoopExpression, validateMapping, isComplexSchemaType:()=>false,
     MappingBinding:'mapping-binding', MappingExpressionInput: 'expression-input', Braces: 'icon', DataNodeIcon: 'icon', Plus: 'icon',
-    createPortal: v => v, document: {body: {}}, window: {innerWidth: 1200, innerHeight: 900, ...eventWindow},
+    createPortal: v => v, document: {body: {}, ...eventDocument}, window: eventWindow, ResizeObserver: observer, HTMLElement: class {},
   });
   vm.runInContext(compiled, context);
   return (name, props) => { cursor = 0; return context[name === 'MappingBinding' ? 'MappingBindingContent' : name](props); };
@@ -83,11 +86,14 @@ test('selecting If again preserves its existing condition and mapped value', () 
 
 test('outside clicks dismiss the popup before configuration stops propagation; inside clicks keep it open', () => {
   const effects = []; let listener; let removed; let closed = 0;
-  const eventWindow = {
+  const eventDocument = {
     addEventListener: (...args) => listener = args,
     removeEventListener: (...args) => removed = args,
   };
-  const tree = harness({effects, eventWindow})('MappingContextMenu', {menu:{label:'Status', x:0, y:0}, value:'', close:() => closed++, change() {}});
+  const render = harness({effects, eventDocument});
+  const mapping = render('MappingContextMenu', {menu:{label:'Status', x:0, y:0}, value:'', close:() => closed++, change() {}});
+  assert.equal(mapping.type.name, 'ViewportMenu');
+  const tree = render('ViewportMenu', mapping.props);
   const inside = {};
   tree.props.ref.current = {contains: target => target === inside};
   const cleanup = effects[1]();
@@ -96,6 +102,49 @@ test('outside clicks dismiss the popup before configuration stops propagation; i
   listener[1]({target:inside}); assert.equal(closed, 0);
   listener[1]({target:{}}); assert.equal(closed, 1);
   cleanup(); assert.deepEqual(removed, listener);
+});
+
+test('viewport menus fit the measured panel after resize and content changes', () => {
+  const layoutEffects = [];
+  const listeners = new Map();
+  const viewport = {
+    offsetLeft: 12, offsetTop: 20, width: 380, height: 260,
+    addEventListener: (name, listener) => listeners.set(name, listener),
+    removeEventListener: name => listeners.delete(name),
+  };
+  let contentResized;
+  const render = harness({
+    layoutEffects,
+    eventDocument: {elementFromPoint: () => null},
+    eventWindow: {visualViewport: viewport, addEventListener() {}, removeEventListener() {}},
+    observer: class { constructor(callback) { contentResized = callback; } observe() {} disconnect() {} },
+  });
+  const tree = render('ViewportMenu', {x: 380, y: 260, close() {}});
+  const style = {setProperty(name, value) { this[name] = value; }};
+  let contentHeight = 810;
+  tree.props.ref.current = {
+    style, contains: () => false, focus() {}, querySelector: () => null,
+    get scrollHeight() { return contentHeight; },
+    get clientHeight() { return Math.min(contentHeight, parseFloat(style['--popup-max-height'])); },
+    getBoundingClientRect: () => ({width: Math.min(520, parseFloat(style['--popup-max-width'])),
+                                   height: Math.min(contentHeight, parseFloat(style['--popup-max-height']))}),
+  };
+  const cleanup = layoutEffects[0]();
+  assert.deepEqual([style.left, style.top, style['--popup-max-height']], ['20px', '28px', '244px']);
+  viewport.width = 720;
+  viewport.height = 640;
+  listeners.get('resize')();
+  assert.deepEqual([style.left, style.top, style['--popup-max-height']], ['204px', '28px', '624px']);
+  // Even a menu with its own height constraint starts at the top if it scrolls.
+  const panel = tree.props.ref.current;
+  panel.getBoundingClientRect = () => ({width: 520, height: 310});
+  contentResized();
+  assert.equal(style.top, '28px');
+  contentHeight = 180;
+  contentResized();
+  assert.equal(style.top, '260px');
+  cleanup();
+  assert.equal(listeners.size, 0);
 });
 
 test('deleting an individual When preserves the other mappings and renumbers branches', () => {

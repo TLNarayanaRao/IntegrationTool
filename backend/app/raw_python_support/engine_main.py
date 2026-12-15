@@ -77,7 +77,10 @@ async def run_task(task_id: str, payload: Any = None, environment_name: str = DE
                                _properties(project, environment_name), project=project)
     _record(result)
     if result.status != 'completed':
-        raise RuntimeError(f'Task {task.name} failed: {result.logs[-1]["message"] if result.logs else "unknown error"}')
+        fault = next((entry for entry in reversed(result.logs)
+                      if entry.get('level') == 'ERROR' and entry.get('kind') != 'lifecycle'
+                      and entry.get('message')), None)
+        raise RuntimeError(f'Task {task.name} failed: {fault["message"] if fault else "unknown error"}')
     return result.output
 
 

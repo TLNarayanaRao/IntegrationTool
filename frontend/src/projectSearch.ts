@@ -1,12 +1,19 @@
-import { resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
+import { activityReferenceName, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
+import { activityMappingRules, dataComposeRuleList } from "./mapperLoopMappings";
+import type { InputTarget } from "./inputTargetNavigation";
 import type { StudioLocation, NavigationPackage } from "./studioNavigation";
 
-export type ReferenceTarget = { kind: "task" | "resource" | "schema" | "property"; id: string };
-export type SearchLocation = StudioLocation | { kind: "property"; key: string; environment: string } | { kind: "library" };
+export type AssetReferenceTarget = { kind: "task" | "resource" | "schema" | "property"; id: string };
+type ActivityReferenceTarget = { kind: "activity"; taskId: string; id: string };
+export type ReferenceTarget = AssetReferenceTarget | ActivityReferenceTarget;
+export type SearchLocation = StudioLocation | { kind: "property"; key: string; environment: string } | { kind: "library" }
+  | { kind: "inputMapping"; taskId: string; activityId: string; field?: InputTarget }
+  | { kind: "transition"; taskId: string; id: string }
+  | { kind: "group"; taskId: string; id: string };
 type SearchAsset = NamedPackageObject & { type?: string; config?: object; content?: string; library_origin?: {alias: string; public: boolean} | null };
 type Activity = { id: string; name: string; type: string; config: Record<string, unknown> };
-type SearchTask = SearchAsset & { kind: string; activities: Activity[]; groups?: {name: string; config: object}[];
-  transitions?: {id: string; source: string; condition?: unknown}[] };
+type SearchTask = SearchAsset & { kind: string; activities: Activity[]; groups?: {id?: string; name: string; config: object}[];
+  transitions?: {id: string; source: string; target?: string; condition?: unknown}[] };
 export type SearchProject = {
   tasks: SearchTask[];
   resources: SearchAsset[];
@@ -26,7 +33,7 @@ export type ProjectSearchRow = {
 const assetKinds = { tasks: "task", resources: "resource", schemas: "schema" } as const;
 export const projectSearchKinds = ["Task", "Activity", "Folder", "Connection", "Schema", "Property"];
 const visible = (item: SearchAsset) => !item.library_origin || item.library_origin.public;
-const assetLabel = (kind: ReferenceTarget["kind"]) => kind === "resource" ? "Connection" : kind === "schema" ? "Schema" : "Task";
+const assetLabel = (kind: AssetReferenceTarget["kind"]) => kind === "resource" ? "Connection" : kind === "schema" ? "Schema" : "Task";
 const assetPath = (asset: SearchAsset) => `${asset.package_path || "Default"}/${asset.name}`;
 
 export function projectSearchIndex(project: SearchProject, packages: Partial<Record<NavigationPackage,string[]>>): ProjectSearchRow[] {
@@ -51,6 +58,7 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
       key: JSON.stringify(["activity", task.id, activity.id]), name: activity.name,
       kind: "Activity", detail: [assetPath(task), activity.type, activity.config.operation].filter(Boolean).join(" · "),
       location: {kind: "task", id: task.id, activityId: activity.id},
+      target: {kind: "activity", taskId: task.id, id: activity.id},
     });
   }
   for (const [environment, properties] of Object.entries(project.properties)) {
@@ -72,7 +80,60 @@ export function searchProject(rows: ProjectSearchRow[], query: string, kind: str
   });
 }
 
+function activityReferences(project: SearchProject, target: ActivityReferenceTarget): ProjectSearchRow[] {
+  const task = project.tasks.find(item => item.id === target.taskId && !item.library_origin);
+  const activity = task?.activities.find(item => item.id === target.id);
+  if (!task || !activity) return [];
+  const ids = new Set([activity.id, activityReferenceName(activity.name)]);
+  const reserved = new Set(["activities", "input", "last", "vars", "properties", "tasks", "context", "attributes"]);
+  const matches = (expression: string, condition: boolean) => {
+    const references = condition
+      ? /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\$\{([^{}]+)\}/g
+      : /\$\{([^{}]+)\}/g;
+    return [...expression.matchAll(references)].some(([, reference]) => {
+      const segments = reference?.trim().split(/[.\[]/) ?? [];
+      return segments[0] === "activities" ? ids.has(segments[1]) && segments[2] === "output"
+        : !reserved.has(segments[0]) && ids.has(segments[0]);
+    });
+  };
+  const paths = (value: unknown, path: string, condition = false): string[] => {
+    if (typeof value === "string") return matches(value, condition) ? [path] : [];
+    if (Array.isArray(value)) return value.flatMap((entry, index) => paths(entry, `${path}[${index + 1}]`, condition));
+    if (!value || typeof value !== "object") return [];
+    return Object.entries(value).flatMap(([key, entry]) => key === "constant" ? [] :
+      paths(entry, path ? `${path}.${key}` : key, condition || key === "condition"));
+  };
+  const rows: ProjectSearchRow[] = [];
+  const activityNames = new Map(task.activities.map(item => [item.id, item.name]));
+  const add = (name: string, kind: string, location: SearchLocation, fields: string[]) => {
+    if (fields.length) rows.push({key: JSON.stringify([location, name, fields[0]]), name, kind, location,
+      detail: [assetPath(task), ...fields].join(" · ")});
+  };
+  for (const consumer of task.activities) {
+    const {inputMappings, mappings, ...config} = consumer.config;
+    const inputRules = inputMappings && !Array.isArray(inputMappings) && typeof inputMappings === "object"
+      ? activityMappingRules(inputMappings) : [];
+    for (const rule of [...inputRules, ...dataComposeRuleList(mappings)]) {
+      if (rule?.enabled === false || typeof rule?.target !== "string") continue;
+      const {target: path, occurrenceId, inputValue, ...expression} = rule;
+      const location: SearchLocation = {kind: "inputMapping", taskId: task.id, activityId: consumer.id, field: {path, occurrenceId}};
+      add(consumer.name, "Input mapping", location, paths(inputValue ?? expression, path));
+    }
+    add(consumer.name, "Activity configuration", {kind: "task", id: task.id, activityId: consumer.id}, paths(config, ""));
+  }
+  for (const group of task.groups || []) add(group.name, "Group", group.id ? {kind: "group", taskId: task.id, id: group.id} :
+    {kind: "task", id: task.id}, paths(group.config, ""));
+  for (const edge of task.transitions || []) {
+    const source = activityNames.get(edge.source) || edge.source;
+    const destination = edge.target && (activityNames.get(edge.target) || edge.target);
+    add(destination ? `${source} → ${destination}` : source, "Transition condition",
+      {kind: "transition", taskId: task.id, id: edge.id}, paths(edge.condition, "condition", true));
+  }
+  return rows;
+}
+
 export function projectReferences(project: SearchProject, target: ReferenceTarget): ProjectSearchRow[] {
+  if (target.kind === "activity") return activityReferences(project, target);
   const profiles = Object.entries(project.properties).map(([environment, entries]) =>
     [environment, new Map(entries.map(item => [item.key, item.value]))] as const);
   const results: ProjectSearchRow[] = [];

@@ -15,6 +15,12 @@ const schemaAssetsUrl = moduleUrl(schemaAssetJs);
 const schemaAssets = await import(schemaAssetsUrl);
 function all(node) {return node && typeof node==='object' ? [node,...(node.children||[]).flatMap(all)] : [];}
 
+test('mapping context checks accept native JSON schemas and absent contracts', () => {
+  assert.equal(schemaAssets.isXsdSchema({type:'object', properties:{amount:{type:'number'}}}), false);
+  assert.equal(schemaAssets.isXsdSchema(undefined), false);
+  assert.equal(schemaAssets.isXsdSchema('  <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>'), true);
+});
+
 test('Input sources use the innermost local declaration and expose a repeat index', () => {
   const names = new Set(['activityGroupVariables', 'mappingFocusPaths']);
   const context = vm.createContext({});
@@ -356,7 +362,7 @@ test('the context menu offers Duplicate mapping for an unmapped repeat and follo
   const fn=ast.statements.find(s=>s.name?.text==='MappingContextMenu');
   const context=vm.createContext({
     React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
-    createPortal:content=>content, document:{body:{}}, window:{innerWidth:800,innerHeight:800}, DataNodeIcon:'icon',
+    ViewportMenu:'viewport-menu', DataNodeIcon:'icon',
     useRef:()=>({current:null}), useState:()=>[null,()=>{}], useEffect:()=>{}, mappingSource:value=>value,
   });
   const grouped=ast.statements.find(s=>s.name?.text==='defaultGroupedLoopSource');
@@ -381,7 +387,7 @@ test('the context menu offers Duplicate mapping for an unmapped repeat and follo
 test('complex context menu can delete descendant bindings without a direct value',()=>{
  const fn=ast.statements.find(s=>s.name?.text==='MappingContextMenu');
  const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
-  createPortal:content=>content,document:{body:{}},window:{innerWidth:800,innerHeight:800},DataNodeIcon:'icon',
+  ViewportMenu:'viewport-menu',DataNodeIcon:'icon',
   useRef:()=>({current:null}),useState:()=>[null,()=>{}],useEffect:()=>{},mappingSource:value=>value});
  vm.runInContext(compile(fn.getText(ast)),context);
  let removed=0,closed=0;

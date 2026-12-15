@@ -31,12 +31,16 @@ class MessagingThroughput(unittest.TestCase):
                 for confirmed in (True, False):
                     await connectors.kafka('publish', {'bootstrapServers': 'qa'},
                         {'topic': 'test', 'assignCustomPartition': True, 'partitionId': 3,
-                         'waitForDelivery': confirmed}, 'data')
+                         'waitForDelivery': confirmed, 'key': 'AAE=', 'keySerializer': 'Byte Array',
+                         'valueSerializer': 'JSON'}, {'sku': 'A'})
             finally: await connectors.close_kafka()
         with patch.dict('sys.modules', {'aiokafka': types.SimpleNamespace(AIOKafkaProducer=lambda **_: producer, AIOKafkaConsumer=MagicMock())}):
             asyncio.run(exercise())
         self.assertEqual(producer.send.call_args.kwargs['partition'], 3)
         self.assertEqual(producer.send_and_wait.call_args.kwargs['partition'], 3)
+        for delivery in (producer.send, producer.send_and_wait):
+            self.assertEqual(delivery.call_args.args[1], b'{"sku":"A"}')
+            self.assertEqual(delivery.call_args.kwargs['key'], b'\x00\x01')
 
     def test_jms_batch_keeps_every_body_and_legacy_first_body(self):
         native = {'received': True, 'body': '1', 'messages': [
@@ -126,11 +130,13 @@ class MessagingThroughput(unittest.TestCase):
 
     def test_direct_pubsub_loads_credentials_on_cache_miss_only(self):
         client = MagicMock(); client.publish.return_value.result.return_value = 'confirmed'
+        credentials = {'type': 'service_account', 'project_id': 'qa', 'client_email': 'test@example.invalid',
+                       'private_key': 'test-only', 'token_uri': 'https://example.invalid/token'}
         async def exercise():
             await connectors.close_pubsub()
             try:
                 for _ in range(10):
-                    await connectors.pubsub('publish', {'serviceAccountJson': json.dumps({'project_id': 'qa'})},
+                    await connectors.pubsub('publish', {'serviceAccountJson': json.dumps(credentials)},
                         {'topic': 'test', 'waitForDelivery': True}, {})
             finally: await connectors.close_pubsub()
         with patch('google.cloud.pubsub_v1.PublisherClient', return_value=client), \

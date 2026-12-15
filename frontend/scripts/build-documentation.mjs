@@ -10,6 +10,7 @@ import { connectorDetails, connectorFieldHelp } from './connector-documentation.
 import { developerPages, developerSources } from './developer-documentation.mjs';
 import { fieldDescription, missingFieldDescriptions } from './field-documentation.mjs';
 import { documentationPython } from './documentation-python.mjs';
+import { sampleReference } from './sample-documentation.mjs';
 import { Resvg } from '@resvg/resvg-js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const out = path.join(root, 'frontend/public/help');
@@ -46,6 +47,11 @@ const guides = [
  ['Getting started', 'DOCUMENTATION.md'],
  ['Studio', 'INTEGRATION_LIBRARIES.md'],
  ['Studio', 'PLATFORM_INTEGRATION.md'],
+ ['Studio', 'MYPYUNIT.md'],
+ ['Samples', 'STUDIO_SAMPLE_PROJECTS.md'],
+ ['Studio', 'GROUPS.md'],
+ ['Deployment', 'STUDIO_ONE_TIME_INSTALL_KEY.md'],
+ ['Deployment', 'DEPLOYMENT_RECOVERY.md'],
  ['Connectors', 'TRADING_PARTNERS.md'],
  ['Studio', 'JIRA_STORY.md'],
  ['Data', 'PARSE_RENDER_ACTIVITIES.md'],
@@ -60,6 +66,20 @@ const guides = [
 const sourceFiles = [...new Set(['frontend/src/main.tsx', 'frontend/src/studioObjectName.ts', 'frontend/src/taskEntry.ts', 'frontend/src/starterOperations.json', 'frontend/src/routerSample.ts', 'frontend/src/ApiBlueprint.tsx', 'frontend/src/ActivityEditor.tsx', 'frontend/src/activityResilience.ts', 'frontend/src/ActivityPicker.tsx', 'frontend/src/mapper-functions.ts', 'frontend/package.json', 'backend/app/runtime.py', 'backend/app/flow_intake.py', 'backend/app/sap.py', 'backend/app/java_bridge.py', 'java-bridge/src/com/mina/bridge/MinaJavaBridge.java', 'frontend/scripts/connector-documentation.mjs', 'frontend/scripts/build-documentation.mjs', 'scripts/build-documentation-pdf.py', 'frontend/public/help/documentation.js', 'frontend/public/help/documentation.css', 'frontend/public/help/index.html', ...developerSources, ...guides.map(([, f]) => `docs/${f}`)])];
 const aiCatalogPath = 'backend/app/ai_activity_catalog.json';
 const updatingAiCatalog = process.argv.includes('--update-ai-catalog');
+const catalogPath = 'frontend/public/samples/catalog.json';
+const sampleCatalog = JSON.parse(await read(catalogPath));
+const samplePath = file => `frontend/public${file}`;
+const toolSampleSource = 'frontend/src/toolSamples.ts';
+const testCardSource = 'frontend/src/mypyUnitSampleCards.ts';
+const routingProjectPath = 'frontend/public/samples/mypyunit-order-routing.json';
+const routingSuitePath = 'frontend/public/samples/mypyunit-order-routing-suite.json';
+const workbenchSuitePath = 'frontend/public/samples/mypyunit-test-workbench-suite.json';
+const workbenchPath = 'frontend/public/samples/mypyunit-test-workbench.json';
+sourceFiles.push(...new Set([
+ 'frontend/scripts/sample-documentation.mjs', catalogPath, toolSampleSource, testCardSource,
+ workbenchSuitePath, workbenchPath, routingSuitePath, routingProjectPath,
+ ...sampleCatalog.map(sample => samplePath(sample.file)),
+]));
 const sources = new Map(await Promise.all(sourceFiles.filter(name => !updatingAiCatalog || name !== aiCatalogPath)
  .map(async name => [name, await read(name)])));
 sources.set('frontend/scripts/field-documentation.mjs', await read('frontend/scripts/field-documentation.mjs'));
@@ -104,7 +124,7 @@ function declarations(file, names, stripIcons = false) {
  for (const name of names) if (!found.has(name)) throw new Error(`Documentation extractor cannot find ${name} in ${file}`);
  return names.map(name => found.get(name)).join('\n');
 }
-const contractNames = ['f', 'd', 'commonErrors', 'httpRequestFields', 'httpRequestOccurrences', 'httpInputMappings', 'HTTP_METHODS', 'isMapperActivity', 'activityContract', 'runtimeMappableInputs', 'activityDocumentation'];
+const contractNames = ['f', 'd', 'commonErrors', 'httpRequestFields', 'httpRequestOccurrences', 'httpInputMappings', 'HTTP_METHODS', 'isMapperActivity', 'activityContract', 'runtimeMappableInputs', 'isActivityInputSetupField', 'activityDocumentation'];
 const resilienceNames = ['supportsOutboundRetry', 'supportsActivityCircuit', 'activityCircuitDefaults', 'activityCircuitErrors'];
 const mainNames = ['packs', 'advancedDefaults', 'defaultProperties', 'amqpTlsEnabled', 'connectionFieldSets', 'propertyExpression', 'connectionDefaults', 'groupConfigDefaults', 'connectorType', 'connectorPropertyPrefix', 'protocolPropertyTemplates'];
 const extracted = declarations('frontend/src/activityResilience.ts', resilienceNames) + '\n' + declarations('frontend/src/ActivityEditor.tsx', contractNames) + '\n' + declarations('frontend/src/main.tsx', mainNames, true) + '\nexport {' + [...contractNames, ...mainNames, ...resilienceNames].join(',') + '};';
@@ -172,7 +192,7 @@ for (const pack of defs.packs) for (const entry of pack.items) {
  const node = { type: entry.type, config: { operation: entry.operation || '' } };
  let contract = defs.activityContract(node);
  if (!contract || !Array.isArray(contract.configuration)) throw new Error(`Missing activity contract: ${entry.type}/${entry.operation}`);
- const doc = defs.activityDocumentation[entry.type === 'rest' ? (entry.operation === 'invoke' ? 'rest_invoke' : 'rest_receiver') : entry.type === 'http' && defs.activityDocumentation[entry.operation] ? entry.operation : entry.type];
+ const doc = defs.activityDocumentation[entry.type === 'rest' ? (entry.operation === 'invoke' ? 'rest_invoke' : 'rest_receiver') : ['http', 'basic'].includes(entry.type) && defs.activityDocumentation[entry.operation] ? entry.operation : entry.type];
  const advanced = defs.advancedDefaults(entry.type, entry.operation);
  if (defs.supportsActivityCircuit(entry.type, entry.operation)) {
   contract.errors = [...contract.errors, ...defs.activityCircuitErrors];
@@ -181,8 +201,9 @@ for (const pack of defs.packs) for (const entry of pack.items) {
  if (['kafka','sap','ems'].includes(entry.type) && !detail) throw new Error(`Missing detailed activity guide: ${entry.type}/${entry.operation}`);
  if (detail) contract={...contract,configuration:detail.configuration,input:detail.input,output:detail.output};
  const mappedInputs=defs.runtimeMappableInputs(node,contract).map(f=>detail?{...f,help:connectorFieldHelp(f)}:f);
- const configuration = [...contract.configuration];
- if (['mapper','transform','ai_transform'].includes(entry.type)) configuration.push(
+ const configuration = contract.configuration.filter(field => !defs.isActivityInputSetupField(entry.type, field));
+ const inputSetup = contract.configuration.filter(field => defs.isActivityInputSetupField(entry.type, field));
+ if (['mapper','transform','ai_transform'].includes(entry.type)) inputSetup.push(
   {key:'targetSchemaId',label:'Target schema',type:'schema selection',help:'Select a schema from project Resources. Studio shows its name and derives the Input/Output trees, datatypes and cardinalities from its content. Select Inline schema to author a contract locally.'},
   {key:'targetSchemaText',label:'Inline target schema',type:'JSON Schema / XSD',help:'Paste the target JSON Schema or XSD when Inline schema is selected. Studio marks XSD choice alternatives as optional. DataCompose validates the selected branch, including nested choices, sequences and local named groups. Repeating choices whose nested alternatives each select one element appear as collections. Use a repeating wrapper element for repeated sequence records.'},
   {key:'nativeXmlOutput',label:'Render XML from target XSD',type:'boolean',defaultValue:false,help:'Render visual mapping output as XML at the selected XSD root. Output contains the mapped root data and xmlString. A configured stylesheet binding takes precedence.'},
@@ -199,8 +220,11 @@ for (const pack of defs.packs) for (const entry of pack.items) {
  );
  add(`activity-${slug(entry.type)}-${slug(entry.operation || 'default')}`, entry.label, `Activities / ${pack.name}`, [
   section('Overview', [p(doc?.summary || `Runs ${entry.label} on the task execution path.`), ...(doc ? [p(doc.behavior)] : []), p(`Activity type: ${entry.type}; operation: ${entry.operation || 'default'}.`)]),
-  section('Configuration', [p('Display name identifies this activity and its data references. Configuration supplies operation settings and shared-resource selection. The table lists the editor controls; additional connection requirements are documented under Shared connections.'), fields(configuration,{type:entry.type,section:'Configuration'})]),
-  section('Input', [p('Map fields using the Data tree, functions, constants or environment properties. The table includes configuration values exposed as runtime mapping targets by Studio.'), p(dynamicNote(entry.type)), fields(mappedInputs,{type:entry.type,section:'Input'})]),
+  section('Configuration', [p('Choose operation options and shared resources here. The display name identifies this activity in data references.'), fields(configuration,{type:entry.type,section:'Configuration'})]),
+  ...(inputSetup.length ? [section('Input defaults and setup', [p('Open Input defaults and setup in the Input tab to edit these saved values.'), fields(inputSetup,{type:entry.type,section:'Input defaults and setup'})])] : []),
+  section('Input', entry.operation === 'get_shared_variable'
+    ? [p('This operation reads the shared variable selected in Configuration and has no editable inputs.')]
+    : [p('Map fields using the Data tree, functions, constants or environment properties. Open Input defaults and setup to edit the display name and any saved text-based settings.'), p(dynamicNote(entry.type)), fields(mappedInputs,{type:entry.type,section:'Input'})]),
   section('Output', [p(dynamicNote(entry.type)), fields(contract.output,{type:entry.type,section:'Output'})]),
   section('Advanced', [fields(Object.entries(advanced).filter(([key]) => !(key in circuitSettings)).map(([key, defaultValue]) => ({key, label:key, type:['logPayload','retryEnabled','retryJitter'].includes(key)?'boolean expression':['retryBackoff','retryFaultTypes'].includes(key)?'string expression':'number expression', defaultValue, help:({logPayload:'Controls automatic payload logging; browse to choose another environment property. Avoid logging sensitive data.',retryCount:'Additional attempts after the first failure, between 0 and 100. Invalid or non-finite settings fail before execution.',retryBackoff:'Fixed preserves the base interval. Exponential doubles it after each failure, capped by the maximum interval.',retryMaxIntervalSeconds:'Upper bound on each wait, from 0 to 86400 seconds. Blank defaults to 300 seconds or the base interval, whichever is greater.',retryMaxElapsedSeconds:'Retry scheduling budget in seconds, up to one week. Zero disables the budget. Another retry is not scheduled if its delay reaches the budget; in-flight work is not interrupted.',retryJitter:'Randomize each wait between half and all of its calculated delay to spread concurrent reconnection attempts.',retryFaultTypes:'Optional comma-separated fault types, exception class names or fault codes. Blank retries all ordinary faults. Cancellation is never retried.'})[key] || 'Outbound retry policy resolved from the active environment. Retries may repeat external side effects; design for idempotency.'}))), p(defs.supportsOutboundRetry(entry.type,entry.operation) ? 'Outbound retry is available for this operation. Coordinate it with any Repeat-on-Error group and connector-level retries to avoid multiplying attempts. An explicit Errors-tab retry policy takes precedence over Advanced retries.' : 'This operation does not expose outbound retry in the common Advanced settings.')]),
   ...(defs.supportsActivityCircuit(entry.type,entry.operation) ? [
@@ -270,6 +294,20 @@ function markdown(text) {
  flush(); return blocks;
 }
 for(const [category,file] of guides){const text=sources.get(`docs/${file}`);add(`guide-${slug(file.replace(/\.md$/,''))}`,text.match(/^# (.+)$/m)?.[1]||file,category,[section('Guide',markdown(text))],{source:`docs/${file}`});}
+const {toolSamples} = await load(sources.get(toolSampleSource));
+const {mypyUnitSampleCards} = await load(sources.get(testCardSource));
+const json = name => JSON.parse(sources.get(name));
+pages.push(...sampleReference({
+ catalog: sampleCatalog,
+ projects: new Map(sampleCatalog.map(sample => [sample.file, json(samplePath(sample.file))])),
+ tools: toolSamples,
+ cards: mypyUnitSampleCards,
+ workbench: json(workbenchPath),
+ workbenchSuite: json(workbenchSuitePath),
+ routingProject: json(routingProjectPath),
+ routingSuite: json(routingSuitePath),
+ p, section, table, code,
+}));
 const development=developerPages(pages.filter(p=>p.type),pages.filter(p=>p.id.startsWith('group-')),pages.filter(p=>p.id.startsWith('function-')),sources);
 for (const activity of pages.filter(page=>page.iconAsset)) {
  const developer = development.pages.find(page=>page.id===`developer-${activity.id}`);

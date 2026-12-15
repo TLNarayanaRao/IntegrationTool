@@ -14,8 +14,10 @@ container image.
 | `MINA_PORT` | `8787` | Backend HTTP port used by `run_sidecar.py`. Installed Studio requests port `0` so the operating system binds an available loopback port. |
 | `MINA_LOG_LEVEL` | `info` | Uvicorn process log level, for example `debug`, `info`, `warning`, or `error`. |
 | `MINA_DATA_DIR` | `backend/data` | Runtime data root for projects, SAP TID files, and default project logs. |
+| `MINA_WATERMARK_STATE_FILE` | `$MINA_DATA_DIR/watermarks.sqlite3` or `~/.mina/watermarks.sqlite3` | Local SQLite storage for Read Watermark and Save Watermark. An explicit activity store path takes precedence. Use a writable, persistent local volume for deployed flows. |
 | `MINA_DIAGNOSTICS_CONFIG` | `<data-dir>/diagnostics.ini` | Optional absolute path to the Studio diagnostic mail configuration. The file controls opt-in, recipient and schedule. |
 | `MINA_DIAGNOSTICS_SMTP_PASSWORD` | unset | Secret supplied to the Studio host process for authenticated diagnostic SMTP delivery. |
+| `MINA_PROPERTY_ENCRYPTION_KEY` | generated local key | Optional Fernet key for Studio Password properties. Set the same key from a secret manager on workspaces that must read the same encrypted values. With no override, Studio keeps the key in `studio-password.key` under `MINA_DATA_DIR`. Back up the key separately from projects. |
 | `MINA_RUNTIME_LOG_DIR` | `<data-dir>/logs` | Process-wide fallback log root when `runtime.logDirectory` is blank. |
 | `MINA_PROJECT_LOG_MAX_BYTES` | `10485760` | Maximum size of each project log file before rotation. |
 | `MINA_PROJECT_LOG_BACKUP_COUNT` | `4` | Number of rotated project log files retained. |

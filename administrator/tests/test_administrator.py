@@ -317,6 +317,58 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(undeployed.json()["state"], "UNDEPLOYED")
         self.assertGreaterEqual(len(self.client.get("/api/audit").json()), 5)
 
+    def test_rolling_failure_restores_configuration_and_keeps_untouched_worker(self):
+        self.assertEqual(self.upload().status_code, 200)
+        created = self.client.post('/api/deployments', json={
+            'packageId': 'orders:1.2.3', 'environment': 'dev', 'machine': 'localhost', 'instances': 2,
+            'secrets': {'DB_PASSWORD': 'previous-secret'}}).json()
+        url = f"/api/deployments/{created['id']}"
+        before = self.client.post(url + '/start').json()
+        self.assertEqual(before['state'], 'RUNNING')
+        second_pid = before['instances'][1]['pid']
+        real_start = main.start_instance
+
+        def fail_candidate(item, ordinal):
+            if item['environment'] == 'production':
+                raise RuntimeError('Synthetic startup failure')
+            return real_start(item, ordinal)
+
+        with patch.object(main, 'start_instance', side_effect=fail_candidate), patch.object(main, 'wait_for_replacement'):
+            failed = self.client.put(url + '/configuration', json={
+                'environment': 'production', 'secrets': {'DB_PASSWORD': 'new-secret', 'API_KEY': 'new-key'}, 'rolling': True})
+        self.assertEqual(failed.status_code, 409, failed.text)
+        self.assertIn('previous configuration restored', failed.text)
+        actual = self.client.get(url).json()
+        self.assertEqual(actual['environment'], 'dev')
+        self.assertEqual(actual['state'], 'RUNNING')
+        self.assertNotEqual(actual['instances'][0]['pid'], before['instances'][0]['pid'])
+        self.assertEqual(actual['instances'][1]['pid'], second_pid)
+        self.assertEqual(main.deployment_secret_values(created['id']), {'DB_PASSWORD': 'previous-secret'})
+
+    def test_opt_in_worker_recovery_is_bounded_and_leaves_other_slot_in_place(self):
+        self.assertEqual(self.upload().status_code, 200)
+        created = self.client.post('/api/deployments', json={
+            'packageId': 'orders:1.2.3', 'environment': 'dev', 'machine': 'localhost', 'instances': 2,
+            'secrets': {'DB_PASSWORD': 'test'}}).json()
+        url = f"/api/deployments/{created['id']}"
+        before = self.client.post(url + '/start').json()
+        configured = self.client.put(url + '/configuration', json={'restartOnFailure': True, 'redeploy': False})
+        self.assertEqual(configured.status_code, 200, configured.text)
+        worker = main.PROCESS_HANDLES[before['instances'][0]['id']]
+        worker.kill()
+        worker.wait(5)
+        main.reconcile_instances()
+        rows = main.read_json(main.DEPLOYMENTS_FILE, [])
+        rows[0]['instances'][0]['restartAfter'] = '2000-01-01T00:00:00+00:00'
+        main.write_json(main.DEPLOYMENTS_FILE, rows)
+        actual = self.client.get(url).json()
+        self.assertNotEqual(actual['instances'][0]['pid'], before['instances'][0]['pid'])
+        self.assertEqual(actual['instances'][0]['restartAttempts'], 1)
+        self.assertEqual(actual['instances'][1]['pid'], before['instances'][1]['pid'])
+        stopped = self.client.post(url + '/stop').json()
+        self.assertEqual(stopped['state'], 'STOPPED')
+        self.assertEqual(self.client.get(url).json()['state'], 'STOPPED')
+
     def test_health_reads_and_instance_lifecycle_keep_the_other_worker_running(self):
         package = self.upload().json()
         created = self.client.post("/api/deployments", json={

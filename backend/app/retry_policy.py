@@ -1,10 +1,12 @@
-"""Outbound activity resilience shared by Studio and both Python exporters."""
+"""Advanced activity settings and resilience shared by Studio and Python exports."""
+import json
 import math
 import random
 from contextlib import contextmanager
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 
 class RetryConfigurationError(ValueError):
@@ -15,19 +17,41 @@ def retry_boolean(value):
     return value if isinstance(value, bool) else str(value).strip().lower() in ('true', '1', 'yes', 'on')
 
 
-def resolve_advanced_settings(config, properties, outbound, policy, resolve):
-    settings = {**{key.removeprefix('advanced.'): value for key, value in properties.items() if key.startswith('advanced.retry')},
-                **config}
+def resolve_advanced_settings(config, properties, outbound, policy, resolve, *, inherit_enabled=True):
+    settings = {'logPayload': properties.get('advanced.logPayload', False), **config}
     resolved = {key: resolve(value) for key, value in settings.items() if not key.startswith('retry')}
     if outbound and policy.get('action') != 'retry':
-        enabled = resolve(settings.get('retryEnabled'))
+        inherited = properties.get('advanced.retryEnabled') if inherit_enabled else False
+        enabled = resolve(config.get('retryEnabled', inherited))
         resolved['retryEnabled'] = enabled
         if retry_boolean(enabled):
-            resolved.update({key: resolve(value) for key, value in settings.items() if key.startswith('retry') and key != 'retryEnabled'})
+            retry_settings = {
+                key.removeprefix('advanced.'): value for key, value in properties.items()
+                if key.startswith('advanced.retry') and key != 'advanced.retryEnabled'
+            }
+            retry_settings.update({key: value for key, value in config.items()
+                                   if key.startswith('retry') and key != 'retryEnabled'})
+            resolved.update({key: resolve(value) for key, value in retry_settings.items()})
     return resolved
 
 
+def payload_text(value):
+    # Preserve the canonical XML when a transport wraps it in a result object.
+    if isinstance(value, dict):
+        for key in ('IDocXML', 'xmlString', 'xml', 'payload'):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.lstrip().startswith('<'):
+                return candidate
+    if isinstance(value, str) and value.lstrip().startswith('<'):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def outbound_activity(kind, operation=''):
+    if kind == 'http' and operation == 'write_precondition': return False
     if kind in ('http', 'jdbc', 'snowflake', 'ftp', 'sftp'): return True
     operations = {
         'amqp': {'send', 'get', 'dead_letter'},
@@ -36,6 +60,7 @@ def outbound_activity(kind, operation=''):
         'kafka': {'publish', 'send', 'get'}, 'pubsub': {'publish'},
         'rest': {'invoke'}, 'soap': {'request_reply'},
         'sap': {'idoc_acknowledgment', 'idoc_confirmation', 'post_idoc', 'invoke_rfc_bapi', 'reply_rfc_bapi', 'read_table'},
+        'basic': {'s3_list', 's3_get', 's3_put', 'sqs_send', 'as2_send', 'as2_mdn_deliver'},
     }
     return operation in operations.get(kind, ())
 
@@ -45,7 +70,7 @@ def circuit_activity(kind, operation=''):
     # outside this policy so a tripped circuit cannot withhold acknowledgements.
     return (kind not in ('http', 'rest', 'soap') and outbound_activity(kind, operation)
             and operation not in ('dead_letter', 'idoc_acknowledgment', 'idoc_confirmation', 'reply_rfc_bapi',
-                                  'reply', 'reply_message'))
+                                  'reply', 'reply_message', 'as2_mdn_deliver'))
 
 
 def fault_names(value, label):
@@ -59,9 +84,34 @@ def fault_names(value, label):
 
 
 def matches_fault(names, error):
-    return not names or bool(names.intersection({
+    if not names:
+        return True
+    codes = {
         type(error).__name__, str(getattr(error, 'fault_type', '')), str(getattr(error, 'code', '')),
-    }))
+        str(getattr(error, 'status', '')), str(getattr(error, 'status_code', '')),
+    }
+    response = getattr(error, 'response', None)
+    if isinstance(response, dict):
+        # AWS SDK errors expose their service code and status through response metadata.
+        for section, key in (('Error', 'Code'), ('ResponseMetadata', 'HTTPStatusCode')):
+            metadata = response.get(section)
+            if isinstance(metadata, dict) and metadata.get(key) is not None:
+                codes.add(str(metadata[key]))
+    return not names.isdisjoint(codes)
+
+
+def retry_after_seconds(error):
+    header = getattr(error, 'retry_after', None)
+    if not header:
+        return 0
+    try:
+        text = str(header).strip()
+        if text.isascii() and text.isdecimal():
+            return float(text)
+        timestamp = parsedate_to_datetime(text)
+        return max(0, timestamp.timestamp() - time()) if timestamp.tzinfo is not None else 0
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
 
 
 class RetryPlan:
@@ -72,6 +122,7 @@ class RetryPlan:
         self.elapsed_limit = 0
         self.backoff = 'fixed'
         self.jitter = False
+        self.respect_retry_after = True
         self.faults = set()
         if policy.get('action') == 'retry':
             settings = policy
@@ -95,6 +146,7 @@ class RetryPlan:
         self.maximum = self.number(settings, 'retryMaxIntervalSeconds', max(300, self.interval), 0, 86400)
         self.elapsed_limit = self.number(settings, 'retryMaxElapsedSeconds', 0, 0, 604800)
         self.jitter = retry_boolean(settings.get('retryJitter', False))
+        self.respect_retry_after = retry_boolean(settings.get('retryRespectRetryAfter', True))
         self.faults = fault_names(settings.get('retryFaultTypes'), 'Retry fault types')
 
     @staticmethod
@@ -110,10 +162,13 @@ class RetryPlan:
 
     def delay(self, attempt, error, elapsed):
         """None stops retries; zero is a valid immediate retry. Never swallows cancellation."""
-        if attempt >= self.count or isinstance(error, CircuitOpenError) or not matches_fault(self.faults, error):
+        if attempt >= self.count or isinstance(error, (CircuitOpenError, RetryConfigurationError)) or not matches_fault(self.faults, error):
             return None
         wait = min(self.maximum, self.interval * (2 ** attempt if self.backoff == 'exponential' else 1))
         if self.jitter: wait = random.uniform(wait / 2, wait)
+        if self.respect_retry_after:
+            wait = max(wait, retry_after_seconds(error))
+            if wait > self.maximum: return None
         if self.elapsed_limit and elapsed + wait >= self.elapsed_limit: return None
         return wait
 

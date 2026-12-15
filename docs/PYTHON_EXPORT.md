@@ -7,6 +7,20 @@ Studio exposes two distinct Python exports. Both contain Python application file
 
 The standard `.mpkg` and `.ear` exports remain available. Python archives require separately licensed vendor drivers where the underlying connection needs them (for example SAP JCo or JMS/EMS). A Python source package does not replace those vendor libraries. Legacy `.ifpkg` packages remain importable.
 
+Excel Read returns the same workbook and worksheet fields in Run, Debug, and both Python archives. Use `openpyxl` for `.xlsx` files and `xlrd` for `.xls` files. If the mapping selects the workbook path at runtime, install the reader for each format the flow can receive.
+
+**Pack ZIP Archive** combines a repeating `entries` input into a Base64 ZIP. Map a relative `entryPath` and either `textContent` (UTF-8) or `binaryContent` (Base64) for each file. Use the resulting `binaryContent` with Write File, a transfer activity, or an HTTP binary body with `application/zip`. **Unpack ZIP Archive** accepts Base64 ZIP bytes and returns each file's path, size, and Base64 content. Use For Each for downstream processing. The activities work entirely on mapped payloads. They support single-volume ZIP with Store or Deflate, default to 256 entries and 16 MiB per input/output side, and cap those configurable limits at 4,096 entries and 64 MiB. Unpack validates archive structure and CRC and rejects unsafe entry names, duplicate paths, encrypted entries, and non-regular files.
+
+Pub/Sub uses the same authentication, custom CA, and endpoint settings in both Python archives and Studio. Set the connection to Emulator mode for local testing. A configured hosted connection keeps its authenticated transport even if `PUBSUB_EMULATOR_HOST` is present in the runtime environment. For client acknowledgement, map the receive activity's `ackId` to Confirm Message, or map individual `messages[].ackId` values when processing a batch. When the execution exits, unconfirmed deliveries are released for redelivery.
+
+Connect multiple unconditional Success transitions from the same group exit activity to branch after the group. Each path runs once when the loop finishes, including when the collection is empty. Run, Debug, and both Python archive modes support this layout. The loop body stays skipped for an empty collection, and downstream mappings can use the outputs from each branch after they rejoin.
+
+In a structured group, Direct Python supports a **Success with Condition** transition paired with one **Otherwise** transition when both paths rejoin before the group's unconditional exit. This also works in nested loops. Use the compatibility archive for parallel branches inside groups, internal error transitions, scope fault handlers, or the Parallel For Each, Pick First, First Successful, Scatter Gather, and Background Scope group types.
+
+Direct Python also supports a parallel split outside groups when its branches join before entering a group. Nested JDBC transaction groups need distinct shared connections. A second local transaction on the same shared connection is rejected during Direct Python export, matching the runtime's transaction rule.
+
+**Call Sub Task** exposes an array or scalar return in its `result` field in both Python archive modes, matching Studio Run. Object results keep their own fields.
+
 For Docker or Kubernetes, follow the [Container deployment guide](CONTAINER_DEPLOYMENT.md). Both current Python archive formats start from an extracted directory with `python -m application.main`. Re-export a direct Python archive to use `MINA_SECRET_FILE` and the HTTP bind overrides with existing projects.
 
 ## File and AMQP starters
@@ -57,6 +71,12 @@ connector's settings: Kafka `waitForDelivery=true` waits for broker acknowledgem
 `false` completes after local enqueue. Regenerate deployed Python archives after
 upgrading Studio's execution behavior.
 
+Kafka receives from a broker expose the same message fields in both archive
+formats, including `messages[].data`, key, partition, offset and headers.
+Set the key or value deserializer to JSON to map the decoded object, or Byte
+Array to map its Base64 representation. A client-acknowledged receive exposes
+the delivery handles for Confirm Message.
+
 Engine-backed Python archives select connector modules from the packaged activities and groups instead of copying every engine file. All included Sub Tasks participate in selection, and JDBC transaction groups include the JDBC adapter. The exporter follows adapter imports transitively (including Java bridge dependencies and the JDBC adapter's Snowflake support). Shared scheduling, model, mapping/expression, and timestamp modules remain in every engine-backed archive. Optional connectors load only when executed; unused shared connection definitions do not cause their connector modules to be bundled. Standard JSON-based EAR archives do not contain this Python engine.
 
 Direct archives are capability-linked from the persisted project model and selected task closure. The linker never checks project names, sample identifiers, known canvas layouts, or a catalog of previously exported applications. It records the exact activity operations and group types in `application/capabilities.py`, removes unreachable execution branches, specializes connector functions to the operations used by the project, and omits unreferenced activity modules, connector modules, native adapters, inbound servers, shared resources, schemas, and properties. Referenced shared resources are followed transitively, as are XSD `schemaLocation` and JSON Schema `$ref` dependencies, so dependency pruning does not produce an incomplete package. Its registry is required to cover every activity operation advertised by the direct exporter; adding a future supported Studio activity without linker metadata fails the exporter and its coverage test instead of silently generating an incomplete application. A property-driven resource, schema, or SAP messaging-provider selection conservatively retains compatible candidates because the selected object can change between packaged environments. Packaging never removes something required by a selected environment merely to make the archive smaller.
@@ -64,6 +84,18 @@ Direct archives are capability-linked from the persisted project model and selec
 For a successfully compiled direct archive, run `python exported.pympkg --task TASK_ID --input '{"key":"value"}'` on a standard Python host. No extraction or source edit is needed. Alternatively, extract the archive and use `python run.py` as a Python-script job entry point (including a Databricks Python script task); pass `--environment PROFILE` when multiple profiles are packaged, and `--task TASK_ID` for a single task. Without `--task`, the generated application runs the selected starters; receiver starters keep polling until stopped. If no environment is specified, the first packaged profile is used.
 
 Run `python run.py --check` (or `python exported.pympkg --check`) in the target data plane before deployment. The generated preflight checks only the dependencies used by that application, returns machine-readable JSON, and exits with code `2` when a required package, Java runtime, or external project artifact is missing. The Control Plane manifest also exposes the preflight command and dependency inventory.
+
+Use `--environment` with preflight to check the selected profile's SFTP known-hosts and client key paths. Provision those files on the target runtime before starting the deployment. HTTP/2 dependencies are included in the inventory when a packaged environment selects HTTP/2 through a property.
+
+If an FTP or FTPS download stops at its configured byte limit, the client explicitly aborts the transfer so the server can release the remote file.
+
+If an individually launched Compatibility task fails, its command-line exception includes the activity fault message.
+
+AMQP preflight lists the client for every linked broker and selected profile. RabbitMQ AMQP 0.9.1 uses `pika`, Azure Service Bus uses `azure-servicebus` and `azure-identity`, and other AMQP 1.0 connections use `python-qpid-proton`.
+
+RabbitMQ Send reports success after the broker confirms the publish. An unroutable message fails the activity. A blank or zero expiration leaves the per-message TTL unset. RabbitMQ Get and Receive with Client acknowledgement keep the delivery in the execution until Confirm Message or Dead Letter. Exiting the execution with an unsettled delivery releases it for redelivery. A mapped settlement-token reference is carried in the archive so the workflow can use it at runtime.
+
+Direct HTTP, REST and SOAP starters release unsettled broker deliveries when a request completes or fails. For an uncaught outbound HTTP fault, Direct hosting can return the underlying HTTP status. Compatibility hosting reports the generic workflow failure as HTTP 500. Use an error transition and an explicit response to define a common error contract for both exports.
 
 For qualification against real providers, run `python run.py --qualify-task TASK_ID --input '{"test":true}' --iterations 1000 --concurrency 10`. Optional thresholds include `--max-error-rate`, `--max-p95-ms`, and `--max-memory-growth-mb`; `--duration-seconds` turns the same command into a bounded soak test. The command exercises the actual exported task and produces JSON evidence containing throughput, success/failure counts, latency percentiles, bounded error samples, and Python memory growth. It exits with code `3` when a threshold fails. Provider failover is tested by running this command while performing an approved broker/database/SAP failover in the test environment.
 
@@ -73,7 +105,7 @@ Direct Python Pub/Sub Pull exposes each message's ID, publish time, data,
 attributes, and acknowledgement ID. The first message also populates the
 activity's named output fields.
 
-The direct export is not a blanket compatibility promise for every future Studio feature. Grouped parallel fan-out still requires an explicit top-level branch boundary because a deterministic in-group join is not represented in the saved graph. Live ECC/JCo, EMS/JMS provider, AMQP, Snowflake, failover, and soak results cannot be asserted without those systems; use the generated qualification command in the target test environment and retain its evidence before approving production. The automated suite covers hosted REST, JMS request/reply correlation, SAP-over-Kafka, mixed nested groups, mock/in-memory providers, SQLite transactions, and bridge compilation. The saved `order-integration` project passes direct compiler static validation, which is not itself a live SAP qualification. Export reports unsupported graph behavior instead of generating a package with silently different behavior.
+Use the compatibility archive for fan-out within a group. For Direct Python, branch after leaving the group and join the branches before entering another group. Run the generated qualification command against each live provider in the target test environment and retain the results for production approval. The automated suite covers hosted REST, JMS request/reply correlation, SAP-over-Kafka, mixed nested groups, mock/in-memory providers, SQLite transactions, and bridge compilation. The saved `order-integration` project passes direct compiler static validation. Export reports unsupported graph behavior.
 ## Native and Java database prerequisites
 
 Generated archive checks identify the selected JDBC adapter and connection mode.

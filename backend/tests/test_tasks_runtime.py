@@ -558,6 +558,30 @@ class TaskRuntimeTests(unittest.TestCase):
         self.assertEqual(normal.status_code, 200)
         self.client.delete('/api/projects/task-runtime-test')
 
+    def test_python_export_preserves_dynamic_delivery_tokens_and_rejects_literals(self):
+        from app.main import build_deployment_archive
+        from app.models import Project
+        from fastapi import HTTPException
+
+        payload = self.project()
+        activity = {'id': 'reject', 'name': 'Reject', 'type': 'amqp',
+                    'config': {'operation': 'dead_letter', 'inputMappings': {'settlementToken': '${last.settlementToken}'}}}
+        payload['tasks'][0]['activities'].append(activity)
+        for mode in ('engine', 'direct'):
+            with self.subTest(mode=mode):
+                project = Project.model_validate(payload)
+                content, _, _, manifest = build_deployment_archive(project, 'on-prem', ['dev'], None, f'python-{mode}', None)
+                self.assertFalse(any('settlementToken' in key for key in manifest['secretKeys']))
+                with zipfile.ZipFile(io.BytesIO(content)) as bundle:
+                    self.assertTrue(any(b'last.settlementToken' in bundle.read(name)
+                                        for name in bundle.namelist() if name.endswith('.py')))
+                invalid = project.model_copy(deep=True)
+                invalid.tasks[0].activities[-1].config['inputMappings']['settlementToken'] = 'inline-token-value'
+                with self.assertRaises(HTTPException) as error:
+                    build_deployment_archive(invalid, 'on-prem', ['dev'], None, f'python-{mode}', None)
+                self.assertEqual(error.exception.status_code, 400)
+                self.assertNotIn('inline-token-value', error.exception.detail)
+
     def test_raw_python_secrets_are_sanitized_and_use_resource_ids(self):
         payload = self.project()
         payload['resources'][0]['config']['password'] = 'private-value'

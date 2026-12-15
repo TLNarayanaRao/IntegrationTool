@@ -470,6 +470,8 @@ existing workloads running while pausing new work on that machine.
 
 ### Inspect and stop runtime workers
 
+For local command-adapter deployments, see [Rolling deployment and worker recovery](DEPLOYMENT_RECOVERY.md) for the configuration controls, startup checks and runnable Studio sample.
+
 Open **Runtime workers**, or use **View PIDs and threads** in a deployment's
 **Overview**. Filter by deployment and sort by average CPU or resident memory.
 Where available, per-worker **Thread IDs and CPU time** shows OS thread IDs

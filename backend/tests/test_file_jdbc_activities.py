@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 import sqlite3
 
-from app.file_operations import file_activity, file_poll_events
+from app.file_operations import FileChecksumMismatchError, file_activity, file_poll_events
 from app.jdbc import JdbcAdapterError, execute
 from app.models import Project
 
@@ -98,6 +98,26 @@ class FileJdbcActivityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'regular file'):
                 file_activity('checksum', {'path': folder}, None)
 
+    def test_checksum_can_verify_or_fault_without_mutating_the_file(self):
+        data = b'\x00\xff' * 65537
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'payload.bin'
+            path.write_bytes(data)
+            config = {'path': str(path), 'checksumAlgorithm': 'SHA-384'}
+            expected = hashlib.sha384(data).hexdigest()
+            self.assertTrue(file_activity('checksum', {**config, 'expectedChecksum': f' {expected.upper()} '}, None)['checksumMatched'])
+            self.assertFalse(file_activity('checksum', {**config, 'expectedChecksum': '0' * 96}, None)['checksumMatched'])
+            self.assertNotIn('checksumMatched', file_activity('checksum', config, None))
+            strict = {**config, 'failOnChecksumMismatch': True}
+            with self.assertRaisesRegex(FileChecksumMismatchError, 'expected SHA-384 digest'):
+                file_activity('checksum', {**strict, 'expectedChecksum': '0' * 96}, None)
+            with self.assertRaisesRegex(ValueError, 'Expected checksum is required'):
+                file_activity('checksum', strict, None)
+            for invalid in ('0' * 64, 'z' * 96):
+                with self.assertRaisesRegex(ValueError, '96 hexadecimal characters'):
+                    file_activity('checksum', {**config, 'expectedChecksum': invalid}, None)
+            self.assertEqual(path.read_bytes(), data)
+
     def test_sqlite_duplicate_result_labels_and_quoted_truncate(self):
         with tempfile.TemporaryDirectory() as folder:
             connection = {'driver': 'sqlite', 'url': str(Path(folder) / 'tables.db')}
@@ -132,11 +152,16 @@ class FileJdbcActivityTests(unittest.TestCase):
             connection = {'driver': 'sqlite', 'url': str(Path(folder) / 'metadata.db')}
             execute(connection, {'operation': 'dynamic', 'sql': 'CREATE TABLE sqliteX_orders (id INTEGER)'})
             paths = {'path': '${input.path}'}
+            checksum_input = {**paths, 'expectedChecksum': '${input.expected}'}
+            verified_checksum = task('file', 'checksum', {'inputMappings': checksum_input})
+            verified_checksum.update(id='verify-checksum', name='Verify-Checksum')
+            strict_checksum = task('file', 'checksum', {'inputMappings': checksum_input, 'failOnChecksumMismatch': True})
+            strict_checksum.update(id='strict-checksum', name='Strict-Checksum')
             destination = {**paths, 'destination': '${input.destination}'}
             project = Project.model_validate({
                 'id': 'file-jdbc-qa', 'name': 'File JDBC QA',
                 'resources': [{'id': 'db', 'type': 'jdbc', 'name': 'Database', 'config': connection}],
-                'tasks': [task('file', 'checksum', {'inputMappings': {'path': '${input.path}'}}),
+                'tasks': [task('file', 'checksum', {'inputMappings': paths}), verified_checksum, strict_checksum,
                           task('file', 'exists', {'inputMappings': {'path': '${input.path}'}}),
                           task('file', 'mkdir', {'createDirectories': True, 'allowExisting': True,
                                                  'inputMappings': {'path': '${input.path}'}}),
@@ -164,7 +189,16 @@ class FileJdbcActivityTests(unittest.TestCase):
                     try:
                         await executor.start()
                         result = await executor.execute('checksum', {'path': str(path)})
-                        self.assertEqual(result['checksum'], hashlib.sha256(b'MINA sample').hexdigest())
+                        expected = hashlib.sha256(b'MINA sample').hexdigest()
+                        self.assertEqual(result['checksum'], expected)
+                        self.assertNotIn('checksumMatched', result)
+                        verified = {'path': str(path), 'expected': expected.upper()}
+                        self.assertTrue((await executor.execute('verify-checksum', verified))['checksumMatched'])
+                        mismatched = {**verified, 'expected': '0' * 64}
+                        self.assertFalse((await executor.execute('verify-checksum', mismatched))['checksumMatched'])
+                        with self.assertRaisesRegex(RuntimeError, 'failed'):
+                            await executor.execute('strict-checksum', mismatched)
+                        self.assertTrue((await executor.execute('strict-checksum', verified))['checksumMatched'])
                         self.assertTrue((await executor.execute('exists', {'path': str(path)}))['exists'])
                         self.assertFalse((await executor.execute('exists', {'path': str(path.with_suffix('.missing'))}))['exists'])
                         target = str(Path(folder) / mode / 'output')

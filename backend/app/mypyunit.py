@@ -1,0 +1,295 @@
+"""Isolated test execution. Production runtimes never install these hooks."""
+import asyncio
+from collections import Counter
+from copy import deepcopy
+import json
+import re
+from lxml.etree import LxmlError
+
+from .faults import MinaFault
+
+
+def valid_pointer(value):
+    return isinstance(value, str) and (not value or value.startswith('/')) and not re.search(r'~(?![01])', value)
+
+
+def assert_value(document, rule):
+    value = document
+    present = True
+    for segment in rule.get('path', '').split('/')[1:]:
+        key = segment.replace('~1', '/').replace('~0', '~')
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif isinstance(value, (tuple, list)) and re.fullmatch(r'0|[1-9][0-9]{0,8}', key) and int(key) < len(value):
+            value = value[int(key)]
+        else:
+            present = False
+            break
+    if 'exists' in rule:
+        return present == rule['exists']
+    return present and json.dumps(value, sort_keys=True, default=str) == json.dumps(rule['equals'], sort_keys=True)
+
+
+def validate_mock(outcome, index):
+    if not isinstance(outcome, dict) or ('output' in outcome) == ('fault' in outcome):
+        raise ValueError(f'Case {index}: a mock outcome needs exactly one output or fault')
+    if 'fault' in outcome:
+        fault = outcome['fault']
+        if (not isinstance(fault, dict) or not isinstance(fault.get('message'), str)
+                or any(not isinstance(fault.get(key, ''), str) for key in ('type', 'code'))
+                or not isinstance(fault.get('details', {}), dict)):
+            raise ValueError(f'Case {index}: a mock fault needs a message and optional type, code and object details')
+
+
+def validate_suite(project, suite):
+    cases = suite.get('cases') if isinstance(suite, dict) else None
+    if not isinstance(cases, list) or not 1 <= len(cases) <= 100:
+        raise ValueError('A suite needs between 1 and 100 cases')
+    tasks = {task.id: task for task in project.tasks}
+    activities = {task.id: {activity.id for activity in task.activities} for task in project.tasks}
+    prepared = []
+    for index, case in enumerate(cases, 1):
+        if (not isinstance(case, dict) or not isinstance(case.get('task'), str)
+                or case['task'] not in tasks
+                or case.get('expectedStatus', 'completed') not in ('completed', 'failed')
+                or ('expected' in case and case.get('expectedStatus') == 'failed')):
+            raise ValueError(f'Case {index}: invalid task or expected status')
+        if tasks[case['task']].library_origin:
+            raise ValueError(f'Case {index}: test a project task that calls the protected library')
+        if not isinstance(case.get('name', ''), str) or len(case.get('name', '')) > 120:
+            raise ValueError(f'Case {index}: name must be text up to 120 characters')
+        if 'timeoutSeconds' in case and (type(case['timeoutSeconds']) is not int or not 1 <= case['timeoutSeconds'] <= 300):
+            raise ValueError(f'Case {index}: timeoutSeconds must be an integer from 1 to 300')
+        if type(case.get('validateInput', False)) is not bool or case.get('inputFormat', 'json') not in ('json', 'xml'):
+            raise ValueError(f'Case {index}: invalid input validation options')
+        input_format = case.get('inputFormat', 'json')
+        if input_format == 'json' and not isinstance(case.get('input', {}), dict):
+            raise ValueError(f'Case {index}: JSON input must be an object')
+        if input_format == 'xml' or case.get('validateInput'):
+            from .subtask_testing import subtask_input, subtask_start
+
+            task = tasks[case['task']]
+            try:
+                boundary = subtask_input(project, task, subtask_start(task), case.get('input', {}), input_format=input_format)
+            except (ValueError, TypeError, LxmlError, MinaFault) as exc:
+                raise ValueError(f'Case {index}: could not use the Subtask Start schema') from exc
+            if boundary['format'] == 'none':
+                raise ValueError(f'Case {index}: input validation requires a Subtask Start schema')
+            if boundary['errors']:
+                raise ValueError(f"Case {index}: input failed Start schema validation ({len(boundary['errors'])} issues)")
+            case = {**case, 'input': boundary.get('input', case.get('input', {}))}
+        assertions = case.get('assertions', [])
+        if not isinstance(assertions, list) or len(assertions) > 1000:
+            raise ValueError(f'Case {index}: assertions must be an array of up to 1,000 entries')
+        if 'expected' not in case and not assertions and case.get('expectedStatus') != 'failed':
+            raise ValueError(f'Case {index}: provide expected output, assertions, or expectedStatus failed')
+        for rule in assertions:
+            if (not isinstance(rule, dict) or rule.get('on', 'result') not in ('result', 'input', 'output', 'fault')
+                    or not valid_pointer(rule.get('path', '')) or ('equals' in rule) == ('exists' in rule)
+                    or ('exists' in rule and type(rule['exists']) is not bool)):
+                raise ValueError(f'Case {index}: each assertion needs a valid JSON Pointer and exactly one equals or exists check')
+            if rule.get('on', 'result') != 'result' and (
+                not all(isinstance(rule.get(key), str) for key in ('task', 'activity'))
+                or rule['activity'] not in activities.get(rule['task'], ())
+                or type(rule.get('attempt', 1)) is not int or rule.get('attempt', 1) < 1
+            ):
+                raise ValueError(f'Case {index}: activity assertions require valid task/activity IDs and a positive attempt')
+        for field in ('mocks', 'verify'):
+            rows = case.get(field, [])
+            if not isinstance(rows, list) or len(rows) > 1000:
+                raise ValueError(f'Case {index}: {field} must be an array of up to 1,000 entries')
+            seen = set()
+            for row in rows:
+                if not isinstance(row, dict) or not all(isinstance(row.get(key), str) for key in ('task', 'activity')):
+                    raise ValueError(f'Case {index}: each {field} entry needs task and activity IDs')
+                key = row['task'], row['activity']
+                if key in seen or key[1] not in activities.get(key[0], ()):
+                    raise ValueError(f'Case {index}: duplicate or unknown activity in {field}: {key[0]}/{key[1]}')
+                seen.add(key)
+                if field == 'verify':
+                    if type(row.get('times')) is not int or row['times'] < 0:
+                        raise ValueError(f'Case {index}: verify times must be a nonnegative integer')
+                elif 'sequence' in row:
+                    if (not isinstance(row['sequence'], list) or not 1 <= len(row['sequence']) <= 1000
+                            or 'output' in row or 'fault' in row or type(row.get('repeatLast', False)) is not bool):
+                        raise ValueError(f'Case {index}: a mock sequence needs 1 to 1,000 outcomes and an optional repeatLast flag')
+                    for outcome in row['sequence']:
+                        validate_mock(outcome, index)
+                else:
+                    validate_mock(row, index)
+        prepared.append(case)
+    return prepared
+
+
+class Probes:
+    def __init__(self, case, *, mock_only):
+        self.mocks = {(row['task'], row['activity']): row for row in case.get('mocks', [])}
+        self.counts = Counter()
+        self.blocked = set()
+        self.failures = set()
+        self.assertions = {}
+        self.checked = {}
+        for index, rule in enumerate(case.get('assertions', []), 1):
+            if rule.get('on', 'result') != 'result':
+                key = rule['task'], rule['activity'], rule.get('attempt', 1), rule['on']
+                self.assertions.setdefault(key, []).append((index, rule))
+        self.mock_only = mock_only
+
+    def observe(self, key, attempt, phase, value):
+        for index, rule in self.assertions.get((*key, attempt, phase), ()):
+            self.checked[index] = assert_value(value, rule)
+
+    def block_transaction(self, *_args, **_kwargs):
+        self.failures.add('A JDBC transaction group requires live mode')
+        raise ValueError('MYPYUnit isolated mode cannot open a JDBC transaction')
+
+    async def invoke(self, key, kind, config, invoke, fault_class, payload=None):
+        self.counts[key] += 1
+        attempt = self.counts[key]
+        self.observe(key, attempt, 'input', payload)
+        mock = self.mocks.get(key)
+        try:
+            if mock is not None:
+                if 'sequence' in mock:
+                    sequence = mock['sequence']
+                    if attempt > len(sequence) and not mock.get('repeatLast'):
+                        self.failures.add(f'{key[0]}/{key[1]}: mock sequence exhausted')
+                        raise ValueError('MYPYUnit mock sequence exhausted')
+                    mock = sequence[min(attempt, len(sequence)) - 1]
+                fault = mock.get('fault')
+                if fault is not None:
+                    raise fault_class(fault['message'], fault_type=fault.get('type', 'UserDefinedException'),
+                                      code=fault.get('code', ''), details=deepcopy(fault.get('details')))
+                result = deepcopy(mock['output'])
+            else:
+                if self.mock_only and not self.isolated_activity(kind, config):
+                    self.blocked.add(key)
+                    raise ValueError('MYPYUnit requires a mock for this activity')
+                result = await invoke()
+        except Exception as error:
+            self.observe(key, attempt, 'fault', {
+                'type': getattr(error, 'fault_type', type(error).__name__), 'code': getattr(error, 'code', ''),
+                'message': str(error), 'details': getattr(error, 'details', {}),
+            })
+            raise
+        self.observe(key, attempt, 'output', result)
+        return result
+
+    @staticmethod
+    def isolated_activity(kind, config):
+        inputs = config.get('inputMappings') or {}
+        if kind in {'mapper', 'transform', 'ai_transform'}:
+            # Allow visual in-memory mapping. File-backed transforms, external
+            # schema resolution and stylesheet execution require an explicit mock.
+            return (not any(config.get(key) for key in (
+                'streamEnabled', 'xmlStylesheet', 'generatedXmlBinding', 'nativeXmlOutput',
+                'targetSchemaId', 'sourceSchemaId',
+            )) and all(Probes.inline_json_contract(config.get(key))
+                       for key in ('targetSchemaText', 'targetSchema', 'sourceSchemaText', 'sourceSchema'))
+                    and set(inputs) <= {'source', 'payload'})
+        if kind == 'call_task':
+            return not config.get('spawn') and 'spawn' not in inputs
+        return kind in {'start', 'end', 'catch', 'throw', 'rethrow', 'log'}
+
+    @staticmethod
+    def inline_json_contract(value):
+        if isinstance(value, (dict, bool)) or value in (None, ''):
+            return True
+        if isinstance(value, str):
+            try:
+                return isinstance(json.loads(value), (dict, bool))
+            except ValueError:
+                return False
+        return False
+
+    def bind_runtime(self, runtime, fault_class):
+        execute = runtime.execute
+        begin_group = runtime._begin_group
+
+        async def hooked(activity, context):
+            key = context['context']['taskId'], activity.id
+            return await self.invoke(key, activity.type, activity.config,
+                                     lambda: execute(activity, context), fault_class, context.get('last'))
+
+        runtime.execute = hooked
+        if self.mock_only:
+            async def guarded_group(plan, context):
+                if plan['group'].type == 'transaction_jdbc':
+                    self.block_transaction()
+                return await begin_group(plan, context)
+
+            runtime._begin_group = guarded_group
+
+    def observation(self, status, output=None):
+        return {'status': status, 'output': output,
+                'coverage': [{'task': task, 'activity': activity, 'times': count,
+                              'mocked': (task, activity) in self.mocks}
+                             for (task, activity), count in sorted(self.counts.items())],
+                'blocked': [{'task': task, 'activity': activity} for task, activity in sorted(self.blocked)],
+                'probeFailures': sorted(self.failures),
+                'assertionResults': {str(index): passed for index, passed in self.checked.items()}}
+
+
+def check_case(case, observation):
+    errors = list(observation['probeFailures'])
+    errors.extend(f"Mock required for {row['task']}/{row['activity']}" for row in observation['blocked'])
+    expected_status = case.get('expectedStatus', 'completed')
+    if observation['status'] != expected_status:
+        errors.append(f"Expected {expected_status}, received {observation['status']}")
+    elif 'expected' in case and not assert_value(observation['output'], {'equals': case['expected']}):
+        errors.append('Output differs from expected')
+    if observation['status'] == 'failed' and not observation['coverage'] and not errors:
+        errors.append('Execution failed before an activity could be observed')
+    for index, rule in enumerate(case.get('assertions', []), 1):
+        phase = rule.get('on', 'result')
+        passed = (observation['status'] == 'completed' and assert_value(observation['output'], rule)
+                  if phase == 'result' else observation['assertionResults'].get(str(index)))
+        if not passed:
+            outcome = 'was not observed' if passed is None else 'did not match'
+            errors.append(f"Assertion {index} ({phase} {rule.get('path') or '<root>'}) {outcome}")
+    counts = {(row['task'], row['activity']): row['times'] for row in observation['coverage']}
+    for row in case.get('verify', []):
+        actual = counts.get((row['task'], row['activity']), 0)
+        if actual != row['times']:
+            errors.append(f"{row['task']}/{row['activity']}: expected {row['times']} invocations, received {actual}")
+    return {**observation, 'passed': not errors, 'errors': errors}
+
+
+async def run_case(project, case, environment, properties, mode, timeout, *, mock_only=True):
+    from .debugger import DebugManager
+    from .runtime import RuntimeErrorWithLogs, WorkflowRuntime
+
+    runtime = WorkflowRuntime()
+    probes = Probes(case, mock_only=mock_only)
+    probes.bind_runtime(runtime, MinaFault)
+    resources = {item.id: item for item in project.resources}
+    task = next(task for task in project.tasks if task.id == case['task'])
+    payload = deepcopy(case.get('input', {}))
+    try:
+        async with asyncio.timeout(min(timeout, case.get('timeoutSeconds', timeout))):
+            if mode == 'Debug':
+                debugger = DebugManager(runtime, step_into_calls=False)
+                session = debugger.start(project, task.id, payload, resources, properties, [], environment,
+                                         pause_on_error=False, capture_trace=False, test_mode=True)
+                try:
+                    view = await debugger.action(session['sessionId'], 'continue')
+                    status, output = view['status'], view.get('output')
+                finally:
+                    await debugger.stop(session['sessionId'])
+            else:
+                try:
+                    result = await runtime.run(task, payload, resources, properties, project=project, environment=environment)
+                    status, output = result.status, result.output
+                except RuntimeErrorWithLogs:
+                    status, output = 'failed', None
+            while runtime._detached_runs:
+                await asyncio.gather(*tuple(runtime._detached_runs), return_exceptions=True)
+            return probes.observation(status, output)
+    finally:
+        jobs = tuple(runtime._detached_runs)
+        for job in jobs:
+            job.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+        if not mock_only:
+            await asyncio.to_thread(runtime.close_publishers)

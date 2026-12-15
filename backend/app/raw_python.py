@@ -16,12 +16,14 @@ from pprint import pformat
 from urllib.parse import unquote
 
 if __package__:
+    from .flow_graph import parallel_join
     from .flow_intake import graph_starters, starter_mode
     from .group_execution import scope_variables
 else:
     from runpy import run_path
     _intake = run_path(str(Path(__file__).with_name('flow_intake.py')))
     graph_starters, starter_mode = _intake['graph_starters'], _intake['starter_mode']
+    parallel_join = run_path(str(Path(__file__).with_name('flow_graph.py')))['parallel_join']
     scope_variables = run_path(str(Path(__file__).with_name('group_execution.py')))['scope_variables']
 
 
@@ -79,11 +81,15 @@ SUPPORTED = {
     ('call_task', ''), ('catch', ''), ('throw', ''), ('rethrow', ''),
     ('basic', 'empty'), ('basic', 'assign'), ('basic', 'get_process_variable'), ('basic', 'sleep'), ('basic', 'checkpoint'),
     *((('basic', operation) for operation in ('deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'))),
+    *(('basic', operation) for operation in ('compress_payload', 'decompress_payload', 'transcode_payload_text',
+                                             'pack_zip_payload', 'unpack_zip_payload')),
+    ('basic', 'watermark_read'), ('basic', 'watermark_save'),
     *((('basic', operation) for operation in ('s3_list', 's3_get', 's3_put', 's3_event', 'sqs_send', 'sqs_receive', 'sqs_ack', 'cdc_receive', 'cdc_ack'))),
     *((('basic', operation) for operation in ('asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'))),
     *((('basic', operation) for operation in ('edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
     ('basic', 'get_shared_variable'), ('basic', 'set_shared_variable'), ('basic', 'external_command'),
-    *((('file', operation) for operation in ('read', 'write', 'list', 'delete', 'rename', 'copy', 'poll', 'checksum', 'mkdir', 'exists'))),
+    *((('file', operation) for operation in ('read', 'write', 'list', 'delete', 'rename', 'copy', 'poll', 'checksum', 'mkdir', 'exists',
+                                           'read_batch_delimited', 'read_batch_text', 'read_batch_xml', 'read_batch_json', 'path_parts', 'compare_content'))),
     *((('ftp', operation) for operation in ('get', 'put', 'delete', 'dir', 'change_dir'))),
     *((('sftp', operation) for operation in ('get', 'put', 'delete', 'dir', 'change_dir'))),
     ('http_listener', 'listen'), ('http', 'request'), ('rest', 'receiver'), ('rest', 'invoke'),
@@ -103,7 +109,7 @@ SUPPORTED = {
     ('sap', 'post_idoc'), ('sap', 'idoc_renderer'), ('sap', 'invoke_rfc_bapi'),
     ('sap', 'read_table'),
     ('sap', 'idoc_listener'), ('sap', 'rfc_bapi_listener'), ('sap', 'reply_rfc_bapi'),
-    ('timer', 'schedule'),
+    ('timer', ''), ('timer', 'schedule'),
     *((('jdbc', operation) for operation in ('insert', 'update', 'query', 'truncate', 'delete', 'call', 'dynamic', 'metadata', 'health_check'))),
 }
 STRUCTURAL = {'start', 'end', 'log', 'mapper', 'call_task', 'catch', 'throw', 'rethrow'}
@@ -345,6 +351,8 @@ def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         # profile reference when it exactly matches a declared property key;
         # expressions such as `${input.id}` remain runtime expressions.
         required = set(explicit_properties)
+        if 'advanced.logPayload' in by_key:
+            required.add('advanced.logPayload')
         required.update(value for value in expressions if value in by_key)
         if includes_outbound:
             required.update(key for key in by_key if key.startswith('advanced.retry'))
@@ -518,6 +526,10 @@ def _simple_group_plans(task: dict) -> list[dict]:
                 plan['parent_group_id'] = group.get('parent_group_id')
                 plan['depth'] = len(lineage[group['id']])
             plans.extend(compiled)
+        transactions = {plan['id']: plan['config']['resourceId'] for plan in plans if plan['type'] == 'transaction_jdbc'}
+        for group_id, resource in transactions.items():
+            if any(transactions.get(parent) == resource for parent in lineage[group_id]):
+                raise ValueError(f"{task['name']}: nested JDBC transactions cannot reuse the same connection {resource!r}")
         return plans
     if len(groups) != 1 or groups[0].get('type') not in SUPPORTED_GROUP_TYPES or groups[0].get('parent_group_id'):
         raise ValueError(f"{task['name']}: this group requires the engine-backed Python export")
@@ -533,12 +545,36 @@ def _simple_group_plans(task: dict) -> list[dict]:
     transitions = task.get('transitions') or []
     entries = {edge['target'] for edge in transitions if edge['source'] not in members and edge['target'] in members}
     exits = [edge for edge in transitions if edge['source'] in members and edge['target'] not in members]
-    if len(entries) != 1 or len(exits) != 1 or _edge_type(exits[0]) != 'success':
-        raise ValueError(f"{task['name']}: direct group needs one external entry and one unconditional exit")
-    if any(edge['source'] in members and edge['target'] in members and _edge_type(edge) != 'success' for edge in transitions):
-        raise ValueError(f"{task['name']}: direct group cannot contain conditional or error transitions")
+    if len(entries) != 1 or len({edge['source'] for edge in exits}) != 1 or any(_edge_type(edge) != 'success' for edge in exits):
+        raise ValueError(f"{task['name']}: direct group needs one external entry and unconditional transitions from one exit activity")
+    internal = {}
+    for edge in transitions:
+        if edge['source'] in members and edge['target'] in members:
+            internal.setdefault(edge['source'], []).append(_edge_type(edge))
+    for source, kinds in internal.items():
+        if 'error' in kinds:
+            raise ValueError(f"{task['name']}: direct group cannot contain internal error transitions")
+        if {'success_condition', 'success_no_match'}.intersection(kinds) and (
+            source == exits[0]['source'] or sorted(kinds) != ['success_condition', 'success_no_match']
+        ):
+            raise ValueError(f"{task['name']}: a direct group condition needs one internal condition and one internal otherwise branch")
+    if any('success_condition' in kinds for kinds in internal.values()):
+        # A conditional path must reach the boundary so the loop advances and restores its variables.
+        predecessors = {}
+        for edge in transitions:
+            if edge['source'] in members and edge['target'] in members:
+                predecessors.setdefault(edge['target'], []).append(edge['source'])
+        exit_members = set()
+        pending = [exits[0]['source']]
+        while pending:
+            member = pending.pop()
+            if member not in exit_members:
+                exit_members.add(member)
+                pending.extend(predecessors.get(member, []))
+        if exit_members != members:
+            raise ValueError(f"{task['name']}: all direct group branches must reach the group exit")
     activity_types = {activity['id']: activity['type'] for activity in task['activities']}
-    if any(activity_types.get(member) in (None, 'end') for member in members):
+    if any(activity_types.get(member) in (None, 'end', 'http_response') for member in members):
         raise ValueError(f"{task['name']}: direct group has a missing or terminal member")
     reachable = set()
     pending = list(entries)
@@ -567,8 +603,11 @@ def _simple_group_plans(task: dict) -> list[dict]:
         if not configured or any(item not in ('', configured) for item in used):
             raise ValueError(f"{task['name']}: JDBC transaction group needs one static shared connection")
         cfg = {**cfg, 'resourceId': configured}
-    return [{'entry': next(iter(entries)), 'exit_source': exits[0]['source'],
-             'exit_target': exits[0]['target'], 'expression': expression,
+    exit_source = exits[0]['source']
+    exit_targets = [edge['target'] for edge in exits]
+    return [{'entry': next(iter(entries)), 'exit_source': exit_source,
+             'exit_target': exit_targets[0] if len(exit_targets) == 1 else (exit_source,),
+             'exit_targets': exit_targets, 'expression': expression,
              'type': group['type'], 'config': cfg, 'id': group['id'], 'members': members, 'locals': locals_,
              'parent_group_id': group.get('parent_group_id'), 'depth': 0}]
 
@@ -673,8 +712,10 @@ def validate_raw_python(project: dict) -> None:
         entry_ids = {activity['id'] for activity in task['activities'] if activity['type'] == 'start'} or {
             activity['id'] for activity in task['activities'] if activity['id'] not in incoming_ids and activity['type'] != 'catch'
         }
-        try: _simple_group_plans(task)
-        except ValueError as error: failures.append(str(error))
+        try: group_plans = _simple_group_plans(task)
+        except ValueError as error:
+            failures.append(str(error))
+            group_plans = []
         starter_event = _starter_event(task)
         for activity in task.get('activities', []):
             kind = str(activity['type'])
@@ -698,20 +739,35 @@ def validate_raw_python(project: dict) -> None:
             otherwise = kinds.count('success_no_match')
             outgoing[source] = success + max(conditional, otherwise) if conditional else success or otherwise
 
-        if task.get('groups') and any(count > 1 for count in outgoing.values()):
-            failures.append(f"{task['name']}: parallel branches inside groups are not yet supported by direct code")
+        grouped = set().union(*(plan['members'] for plan in group_plans))
+        graph = [(edge['source'], edge['target'], _edge_type(edge)) for edge in task.get('transitions', [])]
+        terminals = {node['id'] for node in task['activities'] if node['type'] in ('end', 'http_response')}
+        global_catches = {node['id'] for node in task['activities'] if node['type'] == 'catch'} - {
+            target for _, target, kind in graph if kind == 'error'
+        }
         for source_id, count in outgoing.items():
             if count <= 1: continue
-            pending = [edge['target'] for edge in task.get('transitions', []) if edge['source'] == source_id and _edge_type(edge) != 'error']
+            targets = [target for source, target, kind in graph if source == source_id and kind != 'error']
+            join = parallel_join(graph, targets, terminals, fork=source_id) if grouped else None
+            pending = targets + (list(global_catches) if grouped else [])
             visited = set()
+            if any(source_id in plan['members'] and any(target in plan['members'] for target in targets)
+                   for plan in group_plans):
+                failures.append(f"{task['name']}: parallel branches inside groups are not yet supported by direct code")
+                continue
             while pending:
                 candidate = pending.pop()
+                if candidate == join or candidate in visited:
+                    continue
                 if candidate == source_id:
                     failures.append(f"{task['name']}: parallel branches cannot cycle back to their fork")
                     break
-                if candidate in visited: continue
+                if candidate in grouped:
+                    failures.append(f"{task['name']}: parallel branches must join before entering a group in direct code")
+                    break
                 visited.add(candidate)
-                pending.extend(edge['target'] for edge in task.get('transitions', []) if edge['source'] == candidate and _edge_type(edge) != 'error')
+                if candidate not in terminals:
+                    pending.extend(target for source, target, kind in graph if source == candidate and (grouped or kind != 'error'))
     if failures:
         raise ValueError('Raw Python export cannot preserve these behaviors yet: ' + '; '.join(failures))
 
@@ -769,7 +825,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
             add('Kafka client', ['aiokafka'], 'python -m pip install aiokafka')
     http_configs = [*(resources.get('http') or []), *(a.get('config') or {} for t in project.get('tasks',[]) for a in t.get('activities',[]) if a.get('type') in {'http','http_listener','rest','soap'})]
     def setting_values(value):
-        binding = re.fullmatch(r'\$\{properties\.([^}]+)\}', str(value))
+        binding = re.fullmatch(r'\$\{(?:properties\.)?([^}]+)\}', str(value))
         if not binding:
             return {str(value).lower()}
         return {str(prop.get('value')).lower() for profile in (project.get('properties') or {}).values()
@@ -808,9 +864,12 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
     if any(str(c.get('authentication','')).lower()=='jwt' or c.get('oauthClientAuthentication') == 'private_key_jwt' for c in http_configs):add('JWT authentication',['jwt','cryptography'],'python -m pip install PyJWT cryptography')
     if any(str(c.get('authentication','')).lower()=='ldap' for c in http_configs):add('LDAP authentication',['ldap3'],'python -m pip install ldap3')
     if any(str(c.get('authentication','')).lower()=='ntlm' for c in http_configs):add('NTLM authentication',['httpx_ntlm'],'python -m pip install httpx-ntlm')
-    if any(str(c.get('httpVersion',''))=='2' for c in http_configs):add('HTTP/2',['h2'],'python -m pip install h2')
-    if any(str(c.get('httpVersion',''))=='2' for c in http_configs) and any(kind == 'http_listener' or kind == 'rest' and op == 'receiver' for kind,op in activity_pairs):add('HTTP/2 server',['hypercorn'],'python -m pip install hypercorn')
-    if any('3' in setting_values(c.get('httpVersion')) for c in http_configs):
+    http_versions = set().union(*(setting_values(config.get('httpVersion')) for config in http_configs))
+    if '2' in http_versions:
+        add('HTTP/2', ['h2'], 'python -m pip install h2')
+        if any(kind == 'http_listener' or (kind, op) in {('rest', 'receiver'), ('soap', 'service')} for kind, op in activity_pairs):
+            add('HTTP/2 server', ['hypercorn'], 'python -m pip install hypercorn')
+    if '3' in http_versions:
         add('HTTP/3 transport',['hypercorn','aioquic'],'python -m pip install hypercorn aioquic')
     if ('http', 'websocket_exchange') in activity_pairs:
         add('WebSocket client',['websockets'],'python -m pip install "websockets>=15,<18"')
@@ -822,13 +881,27 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
     if any(kind == 'kafka' for kind, _ in activity_pairs) and needs_external('kafka'): add_kafka()
     if any(kind == 'pubsub' for kind, _ in activity_pairs): add('Google Pub/Sub client', ['google.cloud.pubsub_v1', 'google.oauth2'], 'python -m pip install google-cloud-pubsub google-auth')
     if any(kind == 'sftp' for kind, _ in activity_pairs): add('SFTP client', ['paramiko'], 'python -m pip install paramiko')
-    if any(kind == 'excel' for kind, _ in activity_pairs): add('Excel reader', ['openpyxl'], 'python -m pip install openpyxl')
+    excel_configs = [activity.get('config') or {} for task in project.get('tasks', [])
+                     for activity in task.get('activities', []) if activity.get('type') == 'excel']
+    if excel_configs:
+        if any(str(config.get('filePath') or config.get('path') or '').lower().endswith('.xls') for config in excel_configs):
+            add('Legacy Excel reader', ['xlrd'], 'python -m pip install xlrd')
+        if any(not str(config.get('filePath') or config.get('path') or '').lower().endswith('.xls') for config in excel_configs):
+            add('Excel reader', ['openpyxl'], 'python -m pip install openpyxl')
     if any(kind == 'snowflake' for kind, _ in activity_pairs): add('Snowflake client', ['snowflake.connector'], 'python -m pip install snowflake-connector-python')
     if any(kind == 'amqp' for kind, _ in activity_pairs):
-        amqp_config = (resources.get('amqp') or [{}])[0]
-        mode = str(amqp_config.get('brokerType') or amqp_config.get('provider') or '').lower()
-        if 'azure' in mode: add('Azure Service Bus AMQP client', ['azure.servicebus'], 'python -m pip install azure-servicebus')
-        elif needs_external('amqp'): add('AMQP client', ['pika', 'azure.servicebus'], 'python -m pip install pika  # or azure-servicebus', any_module=True)
+        for config in resources.get('amqp') or [{}]:
+            if config.get('mode') == 'memory':
+                continue
+            brokers = setting_values(config.get('brokerType') or 'Qpid-1-0')
+            versions = setting_values(config.get('amqpVersion') or 'AMQP-0-9-1')
+            if 'azuresb-1-0' in brokers:
+                add('Azure Service Bus AMQP client', ['azure.servicebus', 'azure.identity'],
+                    'python -m pip install azure-servicebus azure-identity')
+            if 'rabbitmq' in brokers and 'amqp-0-9-1' in versions:
+                add('RabbitMQ AMQP 0.9.1 client', ['pika'], 'python -m pip install pika')
+            if brokers - {'rabbitmq', 'azuresb-1-0'} or ('rabbitmq' in brokers and versions - {'amqp-0-9-1'}):
+                add('AMQP 1.0 client', ['proton'], 'python -m pip install python-qpid-proton')
     sap_sources = {value.strip().replace(' ', '') for task in project.get('tasks', []) for activity in task.get('activities', [])
                    if activity.get('type') == 'sap' and activity.get('config', {}).get('operation') == 'idoc_listener'
                    for value in setting_values(activity.get('config', {}).get('messagingSource'))}
@@ -884,6 +957,14 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
     configurations += [activity.get('config') or {} for task in project.get('tasks', []) for activity in task.get('activities', [])]
     for cfg in configurations:
         external.extend(str(cfg[key]) for key in certificate_keys if cfg.get(key))
+    sftp_configs = [*(resources.get('sftp') or []), *(activity.get('config') or {}
+                    for task in project.get('tasks', []) for activity in task.get('activities', [])
+                    if activity.get('type') == 'sftp')]
+    for cfg in sftp_configs:
+        if cfg.get('knownHostsFile'):
+            external.append(str(cfg['knownHostsFile']))
+        if not cfg.get('privateKeyFile') and cfg.get('privateKeyPath'):
+            external.append(str(cfg['privateKeyPath']))
     return checks, sorted(set(external))
 
 
@@ -1026,7 +1107,10 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         if 'ems' in sap_sources: jms_operations.add('queue_receiver')
         if 'jms' in sap_sources: jms_operations.add('receive_message')
         jms_kinds = ({kind for kind in ('ems', 'jms') if kind in operations_by_kind} | (sap_sources & {'ems', 'jms'}))
-        connector_source = _specialize_module((root / 'connectors.py').read_text(encoding='utf-8'), {
+        connector_source = (root / 'connectors.py').read_text(encoding='utf-8').replace(
+            'from ..google_pubsub import', 'from .native.google_pubsub import').replace(
+            'from ..kafka_payload import', 'from .kafka_payload import')
+        connector_source = _specialize_module(connector_source, {
             'jms': {'operation': jms_operations, 'kind': jms_kinds or {'ems', 'jms'}},
             'sap': {'operation': operations_by_kind.get('sap', set())},
             'kafka': {'operation': kafka_operations},
@@ -1079,10 +1163,14 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                                'data_formats.py', 'faults.py', 'mapper.py', 'schema_validation.py',
                                'xsd_catalog.py', 'xsd_openapi.py'})
     if 'file' in capabilities: native_modules.add('file_operations.py')
+    if 'excel' in capabilities: native_modules.add('excel_activity.py')
+    if any(operation.startswith('read_batch_') for operation in operations_by_kind.get('file', ())):
+        native_modules.add('file_batches.py')
     if 'transfer' in capabilities: native_modules.update({'transfer.py','sftp.py','file_operations.py'})
     if 'http_response' in capabilities:native_modules.add('http_messages.py')
     if capabilities & {'http_client','inbound_http'}: native_modules.update({'http_transport.py','http3_client.py','http_messages.py','rest_contract.py','mapper.py','http_contracts.py','schema_validation.py','data_formats.py','faults.py','http_policy.py','http_listener.py','openapi_xml.py','http_streams.py','xsd_catalog.py'})
     if 'inbound_http' in capabilities: native_modules.update({'http_server.py','http1_protocol.py','http2_server.py','mapper.py','api_docs.py','api_docs_ui.py','swagger_assets.py','xsd_openapi.py'})
+    if 'faults' in capabilities: native_modules.add('faults.py')
     if 'data_formats' in capabilities:native_modules.update({'data_formats.py','faults.py','mapper.py','schema_validation.py','xsd_openapi.py','xsd_catalog.py'})
     if 'avro' in capabilities: native_modules.add('avro_activity.py')
     if any(activity.get('config', {}).get('operation') in {'deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'} for task in project.get('tasks', []) for activity in task.get('activities', [])):
@@ -1091,19 +1179,29 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
         native_modules.add('platform_connectors.py')
     if basic_operations & {'asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'}:
         native_modules.update({'event_contracts.py', 'http_contracts.py', 'schema_validation.py'})
+    if basic_operations & {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
+        native_modules.add('payload_codecs.py')
+    if basic_operations & {'watermark_read', 'watermark_save'}:
+        native_modules.add('watermark_state.py')
     if any(operation.startswith(('edi_', 'as2_')) for operation in basic_operations):
         native_modules.update({'trading_partner.py', 'edi.py', 'edi_ack.py', 'as2_ledger.py'})
     if any(activity.get('type') == 'sftp' for task in project.get('tasks', []) for activity in task.get('activities', [])):
         native_modules.add('sftp.py')
     if 'sap' in capabilities: native_modules.update({'sap.py', 'java_bridge.py'})
     if 'jms' in capabilities: native_modules.add('java_bridge.py')
+    if 'pubsub' in capabilities: native_modules.add('google_pubsub.py')
+    if 'kafka' in capabilities:
+        # Kafka's wire codecs use only the standard library. Keep them beside
+        # the generated connector for both literal and profile-selected modes.
+        for module in ('kafka_payload.py', 'faults.py'):
+            files[f'application/{module}'] = Path(__file__).with_name(module).read_bytes()
     if 'java' in capabilities: native_modules.add('java_activity.py')
     if 'jdbc' in capabilities: native_modules.update({'jdbc.py', 'java_bridge.py','snowflake.py'})
     if 'snowflake' in capabilities: native_modules.add('snowflake.py')
     if 'snowflake.py' in native_modules or 'jdbc.py' in native_modules: native_modules.add('sql_bindings.py')
     if 'amqp' in capabilities: native_modules.add('amqp.py')
     if 'script_transform' in capabilities or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[])):
-        native_modules.update({'script_transform.py','transform_libraries.py','transform_engine.py','transform_stream.py','mapper.py','schema_validation.py','data_formats.py','faults.py','xsd_catalog.py','xsd_openapi.py','retry_policy.py'})
+        native_modules.update({'script_transform.py','transform_libraries.py','transform_engine.py','transform_stream.py','mapper.py','schema_validation.py','data_formats.py','file_batches.py','faults.py','xsd_catalog.py','xsd_openapi.py','retry_policy.py'})
     if any(activity.get('type') == 'json' and any(activity.get('config', {}).get(flag) for flag in ('validateInput', 'validateOutput')) for task in project.get('tasks', []) for activity in task.get('activities', [])):
         native_modules.add('mapper.py')
     if 'mapper' in capabilities or any(task.get('groups') or any(edge.get('type') == 'success_condition' for edge in task.get('transitions', [])) for task in project.get('tasks', [])) or any(
@@ -1446,6 +1544,24 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     f'            group_indices[{group_id!r}] += 1',
                     f'            ctx.iteration_focus[{group_id!r}] = (current_element, None, None, group_indices[{group_id!r}], None)',
                 ])
+        exit_fanouts = {plan['exit_source']: plan['exit_targets'] for plan in group_plans if len(plan['exit_targets']) > 1}
+        graph_edges = [(edge['source'], edge['target'], _edge_type(edge)) for edge in task['transitions']]
+        terminals = [node['id'] for node in task['activities'] if node['type'] in ('end', 'http_response')]
+
+        def parallel_lines(fork):
+            return [
+                f'plan = parallel_plan({graph_edges!r}, targets, {terminals!r}, boundary=stop_at, fork={fork})',
+                'async def run_branch(target, stop, value):',
+                '    child = ctx.fork()',
+                '    child.last = value',
+                '    return await run(child, start_at=target, stop_at=stop)',
+                'branch_results = await execute_parallel(plan, run_branch, ctx.last, stop_at)',
+                'join = plan["join"]',
+                'ctx.last = branch_results[-1] if branch_results else ctx.last',
+                'if join is None: return ctx.last',
+                'current = join',
+            ]
+
         for index, activity in enumerate(task['activities']):
             prefix = 'if' if index == 0 else 'elif'
             config = _runtime_activity_config(activity)
@@ -1575,8 +1691,11 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                     f'                        current = {catch["id"]!r}',
                 ])
             lines.extend(['                if current is None: raise', '            else:', f'                ctx.record({activity["id"]!r}, result)'])
+            exits = [plan for plan in group_plans if plan['exit_source'] == activity['id']]
             if activity['type'] in ('end', 'http_response'):
                 lines.append('                return result')
+            elif activity['id'] in exit_fanouts:
+                lines.extend(f'                {line}' for line in _direct_group_exit_lines(exits, (activity['id'],)))
             elif conditional or no_match or len(ordinary_targets) > 1:
                 lines.append('                targets = []')
                 for edge in conditional:
@@ -1587,23 +1706,12 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
                               '                if len(targets) < 2:',
                               '                    current = targets[0] if targets else None',
                               '                    continue'])
-                graph_edges = [(edge['source'], edge['target'], _edge_type(edge)) for edge in task['transitions']]
-                terminals = [node['id'] for node in task['activities'] if node['type'] in ('end', 'http_response')]
-                lines.extend([
-                    f'                plan = parallel_plan({graph_edges!r}, targets, {terminals!r}, boundary=stop_at, fork=current)',
-                    '                async def run_branch(target, stop, value):',
-                    '                    child = ctx.fork()',
-                    '                    child.last = value',
-                    '                    return await run(child, start_at=target, stop_at=stop)',
-                    '                branch_results = await execute_parallel(plan, run_branch, ctx.last, stop_at)',
-                    '                join = plan["join"]',
-                    '                ctx.last = branch_results[-1] if branch_results else ctx.last',
-                    '                if join is None: return ctx.last',
-                    '                current = join',
-                ])
+                lines.extend(f'                {line}' for line in parallel_lines('current'))
             else:
-                exits = [plan for plan in group_plans if plan['exit_source'] == activity['id']]
                 lines.extend(f'                {line}' for line in _direct_group_exit_lines(exits, ordinary))
+        for source, targets in exit_fanouts.items():
+            lines.extend([f'        elif current == {(source,)!r}:', f'            targets = {targets!r}',
+                          *(f'            {line}' for line in parallel_lines(repr(source)))])
         lines.extend([
             '        else:',
             '            raise RuntimeError(f"Unknown activity {current!r} in {TASK_NAME}")',
@@ -1630,12 +1738,13 @@ def raw_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str
 
 
 ENGINE_CAPABILITY_MODULES = {
-    'file': 'file_operations', 'ftp': 'transfer', 'sftp': 'transfer',
+    'file': 'file_operations', 'ftp': 'transfer', 'sftp': 'transfer', 'excel': 'excel_activity',
     'script_transform': 'script_transform', 'sap': 'sap', 'snowflake': 'snowflake',
     'jdbc': 'jdbc', 'amqp': 'amqp', 'ems': 'java_bridge',
     'http': 'http_transport', 'rest': 'http_transport', 'soap': 'http_transport', 'http_listener': 'http_server',
     'http_response': 'http_messages',
     'jms': 'java_bridge', 'java': 'java_activity', 'pubsub': 'google_pubsub', 'basic': 'message_state',
+    'kafka': 'kafka_payload',
 }
 
 
@@ -1724,13 +1833,25 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
     groups = {group['type'] for task in project.get('tasks', []) for group in task.get('groups', [])}
     if 'transaction_jdbc' in groups:
         kinds.add('jdbc')
-    optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner'}
+    for task in project.get('tasks', []):
+        for activity in task.get('activities', []):
+            cfg = activity.get('config') or {}
+            if activity['type'] == 'sap' and cfg.get('operation') == 'idoc_listener':
+                kinds.update(_sap_messaging_sources(cfg))
+    optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state'}
     pending = {'runtime', 'models', 'mapper', 'time_utils'}
     pending.update(module for kind, module in ENGINE_CAPABILITY_MODULES.items() if kind in kinds)
+    if any(activity['type'] == 'file' and (activity.get('config', {}).get('operation') or '').startswith('read_batch_')
+           for task in project.get('tasks', []) for activity in task.get('activities', [])):
+        pending.add('file_batches')
     operations = {a.get('config', {}).get('operation') or '' for task in project.get('tasks', [])
                   for a in task.get('activities', []) if a['type'] == 'basic'}
     if operations & {'asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'}:
         pending.add('event_contracts')
+    if operations & {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
+        pending.add('payload_codecs')
+    if operations & {'watermark_read', 'watermark_save'}:
+        pending.add('watermark_state')
     if any(operation.startswith(('s3_', 'sqs_', 'cdc_')) for operation in operations):
         pending.add('platform_connectors')
     if any(operation.startswith(('edi_', 'as2_')) for operation in operations):

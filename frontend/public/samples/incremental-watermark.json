@@ -1,0 +1,64 @@
+{
+  "id": "sample-incremental-watermark",
+  "name": "Incremental Import with Watermarks",
+  "description": "Resume a five-order import across executions and handle a stale watermark version.",
+  "active_environment": "local",
+  "active_task_id": "Import-Next-Page",
+  "packaging": {
+    "artifact_name": "incremental-watermark",
+    "version": "1.0.0",
+    "format": "mpkg"
+  },
+  "tasks": [{
+    "id": "Import-Next-Page",
+    "name": "Import-Next-Page",
+    "kind": "subtask",
+    "package_path": "Watermark-Examples",
+    "description": "Writes one page of sample orders, saves the offset, and reports conflicts. Provide sampleDirectory to start with a different local store.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "sampleDirectory": {
+          "type": "string"
+        },
+        "simulateConflict": {
+          "type": "boolean"
+        }
+      }
+    },
+    "task_variables": [
+      {"name":"sampleDirectory","data_type":"string","value":""},
+      {"name":"offset","data_type":"integer","value":0},
+      {"name":"page","data_type":"array","value":[]},
+      {"name":"sourceRows","data_type":"array","value":[{"id":1,"customer":"Alpha"},{"id":2,"customer":"Beta"},{"id":3,"customer":"Gamma"},{"id":4,"customer":"Delta"},{"id":5,"customer":"Epsilon"}]}
+    ],
+    "activities": [
+      {"id":"Start","name":"Start","type":"start","position":{"x":55,"y":160},"config":{}},
+      {"id":"Set-Sample-Directory","name":"Set-Sample-Directory","type":"basic","position":{"x":220,"y":160},"config":{"operation":"assign","variable":"sampleDirectory","inputMappings":{"value":"coalesce(jsonPointer(${input}, \"/sampleDirectory\", \"\"), \"~/.mina-samples/watermark-import\")"}}},
+      {"id":"Read-Watermark","name":"Read-Watermark","type":"basic","position":{"x":420,"y":160},"config":{"operation":"watermark_read","watermarkNamespace":"sample.incremental-orders","inputMappings":{"watermarkStore":"concat(${vars.sampleDirectory}, \"/orders.sqlite3\")","watermarkKey":"\"orders\""}}},
+      {"id":"Resolve-Offset","name":"Resolve-Offset","type":"basic","position":{"x":625,"y":160},"config":{"operation":"assign","variable":"offset","inputMappings":{"value":"coalesce(${Read-Watermark.watermark}, 0)"}}},
+      {"id":"Fetch-Next-Page","name":"Fetch-Next-Page","type":"basic","position":{"x":820,"y":160},"config":{"operation":"assign","variable":"page","inputMappings":{"value":"subsequence(${vars.sourceRows}, ${vars.offset}, add(${vars.offset}, 2))"}}},
+      {"id":"Write-Page","name":"Write-Page","type":"file","position":{"x":1015,"y":160},"config":{"operation":"write","createDirectories":true,"overwrite":true,"inputMappings":{"path":"concat(${vars.sampleDirectory}, \"/orders-from-\", ${vars.offset}, \".json\")","textContent":"${vars.page}"}}},
+      {"id":"Simulate-Competing-Save","name":"Simulate-Competing-Save","type":"basic","position":{"x":1220,"y":335},"config":{"operation":"watermark_save","watermarkNamespace":"sample.incremental-orders","inputMappings":{"watermarkStore":"concat(${vars.sampleDirectory}, \"/orders.sqlite3\")","watermarkKey":"\"orders\"","expectedVersion":"${Read-Watermark.version}","watermark":"add(${vars.offset}, count(${vars.page}))"}}},
+      {"id":"Save-Watermark","name":"Save-Watermark","type":"basic","position":{"x":1440,"y":160},"config":{"operation":"watermark_save","watermarkNamespace":"sample.incremental-orders","inputMappings":{"watermarkStore":"concat(${vars.sampleDirectory}, \"/orders.sqlite3\")","watermarkKey":"\"orders\"","expectedVersion":"${Read-Watermark.version}","watermark":"add(${vars.offset}, count(${vars.page}))"}}},
+      {"id":"End-Saved","name":"End-Saved","type":"end","position":{"x":1680,"y":100},"config":{"inputMappings":{"status":"\"saved\"","previousOffset":"${vars.offset}","watermark":"${Save-Watermark.watermark}","version":"${Save-Watermark.version}","writtenCount":"count(${vars.page})","outputFile":"${Write-Page.path}"}}},
+      {"id":"Report-Conflict","name":"Report-Conflict","type":"log","position":{"x":1680,"y":260},"config":{"level":"WARN","message":"A competing execution saved version ${Save-Watermark.version}. Resume from offset ${Save-Watermark.watermark}.","includePayload":false}},
+      {"id":"End-Conflict","name":"End-Conflict","type":"end","position":{"x":1900,"y":260},"config":{"inputMappings":{"status":"\"conflict\"","previousOffset":"${vars.offset}","watermark":"${Save-Watermark.watermark}","version":"${Save-Watermark.version}","writtenCount":"count(${vars.page})","outputFile":"${Write-Page.path}"}}},
+      {"id":"End-Up-To-Date","name":"End-Up-To-Date","type":"end","position":{"x":1015,"y":390},"config":{"inputMappings":{"status":"\"up-to-date\"","previousOffset":"${vars.offset}","watermark":"${Read-Watermark.watermark}","version":"${Read-Watermark.version}","writtenCount":"count(${vars.page})"}}}
+    ],
+    "transitions": [
+      {"id":"Begin","source":"Start","target":"Set-Sample-Directory","type":"success"},
+      {"id":"Read-Cursor","source":"Set-Sample-Directory","target":"Read-Watermark","type":"success"},
+      {"id":"Resolve-Cursor","source":"Read-Watermark","target":"Resolve-Offset","type":"success"},
+      {"id":"Fetch-Page","source":"Resolve-Offset","target":"Fetch-Next-Page","type":"success"},
+      {"id":"Process-Page","source":"Fetch-Next-Page","target":"Write-Page","type":"success_condition","condition":"count(${vars.page}) > 0"},
+      {"id":"Nothing-New","source":"Fetch-Next-Page","target":"End-Up-To-Date","type":"success_no_match"},
+      {"id":"Simulate-Conflict","source":"Write-Page","target":"Simulate-Competing-Save","type":"success_condition","condition":"jsonPointer(${input}, \"/simulateConflict\", false()) = true()"},
+      {"id":"Normal-Save","source":"Write-Page","target":"Save-Watermark","type":"success_no_match"},
+      {"id":"Try-Original-Version","source":"Simulate-Competing-Save","target":"Save-Watermark","type":"success"},
+      {"id":"Saved","source":"Save-Watermark","target":"End-Saved","type":"success_condition","condition":"${Save-Watermark.saved} = true()"},
+      {"id":"Stale-Version","source":"Save-Watermark","target":"Report-Conflict","type":"success_no_match"},
+      {"id":"Return-Conflict","source":"Report-Conflict","target":"End-Conflict","type":"success"}
+    ]
+  }]
+}

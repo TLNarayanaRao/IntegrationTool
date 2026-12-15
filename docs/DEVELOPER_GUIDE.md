@@ -8,7 +8,9 @@ remains separate.
 The source map covers every palette activity, every group type and the built-in
 function catalog, plus tasks, Run/Stop, continuous listeners, Debug/test bench,
 Job Data, mapping, suggestions, drag-and-drop, persistence, logs and both Python
-archive modes. Source paths are relative to the repository. Line numbers are
+archive modes. It also traces the sample gallery and tool fixtures, MYPYUnit
+execution, file batch cursors, watermarks and Control Plane rolling recovery.
+Source paths are relative to the repository. Line numbers are
 computed at documentation build time; use the accompanying symbol/search anchor
 if you have a different checkout. No source file contents are served by the site.
 

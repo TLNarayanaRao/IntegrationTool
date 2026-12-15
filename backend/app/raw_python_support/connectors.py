@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any
 from .observability import inject_messaging
+from ..google_pubsub import create_client as create_pubsub_client, project_id as pubsub_project_id, publisher_batch_delay
 
 
 _MEMORY_KAFKA: dict[str, asyncio.Queue] = {}
@@ -317,7 +318,7 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any, ctx=N
     operation = {'send': 'publish', 'get': 'receive'}.get(operation, operation)
     if cfg.get('confirmOnSuccess'):
         cfg = {**cfg, 'maxMessages': 1}
-    topic = str(cfg.get('topic') or connection.get('topic') or '')
+    topic = str(cfg.get('destination') or cfg.get('topic') or connection.get('topic') or '')
     if not topic: raise ValueError('Kafka topic is required')
     if connection.get('mode') == 'memory':
         queue = _MEMORY_KAFKA.setdefault(topic, asyncio.Queue())
@@ -346,6 +347,8 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any, ctx=N
         raise RuntimeError('Kafka requires the optional aiokafka package') from error
     servers = connection.get('bootstrapServers') or connection.get('bootstrap_servers') or 'localhost:9092'
     if operation == 'publish':
+        from ..kafka_payload import encode_kafka_value
+
         publish_started = asyncio.get_running_loop().time()
         options = {
             'bootstrap_servers': servers,
@@ -384,10 +387,9 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any, ctx=N
                 producer_reused = True
         try:
             producer_ready = loop.time()
-            message = cfg.get('message', payload)
-            data = message if isinstance(message, bytes) else message.encode() if isinstance(message, str) else json.dumps(message, separators=(',', ':'), default=str).encode()
-            key = cfg.get('key')
-            key_bytes = key if isinstance(key, bytes) else str(key).encode() if key is not None else None
+            message = cfg.get('data', cfg.get('message', payload))
+            data = encode_kafka_value(message, cfg.get('valueSerializer'))
+            key_bytes = encode_kafka_value(cfg.get('key'), cfg.get('keySerializer'))
             active_headers = inject_messaging(dict(cfg.get('headers') or {}))
             headers = [(str(name), value if isinstance(value, bytes) else str(value).encode()) for name, value in active_headers.items()]
             raw_wait = cfg.get('waitForDelivery', False)
@@ -415,9 +417,13 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any, ctx=N
         finally:
             if one_shot: await producer.stop()
     if operation == 'receive':
+        from ..kafka_payload import decode_kafka_value
+
         custom = cfg.get('assignCustomPartition', False)
         custom = custom if isinstance(custom, bool) else str(custom).lower() in ('true', '1', 'yes', 'on')
-        managed = bool(cfg.get('confirmOnSuccess'))
+        managed = (bool(cfg.get('confirmOnSuccess')) or cfg.get('acknowledge') is False
+                   or str(cfg.get('acknowledgeMode', '')).strip().lower()
+                   in {'client', 'manual', 'explicit client', 'explicit client dups ok'})
         group_id = cfg.get('groupId') or connection.get('groupId') or 'mina'
         security = {name: connection[key] for name, key in (
             ('security_protocol', 'securityProtocol'), ('sasl_mechanism', 'saslMechanism'),
@@ -440,25 +446,43 @@ async def kafka(operation: str, connection: dict, cfg: dict, payload: Any, ctx=N
                     for partition in partitions: consumer.seek(partition, int(cfg.get('customOffset') or 0))
                 elif position == 'beginning': await consumer.seek_to_beginning(*partitions)
                 else: await consumer.seek_to_end(*partitions)
-            batch = await consumer.getmany(timeout_ms=int(cfg.get('timeoutMs') or 30000),
-                                           max_records=max(1, int(cfg.get('maxMessages') or 1)))
+            timeout_ms = cfg.get('timeoutMs')
+            if timeout_ms in (None, ''):
+                timeout_ms = float(cfg.get('timeout', 1)) * 1000
+            batch = await consumer.getmany(timeout_ms=max(0, int(timeout_ms)),
+                                           max_records=max(1, min(10000, int(cfg.get('maxMessages') or 1))))
             records = [record for partition in batch.values() for record in partition]
-            values = [record.value.decode(errors='replace') if record.value is not None else None for record in records]
-            result = {'topic': topic, 'count': len(values), 'messages': values}
+            messages = [
+                {'id': f'{record.topic}:{record.partition}:{record.offset}',
+                 'topic': record.topic, 'partition': record.partition, 'offset': record.offset,
+                 'timestamp': record.timestamp, 'headers': dict(record.headers or ()),
+                 'key': decode_kafka_value(record.key, cfg.get('keyDeserializer')),
+                 'data': decode_kafka_value(record.value, cfg.get('valueDeserializer'))}
+                for record in records
+            ]
+            result = {'topic': topic, 'count': len(messages), 'messages': messages, 'ackId': None, 'ackIds': []}
             if managed and records:
                 from aiokafka import TopicPartition
                 from uuid import uuid4
-                token = str(uuid4())
-                async def settle(success):
+                remaining = len(records)
+
+                async def settle(success, record):
+                    nonlocal remaining
                     try:
                         if success:
-                            await consumer.commit({TopicPartition(record.topic, record.partition): record.offset + 1 for record in records})
+                            await consumer.commit({TopicPartition(record.topic, record.partition): record.offset + 1})
                     finally:
-                        await consumer.stop()
-                _track_delivery(ctx, token, settle)
+                        remaining -= 1
+                        if remaining == 0:
+                            await consumer.stop()
+
+                for record, message in zip(records, messages):
+                    token = str(uuid4())
+                    _track_delivery(ctx, token, partial(settle, record=record))
+                    message['ackId'] = token
+                    result['ackIds'].append(token)
+                result['ackId'] = result['ackIds'][0]
                 handed_off = True
-                result.update(ackId=token, messages=[{'data': value, 'topic': record.topic, 'partition': record.partition,
-                    'offset': record.offset, 'headers': dict(record.headers or ())} for value, record in zip(values, records)])
             if len(records) == 1:
                 from .observability import messaging_carrier
                 carrier = messaging_carrier({'headers': dict(getattr(records[0], 'headers', ()) or ())})
@@ -478,27 +502,27 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any, ctx=
         cfg = {**cfg, 'acknowledgeMode': 'Client', 'maxMessages': 1}
     try:
         from google.cloud import pubsub_v1
-        from google.oauth2 import service_account
     except ImportError as error:
         raise RuntimeError('Pub/Sub requires google-cloud-pubsub and google-auth') from error
-    service_account_json = connection.get('serviceAccountJson') or connection.get('serviceAccount')
-    info = json.loads(service_account_json) if isinstance(service_account_json, str) else service_account_json
-    project_id = str(cfg.get('projectId') or connection.get('projectId') or (info or {}).get('project_id') or '')
-    if not project_id: raise ValueError('Pub/Sub projectId is required')
+    connection = {**connection, 'projectId': cfg.get('projectId') or connection.get('projectId')}
+    if not connection.get('serviceAccountJson') and connection.get('serviceAccount'):
+        connection['serviceAccountJson'] = connection['serviceAccount']
+    if not connection.get('authenticationType') and not connection.get('emulatorHost'):
+        credential_fields = ('serviceAccountJson', 'credentialsJson', 'credentialsFile', 'serviceAccountJsonFile')
+        if not any(connection.get(key) for key in credential_fields):
+            # Older generated flows used ADC when no credential fields were saved.
+            connection['authenticationType'] = 'ADC'
+    project_id = pubsub_project_id(connection)
     if operation == 'publish':
         loop = asyncio.get_running_loop(); publish_started = loop.time()
         topic = str(cfg.get('topic') or '')
-        batch_delay = cfg.get('batchDelayThresholdMilliseconds')
-        if batch_delay in (None, ''): batch_delay = connection.get('batchDelayThresholdMilliseconds')
-        if batch_delay in (None, ''): batch_delay = 10
         publisher_config = {
+            **connection,
             'projectId': project_id,
-            'serviceAccountJson': service_account_json,
-            'endpoint': connection.get('endpoint'),
             'enableMessageOrdering': bool(cfg.get('orderingKey')),
             'batchMaxMessages': int(cfg.get('batchMaxMessages') or connection.get('batchMaxMessages') or 100),
             'batchMaxBytes': int(cfg.get('batchMaxBytes') or connection.get('batchMaxBytes') or 1048576),
-            'batchDelayThresholdMilliseconds': float(batch_delay),
+            'batchDelayThresholdMilliseconds': publisher_batch_delay(cfg, connection),
             'flowControlMaxMessages': int(cfg.get('flowControlMaxMessages') or connection.get('flowControlMaxMessages') or 1000),
             'flowControlMaxBytes': int(cfg.get('flowControlMaxBytes') or connection.get('flowControlMaxBytes') or 10485760),
         }
@@ -506,22 +530,7 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any, ctx=
         one_shot = False
         client = _PUBSUB_PUBLISHERS.get(fingerprint)
         if client is None:
-            credentials = service_account.Credentials.from_service_account_info(info) if service_account_json else None
-            kwargs = {'credentials': credentials}
-            if connection.get('endpoint'): kwargs['client_options'] = {'api_endpoint':str(connection['endpoint'])}
-            try:
-                kwargs['batch_settings'] = pubsub_v1.types.BatchSettings(
-                    max_messages=publisher_config['batchMaxMessages'], max_bytes=publisher_config['batchMaxBytes'],
-                    max_latency=max(.001, publisher_config['batchDelayThresholdMilliseconds'] / 1000),
-                )
-                kwargs['publisher_options'] = pubsub_v1.types.PublisherOptions(
-                    enable_message_ordering=publisher_config['enableMessageOrdering'],
-                    flow_control=pubsub_v1.types.PublishFlowControl(
-                        message_limit=max(1,publisher_config['flowControlMaxMessages']),
-                        byte_limit=max(1024,publisher_config['flowControlMaxBytes']),
-                        limit_exceeded_behavior=pubsub_v1.types.LimitExceededBehavior.BLOCK))
-            except (AttributeError, TypeError): pass
-            client = pubsub_v1.PublisherClient(**kwargs)
+            client = create_pubsub_client(pubsub_v1.PublisherClient, publisher_config, publisher=True)
             one_shot = len(_PUBSUB_PUBLISHERS) >= 32
             if not one_shot: _PUBSUB_PUBLISHERS[fingerprint] = client
         try:
@@ -560,10 +569,7 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any, ctx=
                 await asyncio.to_thread(close)
     if operation == 'pull':
         subscription = str(cfg.get('subscription') or '')
-        credentials = service_account.Credentials.from_service_account_info(info) if service_account_json else None
-        subscriber_options = {'credentials': credentials}
-        if connection.get('endpoint'): subscriber_options['client_options'] = {'api_endpoint':str(connection['endpoint'])}
-        client = pubsub_v1.SubscriberClient(**subscriber_options)
+        client = create_pubsub_client(pubsub_v1.SubscriberClient, connection, publisher=False)
         handed_off = False
         try:
             path = subscription if subscription.startswith('projects/') else client.subscription_path(project_id, subscription)
@@ -577,24 +583,35 @@ async def pubsub(operation: str, connection: dict, cfg: dict, payload: Any, ctx=
                                'data': message.data.decode(errors='replace'), 'ackId': item.ack_id,
                                'attributes': dict(getattr(message, 'attributes', None) or {}),
                                'publishTime': published.isoformat() if published else None})
-            mode = str(cfg.get('acknowledgeMode') or 'Auto').lower()
-            if mode not in ('client','manual','explicit client','explicit client dups ok') and cfg.get('acknowledge') is not False and response.received_messages:
+            mode = str(cfg.get('acknowledgeMode') or 'Auto').strip().lower()
+            manual = mode in ('client', 'manual', 'explicit client', 'explicit client dups ok') or cfg.get('acknowledge') is False
+            if not manual and response.received_messages:
                 await asyncio.to_thread(client.acknowledge, request={'subscription':path,
                     'ack_ids':[item.ack_id for item in response.received_messages]})
-            first = values[0] if values else {}
-            if first and cfg.get('confirmOnSuccess'):
-                ack_ids = [item.ack_id for item in response.received_messages]
-                async def settle(success):
+            if manual and values and ctx is not None:
+                from uuid import uuid4
+
+                outstanding = len(values)
+
+                async def settle(success, native_handle):
+                    nonlocal outstanding
                     try:
-                        request = {'subscription': path, 'ack_ids': ack_ids}
+                        request = {'subscription': path, 'ack_ids': [native_handle]}
                         if success:
                             await asyncio.to_thread(client.acknowledge, request=request)
                         else:
                             await asyncio.to_thread(client.modify_ack_deadline, request={**request, 'ack_deadline_seconds': 0})
                     finally:
-                        await asyncio.to_thread(client.transport.close)
-                _track_delivery(ctx, first['ackId'], settle)
+                        outstanding -= 1
+                        if outstanding == 0:
+                            await asyncio.to_thread(client.transport.close)
+
+                for record in values:
+                    handle = uuid4().hex
+                    _track_delivery(ctx, handle, partial(settle, native_handle=record['ackId']))
+                    record['ackId'] = handle
                 handed_off = True
+            first = values[0] if values else {}
             result = {'subscription': path, 'count': len(values), 'messages': values,
                       'MessageID': first.get('messageId'), 'PublishTime': first.get('publishTime'),
                       'Data': first.get('data'), 'Attributes': first.get('attributes', {}),

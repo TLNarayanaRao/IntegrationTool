@@ -28,9 +28,15 @@ from pathlib import Path
 from typing import Any
 
 
-from .native.variable_state import SharedVariables
+def _new_shared_variables():
+    if __package__ == 'app.raw_python_support':
+        from ..variable_state import SharedVariables
+    else:
+        from .native.variable_state import SharedVariables
+    return SharedVariables()
 
-_SHARED_VARIABLES = SharedVariables()
+
+_SHARED_VARIABLES = _new_shared_variables()
 
 
 def _bool(value: Any, default: bool = False) -> bool:
@@ -86,34 +92,11 @@ async def data_activity_async(kind,operation,cfg,payload,cursors=None,activity_i
 
 
 def excel_read(cfg: dict) -> dict:
-    try: from openpyxl import load_workbook
-    except ImportError as error: raise RuntimeError('Excel Read requires the optional openpyxl package') from error
-    path = Path(str(cfg.get('filePath') or '')).expanduser()
-    book = load_workbook(path, read_only=True, data_only=_bool(cfg.get('dataOnly'), True))
-    try:
-        selected = [book[str(cfg['sheetName'])]] if cfg.get('sheetName') else list(book.worksheets)
-        header_row = max(1, int(cfg.get('headerRow') or 1))
-        start_row = max(header_row + 1, int(cfg.get('startRow') or header_row + 1))
-        maximum = max(0, int(cfg.get('maximumRows') or 0))
-        sheets = []
-        for sheet in selected:
-            headers = [str(cell.value if cell.value is not None else f'column{cell.column}') for cell in sheet[header_row]]
-            rows = []
-            for values in sheet.iter_rows(min_row=start_row, values_only=True):
-                if _bool(cfg.get('skipBlankRows'), True) and not any(value is not None for value in values): continue
-                row: dict[str, Any] = {}
-                for key, value in zip(headers, values):
-                    target = row
-                    parts = key.split('.') if _bool(cfg.get('nestedHeaders'), True) else [key]
-                    for part in parts[:-1]: target = target.setdefault(part, {})
-                    target[parts[-1]] = value
-                rows.append(row)
-                if maximum and len(rows) >= maximum: break
-            sheets.append({'name': sheet.title, 'headers': headers, 'rows': rows, 'rowCount': len(rows)})
-        return {'workbook': {'fileName': path.name, 'sheetCount': len(sheets), 'sheets': sheets}}
-    finally:
-        book.close()
-
+    if __package__ == 'app.raw_python_support':
+        from ..excel_activity import read_excel
+    else:
+        from .native.excel_activity import read_excel
+    return read_excel(cfg)
 
 
 def transfer(kind: str, operation: str, connection: dict, cfg: dict, *, cancel=None) -> dict:
