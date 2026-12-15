@@ -105,6 +105,9 @@
     "global-agent@3": "4.1.8",
     "minimatch@>=7 <11.0.8": "11.0.10",
     "tar@7": "8.0.4",
-    "picomatch": "$picomatch"
+    "picomatch": "$picomatch",
+    "app-builder-lib@26.18.0": {
+      "semver@7": "^7.8.6"
+    }
   }
 }

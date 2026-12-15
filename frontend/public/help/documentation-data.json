@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "d5f08a7a69c165d7a775122f7f8ae481aa6e66e2fa3e26da1f1d6d61ef81b6aa",
+  "fingerprint": "7b26fbb0b2a8b9abca5d9f33d24bd7ed59e9e1ef879838c8306a12a14c9a0c2f",
   "counts": {
     "activities": 147,
     "groups": 15,
@@ -68082,6 +68082,22 @@
             {
               "kind": "heading",
               "text": "Web dependency security update"
+            },
+            {
+              "kind": "heading",
+              "text": "Frontend npm dependencies"
+            },
+            {
+              "kind": "p",
+              "text": "The frontend lockfile uses the patched `semver` 6.x and 7.x releases for [CVE-2026-137201](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). The existing Electron Builder release declares a narrower 7.x range. A scoped npm override supplies patched 7.x to app-builder-lib. Dependencies that use 5.x or 6.x keep those major versions. Revisit the override after upgrading to an Electron Builder release whose app-builder-lib already accepts a patched version."
+            },
+            {
+              "kind": "p",
+              "text": "From `frontend`, run `npm ci` and `npm audit --package-lock-only --include=dev --audit-level=moderate`. The GitHub Actions workflow runs the same audit on dependency pull requests and daily to catch advisories published after a lockfile was committed. The audit includes development dependencies because they build the installer."
+            },
+            {
+              "kind": "heading",
+              "text": "Python web dependencies"
             },
             {
               "kind": "p",

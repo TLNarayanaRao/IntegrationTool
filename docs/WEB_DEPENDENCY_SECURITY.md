@@ -1,5 +1,22 @@
 # Web dependency security update
 
+## Frontend npm dependencies
+
+The frontend lockfile uses the patched `semver` 6.x and 7.x releases for
+[CVE-2026-137201](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+The existing Electron Builder release declares a narrower 7.x range. A scoped
+npm override supplies patched 7.x to app-builder-lib. Dependencies that use
+5.x or 6.x keep those major versions. Revisit the override after upgrading to
+an Electron Builder release whose app-builder-lib already accepts a patched version.
+
+From `frontend`, run `npm ci` and
+`npm audit --package-lock-only --include=dev --audit-level=moderate`.
+The GitHub Actions workflow runs the same audit on dependency pull requests
+and daily to catch advisories published after a lockfile was committed. The
+audit includes development dependencies because they build the installer.
+
+## Python web dependencies
+
 The Studio backend, browser runtime, and Administrator now pin the same reviewed
 web stack: FastAPI 0.141.1, Starlette 1.6.0, and python-multipart 0.0.32.
 This replaces FastAPI 0.115.12 and python-multipart 0.0.20 and explicitly pins

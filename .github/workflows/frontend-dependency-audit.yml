@@ -1,0 +1,28 @@
+name: Frontend dependency audit
+
+on:
+  pull_request:
+    paths:
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'frontend/.npmrc'
+      - 'frontend/vendor/**'
+      - '.github/workflows/frontend-dependency-audit.yml'
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Audit the frontend lockfile, including build dependencies
+        working-directory: frontend
+        run: npm audit --package-lock-only --include=dev --audit-level=moderate
