@@ -1,5 +1,12 @@
 # Web dependency security update
 
+## Release and upgrade checklist
+
+- Configure `MINA_ADMIN_API_KEY` before upgrading a shared Control Plane. The Linux setup supplies the configured key. Existing team tokens continue to work. Local owner access without a key requires an explicit `MINA_ADMIN_ALLOW_LOCAL_OWNER=1` on a private development workstation.
+- The Administrator image runs as UID and GID 10001. Back up the state volume and give this identity read and write access to the mounted state directory before switching images. Keep application code read-only. Test backup, restore and worker lifecycle under that identity.
+- Check the resolved Python environments and the final Studio payload SBOM for published advisories. Use a fresh build environment. Rebuild older installers and deployments separately.
+- Use `-PublicRelease` on the Windows build scripts for distribution. Configure the approved Windows signing identity through the build agent. Studio also requires its existing compliance review. Verify trusted, timestamped signatures on the executables and setup files. Unsigned local builds are for QA only.
+
 ## Product audit follow-up
 
 | Area | Finding | Remediation |

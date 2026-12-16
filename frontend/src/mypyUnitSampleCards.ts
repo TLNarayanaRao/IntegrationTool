@@ -1,4 +1,5 @@
 export const mypyUnitSampleCards = [
+  { title: 'Resilience Lab', description: 'Open Resilience Lab, create three test cases and run the suite. Compare normal service, recovery after one retry and the outage fallback.', cases: ['Order lookup baseline'] },
   { title: 'Exact output and field assertions', description: 'Run a real DataCompose mapping and check its full output, selected fields and branch counts.', cases: ['Verify visual mapping'] },
   { title: 'Mocked output and error routing', description: 'Return a fixed output or inject a fault. Verify which branch ran and check the fault code.', cases: ['Fixed lookup output', 'Route a lookup fault'] },
   { title: 'Retries and mock sequences', description: 'Recover on the second attempt, repeat the final mock, or see a test fail when a sequence runs out.', cases: ['Retry once and recover', 'Repeat final mock', 'Exhausted mock sequence'] },

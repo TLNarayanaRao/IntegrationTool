@@ -1,0 +1,241 @@
+"""Compile isolated routing checks from the final AI Build call graph."""
+import json
+from copy import deepcopy
+
+from .ai_activity_catalog import SOURCE_OUTPUTS
+from .mypyunit import Probes
+from .retry_policy import outbound_activity
+from .ai_rule_inference import generate_policy_samples
+
+
+def mock_response(item, request, enrichment):
+    kind, config = item['type'], item['config']
+    operation = config.get('operation')
+    if operation in ('parse', 'idoc_parser'):
+        return {'value': request} if kind == 'avro' else request
+    field = SOURCE_OUTPUTS.get((kind, operation))
+    if field == 'messages.0.data':
+        return {'messages': [{'data': request}]}
+    if field:
+        return {field: request}
+    if operation == 'render':
+        return {'content': 'sample', 'avroBytes': 'AA=='}
+    if kind in ('mapper', 'transform', 'ai_transform'):
+        return {'document': request}
+    return enrichment if enrichment is not None else {'accepted': True}
+
+
+def with_collection(value, path, items):
+    result = deepcopy(value)
+    node = result
+    for part in path[:-1]:
+        if not isinstance(node.get(part), dict):
+            node[part] = {}
+        node = node[part]
+    node[path[-1]] = items
+    return result
+
+
+def routing_cases(project, examples):
+    tasks = {task['id']: task for task in project['tasks']}
+    for router in tasks.values():
+        if not (router['name'] == 'Router' or router['name'].startswith('Router-')):
+            continue
+        main_call = next((a for a in router['activities'] if a['type'] == 'call_task'
+                          and a['id'].startswith('Call-Main')), None)
+        if not main_call:
+            continue
+        main = tasks[main_call['config']['taskId']]
+        stages = [a for a in main['activities'] if a['type'] == 'call_task']
+        if len(stages) != 5:
+            continue
+        reachable = {}
+        pending = [router]
+        while pending:
+            task = pending.pop()
+            if task['id'] in reachable:
+                continue
+            reachable[task['id']] = task
+            for item in task['activities']:
+                child = item['config'].get('taskId')
+                if item['type'] == 'call_task' and child in tasks:
+                    pending.append(tasks[child])
+        publication = tasks[stages[-1]['config']['taskId']]
+        group = next((g['config'] for g in publication['groups'] if g['id'] == 'Deliver-Items'), None)
+        for outcome, fixture in examples:
+            request = fixture['request']
+            mapped = None
+            if group and outcome == 'accepted':
+                path = group['source'][len('${input.value.'):-1].split('.')
+                transform = tasks[stages[-2]['config']['taskId']]
+                if 'value.document' in transform['activities'][-1]['config'].get('inputMappings', {}):
+                    # Transformation-End adds the envelope around the mapper result.
+                    mapped = with_collection({}, path[1:], [{'id': 1}])
+                else:
+                    request = with_collection(request, path, [{'id': 1}])
+            mocks = []
+            for task in reachable.values():
+                for item in task['activities']:
+                    kind, cfg = item['type'], item['config']
+                    if kind in ('mapper', 'transform', 'ai_transform') or not Probes.isolated_activity(kind, cfg):
+                        data = fixture.get('enrichment') if task['name'] == 'Enrichment' else None
+                        mocks.append({'task': task['id'], 'activity': item['id'],
+                                      'output': mapped if mapped and kind == 'mapper' else mock_response(item, request, data)})
+            order = [{'task': router['id'], 'activity': main_call['id']}]
+            verify = []
+            if outcome == 'accepted':
+                order.extend({'task': main['id'], 'activity': step['id']} for step in stages)
+                verify.append({**order[-1], 'times': 1})
+            else:
+                order.append({'task': main['id'], 'activity': stages[0]['id']})
+                verify.append({'task': main['id'], 'activity': stages[-1]['id'], 'times': 0})
+            destinations = [item for item in publication['activities']
+                            if outbound_activity(item['type'], item['config'].get('operation', ''))]
+            selected = fixture.get('branch')
+            for index, item in enumerate(destinations):
+                target = {'task': publication['id'], 'activity': item['id']}
+                invoked = outcome == 'accepted' and selected in (None, index)
+                verify.append({**target, 'times': int(invoked)})
+                if invoked:
+                    order.append(target)
+            for item in router['activities']:
+                if item['type'] == 'confirm' or item['config'].get('operation') in ('sqs_ack', 'cdc_ack'):
+                    order.append({'task': router['id'], 'activity': item['id']})
+            case = {'name': f'{router["name"]} · {outcome}', 'task': router['id'], 'traceInvocations': True,
+                    'input': request if isinstance(request, dict) else {'value': request},
+                    'mocks': mocks, 'verifyOrder': order, 'verify': verify}
+            if selected is not None:
+                case['name'] += ' · ' + ('match' if selected == 0 else 'otherwise')
+            if outcome != 'accepted':
+                case['assertions'] = [{'task': router['id'], 'activity': main_call['id'],
+                                       'on': 'output', 'path': '/status', 'equals': outcome}]
+            yield case
+            if outcome == 'accepted':
+                for index, item in enumerate(destinations):
+                    if selected not in (None, index):
+                        continue
+                    advanced = item['config'].get('advanced') or {}
+                    if advanced.get('retryEnabled') is not True or advanced.get('retryIntervalSeconds') not in (0, 1, 2):
+                        continue
+                    target = {'task': publication['id'], 'activity': item['id']}
+                    original = next((row for row in mocks if row['task'] == target['task'] and row['activity'] == item['id']), None)
+                    if original is None:
+                        continue
+                    fault = {'type': 'ConnectionError', 'code': 'UNAVAILABLE', 'message': 'Synthetic delivery outage'}
+                    recovery = {**target, 'sequence': [{'fault': fault}, {'output': original['output']}]}
+                    yield {**case, 'name': f'{router["name"]} · recover {item["name"]}'[:120],
+                           'mocks': [recovery if row is original else row for row in mocks],
+                           'verify': [{**row, 'times': 2} if row['task'] == target['task'] and row['activity'] == target['activity']
+                                      else row for row in verify],
+                           'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': 'UNAVAILABLE'},
+                                          {**target, 'on': 'output', 'attempt': 2, 'path': '', 'exists': True}]}
+
+
+def boundary_cases(project):
+    for task in project['tasks']:
+        for group in task['groups']:
+            if group['id'] != 'Deliver-Items':
+                continue
+            cfg = group['config']
+            path = cfg['source'][len('${input.'):-1].split('.')
+            size = cfg['batchSize']
+            target = {'task': task['id'], 'activity': group['member_activity_ids'][0]}
+            for count in sorted({0, 1, size, size + 1}):
+                yield {'name': f'Deliver {count} records', 'task': task['id'],
+                       'input': with_collection({}, path, list(range(count))),
+                       'mocks': [{**target, 'output': {'sent': True}}],
+                       'verify': [{**target, 'times': (count + size - 1) // size},
+                                  {'task': task['id'], 'activity': task['activities'][-1]['id'], 'times': 1}]}
+            for title, value in [('Missing collection', {'value': {}}),
+                                 ('Object instead of array', with_collection({}, path, {'id': 1}))]:
+                yield {'name': title, 'task': task['id'], 'input': value,
+                       'expectedStatus': 'failed', 'mocks': [{**target, 'output': {}}],
+                       'verify': [{**target, 'times': 0}]}
+            sender = next(a for a in task['activities'] if a['id'] == target['activity'])
+            if not (sender['config'].get('advanced') or {}).get('retryEnabled'):
+                yield {'name': 'Stop after second send fails', 'task': task['id'],
+                       'input': with_collection({}, path, list(range(2 * size + 1))),
+                       'expectedStatus': 'failed', 'mocks': [{**target, 'sequence': [
+                           {'output': {'sent': True}}, {'fault': {'message': 'Second send failed', 'code': 'UNAVAILABLE'}}]}],
+                       'assertions': [{**target, 'on': 'fault', 'attempt': 2, 'path': '/code', 'equals': 'UNAVAILABLE'}],
+                       'verify': [{**target, 'times': 2},
+                                  {'task': task['id'], 'activity': task['activities'][-1]['id'], 'times': 0}]}
+
+
+def failure_cases(project, cases):
+    tasks = {t['id']: t for t in project['tasks']}
+    seen = set()
+    for case in cases:
+        router = tasks[case['task']]
+        if ' · accepted' not in case['name'] or not any(a['id'] == 'Catch-Router-Fault' for a in router['activities']):
+            continue
+        for mock in case['mocks']:
+            task = tasks[mock['task']]
+            target = {key: mock[key] for key in ('task', 'activity')}
+            item = next(a for a in task['activities'] if a['id'] == mock['activity'])
+            key = (router['id'], task['id'], item['id'])
+            if key in seen or not (item['type'] == 'mapper' or item['config'].get('operation') == 'parse'
+                                   or target in case['verifyOrder'] and task['name'] == 'Publication'):
+                continue
+            seen.add(key)
+            retry = item['config'].get('advanced') or {}
+            if retry.get('retryEnabled') and retry.get('retryIntervalSeconds') != 0:
+                continue
+            attempts = 1 + (int(retry.get('retryCount', 0)) if retry.get('retryEnabled') else 0)
+            failure = {**target, 'fault': {'message': 'Synthetic failure', 'type': 'ConnectionError', 'code': 'UNAVAILABLE'}}
+            checks = [{**target, 'times': attempts}]
+            for a in router['activities']:
+                if a['id'] in ('Catch-Router-Fault', 'Rethrow-Router-Fault'):
+                    checks.append({'task': router['id'], 'activity': a['id'], 'times': 1})
+                if a['type'] == 'confirm' or a['config'].get('operation') in ('sqs_ack', 'cdc_ack'):
+                    checks.append({'task': router['id'], 'activity': a['id'], 'times': 0})
+            checks.extend({**v, 'times': 0} for v in case['verify']
+                          if tasks[v['task']]['name'] == 'Publication' and v['activity'] != item['id'])
+            yield {'name': f'{router["name"]} · fail {item["id"]}'[:120], 'task': router['id'],
+                   'input': case['input'], 'traceInvocations': True, 'expectedStatus': 'failed',
+                   'mocks': [failure if m is mock else m for m in case['mocks']], 'verify': checks,
+                   'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': 'UNAVAILABLE'}]}
+
+
+def add_routing_suite(proposal, stage_rules=None, route_condition=None):
+    tests = proposal.get('generatedRuleTests', [])
+    examples = [(test['expectedOutcome'], json.loads(test['fixture'])) for test in tests if test['status'] == 'passed']
+    if not proposal.get('inferredRules') and not tests and not proposal.get('ruleCoverageGaps'):
+        examples = [('accepted', {'request': {'orderId': 'DEMO-101', 'amount': 25, 'status': 'NEW'}})]
+    if route_condition:
+        examples = [row for row in examples if row[0] != 'accepted']
+        for branch, rejection in enumerate((f'not ({route_condition})', route_condition)):
+            gates = {**(stage_rules or {})}
+            gates['Filters'] = [*gates.get('Filters', []), (rejection, 'Route selection')]
+            samples, _ = generate_policy_samples(gates)
+            accepted = next((sample for sample in samples if sample.expected_outcome == 'accepted'), None)
+            if accepted:
+                examples.append(('accepted', {**json.loads(accepted.content), 'branch': branch}))
+            else:
+                proposal['planningDecisions'].append(f'No accepted input found for publication branch {branch + 1}. Review this route manually.')
+    project = proposal['project']
+    cases = []
+    size = 0
+    for case in routing_cases(project, examples):
+        size += len(json.dumps(case).encode())
+        if len(cases) >= 100 or size > 900_000 or len(case['mocks']) > 1000:
+            proposal['planningDecisions'].append('Additional routing tests exceeded the suite limits. Split the design to cover remaining paths.')
+            break
+        cases.append(case)
+    if cases:
+        project['test_suites'] = {'AI Router checks': {'cases': cases}}
+        proposal['planningDecisions'].append(
+            f'Created {len(cases)} MYPYUnit routing checks. External calls, parsers and transformations use synthetic mocks.')
+    else:
+        proposal['planningDecisions'].append('No automatic routing fixture was available. Add a representative input in MYPYUnit.')
+    for name, generated in [('AI Delivery checks', boundary_cases(project)), ('AI Failure checks', failure_cases(project, cases))]:
+        rows, size = [], 0
+        for row in generated:
+            size += len(json.dumps(row).encode())
+            if len(rows) >= 100 or size > 900_000:
+                proposal['planningDecisions'].append(f'{name} reached the suite limit. Review remaining cases.')
+                break
+            rows.append(row)
+        if rows:
+            project.setdefault('test_suites', {})[name] = {'cases': rows}
+            proposal['planningDecisions'].append(f'{name} includes {len(rows)} isolated MYPYUnit cases.')

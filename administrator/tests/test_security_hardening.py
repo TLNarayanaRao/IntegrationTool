@@ -19,8 +19,13 @@ def request(host='127.0.0.1', headers=None):
 
 
 class SecurityHardeningTests(unittest.TestCase):
+    def test_local_owner_requires_explicit_opt_in(self):
+        with patch.object(main, 'API_KEY', ''), patch.object(main, 'ALLOW_LOCAL_OWNER', False):
+            self.assertIsNone(main.resolve_identity(request()))
+            self.assertIsNone(main.resolve_identity(request('::1')))
+
     def test_credential_free_owner_requires_direct_local_same_origin_access(self):
-        with patch.object(main, 'API_KEY', ''):
+        with patch.object(main, 'API_KEY', ''), patch.object(main, 'ALLOW_LOCAL_OWNER', True):
             self.assertIsNotNone(main.resolve_identity(request()))
             self.assertIsNotNone(main.resolve_identity(request('::1', {'origin': 'http://localhost:9080'})))
             for value in (request('10.0.0.5'), request(headers={'origin': 'https://attacker.example'}),
@@ -29,7 +34,7 @@ class SecurityHardeningTests(unittest.TestCase):
                           request(headers={'sec-fetch-site': 'cross-site'}), request(headers={'x-forwarded-for': '127.0.0.1'})):
                 with self.subTest(headers=dict(value.headers)):
                     self.assertIsNone(main.resolve_identity(value))
-        with patch.object(main, 'API_KEY', 'owner-key'):
+        with patch.object(main, 'API_KEY', 'owner-key'), patch.object(main, 'ALLOW_LOCAL_OWNER', True):
             self.assertIsNotNone(main.resolve_identity(request('10.0.0.5', {'x-admin-key': 'owner-key'})))
             self.assertIsNone(main.resolve_identity(request()))
 

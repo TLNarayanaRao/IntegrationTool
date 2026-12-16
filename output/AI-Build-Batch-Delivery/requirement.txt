@@ -1,0 +1,4 @@
+Receive JSON from Kafka topic orders.in. Parse JSON.
+Skip orders when status is CANCELLED. Amount must be positive.
+Use source schema "source.json" and target schema "target.json" with workbook "mapping.xlsx".
+Send to GCP Pub/Sub topic orders.out.

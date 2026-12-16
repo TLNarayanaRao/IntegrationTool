@@ -381,7 +381,8 @@ class WorkflowRuntime(DataFormats):
                 source = range(start, end + (1 if increment > 0 else -1), increment)
             else:
                 source = self.resolve(source_value if source_value is not None else [], ctx)
-            try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx))
+            try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx),
+                                         require_array=cfg.get('requireArray') is True)
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
             if self.as_bool(cfg.get('preservePayload', False)): state['entryPayload'] = copy.deepcopy(ctx['last'])
             state['items'] = items; should_run = bool(items)

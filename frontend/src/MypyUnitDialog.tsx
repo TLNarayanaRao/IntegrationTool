@@ -3,10 +3,12 @@ import ModalLayer from './ModalLayer';
 import MypyUnitSuiteEditor, {readVisualSuite, type TestTask} from './MypyUnitSuiteEditor';
 import type {ProjectTestSuites} from './mypyUnitProjectSuites';
 import './mypyunit-editor.css';
+import ResilienceLab, {ExecutionPaths, type TraceStep} from './ResilienceLab';
 
 type Mode = 'Run' | 'Debug';
 type Result = { case: number; name: string; mode: Mode; passed: boolean; status: string; durationMs: number; errors: string[];
   order?: { task: string; activity: string; attempt: number }[];
+  trace?: TraceStep[];
   coverage: { task: string; activity: string; times: number; mocked: boolean }[] };
 type Report = {results: Result[]; complete: boolean; planned: number; passed: boolean; validatedCases?: number};
 type CaseSummary = {number: number; name: string; task: string};
@@ -32,7 +34,7 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
   const [source, setSource] = useState(() =>
     (draft && draft.source !== draft.baseline ? draft.source : storedSource ?? draft?.source) ?? initialSuite ?? blankSuite());
   const baseline = useRef(draft && draft.source !== draft.baseline ? draft.baseline : source);
-  const [editor, setEditor] = useState<'visual' | 'json'>(() => readVisualSuite(source) ? 'visual' : 'json');
+  const [editor, setEditor] = useState<'visual' | 'json' | 'lab'>(() => readVisualSuite(source) ? 'visual' : 'json');
   const [editorVersion, setEditorVersion] = useState(0);
   const [report, setReport] = useState<Report | null>(null);
   const [mode, setMode] = useState<Mode | 'Both'>('Both');
@@ -125,7 +127,11 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
         setStatus(`Validated ${output.validatedCases} ${output.validatedCases === 1 ? 'case' : 'cases'}.`);
       } else {
         setReport(null);
-        setReport(await run(suite, options));
+        const output = await run(suite, options);
+        setReport(output);
+        if (output.results.some(item => item.trace?.length)) {
+          requestAnimationFrame(() => reportArea.current?.scrollIntoView({block: 'start'}));
+        }
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'MYPYUnit failed');
@@ -191,8 +197,16 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
         <div className="mypyunit-actions" role="group" aria-label="Suite editor">
           <button type="button" aria-pressed={editor === 'visual'} onClick={() => setEditor('visual')}>Visual editor</button>
           <button type="button" aria-pressed={editor === 'json'} onClick={() => setEditor('json')}>Suite JSON</button>
+          <button type="button" aria-pressed={editor === 'lab'} onClick={() => setEditor('lab')}>Resilience Lab</button>
         </div>
         {editor === 'json' ? <label>Suite JSON<textarea rows={12} value={source} spellCheck={false} onChange={event => updateSource(event.target.value)}/></label> :
+          editor === 'lab' && visualSuite ? <ResilienceLab cases={visualSuite.cases} tasks={tasks} create={(suite, title) => {
+            if (!mayReplace()) return;
+            openSource(formatSuite(suite));
+            baseline.current = '';
+            setName(title);
+            setStatus('Scenarios ready. Choose Run suite to compare execution paths.');
+          }}/> :
           visualSuite ? <MypyUnitSuiteEditor key={editorVersion} suite={visualSuite} tasks={tasks} taskId={taskId}
             change={suite => updateSource(JSON.stringify(suite, null, 2))}/> :
             <p role="alert">Open Suite JSON to correct the suite structure before editing it visually.</p>}
@@ -219,6 +233,7 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
       {status && <p role="status">{status}</p>}
       {report && <section ref={reportArea} tabIndex={-1} aria-live="polite" aria-label="Test results">
         <h3>{results.filter(result => result.passed).length} of {report.planned} executions passed</h3>
+        <ExecutionPaths results={results}/>
         {!report.complete && <p role="status">The suite reached the Studio deadline. Results include completed executions.</p>}
         {failed.length > 0 && <button type="button" disabled={!!busy} onClick={() => void execute('retry')}>Rerun failed cases</button>}
         <button type="button" disabled={!!busy} onClick={() => save(JSON.stringify(report, null, 2), 'mypyunit-results.json')}>Download results</button>

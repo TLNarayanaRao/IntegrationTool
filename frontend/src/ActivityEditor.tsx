@@ -2106,18 +2106,39 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
   return contract;
 }
 
-export function possibleTaskExceptions(task: any, tasks: any[] = [], schemas: any[] = []): string[] {
+export function possibleTaskExceptions(task: any, tasks: any[] = [], schemas: any[] = [], evidence = new Map<string, Set<string>>()): string[] {
   const values = new Set<string>(["RUNTIME"]), visited = new Set<any>();
+  const priorities = new Map<string, number>();
   const visit = (current: any) => {
     if (!current || visited.has(current)) return;
     visited.add(current);
     for (const activity of current.activities || []) {
       if (activity.type === "catch" || activity.config?.generatedByCatchAI) continue;
-      if (activity.type === "throw") values.add(String(activity.config?.errorType || "UserDefinedException"));
-      else resolvedActivityContract(activity, current, tasks, schemas).errors.forEach((error) => values.add(error.type));
+      const record = (type: string, weight: number) => {
+        values.add(type);
+        const sites = evidence.get(type) ?? new Set<string>();
+        sites.add(`${current.name || current.id} / ${activity.name || activity.id}`);
+        evidence.set(type, sites);
+        priorities.set(type, Math.max(priorities.get(type) || 0, weight));
+      };
+      if (activity.type === "throw") record(String(activity.config?.errorType || "UserDefinedException"), 9);
+      else resolvedActivityContract(activity, current, tasks, schemas).errors.forEach(error => {
+        if (activity.config?.operation === 'parse' && /_RENDER$/.test(error.type)) return;
+        if (activity.config?.operation === 'render' && /_PARSE$/.test(error.type)) return;
+        const retry = activity.config?.advanced?.retryEnabled === true;
+        const network = ['http','rest','soap','jdbc','ftp','sftp','amqp','kafka','pubsub','ems','jms','sap','snowflake'].includes(activity.type);
+        const frequent = /timeout|connectivity|connection/i.test(error.type) && network ||
+          /parse|validation|mapping/i.test(error.type) && ['mapper','xml','json','avro','flat'].includes(activity.type);
+        record(error.type, frequent ? 6 : error.type === 'RETRY_EXHAUSTED' ? (retry ? 5 : 0) :
+          error.type === 'TASK_NOT_FOUND' ? 0 : 2);
+      });
+      if (['http','rest','soap','jdbc','ftp','sftp','amqp','kafka','pubsub','ems','jms','sap','snowflake'].includes(activity.type)) {
+        record('TimeoutError', 6);
+        record('ConnectionError', 6);
+      }
       if (activity.config?.advanced?.circuitEnabled === true) {
-        values.add("CircuitOpen");
-        values.add("CircuitBreakerCapacity");
+        record("CircuitOpen", 4);
+        record("CircuitBreakerCapacity", 2);
       }
       if (activity.type === "call_task") {
         const dynamic = String(activity.config?.dynamicTaskId || "").trim();
@@ -2128,7 +2149,8 @@ export function possibleTaskExceptions(task: any, tasks: any[] = [], schemas: an
     }
   };
   visit(task);
-  return [...values].filter(Boolean).sort((left,right) => left.localeCompare(right));
+  const score = (type: string) => (priorities.get(type) ?? -1) + Math.min(4, evidence.get(type)?.size ?? 0);
+  return [...values].filter(Boolean).sort((left,right) => score(right) - score(left) || left.localeCompare(right));
 }
 
 function runtimeMappableInputs(node: any, contract: Contract): DataField[] {

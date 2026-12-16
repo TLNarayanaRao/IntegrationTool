@@ -214,3 +214,9 @@ body[data-theme="contrast"]{--shell:#000;--panel:#050505;--panel2:#090909;--surf
   .schema-studio > header:has(> .editor-navigation) > label { order: 1; flex-basis: 100%; margin: 0; }
   .schema-studio > header:has(> .editor-navigation) input { min-width: 0; flex: 1; }
 }
+.runtime-modal.catch-ai-dialog .catch-ai-modal-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  margin-top: 10px;
+}
+.catch-ai-dialog .catch-ai-modal-list label { min-width: 0; overflow-wrap: anywhere; }
+.catch-ai-dialog .catch-ai-modal-list small { font-size: 12px; line-height: 1.4; color: var(--text); }

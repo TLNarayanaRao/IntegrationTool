@@ -229,9 +229,12 @@ class AdministratorTests(unittest.TestCase):
         main.TEAMS_FILE, main.TOKENS_FILE = root / "teams.json", root / "access-tokens.json"
         main.REVISIONS_FILE = root / "revisions.json"
         main.TELEMETRY_FILE = root / "telemetry-history.json"
-        main.API_KEY = ""
+        access = patch.object(main, "API_KEY", "admin-test-key")
+        access.start()
+        self.addCleanup(access.stop)
         main.RUNTIME_COMMAND = f'"{sys.executable}" -c "import time; time.sleep(60)"'
-        self.client_context = TestClient(main.app, base_url='http://localhost', client=('127.0.0.1', 50000))
+        self.client_context = TestClient(main.app, base_url='http://localhost', client=('127.0.0.1', 50000),
+                                         headers={'X-Admin-Key': 'admin-test-key'})
         self.client = self.client_context.__enter__()
 
     def tearDown(self):
@@ -595,6 +598,7 @@ class AdministratorTests(unittest.TestCase):
 
     def test_technology_api_key_is_required_when_configured(self):
         main.API_KEY = "technology-secret"
+        del self.client.headers["x-admin-key"]
         self.assertEqual(self.client.get("/api/teams").status_code, 401)
         authorized = self.client.get("/api/teams", headers={"x-admin-key":"technology-secret"})
         self.assertEqual(authorized.status_code, 200, authorized.text)

@@ -626,6 +626,15 @@
         {"path": "/orders/2", "exists": false}
       ],
       "verify": [{"task": "Iterate-Orders", "activity": "Review-Order", "times": 2}]
+    },
+    {
+      "name": "Order lookup baseline",
+      "task": "Retry-Lookup",
+      "input": {"orderId": "LAB-1001"},
+      "mocks": [{"task": "Retry-Lookup", "activity": "Lookup", "output": {"accepted": true}}],
+      "expected": {"accepted": true},
+      "verify": [{"task": "Retry-Lookup", "activity": "Accepted", "times": 1}],
+      "traceInvocations": true
     }
   ]
 }

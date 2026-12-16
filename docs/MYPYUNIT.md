@@ -16,6 +16,24 @@ The **Rejected input** examples pass when Start rejects invalid JSON or XML befo
 
 See the [MYPYUnit sample case index](../frontend/public/help/index.html#mypyunit-sample-catalog) for the cases and task names behind every card. Use **MYPYUnit Order Routing** as the passing CI example. That project and its separate suite JSON are listed in the CI command below. The workbench is a teaching suite and includes intentionally failing cases.
 
+## Resilience Lab
+
+**Fault profile** selects a simulated connection loss, timeout, rate limit (429), unavailable service (503) or access denial (403). These are raised faults with a type and code. The timeout profile raises a timeout immediately. Choose **Test every failure count** to generate one case per recovery threshold, up to five consecutive faults. Each case checks every injected fault and the first successful response. The displayed retry count comes from the activity configuration. Inherited settings and runtime error policies may change the actual result.
+
+## AI-generated suites
+
+AI Build saves **AI Router checks** in the generated project. Select the suite after applying or run it in CI with `--project-suite "AI Router checks" --mock-only`. Appending another design allocates a unique suite name and rebinds its task references. These are isolated routing tests. Review their synthetic responses and add business assertions before using them as release gates.
+
+For generated per-record delivery, run **AI Delivery checks** to exercise empty, single, exact and partial batches, missing paths and object inputs. With retries disabled, a second-send failure also checks that processing stops before the third send. **AI Failure checks** injects faults into eligible parsers, mappings and senders on accepted routes. It checks that the Router catches and rethrows the fault and skips success confirmation. Delayed retry activities are excluded from these permanent fault cases. Select each suite separately in Studio or pass its name to the same CI command. These tests use synthetic inputs and mocked connectors. Compare real transformation values using a representative mapping preview and test broker delivery independently.
+
+## Resilience Lab walkthrough
+
+Open **Samples → MYPYUnit → Resilience Lab → Try in MYPYUnit**. Choose **Resilience Lab** in the editor, keep one failure and the **Unavailable** fallback, then select **Create three test cases** and **Run suite**. The execution paths show the first lookup succeeding, a failed lookup recovering on attempt two, and repeated failure taking the fallback. Increase failures to two to demonstrate how a retry budget of one falls short.
+
+For your own flow, choose a completed case with a fixed output mock that runs once per request. Save edits before generating a new suite. The lab keeps the other mocks and uses the flow’s existing retry settings. Recovery checks the successful mock response and any original task result checks. A sustained outage must reach the selected activity and complete, or fail the task if you choose **Task fails**. Add assertions for your business-specific fallback result. Save the scenarios in the project to run them in CI.
+
+Generated cases set `traceInvocations` to true. Studio and CI report the first 100 activity attempts in entry order with their outcomes. Concurrent activities may overlap. The trace contains identifiers and outcomes only. Counts cover the entire execution.
+
 ## Suite format
 
 | Field | Purpose |

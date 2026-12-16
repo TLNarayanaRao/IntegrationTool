@@ -17,8 +17,9 @@ from jsonschema.exceptions import SchemaError
 
 from .ai_activity_catalog import SOURCE_OUTPUTS
 from .ai_builder import QUEUE_RECEIVERS
+from .ai_delivery import worksheet_plan
 from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
-from .ai_workbook_rules import pipeline_expression, recalculate_expression, repeating_rule, transformation_pipeline
+from .ai_workbook_rules import pipeline_expression, recalculate_expression, repeating_rule, transformation_pipeline, workbook_expression
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .mapper import local_schema_target, rewrite_references, validate_mapping_rules
@@ -267,7 +268,7 @@ def _open_workbook(content):
 
 
 def _mapping_sheets(book):
-    return [sheet.title for sheet in book.worksheets if sheet.title.strip().casefold() not in RULE_SHEETS]
+    return [sheet.title for sheet in book.worksheets if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan')]
 
 
 def inspect_assets(uploads, workspace_schemas=()):
@@ -298,12 +299,16 @@ def inspect_assets(uploads, workspace_schemas=()):
     return result
 
 
-def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False):
+def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None):
     with closing(_open_workbook(content)) as book:
         mapping_sheets = _mapping_sheets(book)
         if sheet_name and (mapping_sheets or selected_sheet) and sheet_name not in mapping_sheets:
             raise ValueError(f'Mapping worksheet {sheet_name} was not found.')
         for sheet in book.worksheets:
+            if sheet.title.strip().casefold() == 'delivery plan' and delivery is not None:
+                if delivery:
+                    raise ValueError('Use only one Delivery Plan across workbooks.')
+                delivery.append(worksheet_plan(sheet))
             if key := RULE_SHEETS.get(sheet.title.strip().casefold()):
                 stage_rules[key].extend(_read_rule_sheet(sheet, source_shape))
                 if len(stage_rules[key]) > 250:
@@ -499,6 +504,7 @@ def inline_field_mappings(requirement):
 def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None,
                    inline_mappings=()):
     stage_rules = {name: [] for name in RULE_SHEETS.values()}
+    delivery = []
     for stage, condition, reason, location in declared_rules:
         stage_rules[stage].append((condition, reason))
         if len(stage_rules[stage]) > 250:
@@ -609,13 +615,13 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             raise ValueError(f'Attach source and target schemas to use mapping worksheet {sheet[1]}.')
         for book in books:
             try:
-                if list(_workbook(load(book), '', stage_rules)):
+                if list(_workbook(load(book), '', stage_rules, delivery=delivery)):
                     raise ValueError('Attach the source and target schemas when the workbook contains field mappings.')
             except ValueError as exc:
                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
-        if not any(stage_rules.values()):
+        if not any(stage_rules.values()) and not delivery:
             raise ValueError('The attached workbook has no filter or validation rules.')
-        return {'stageRules': stage_rules}
+        return {'stageRules': stage_rules, 'delivery': next(iter(delivery), None)}
     if not roles:
         # Treat unmistakable filenames as role hints when the requirement
         # and UI left both roles open. Preserve attachment order otherwise.
@@ -660,6 +666,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
     choices, transforms, calculations, origins, recalculations, collections = {}, {}, {}, {}, {}, {}
     workbook_rows = 0
+    mapping_review = []
     known_source, known_target = ({item['path']: item for item in fields(shape, include_structures=True)}
                                    for shape in (source_mapping, target_mapping))
     if books or inline_mappings:
@@ -670,6 +677,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                     if dst in origins:
                         raise ValueError(f'{position} {row} maps target {dst} more than once. First mapped in {origins[dst]}.')
                     origins[dst] = f'{label}, {position.split()[-1].lower()} {row}'
+                    mapping_review.append({'origin': origins[dst], 'source': src, 'target': dst, 'rule': transform or 'Copy'})
                     if len(origins) > 5000:
                         raise ValueError('Use at most 5,000 target mappings across instructions and workbooks.')
                     origin, destination = known_source[src], known_target[dst]
@@ -688,6 +696,22 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                     elif transform.lower().startswith('recalculate as '):
                         recalculations[dst] = (transform, row)
                     elif (pipeline := transformation_pipeline(transform)) is None:
+                        if re.match(r'[A-Za-z]+\s*\(', transform) or origin['repeats'] and '${' in transform:
+                            def resolve(path):
+                                field = known_source[_field(path, known_source, row, 'source')]
+                                levels = field['repeats']
+                                if field['type'] == 'object' or collection(field) or levels != origin['repeats'][:len(levels)]:
+                                    raise ValueError(f'{path} is outside the current record or is a collection.')
+                                return field
+                            try:
+                                if len(origin['repeats']) != len(destination['repeats']) or collection(destination):
+                                    raise ValueError('Use matching record depths for the source and target.')
+                                expression = workbook_expression(transform, resolve, src, destination['type'])
+                            except ValueError as exc:
+                                raise ValueError(f'{position} {row} ({dst}): {exc}') from exc
+                            calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
+                                                 'source': expression, 'workbookSource': src}
+                            continue
                         calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
                                              'source': _calculation(transform, known_source, destination, row, src)}
                     elif not compatible(origin, destination) and pipeline['functions'] and not (origin['repeats'] or destination['repeats']):
@@ -701,7 +725,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
 
         for book in books:
             worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
-            compile_rows(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets),
+            compile_rows(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets, delivery=delivery),
                          schema_paths[book], 'Workbook row')
         workbook_rows = len(origins)
         compile_rows(inline_mappings, 'Requirements', 'Line')
@@ -733,7 +757,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         raise ValueError(f'Mapping worksheet {sheet[1]} was not found or has no field mappings.')
     explicit = bool(choices or calculations or collections)
     reviewed = choices.keys() | calculations.keys() | collections.keys()
-    repeating = bool(collections) or any(known_target[dst]['repeats'] or known_source[src]['repeats']
+    repeating = bool(collections) or any(known_target[path]['repeats'] for path in calculations) or any(known_target[dst]['repeats'] or known_source[src]['repeats']
                                          for dst, src in choices.items())
     if repeating:
         rules = compile_workbook_mappings(known_source, known_target, choices, transforms, collections, calculations, origins)
@@ -761,6 +785,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                     rule.setdefault('omitMissing', True)
         findings = [f"Review target field {item['target']} ({item['status']})." for item in result['recommendations']
                     if item['required'] and (item['status'] in ('ambiguous', 'unmatched') or explicit and item['target'] not in reviewed)]
+    for rule in rules:
+        rule.pop('workbookSource', None)
     rules = preserve_choice_order(rules, known_source, known_target)
     if len(rules) > 5000:
         raise ValueError('The generated mapping exceeds 5,000 rules. Narrow the selected schema or collection.')
@@ -803,8 +829,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             decisions.append('The source example exceeds the 256 KiB test limit. Upload a smaller representative sample to test the mapping.')
     return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target,
             'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
-            'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings,
-            'stageRules': stage_rules, 'sourceSample': source_sample}
+            'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings, 'mappingReview': mapping_review,
+            'stageRules': stage_rules, 'sourceSample': source_sample, 'delivery': next(iter(delivery), None)}
 
 
 def _step(identifier, kind, config, position):

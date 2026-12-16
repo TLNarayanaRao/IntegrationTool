@@ -899,7 +899,12 @@ async def runtime_progress(project_id: str):
 
 @app.get('/api/ai/status')
 def ai_status():
-    return {'available': True, 'provider': 'openai' if os.getenv('OPENAI_API_KEY') else 'local-blueprint', 'model': os.getenv('MINA_AI_MODEL', 'gpt-5') if os.getenv('OPENAI_API_KEY') else None, 'credentialsStoredInProject': False}
+    from .ai_activity_catalog import PALETTE, eligibility
+    return {'available': True, 'provider': 'openai' if os.getenv('OPENAI_API_KEY') else 'local-blueprint',
+            'model': os.getenv('MINA_AI_MODEL', 'gpt-5') if os.getenv('OPENAI_API_KEY') else None,
+            'credentialsStoredInProject': False,
+            'activities': [{'label': 'Script Transform' if row['type'] == 'script_transform' else row['label'],
+                            'kind': row['type'], 'eligibility': eligibility(row)} for row in PALETTE]}
 
 app.include_router(jira_story_router)
 

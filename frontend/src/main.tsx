@@ -26,7 +26,7 @@ import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
 import ApiBlueprint from "./ApiBlueprint";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type JiraStoryChange } from "./JiraStoryDialog";
-import { appendAiDraftTasks, reuseAiDraftSchemas } from "./aiDraftTasks";
+import { appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas } from "./aiDraftTasks";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
 import { isEventActivity, starterMode, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
@@ -2846,74 +2846,47 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setNewGroup({ draft, children });
     setGroupEditor("new");
   };
+  const handledExceptions = () => new Set(nodes.filter(item => item.type === 'catch' && item.config.catchAll === false &&
+    !item.config.errorCode && edges.some(edge => edge.source === item.id)).map(item => item.config.errorType));
   const createExceptionHandlers = (catchActivityId: string, exceptionTypes: string[]) => {
     const relevant = new Set(possibleTaskExceptions(task, project.tasks, project.schemas || []));
-    const selectedTypes = [...new Set(exceptionTypes.filter(type => relevant.has(type)))];
+    const handled = handledExceptions();
+    const selectedTypes = [...new Set(exceptionTypes.filter(type => relevant.has(type)))].filter(type => !handled.has(type));
     if (!selectedTypes.length) return;
-    const stamp = Date.now();
-    mutateTask((current) => {
-      const origin = current.activities.find((activity) => activity.id === catchActivityId);
-      if (!origin || origin.type !== "catch") return current;
-      const usedNames = new Set(current.activities.filter((activity) => activity.id !== catchActivityId).map((activity) => activity.id.toLowerCase()));
-      const activities = current.activities.filter((activity) => !String(activity.config?.generatedByCatchAI || "").startsWith(`${catchActivityId}:`));
-      const removed = new Set(current.activities.filter((activity) => String(activity.config?.generatedByCatchAI || "").startsWith(`${catchActivityId}:`)).map((activity) => activity.id));
-      const transitions = current.transitions.filter((transition) => !removed.has(transition.source) && !removed.has(transition.target) && transition.source !== catchActivityId);
-      const generatedActivities: Node[] = [];
-      const generatedTransitions: Edge[] = [];
-      selectedTypes.forEach((exceptionType, index) => {
-        const catchId = uniqueActivityName(activityReferenceName(`Catch ${exceptionType}`), usedNames);
-        const throwId = uniqueActivityName(activityReferenceName(`Throw ${exceptionType}`), usedNames);
-        const catchReference = catchId;
-        const catchPosition = { x: origin.position.x, y: origin.position.y + index * 145 };
-        if (index === 0) {
-          const position = activities.findIndex((activity) => activity.id === catchActivityId);
-          activities[position] = { ...origin, id: catchId, name: catchId, position: catchPosition, config: { ...origin.config, catchAll: false, errorType: exceptionType, errorCode: "" } };
-        } else generatedActivities.push({ id: catchId, type: "catch", name: catchId, position: catchPosition, config: { operation: "catch", catchAll: false, errorType: exceptionType, errorCode: "", advanced: advancedDefaults(), generatedByCatchAI: `${catchActivityId}:${exceptionType}` } });
-        generatedActivities.push({
-          id: throwId,
-          type: "throw",
-          name: throwId,
-          position: { x: catchPosition.x + 235, y: catchPosition.y },
-          config: {
-            operation: "throw",
-            errorType: exceptionType,
-            advanced: advancedDefaults(),
-            generatedByCatchAI: `${catchActivityId}:${exceptionType}`,
-            inputMappings: {
-              type: `\${${catchReference}.type}`,
-              code: `\${${catchReference}.code}`,
-              message: `\${${catchReference}.message}`,
-              details: `\${${catchReference}.details}`,
-              stackTrace: `\${${catchReference}.stackTrace}`,
-            },
-          },
-        });
-        generatedTransitions.push({ id: `${catchId}-to-${throwId}`, source: catchId, target: throwId, type: "success" });
-      });
-      return { ...current, activities: [...activities, ...generatedActivities], transitions: [...transitions.map((transition) => ({ ...transition, source: transition.source === catchActivityId ? selectedTypes.length ? activityReferenceName(`Catch ${selectedTypes[0]}`) : transition.source : transition.source, target: transition.target === catchActivityId ? selectedTypes.length ? activityReferenceName(`Catch ${selectedTypes[0]}`) : transition.target : transition.target })), ...generatedTransitions] };
+    const existing = nodes.find(item => item.id === catchActivityId && item.type === 'catch');
+    const reuse = existing && !edges.some(edge => edge.source === existing.id || edge.target === existing.id) &&
+      !task.groups?.some(group => group.member_activity_ids.includes(existing.id));
+    const used = new Set(nodes.map(item => item.id.toLowerCase()));
+    const generated: Node[] = [];
+    const links: Edge[] = [];
+    const bottom = nodes.reduce((y, item) => Math.max(y, item.position.y), 120) + 145;
+    selectedTypes.forEach((errorType, index) => {
+      const origin = index === 0 && reuse ? existing : undefined;
+      const catchId = origin?.id ?? uniqueActivityName(activityReferenceName(`Catch ${errorType}`), used);
+      const throwId = uniqueActivityName(activityReferenceName(`Throw ${errorType}`), used);
+      const position = origin?.position ?? {x: 80, y: bottom + index * 145};
+      const generatedByCatchAI = `${catchId}:${errorType}`;
+      generated.push({id: catchId, name: origin?.name ?? catchId, type: 'catch', position,
+        config: {advanced: advancedDefaults(), ...origin?.config, operation: 'catch', catchAll: false, errorType, errorCode: '', generatedByCatchAI}});
+      const inputMappings = Object.fromEntries(['type', 'code', 'message', 'details', 'stackTrace'].map(field =>
+        [field, '${' + catchId + '.' + field + '}']));
+      generated.push({id: throwId, name: throwId, type: 'throw', position: {x: position.x + 235, y: position.y},
+        config: {operation: 'throw', advanced: advancedDefaults(), errorType, generatedByCatchAI, inputMappings}});
+      links.push({id: `${catchId}-to-${throwId}`, source: catchId, target: throwId, type: 'success'});
     });
-    const firstCatch = activityReferenceName(`Catch ${selectedTypes[0]}`);
-    setSelected(firstCatch); setSelectedIds([firstCatch]); setSelectedEdge(null);
-    setLogs([{ level: "INFO", message: `Build Catch generated ${selectedTypes.length} exception handler block${selectedTypes.length === 1 ? "" : "s"} with code, message, details, and stack-trace mappings.` }]);
+    mutateTask(current => {
+      const activities = current.activities.filter(item => !reuse || item.id !== catchActivityId);
+      const fallback = activities.findIndex(item => item.type === 'catch' && item.config.catchAll !== false);
+      activities.splice(fallback < 0 ? activities.length : fallback, 0, ...generated);
+      return {...current, activities, transitions: [...current.transitions, ...links]};
+    });
+    setSelected(generated[0].id); setSelectedIds([generated[0].id]); setSelectedEdge(null);
+    setLogs([{level: 'INFO', message: `Build Catch added ${selectedTypes.length} handler(s) with mapped fault details.`}]);
   };
   useEffect(() => { setCatchAIOpen(null); }, [project.id, task.id]);
   const openCatchAI = () => {
-    const existing = node?.type === "catch" ? node : nodes.find((activity) => activity.type === "catch" && !activity.config?.generatedByCatchAI);
-    const catchId = existing?.id || uniqueActivityName(activityReferenceName("Catch Exception"), new Set(nodes.map((activity) => activity.id.toLowerCase())));
-    if (!existing) {
-      const lowest = nodes.reduce((value, activity) => Math.max(value, activity.position.y), 120);
-      const catchNode: Node = {
-        id: catchId,
-        type: "catch",
-        name: catchId,
-        position: { x: 80, y: lowest + 135 },
-        config: { operation: "catch", catchAll: true, errorType: "", errorCode: "", advanced: advancedDefaults() },
-      };
-      mutateTask((current) => ({ ...current, activities: [...current.activities, catchNode] }));
-      setLogs([{ level: "INFO", message: "Added a Catch block and opened Build Catch. Select task exceptions to generate mapped handlers." }]);
-    }
-    setSelected(catchId); setSelectedIds([catchId]); setSelectedEdge(null); setSelectedResource(null);
-    setCatchAIOpen(catchId); setMenu(null);
+    setCatchAIOpen(node?.type === 'catch' ? node.id : 'new-handler');
+    setMenu(null);
   };
   const deleteSelectedActivity = () => {
     const targets = selectedIds.length ? nodes.filter((item) => selectedIds.includes(item.id)) : node ? [node] : [];
@@ -5481,7 +5454,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {aiBuilderOpen && <AIBuilderDialog currentTask={task} project={project} packages={explorerPackagePaths("tasks")} onClose={() => setAiBuilderOpen(false)}
         onReviewFlow={requirement => { setAiBuilderOpen(false); setAiFlowRequirement(requirement); }}
         prepare={(proposal: AIProposal, mode, destination) => {
-          if (proposal.scope === "task" && task.kind === "subtask" && proposal.project.tasks[0]?.kind === "starter" &&
+          if (mode === "task" && task.kind === "subtask" && proposal.project.tasks[0]?.kind === "starter" &&
               project.tasks.some(item => item.activities.some(activity => calledTask(activity)?.id === task.id))) {
             throw new Error("This subtask is called by another task. Generate a separate starter task to keep those calls valid.");
           }
@@ -5508,7 +5481,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setSampleWarnings({ ...currentSampleWarnings, open: false });
           if (issue.taskId && issue.target?.kind === "input") openInputMapping(issue.taskId, issue.activityId, issue.target.field);
         }}/>}
-      {catchAIOpen && <CatchAIDialog key={`${project.id}:${task.id}:${catchAIOpen}:${possibleTaskExceptions(task,project.tasks,project.schemas || []).join("|")}`} options={possibleTaskExceptions(task,project.tasks,project.schemas || [])} onClose={() => setCatchAIOpen(null)} onApply={(types: string[]) => { createExceptionHandlers(catchAIOpen, types); setCatchAIOpen(null); }}/>}
+      {catchAIOpen && <CatchAIDialog key={`${project.id}:${task.id}:${catchAIOpen}:${possibleTaskExceptions(task,project.tasks,project.schemas || []).join("|")}`} logs={executionLogEntries} tasks={project.tasks} task={task} schemas={project.schemas} handled={handledExceptions()} options={possibleTaskExceptions(task,project.tasks,project.schemas || [])} onClose={() => setCatchAIOpen(null)} onApply={(types: string[]) => { createExceptionHandlers(catchAIOpen, types); setCatchAIOpen(null); }}/>}
       {openSourceOpen && <OpenProjectSourceDialog onClose={() => setOpenSourceOpen(false)} onFile={(type: any) => { setOpenSourceOpen(false); void importFromFileSystem(type); }} onFolder={() => { setOpenSourceOpen(false); void importProjectFolder(); }}/>}
       {exportSourceOpen && <OpenProjectSourceDialog title="Export MINA project" actionLabel="Export" onClose={() => setExportSourceOpen(false)} onFile={(type: any) => { setExportSourceOpen(false); exportGenericProject(type); }} onFolder={() => { setExportSourceOpen(false); exportGenericProject("folder"); }} exportMode/>}
       {createName === "project" && <RenameApplication creating name="New-Integration-Application"
@@ -5817,10 +5790,57 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
   </footer></div></ModalLayer>;
 }
 
-function CatchAIDialog({ options, onClose, onApply }: any) {
+function CatchAIDialog({ options, tasks, task, schemas, handled, logs, onClose, onApply }: {
+  options: string[]; tasks: Task[]; task: Task; schemas: SchemaDoc[]; handled: Set<string>;
+  logs: {taskId?: string; fault?: {type?: string; activityId?: string}}[];
+  onClose: () => void; onApply: (types: string[]) => void;
+}) {
   const [selected, setSelected] = useState<string[]>([]);
-  const toggle = (value: string) => setSelected((current) => current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title"><header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header><main><p>Select exceptions from the current process and its called tasks. The Studio will create Catch → Throw mappings automatically.</p><div className="catch-ai-modal-list">{options.map((value: string) => <label key={value} className={selected.includes(value) ? "selected" : ""}><input type="checkbox" checked={selected.includes(value)} onChange={() => toggle(value)}/><ShieldAlert/><span><b>{value}</b><small>Map type, code, message, details, and stack trace</small></span></label>)}</div></main><footer><button onClick={() => setSelected(options)}>Select all</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><ShieldAlert/> Handle selected</button></footer></div></ModalLayer>;
+  const [query, setQuery] = useState('');
+  const evidence = useMemo(() => {
+    const sites = new Map<string, Set<string>>();
+    possibleTaskExceptions(task, tasks, schemas, sites);
+    return sites;
+  }, [task, tasks, schemas]);
+  const observed = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of logs) {
+      const type = entry.fault?.type;
+      if (type && entry.taskId === task.id && task.activities.some(item => item.id === entry.fault?.activityId)) {
+        counts.set(type, (counts.get(type) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [logs, task]);
+  const visible = options.filter(type => [type, ...evidence.get(type) ?? []].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a,b) => (observed.get(b) ?? 0) - (observed.get(a) ?? 0));
+  const available = visible.filter(type => !handled.has(type));
+  const toggle = (value: string) => setSelected(current => current.includes(value) ? current.filter(item => item !== value) : [...current, value]);
+  return <ModalLayer className="modal-backdrop">
+    <div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title">
+      <header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header>
+      <main>
+        <p>Current task fault logs rank first, followed by activity type, retry settings and affected activities. Select types to add Catch → Throw routes.</p>
+        <input type="search" aria-label="Find exception or activity" placeholder="Find exception, activity or task" value={query} onChange={event => setQuery(event.target.value)}/>
+        <div className="catch-ai-modal-list">{visible.map(value => {
+          const sites = Array.from(evidence.get(value) ?? []);
+          return <label key={value} className={selected.includes(value) ? 'selected' : ''} title={sites.join('\n')}>
+            <input type="checkbox" disabled={handled.has(value)} checked={handled.has(value) || selected.includes(value)} onChange={() => toggle(value)}/>
+            <ShieldAlert/><span><b>{value}</b>{observed.has(value) && <small>{observed.get(value)} matching log entries</small>}<small>{handled.has(value) ? 'Already handled' :
+              sites.length ? sites.slice(0, 2).join(', ') + (sites.length > 2 ? ` +${sites.length - 2} more` : '') : 'General runtime fault'}</small></span>
+          </label>;
+        })}</div>
+        {!visible.length && <p>No matching faults in this task or its called tasks.</p>}
+      </main>
+      <footer style={{flexWrap: 'wrap'}}>
+        <button disabled={!available.length} onClick={() => setSelected(available.slice(0, 3))}>Top 3</button>
+        <button onClick={() => setSelected(available)}>Select all</button>
+        <button onClick={() => setSelected([])}>Clear</button>
+        <button onClick={onClose}>Cancel</button>
+        <button className="primary" disabled={!selected.length} onClick={() => onApply(selected)}><ShieldAlert/> Handle selected ({selected.length})</button>
+      </footer>
+    </div>
+  </ModalLayer>;
 }
 type AISampleOutput = { format: string; output: string; truncated: boolean };
 const aiRuleOutcomeLabels = { accepted: "Accepted", filtered: "Filtered", "validation-failed": "Validation failed" } as const;
@@ -5841,6 +5861,7 @@ type AIProposal = {
   automaticSampleResult?: AISampleResult & { name: string };
   inferredRules?: { stage: string; condition: string; description: string; location: string }[];
   generatedRuleTests?: (AISampleResult & { name: string; expectedOutcome: AIRuleOutcome; fixture: string })[];
+  mappingReview?: {origin: string; source: string; target: string; rule: string}[];
   ruleCoverageGaps?: { outcome: AIRuleOutcome; message: string }[];
   activityReview?: {
     total: number; draftable: number; contextual: number; manual: number;
@@ -5856,24 +5877,45 @@ type AIProjectDraft = {
   issues: ValidationIssue[];
 };
 
+function MappingReview({rows}: {rows: NonNullable<AIProposal['mappingReview']>}) {
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(30);
+  const filter = query.trim().toLowerCase();
+  const matches = rows.filter(row => Object.values(row).some(value => value.toLowerCase().includes(filter)));
+  return <details>
+    <summary>Mapping review · {rows.length} rules</summary>
+    <input type="search" value={query} aria-label="Search generated mappings" placeholder="Find a field, formula or workbook row"
+      onChange={event => {setQuery(event.target.value); setLimit(30);}}/>
+    <p>{matches.length} matching rules</p>
+    <ol style={{overflowWrap: 'anywhere'}}>
+      {matches.slice(0, limit).map(row => <li key={row.target}>
+        <b>{row.source} → {row.target}</b><p>{row.rule}</p><small>{row.origin}</small>
+      </li>)}
+    </ol>
+    {limit < matches.length && <button type="button" onClick={() => setLimit(limit + 30)}>Show more rules</button>}
+  </details>;
+}
+
 function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode: AIProjectDraft["scope"], destination: string): AIProjectDraft {
   const generated = proposal.project;
   const scoped = mode === "task", replacingProject = mode === "project";
-  if (proposal.scope !== (scoped ? "task" : "project") || !generated.tasks.length || (scoped && generated.tasks.length !== 1)) {
+  const routerReplacement = scoped && proposal.scope === "project" && generated.tasks[0]?.name === "Router";
+  if ((!routerReplacement && proposal.scope !== (scoped ? "task" : "project")) || !generated.tasks.length ||
+      (scoped && !routerReplacement && generated.tasks.length !== 1)) {
     throw new Error("AI Build returned an invalid number of tasks for this scope.");
   }
   const resourceIds = new Map<string, string>();
   const schemaIds = new Map<string, string>();
   const workspaceNames = new Map<string, Set<string>>();
-  if (mode === "append") for (const item of [...current.tasks, ...current.resources, ...current.schemas]) {
+  if (mode === "append" || routerReplacement) for (const item of [...current.tasks, ...current.resources, ...current.schemas]) {
     const key = studioNameKey(packagePath(item.package_path));
     if (!workspaceNames.has(key)) workspaceNames.set(key, new Set());
     workspaceNames.get(key)!.add(studioNameKey(item.name));
   }
   const mergeAssets = <T extends Resource | SchemaDoc>(saved: T[], added: T[], aliases: Map<string, string>, schemaNames = false): T[] => {
     const ids = new Set(saved.map(item => item.id.toLowerCase()));
-    const namesByPackage = mode === "append" ? workspaceNames : new Map<string, Set<string>>();
-    const packageKey = (item: T) => mode === "append" ? studioNameKey(packagePath(item.package_path)) : packagePath(item.package_path);
+    const namesByPackage = mode === "append" || routerReplacement ? workspaceNames : new Map<string, Set<string>>();
+    const packageKey = (item: T) => mode === "append" || routerReplacement ? studioNameKey(packagePath(item.package_path)) : packagePath(item.package_path);
     for (const item of [...saved, ...added]) {
       const key = packageKey(item);
       if (!namesByPackage.has(key)) namesByPackage.set(key, new Set());
@@ -5909,9 +5951,9 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
     if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, rebind(item, key)]));
     return value;
   };
-  const generatedTasks = generated.tasks.map(item => ({
+  const generatedTasks = generated.tasks.map((item, index) => ({
     ...item,
-    ...(scoped ? { id: task.id, name: task.name, package_path: task.package_path,
+    ...(scoped && index === 0 ? { id: task.id, name: task.name, package_path: task.package_path,
       input_schema: Object.keys(item.input_schema || {}).length ? item.input_schema : task.input_schema,
       output_schema: Object.keys(item.output_schema || {}).length ? item.output_schema : task.output_schema } : {}),
     activities: item.activities.map(activity => ({ ...activity, config: rebind(activity.config) })),
@@ -5920,9 +5962,15 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   if (replacingProject && generatedTasks.some(item => savedTasks.some(saved => saved.id === item.id))) {
     throw new Error("A generated task identifier conflicts with an installed integration library.");
   }
-  const added = mode === "append" ? appendAiDraftTasks({
+  const added = routerReplacement ? appendAiDraftTasks({
+    tasks: savedTasks.filter(item => item.id !== task.id), resources: [...savedResources, ...resources], schemas: [...savedSchemas, ...schemas],
+  }, generatedTasks, task.package_path || "Default") : mode === "append" ? appendAiDraftTasks({
     tasks: savedTasks, resources: [...savedResources, ...resources], schemas: [...savedSchemas, ...schemas],
   }, generatedTasks, destination) : generatedTasks;
+  if (routerReplacement) {
+    if (added[0].id !== task.id) throw new Error("An existing task conflicts with the Router identity. Choose Add Tasks instead.");
+    added[0].name = task.name;
+  }
   const nextTasks = normalizeProject({ ...current, tasks: added, active_task_id: added[0].id }).tasks;
   const candidate: Project = {
     ...current,
@@ -5933,7 +5981,8 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
     } : {}),
     process: undefined,
     active_task_id: nextTasks[0].id,
-    tasks: scoped ? savedTasks.map(item => item.id === task.id ? nextTasks[0] : item) :
+    ...(generated.test_suites && {test_suites: mergeAiSuites(current, generated, nextTasks)}),
+    tasks: scoped ? [...savedTasks.map(item => item.id === task.id ? nextTasks[0] : item), ...nextTasks.slice(1)] :
       mode === "append" ? [...savedTasks, ...nextTasks] : [...nextTasks, ...savedTasks],
     resources: [...savedResources, ...resources],
     schemas: [...savedSchemas, ...schemas],
@@ -5941,7 +5990,7 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   const taskIds = new Set(nextTasks.map(item => item.id));
   const resourceTargets = new Set(resources.map(item => item.id));
   const schemaTargets = new Set(schemas.map(item => item.id));
-  const issues = scoped ? validateTaskDefinition(candidate, nextTasks[0]) : validateProjectDefinition(candidate).filter(issue =>
+  const issues = scoped && !routerReplacement ? validateTaskDefinition(candidate, nextTasks[0]) : validateProjectDefinition(candidate).filter(issue =>
     replacingProject || (issue.taskId && taskIds.has(issue.taskId)) ||
     (issue.target?.kind === "resource" && resourceTargets.has(issue.target.id)) ||
     (issue.target?.kind === "schema" && schemaTargets.has(issue.target.id)));
@@ -6035,7 +6084,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const [destination, setDestination] = useState(packagePath(currentTask.package_path));
   const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
   const preview = generated?.base === project ? generated : null;
-  const [status, setStatus] = useState<{ provider: string; model?: string } | null>(null);
+  const [status, setStatus] = useState<{ provider: string; model?: string;
+    activities?: {label: string; kind: string; eligibility: string}[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [designFiles, setDesignFiles] = useState<File[]>([]);
@@ -6132,6 +6182,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } : undefined };
       }));
       const inputs = { scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
+          ...(!jiraSeed && {router_framework: true}),
           current_task: scope === "task" ? currentTask : undefined, samples,
           design_file_roles: sourceSchema || hasWorkbooks ? {
             source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
@@ -6286,7 +6337,32 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
-          {scope !== "task" && <small>Describe rules in plain English, such as “Skip orders when status is CANCELLED” or “Amount must be positive”.</small>}
+          {!jiraSeed && <details>
+            <summary>Send individual records or batches</summary>
+            <p>Try “Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.” Omit the batch phrase for one send per item.</p>
+            <p>For mapped messages, use the target array path. You can also put Collection and Batch Size in a Delivery Plan worksheet with one data row.</p>
+            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+              setRequirement("Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.");
+              setPreview(null); setError("");
+            }}>Use example in empty prompt</button>
+          </details>}
+          {status?.activities && <label>Insert activity from palette
+            <select value="" disabled={busy} onChange={event => {
+              const phrase = event.target.value;
+              if (!phrase) return;
+              setRequirement(current => [current.trim(), `Use ${phrase}.`].filter(Boolean).join("\n"));
+              setPreview(null);
+            }}>
+              <option value="">Choose from {status.activities.length} activities…</option>
+              {[...status.activities].sort((a,b) => a.label.localeCompare(b.label)).map(item => {
+                const automatic = ["start", "end", "call_task"].includes(item.kind);
+                return <option key={item.label} value={item.label} disabled={automatic || item.eligibility === "manual"}>
+                  {item.label} · {automatic ? "added by Router" : item.eligibility === "manual" ? "configure in Studio" : item.eligibility}
+                </option>;
+              })}
+            </select>
+          </label>}
+          <small>Describe rules in plain English, such as “Skip orders when status is CANCELLED” or “Amount must be positive”.</small>
           <label>Add design files
             <small>Use JSON or XML examples, schemas, or Excel mapping workbooks.</small>
             <input type="file" multiple accept=".xsd,.xml,.json,.schema,.xlsx" disabled={busy} onChange={event => {
@@ -6412,6 +6488,15 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         {!templateMode && <section className="ai-preview" aria-live="polite">
           {preview ? <>
             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
+            {!!preview.proposal.mappingReview?.length && <MappingReview rows={preview.proposal.mappingReview}/>}
+            {preview.proposal.project.test_suites && <details open>
+              <summary>Generated MYPYUnit tests</summary>
+              <p>Open MYPYUnit after applying. Routing checks use synthetic mocks for connectors, parsing and transformation.</p>
+              {Object.entries(preview.proposal.project.test_suites).map(([name, suite]) => <div key={name}>
+                <b>{name}</b>
+                <ul>{Array.isArray(suite.cases) && suite.cases.map((item, i) => <li key={i}>{item.name} · {item.mocks.length} mocks</li>)}</ul>
+              </div>)}
+            </details>}
             {preview.proposal.activityReview && <details open={preview.proposal.activityReview.setup.length > 0}>
               <summary>Activity eligibility and setup</summary>
               <p>{preview.proposal.activityReview.total} palette operations checked · {preview.proposal.activityReview.draftable} draftable · {preview.proposal.activityReview.contextual} flow-dependent · {preview.proposal.activityReview.manual} configured in Studio</p>
@@ -6483,7 +6568,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       </main>
       <footer>
         {!newProject && preview && <span>{scope === "append" ? `Adds ${preview.draft.tasks.length} ${preview.draft.tasks.length === 1 ? "task" : "tasks"} to ${destination}.` :
-          scope === "task" ? "Applying replaces the current task’s flow." : "Applying replaces the current project design."}</span>}
+          scope === "task" ? `Applying replaces the current flow and adds ${preview.draft.tasks.length - 1} supporting tasks.` : "Applying replaces the current project design."}</span>}
         <button onClick={onClose}>Cancel</button>
         {templateMode
           ? <button className="primary" disabled={!name || !templateStarter || busy} onClick={() => void loadTemplate()}>{busy ? "Loading template…" : "Create project"}</button>

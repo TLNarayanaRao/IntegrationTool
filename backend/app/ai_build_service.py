@@ -2,18 +2,29 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from .ai_activity_catalog import activity_review
 from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, inline_field_mappings, prepare_assets, references, test_mapping_samples
 from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, test_policy_samples
 from .ai_builder import QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
 from .ai_rule_inference import generate_policy_samples
+from .ai_build_tests import add_routing_suite
+from .ai_delivery import compile_delivery, extract_delivery, guard_routers
+from .ai_publication_route import apply_route, extract_route
 from .models import AIBuildRequest, AIBuildSample
 from .store import get_project, project_dir
 
 
 async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
-    requirement, declared_rules = inline_rules(request.requirement)
+    staged = request.scope == 'project' or request.router_framework
+    prompt, delivery, automatic = extract_delivery(request.requirement)
+    prompt, route = extract_route(prompt)
+    if (delivery or automatic) and not staged:
+        raise ValueError('Per-item publication and automatic error handling need the Router framework.')
+    if route and not staged:
+        raise ValueError('Conditional delivery needs the Router framework.')
+    requirement, declared_rules = inline_rules(prompt)
     requirement, explicit_mappings = inline_field_mappings(requirement)
     confirmed = confirmed_delivery_requested(requirement)
     samples = request.samples
@@ -34,7 +45,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     policy_samples = [sample for sample in samples if sample.expected_outcome]
     mentioned = references(requirement)
     has_files = bool(request.design_assets or mentioned or request.design_file_roles or explicit_mappings)
-    if request.scope != 'project' and (has_files or declared_rules or samples):
+    if not staged and (has_files or declared_rules or samples):
         raise ValueError('Select Add Tasks or Replace Project to use design files, rule declarations or sample tests.')
     saved = await asyncio.to_thread(get_project, request.project_id) if allow_workspace_assets and has_files and request.project_id else None
     assets = await asyncio.to_thread(prepare_assets, requirement, request.design_assets,
@@ -42,6 +53,16 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
                                      declared_rules=declared_rules, file_roles=request.design_file_roles,
                                      inline_mappings=explicit_mappings) if has_files or declared_rules else None
     has_mapping = bool(assets and 'contracts' in assets)
+    book_plan = (assets or {}).get('delivery')
+    if delivery and book_plan and (delivery[0] not in (None, book_plan[0]) or delivery[1] != book_plan[1]):
+        raise ValueError('The delivery collection or batch size conflicts with the workbook Delivery Plan.')
+    delivery = book_plan or delivery
+    if delivery and route:
+        raise ValueError('Use a single destination for per-item delivery.')
+    if delivery and not has_mapping and not re.search(r'\bparse\s+(?:the\s+)?(?:json|xml)\b', requirement, re.I):
+        match = re.search(r'\b(?:receive|consume|ingest)\s+(json|xml)\s+from\b', requirement, re.I)
+        if match:
+            requirement += '\nParse ' + match[1] + '.'
     if mapping_samples and not has_mapping:
         raise ValueError('Add source and target design contracts to test a generated mapping.')
     stage_rules = (assets or {}).get('stageRules', {})
@@ -57,6 +78,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
 
     def finalize(proposal):
         nonlocal sample_design
+        if staged:
+            proposal['scope'] = 'project'
         for task in proposal['project']['tasks']:
             for activity in task['activities']:
                 if activity['type'] in ('native_map', 'transform', 'ai_transform'):
@@ -74,10 +97,16 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
                 project = proposal['project']
                 task = next(item for item in project['tasks'] if item['id'] == MAPPING_TASK_ID)
                 sample_design = {'project': {'tasks': [task], 'schemas': project['schemas']}}
-        if request.scope == 'project':
+        if staged:
             _review_proposal(proposal)
             policy_tasks.clear()
             apply_stages(proposal, requirement, assets, policy_tasks=policy_tasks if has_rules else None)
+            if route:
+                apply_route(proposal, route, assets)
+            if delivery:
+                compile_delivery(proposal, delivery, assets)
+            if delivery or automatic or request.router_framework:
+                guard_routers(proposal)
         checked = _review_proposal(proposal)
         if declared_rules:
             checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
@@ -95,7 +124,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
                'Place exactly one mapper activity at the business-document transformation point. '
                'Do not generate replacement schemas or field mappings. Use the required source and target protocols. '
                if has_mapping else '')
-    if request.scope == 'project':
+    if staged:
         context += STAGE_INSTRUCTIONS
     if confirmed:
         context += (' Studio adds confirmation locally. Keep the receiver, mapper and publishers on one linear '
@@ -108,6 +137,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         checked = await generate('Transform the source document into the target document.\n' + prompt,
                                  request.scope, request.current_task, design_context=context, finalize=finalize)
     checked['activityReview'] = activity_review(checked['project'])
+    if has_mapping:
+        checked['mappingReview'] = assets.get('mappingReview', [])
     if has_rules:
         generated, gaps = await asyncio.to_thread(generate_policy_samples, stage_rules)
         tests = await test_policy_samples(policy_tasks, generated)
@@ -125,4 +156,6 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     if automatic_sample:
         [result] = await test_mapping_samples(sample_design, [automatic_sample], assets['target'][0])
         checked['automaticSampleResult'] = result
+    if staged:
+        add_routing_suite(checked, stage_rules, route[1] if route else None)
     return checked

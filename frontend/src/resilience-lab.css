@@ -1,0 +1,27 @@
+.resilience-lab { padding: 12px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; }
+.resilience-lab h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+.resilience-plan, .resilience-route ol { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+.resilience-plan li { flex: 1 1 12rem; padding: 10px; background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 6px; }
+.resilience-plan b { display: block; margin-bottom: 5px; }
+.resilience-route { padding-top: 10px; border-top: 1px solid var(--line); }
+.resilience-route li, .resilience-route span { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.resilience-route span { border: 1px solid #309c80; padding: 6px 9px; border-radius: 6px; background: #309c8017; }
+.resilience-route span[data-outcome="fault"] { border-color: #df7852; background: #df785220; }
+.resilience-route svg { flex-shrink: 0; }
+.mypyunit-dialog > main button {
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.mypyunit-dialog > main button:is(:hover, :focus-visible, [aria-pressed="true"], .primary) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+}
+.mypyunit-dialog > main button:disabled { opacity: .65; cursor: default; }
+.mypyunit-dialog [aria-label="Test results"] > button { margin: 10px 6px 6px 0; }
+.mypyunit-dialog [aria-label="Test results"] > details { padding-block: 5px; }

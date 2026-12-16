@@ -1,0 +1,13 @@
+{
+  "order": "XYZ",
+  "buyer": "Ana Doe",
+  "tier": "PRIORITY",
+  "items": [
+    {
+      "net": 37.5
+    },
+    {
+      "net": 5.0
+    }
+  ]
+}

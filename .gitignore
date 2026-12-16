@@ -59,5 +59,15 @@ linux-dependencies/
 *.pyc
 __pycache__/
 .env
+.env.*
+!.env.example
+.venv*/
+*.pfx
+*.p12
+*.key
+*.jks
+*.keystore
+*.pem
+*-Install-Key.txt
 sap-soak-config.local.json
 sap-soak-report.json

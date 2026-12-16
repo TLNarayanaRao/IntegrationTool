@@ -9,6 +9,7 @@ from .ai_activity_catalog import (
 )
 from .ai_build_transports import ADDITIONAL_PUBLICATION_REQUESTS, OUTBOUND_REQUESTS, SOURCE_PLACEHOLDER, TARGET_PLACEHOLDER, starter_operation, transport_intent
 from .integration_libraries import validate_credentials
+from .ai_build_transports import named_destination
 from .models import Activity, Project, SharedResource, TaskDefinition, effective_event_activities, find_subtask, is_event_activity, transport_placeholder_message
 
 JMS_RECEIVER = ('jms', 'receive_message', 'JMS Queue Receiver')
@@ -460,6 +461,7 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         selected.append(TARGET_PLACEHOLDER)
     if not source_is_story:
         catches_errors = any(item[0] == 'catch' for item in selected)
+        mapped_throw = any(item[0] == 'throw' for item in selected) and not any(item[0] == 'rethrow' for item in selected)
         http_entry = selected[0][0] == 'http_listener' or selected[0][:2] in HTTP_ENTRIES
         if not http_entry and any(item[0] == 'http_response' for item in selected):
             raise ValueError('HTTP Send Response needs an HTTP Listener, REST Receiver, or SOAP Service at the start of the task')
@@ -509,7 +511,7 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
                        'pubsub': ('subscription', 'source subscription') if direction == 'source' else ('topic', 'target topic')}
             if kind in options:
                 field, label_pattern = options[kind]
-                if value := _declared_setting(plan_text, label_pattern):
+                if value := _declared_setting(plan_text, label_pattern) or named_destination(plan_text, kind, direction):
                     config[field] = value
             settings = {
                 'path': r'(?<!source )(?<!target )(?:file\s+)?path', 'destination': r'destination(?:\s+path)?',
@@ -531,7 +533,8 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
             if kind == 'sap' and operation in ('rfc_bapi_listener', 'invoke_rfc_bapi'):
                 activity_fields = ('functionName',)
             for field in activity_fields:
-                if field not in config and (value := _declared_setting(plan_text, settings[field])):
+                if field not in config and (value := _declared_setting(plan_text, settings[field]) or (
+                        named_destination(plan_text, kind, direction) if kind == 'amqp' else '')):
                     config[field] = value
             if (kind, operation) == ('basic', 'cloudevent_encode'):
                 attributes = {name: value for name in ('type', 'source', 'id')
@@ -595,8 +598,14 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
     if not source_is_story and any(item['type'] == 'catch' for item in activities):
         failure = next((item for item in main_track if item['type'] in ('throw', 'rethrow')), None)
         if not failure:
-            failure = {'id': 'Rethrow-Unhandled', 'name': 'Rethrow-Unhandled', 'type': 'rethrow',
-                       'position': {'x': 80 + len(activities) * 190, 'y': 260}, 'config': {'operation': 'rethrow'}}
+            operation = 'throw' if mapped_throw else 'rethrow'
+            identifier = 'Throw-Caught-Fault' if mapped_throw else 'Rethrow-Unhandled'
+            config = {'operation': operation}
+            if mapped_throw:
+                config['inputMappings'] = {field: '${last.' + field + '}' for field in
+                                           ('type', 'code', 'message', 'details', 'stackTrace')}
+            failure = {'id': identifier, 'name': identifier, 'type': operation,
+                       'position': {'x': 80 + len(activities) * 190, 'y': 260}, 'config': config}
             activities.append(failure)
         for catch in (item for item in activities if item['type'] == 'catch'):
             transitions.append({'id': 'ai-catch-' + catch['id'], 'source': catch['id'], 'target': failure['id'], 'type': 'success'})

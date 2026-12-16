@@ -2,9 +2,16 @@ FROM python:3.12-slim
 ARG MINA_VERSION=development
 WORKDIR /opt/mina/administrator
 COPY administrator/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY administrator .
+RUN pip install --no-cache-dir -r requirements.txt && pip check \
+    && groupadd --gid 10001 mina \
+    && useradd --uid 10001 --gid 10001 --create-home mina \
+    && install -d -o mina -g mina -m 0700 /var/lib/mina/administrator
+COPY administrator/app ./app
+COPY administrator/web ./web
+COPY administrator/run_admin.py .
+USER 10001:10001
 EXPOSE 9080
 ENV MINA_ADMIN_DATA_DIR=/var/lib/mina/administrator
+ENV PYTHONDONTWRITEBYTECODE=1
 ENV MINA_ADMIN_VERSION=${MINA_VERSION}
 CMD ["python", "run_admin.py"]

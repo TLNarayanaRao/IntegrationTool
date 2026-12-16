@@ -13,6 +13,15 @@ vm.runInContext(ts.transpileModule(statements.map(statement=>statement.getText(a
 context.resolvedActivityContract=activity=>context.activityContract(activity);
 const task=(id,activities)=>({id,name:id,activities});
 const activity=(type,config={})=>({id:type,type,config});
+test('Build Catch ranks explicit faults and network failures and excludes the opposite parser operation',()=>{
+ const current=task('router',[activity('throw',{errorType:'RejectedOrder'}),activity('json',{operation:'parse'}),activity('kafka',{operation:'send'})]);
+ const evidence=new Map();
+ const options=context.possibleTaskExceptions(current,[current],[],evidence);
+ assert.equal(options[0],'RejectedOrder');
+ assert(options.indexOf('ConnectionError')<options.indexOf('RUNTIME'));
+ assert(evidence.get('TimeoutError').has('router / kafka'));
+ assert(!options.includes('JSON_RENDER'));
+});
 test('Catch AI suggests exceptions only from the active process and called tasks',()=>{
  const plain=task('plain',[activity('mapper')]),kafka=task('kafka',[activity('kafka',{operation:'send'})]);
  const types=context.possibleTaskExceptions(plain,[plain,kafka]);

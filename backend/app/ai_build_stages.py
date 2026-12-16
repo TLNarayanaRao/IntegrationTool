@@ -6,6 +6,7 @@ import re
 
 from .ai_activity_catalog import publication_operation
 from .mapper import rewrite_references
+from .retry_policy import outbound_activity
 
 
 STAGES = ('Filters', 'Validations', 'Enrichment', 'Transformation', 'Publication')
@@ -259,6 +260,28 @@ def _generated_acknowledgement(entry):
     return None
 
 
+def apply_publication_retry(proposal, requirement, publication):
+    match = re.search(r'(?<!do not )(?<!never )(?<!without )(?<!don\x27t )\bretry (?:the )?(?:publication|publisher|delivery|send) '
+                      r'(?:up to )?(once|twice|\d{1,4} times?)\b(?: (?:every|after) (\d{1,6}) seconds?)?', requirement, re.I)
+    if not match:
+        return
+    count = int({'once': '1', 'twice': '2'}.get(match[1].lower(), match[1].split()[0]))
+    seconds = int(match[2] or 1)
+    if count > 100 or seconds > 86400:
+        raise ValueError('Publication retries support up to 100 retries and 86400 seconds between attempts.')
+    configured = []
+    for item in publication:
+        config = item['config']
+        if outbound_activity(item['type'], config.get('operation', '')):
+            config.setdefault('advanced', {}).update(retryEnabled=count > 0, retryCount=count, retryIntervalSeconds=seconds)
+            configured.append(item['name'])
+    if configured:
+        proposal.setdefault('planningDecisions', []).append(
+            f'Applied {count} retries at {seconds}s intervals to {", ".join(configured)}. Check duplicate delivery handling before deployment.')
+    else:
+        proposal.setdefault('planningDecisions', []).append('No outbound Publication activity supports the requested retries.')
+
+
 def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     from .ai_build_assets import DESTINATIONS, MAPPING_TASK_ID, SOURCES, _wire_document, task_object_contract
     from .ai_builder import transport_operations
@@ -423,6 +446,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                     if options.keys() & (item['config'].get('inputMappings') or {}).keys():
                         raise ValueError('Set Wait for delivery on publishers before confirming the source message.')
                     item['config'].update(options)
+        apply_publication_retry(proposal, requirement, stages['Publication'])
         router_steps = stages['Router']
         source = next((item for item in reversed([entry, *router_steps])
                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)

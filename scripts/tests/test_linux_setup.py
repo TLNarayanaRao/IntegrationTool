@@ -65,14 +65,16 @@ class LinuxSetupTests(unittest.TestCase):
             paths = {'DATA_DIR': root, 'PACKAGES_DIR': root/'packages', 'STAGING_DIR': root/'staging', 'LOGS_DIR': root/'logs'}
             for name, filename in {'DEPLOYMENTS_FILE':'deployments.json','PACKAGES_FILE':'packages.json','MACHINES_FILE':'machines.json','SECRETS_FILE':'secrets.json','AUDIT_FILE':'audit.json','KEY_FILE':'.key','CAPABILITIES_FILE':'capabilities.json','RESOURCES_FILE':'resources.json','PRINCIPALS_FILE':'principals.json','TEAMS_FILE':'teams.json','TOKENS_FILE':'tokens.json','REVISIONS_FILE':'revisions.json','TELEMETRY_FILE':'telemetry.json'}.items():
                 paths[name] = root / filename
-            with patch.multiple(main, **paths, API_KEY='', RUNTIME_COMMAND=''), TestClient(main.app, base_url='http://localhost', client=('127.0.0.1',50000)) as client:
+            with patch.multiple(main, **paths, API_KEY='setup-test-key', RUNTIME_COMMAND=''), TestClient(
+                    main.app, base_url='http://localhost', client=('127.0.0.1',50000),
+                    headers={'X-Admin-Key': 'setup-test-key'}) as client:
                 class TestApi(setup.Api):
                     def request(self, method, path, body=None):
                         response = client.request(method, path, json=body)
                         if response.status_code >= 400:
                             raise urllib.error.HTTPError(path, response.status_code, response.text, {}, None)
                         return response.json()
-                api = TestApi('http://localhost', '')
+                api = TestApi('http://localhost', 'setup-test-key')
                 config = configparser.ConfigParser()
                 config.read_string('[data-plane]\nid=first\nnamespace=orders\nname=First\nhost=host\n[delivery-team]\nid=team\nname=Team\n[user]\nid=user-first\nteam_id=team\n')
                 setup.register_plane(config, api)

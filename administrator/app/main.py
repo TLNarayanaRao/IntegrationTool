@@ -74,6 +74,7 @@ MAX_EXPANDED_BYTES = int(env_value("MINA_ADMIN_MAX_EXPANDED_MB", "1024")) * 1024
 MAX_MEMBERS = int(env_value("MINA_ADMIN_MAX_PACKAGE_FILES", "10000"))
 RUNTIME_COMMAND = env_value("MINA_ADMIN_RUNTIME_COMMAND", "").strip()
 API_KEY = env_value("MINA_ADMIN_API_KEY", "").strip()
+ALLOW_LOCAL_OWNER = os.environ.get("MINA_ADMIN_ALLOW_LOCAL_OWNER", "").strip() == "1"
 STATE_LOCK = threading.RLock()
 PROCESS_HANDLES: dict[str, subprocess.Popen] = {}
 LOCAL_SYSTEM_SAMPLE: dict[str, Any] = {}
@@ -195,7 +196,7 @@ def resolve_identity(request: Request) -> dict[str, Any] | None:
             if team:
                 return {"principalId":token.get("principalId"), "name":token.get("principalName") or token.get("name"), "teamId":team["id"], "teamKind":team.get("kind"), "controlPlaneAccess":bool(team.get("controlPlaneAccess")), "roles":token.get("roles") or ["Application Manager"]}
         return None
-    return technology_identity() if not API_KEY and local_owner_request(request) else None
+    return technology_identity() if ALLOW_LOCAL_OWNER and not API_KEY and local_owner_request(request) else None
 
 
 def identity(request: Request) -> dict[str, Any]:

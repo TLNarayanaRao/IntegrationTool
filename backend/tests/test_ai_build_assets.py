@@ -57,6 +57,37 @@ REQUIREMENT = ('Host POST /orders with a REST receiver. Source schema "order.xsd
 
 
 class AIBuildAssetsTests(unittest.TestCase):
+    def test_nested_workbook_expressions_and_conditional_publication(self):
+        source = {'amount': 1250, 'name': ' Ada ', 'lines': [{'qty': 3, 'price': 1.5}, {'qty': 2, 'price': 4.0}]}
+        expected = {'tier': 'PRIORITY', 'label': 'Order ADA', 'items': [{'total': 4.5}, {'total': 8.0}]}
+        fields = [('amount', 'tier', 'IF(${amount} >= 1000, "PRIORITY", "STANDARD")'),
+                  ('name', 'label', 'CONCAT("Order ", UPPER(TRIM(${name})))'),
+                  ('lines.qty', 'items.total', 'ROUND(${lines.qty} * ${lines.price}, 2)')]
+        schemas = [asset('source.json', json.dumps(source).encode()), asset('target.json', json.dumps(expected).encode())]
+        requirement = ('Host POST /orders using a REST receiver. Parse JSON. '
+                       'Use source schema "source.json", target schema "target.json" and workbook "mapping.xlsx".\n'
+                       'If amount is at least 1000, send to Kafka topic orders.high, otherwise send to Kafka topic orders.low.')
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            def generate(rows):
+                return client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement,
+                    'design_assets': [item.model_dump() for item in [*schemas, mapping_workbook(*rows)]]})
+
+            generated = generate(fields)
+            self.assertEqual(generated.status_code, 200, generated.text)
+            result = generated.json()
+            self.assertEqual(json.loads(result['automaticSampleResult']['output']), expected)
+            self.assertEqual(result['mappingReview'][2]['target'], 'items.total')
+            publication = next(task for task in result['project']['tasks'] if task['name'] == 'Publication')
+            self.assertEqual([item['config']['topic'] for item in publication['activities'] if item['type'] == 'kafka'],
+                             ['orders.high', 'orders.low'])
+            cases = result['project']['test_suites']['AI Router checks']['cases']
+            self.assertEqual([[row['times'] for row in case['verify'] if row['task'] == publication['id']]
+                              for case in cases], [[1, 0], [0, 1]])
+            for invalid in ('EXEC(${name})', 'IF(${name}, "x", "y")', 'CONCAT(${name}, ${lines.price})'):
+                rejected = generate([('name', 'label', invalid)])
+                self.assertEqual(rejected.status_code, 422, rejected.text)
+                self.assertIn('row 2', rejected.json()['detail'])
+
     def test_workbook_infers_copy_and_for_each_using_nested_collection_paths(self):
         text = {'type': 'string'}
         array = lambda items: {'type': 'array', 'items': items}

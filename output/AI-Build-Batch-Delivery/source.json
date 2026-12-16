@@ -1,0 +1,17 @@
+{
+  "id": "  xyz ",
+  "amount": 1250.5,
+  "first": " Ana ",
+  "last": "Doe",
+  "status": "ACTIVE",
+  "lines": [
+    {
+      "price": 12.5,
+      "qty": 3
+    },
+    {
+      "price": 2.5,
+      "qty": 2
+    }
+  ]
+}

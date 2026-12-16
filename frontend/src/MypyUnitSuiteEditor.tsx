@@ -1,7 +1,8 @@
 import {useState, type ReactNode} from 'react';
 import ValueEditor, {isObject, type JsonObject} from './MypyUnitValueEditor';
 
-export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string}[]};
+export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string; config?: JsonObject}[];
+  transitions?: {source: string; target: string; type?: string}[]};
 type Row = JsonObject;
 type Update = (row: Row) => void;
 const string = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback;

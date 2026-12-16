@@ -44,7 +44,9 @@ class _Batches(Sequence):
         return list(self.source[start:start + self.size])
 
 
-def iteration_items(source, batch_size=1):
+def iteration_items(source, batch_size=1, *, require_array=False):
+    if require_array and not isinstance(source, (list, tuple)):
+        raise ValueError('Expected an array at the configured collection path')
     size = int(batch_size)
     if isinstance(batch_size, bool) or size < 1 or float(batch_size) != size:
         raise ValueError('Group batch size must be a positive integer')

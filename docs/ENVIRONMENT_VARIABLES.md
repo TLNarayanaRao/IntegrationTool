@@ -52,7 +52,8 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_HOST` | `0.0.0.0` | Control Plane HTTP bind address. |
 | `MINA_ADMIN_PORT` | `9080` | Control Plane HTTP port. |
 | `MINA_ADMIN_DATA_DIR` | `administrator/data` | Control Plane state root: packages, deployments, machines, secrets, audit, and logs. Mount this directory persistently. |
-| `MINA_ADMIN_API_KEY` | unset | Technology Team API key. When set, protected APIs require `X-Admin-Key` or `X-Control-Plane-Key`. Store in a secret manager. |
+| `MINA_ADMIN_API_KEY` | unset | Set an owner key before starting the Control Plane. Protected APIs require an owner key or scoped team token, including on localhost. Use `X-Admin-Key` or `X-Control-Plane-Key`. Store credentials in a secret manager. |
+| `MINA_ADMIN_ALLOW_LOCAL_OWNER` | disabled | Set to `1` only for isolated single-user development without an owner key. Direct same-origin loopback checks still apply. Never enable on shared hosts. |
 | `MINA_ADMIN_SECRET_KEY` | generated local key | Stable encryption key for stored deployment secrets. Required from a durable secret store for production and clustered deployments. |
 | `MINA_ADMIN_RUNTIME_COMMAND` | unset | Trusted command template used to start an on-premises runtime. Supports `{application}`, `{package}`, `{environment}`, `{deployment_id}`, and `{instance_id}`. |
 | `MINA_ADMIN_MAX_PACKAGE_MB` | `250` | Maximum uploaded package size in megabytes. |

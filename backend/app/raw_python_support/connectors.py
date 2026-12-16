@@ -63,6 +63,8 @@ async def close_pubsub() -> None:
 
 async def jms(kind: str, operation: str, connection: dict, cfg: dict, payload: Any, ctx=None) -> dict:
     """Direct Python task to JMS bridge; licensed provider JARs remain external."""
+    if kind == 'ems' and operation == 'queue_sender':
+        operation = 'send'
     receive = operation in {'queue_receiver', 'topic_subscriber', 'receive_message', 'get_queue_message', 'wait_request'}
     send = operation in {'send', 'publish', 'send_message', 'reply', 'reply_message'}
     request_reply = operation == 'request_reply'

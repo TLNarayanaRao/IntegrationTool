@@ -1,0 +1,2781 @@
+{
+  "name": "Order-Batch-Delivery",
+  "description": "Receive JSON from Kafka topic orders.in. Parse JSON.\n\nUse source schema \"design asset\" and target schema \"design asset\" with workbook \"design asset\".\nSend to GCP Pub/Sub topic orders.out.",
+  "resources": [
+    {
+      "id": "ai-kafka-connection",
+      "type": "kafka",
+      "name": "KAFKA Connection",
+      "package_path": "Default",
+      "config": {},
+      "library_origin": null
+    },
+    {
+      "id": "ai-pubsub-connection",
+      "type": "pubsub",
+      "name": "PUBSUB Connection",
+      "package_path": "Default",
+      "config": {},
+      "library_origin": null
+    }
+  ],
+  "packaging": {
+    "artifact_name": "ai-generated-integration",
+    "version": "1.0.0",
+    "format": "mpkg",
+    "target": "on-prem",
+    "environment": "production"
+  },
+  "schemas": [
+    {
+      "id": "ai-schema-eece0e7fd2d73580bb27",
+      "name": "source.json.schema.json",
+      "content": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"id\": {\n      \"type\": \"string\"\n    },\n    \"amount\": {\n      \"type\": \"number\"\n    },\n    \"first\": {\n      \"type\": \"string\"\n    },\n    \"last\": {\n      \"type\": \"string\"\n    },\n    \"status\": {\n      \"type\": \"string\"\n    },\n    \"lines\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"price\": {\n            \"type\": \"number\"\n          },\n          \"qty\": {\n            \"type\": \"integer\"\n          }\n        },\n        \"required\": [\n          \"price\",\n          \"qty\"\n        ]\n      }\n    }\n  },\n  \"required\": [\n    \"id\",\n    \"amount\",\n    \"first\",\n    \"last\",\n    \"status\",\n    \"lines\"\n  ]\n}",
+      "source_path": "source.json.schema.json",
+      "sample": false,
+      "package_path": "AI-Build",
+      "library_origin": null
+    },
+    {
+      "id": "ai-schema-19851b50ab88b7f6c002",
+      "name": "target.json.schema.json",
+      "content": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"order\": {\n      \"type\": \"string\"\n    },\n    \"buyer\": {\n      \"type\": \"string\"\n    },\n    \"tier\": {\n      \"type\": \"string\"\n    },\n    \"items\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"net\": {\n            \"type\": \"number\"\n          }\n        },\n        \"required\": [\n          \"net\"\n        ]\n      }\n    }\n  },\n  \"required\": [\n    \"order\",\n    \"buyer\",\n    \"tier\",\n    \"items\"\n  ]\n}",
+      "source_path": "target.json.schema.json",
+      "sample": false,
+      "package_path": "AI-Build",
+      "library_origin": null
+    }
+  ],
+  "tasks": [
+    {
+      "id": "ai-main-task",
+      "name": "Router",
+      "activities": [
+        {
+          "id": "Kafka-Receive-Message",
+          "type": "kafka",
+          "name": "Kafka-Receive-Message",
+          "position": {
+            "x": 80.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "receive",
+            "topic": "orders.in",
+            "groupId": "mina",
+            "maxMessages": 1,
+            "valueDeserializer": "String",
+            "resourceId": "ai-kafka-connection",
+            "acknowledgeMode": "Client",
+            "confirmOnSuccess": true,
+            "enableAutoCommit": false,
+            "maxPollRecords": 1
+          }
+        },
+        {
+          "id": "Parse-JSON",
+          "type": "json",
+          "name": "Parse-JSON",
+          "position": {
+            "x": 275.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "parse",
+            "inputMappings": {
+              "jsonString": "${Kafka-Receive-Message.messages.0.data}"
+            },
+            "unwrapDocumentEnvelope": false,
+            "schemaId": "ai-schema-eece0e7fd2d73580bb27",
+            "validateOutput": true
+          }
+        },
+        {
+          "id": "Call-Main",
+          "type": "call_task",
+          "name": "Call-Main",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-main",
+            "inputMappings": {
+              "request": "${activities.Parse-JSON.output}",
+              "original": "${input}",
+              "transactionId": "uuid()"
+            }
+          }
+        },
+        {
+          "id": "Confirm-Source-Message",
+          "type": "confirm",
+          "name": "Confirm-Source-Message",
+          "position": {
+            "x": 665.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "ackId": "${activities.Kafka-Receive-Message.output.ackId}"
+            },
+            "failIfMissing": true
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 860.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "end",
+            "inputMappings": {
+              "result": "${activities.Call-Main.output.value}"
+            }
+          }
+        },
+        {
+          "id": "filtered",
+          "type": "end",
+          "name": "filtered",
+          "position": {
+            "x": 1055.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${activities.Call-Main.output}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Router-Fault",
+          "type": "catch",
+          "name": "Catch-Router-Fault",
+          "position": {
+            "x": 80.0,
+            "y": 580.0
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "Rethrow-Router-Fault",
+          "type": "rethrow",
+          "name": "Rethrow-Router-Fault",
+          "position": {
+            "x": 275.0,
+            "y": 580.0
+          },
+          "config": {
+            "operation": "rethrow"
+          }
+        },
+        {
+          "id": "validation-failed",
+          "type": "end",
+          "name": "validation-failed",
+          "position": {
+            "x": 1250.0,
+            "y": 400.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${activities.Call-Main.output}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Kafka-Receive-Message-Parse-JSON-success",
+          "source": "Kafka-Receive-Message",
+          "target": "Parse-JSON",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Parse-JSON-Call-Main-success",
+          "source": "Parse-JSON",
+          "target": "Call-Main",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Main-Confirm-Source-Message-success",
+          "source": "Call-Main",
+          "target": "Confirm-Source-Message",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Confirm-Source-Message-End-success",
+          "source": "Confirm-Source-Message",
+          "target": "End",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Confirm-Source-Message-filtered-success_condition",
+          "source": "Confirm-Source-Message",
+          "target": "filtered",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${activities.Call-Main.output.status} = \"filtered\"",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Confirm-Source-Message-validation-failed-success_condition",
+          "source": "Confirm-Source-Message",
+          "target": "validation-failed",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${activities.Call-Main.output.status} = \"validation-failed\"",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Propagate-Router-Fault",
+          "source": "Catch-Router-Fault",
+          "target": "Rethrow-Router-Fault",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "starter",
+      "description": "Receive JSON from Kafka topic orders.in. Parse JSON.\n\nUse source schema \"design asset\" and target schema \"design asset\" with workbook \"design asset\".\nSend to GCP Pub/Sub topic orders.out.",
+      "package_path": "Default",
+      "input_schema": {},
+      "output_schema": {},
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-main",
+      "name": "Main",
+      "activities": [
+        {
+          "id": "Main-Start",
+          "type": "start",
+          "name": "Main-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "price": {
+                        "type": "number"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "price",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "amount",
+                "first",
+                "last",
+                "status",
+                "lines"
+              ]
+            },
+            "outputSchemaId": "ai-schema-eece0e7fd2d73580bb27"
+          }
+        },
+        {
+          "id": "Filters",
+          "type": "call_task",
+          "name": "Filters",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-filters",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Validation",
+          "type": "call_task",
+          "name": "Validation",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-validations",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Enrichment",
+          "type": "call_task",
+          "name": "Enrichment",
+          "position": {
+            "x": 665.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-enrichment",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Transformation",
+          "type": "call_task",
+          "name": "Transformation",
+          "position": {
+            "x": 860.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-contract-mapping",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Publication",
+          "type": "call_task",
+          "name": "Publication",
+          "position": {
+            "x": 1055.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-publication",
+            "inputMappings": {
+              "request": "${input.request}",
+              "original": "${input.original}",
+              "transactionId": "${input.transactionId}",
+              "value": "${activities.Transformation.output.value}"
+            }
+          }
+        },
+        {
+          "id": "Main-End",
+          "type": "end",
+          "name": "Main-End",
+          "position": {
+            "x": 1250.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last.value}",
+              "transactionId": "${input.transactionId}"
+            }
+          }
+        },
+        {
+          "id": "Main-End-Filters",
+          "type": "end",
+          "name": "Main-End-Filters",
+          "position": {
+            "x": 1445.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Main-End-Validation",
+          "type": "end",
+          "name": "Main-End-Validation",
+          "position": {
+            "x": 1640.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Main-Start-Filters-success",
+          "source": "Main-Start",
+          "target": "Filters",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Validation-success",
+          "source": "Filters",
+          "target": "Validation",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Validation-Enrichment-success",
+          "source": "Validation",
+          "target": "Enrichment",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Enrichment-Transformation-success",
+          "source": "Enrichment",
+          "target": "Transformation",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Transformation-Publication-success",
+          "source": "Transformation",
+          "target": "Publication",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Publication-Main-End-success",
+          "source": "Publication",
+          "target": "Main-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Main-End-Filters-success_condition",
+          "source": "Filters",
+          "target": "Main-End-Filters",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${last.rejected} = true",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Validation-Main-End-Validation-success_condition",
+          "source": "Validation",
+          "target": "Main-End-Validation",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${last.rejected} = true",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {},
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-filters",
+      "name": "Filters",
+      "activities": [
+        {
+          "id": "Filters-Start",
+          "type": "start",
+          "name": "Filters-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "price": {
+                        "type": "number"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "price",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "amount",
+                "first",
+                "last",
+                "status",
+                "lines"
+              ]
+            },
+            "outputSchemaId": "ai-schema-eece0e7fd2d73580bb27"
+          }
+        },
+        {
+          "id": "Filters-End",
+          "type": "end",
+          "name": "Filters-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Filters-Reject-1",
+          "type": "log",
+          "name": "Filters-Reject-1",
+          "position": {
+            "x": 470.0,
+            "y": 270.0
+          },
+          "config": {
+            "operation": "write",
+            "level": "INFO",
+            "inputMappings": {
+              "message": "concat(\"Filtered: Skip orders when status is CANCELLED. transactionId=\", ${input.transactionId})"
+            }
+          }
+        },
+        {
+          "id": "Filters-End-Rejected-1",
+          "type": "end",
+          "name": "Filters-End-Rejected-1",
+          "position": {
+            "x": 665.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "rejected": true,
+              "status": "filtered",
+              "transactionId": "${input.transactionId}",
+              "reason": "\"Skip orders when status is CANCELLED\""
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Filters-Start-Filters-Reject-1-success_condition",
+          "source": "Filters-Start",
+          "target": "Filters-Reject-1",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${input.request.status} = \"CANCELLED\"",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Start-Filters-End-success_no_match",
+          "source": "Filters-Start",
+          "target": "Filters-End",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Reject-1-Filters-End-Rejected-1-success",
+          "source": "Filters-Reject-1",
+          "target": "Filters-End-Rejected-1",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-validations",
+      "name": "Validation",
+      "activities": [
+        {
+          "id": "Validations-Start",
+          "type": "start",
+          "name": "Validations-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "price": {
+                        "type": "number"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "price",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "amount",
+                "first",
+                "last",
+                "status",
+                "lines"
+              ]
+            },
+            "outputSchemaId": "ai-schema-eece0e7fd2d73580bb27"
+          }
+        },
+        {
+          "id": "Validations-End",
+          "type": "end",
+          "name": "Validations-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Validations-Reject-1",
+          "type": "log",
+          "name": "Validations-Reject-1",
+          "position": {
+            "x": 470.0,
+            "y": 270.0
+          },
+          "config": {
+            "operation": "write",
+            "level": "WARN",
+            "inputMappings": {
+              "message": "concat(\"Validation failed: Amount must be positive. transactionId=\", ${input.transactionId})"
+            }
+          }
+        },
+        {
+          "id": "Validations-End-Rejected-1",
+          "type": "end",
+          "name": "Validations-End-Rejected-1",
+          "position": {
+            "x": 665.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "rejected": true,
+              "status": "validation-failed",
+              "transactionId": "${input.transactionId}",
+              "reason": "\"Amount must be positive\""
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Validations-Start-Validations-Reject-1-success_condition",
+          "source": "Validations-Start",
+          "target": "Validations-Reject-1",
+          "label": "",
+          "type": "success_condition",
+          "condition": "not (${input.request.amount} > 0)",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Validations-Start-Validations-End-success_no_match",
+          "source": "Validations-Start",
+          "target": "Validations-End",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Validations-Reject-1-Validations-End-Rejected-1-success",
+          "source": "Validations-Reject-1",
+          "target": "Validations-End-Rejected-1",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-enrichment",
+      "name": "Enrichment",
+      "activities": [
+        {
+          "id": "Enrichment-Start",
+          "type": "start",
+          "name": "Enrichment-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "price": {
+                        "type": "number"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "price",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "amount",
+                "first",
+                "last",
+                "status",
+                "lines"
+              ]
+            },
+            "outputSchemaId": "ai-schema-eece0e7fd2d73580bb27"
+          }
+        },
+        {
+          "id": "Enrichment-End",
+          "type": "end",
+          "name": "Enrichment-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Enrichment-Start-Enrichment-End-success",
+          "source": "Enrichment-Start",
+          "target": "Enrichment-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-contract-mapping",
+      "name": "Transformation",
+      "activities": [
+        {
+          "id": "Transformation-Start",
+          "type": "start",
+          "name": "Transformation-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "price": {
+                        "type": "number"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "price",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "amount",
+                "first",
+                "last",
+                "status",
+                "lines"
+              ]
+            },
+            "outputSchemaId": "ai-schema-eece0e7fd2d73580bb27"
+          }
+        },
+        {
+          "id": "Map-Fields",
+          "type": "mapper",
+          "name": "Map-Fields",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "mappings": [
+              {
+                "target": "items",
+                "source": "${last.lines}",
+                "select": "${last.lines}",
+                "operator": "for-each",
+                "enabled": true,
+                "omitMissing": true
+              },
+              {
+                "target": "order",
+                "targetType": "string",
+                "enabled": true,
+                "source": "upperCase(trim(${last.id}))"
+              },
+              {
+                "target": "buyer",
+                "targetType": "string",
+                "enabled": true,
+                "source": "concat(trim(${last.first}), \" \", ${last.last})"
+              },
+              {
+                "target": "tier",
+                "targetType": "string",
+                "enabled": true,
+                "source": "ifThenElse(greaterOrEqual(${last.amount}, 1000), \"PRIORITY\", \"STANDARD\")"
+              },
+              {
+                "target": "items.net",
+                "targetType": "number",
+                "enabled": true,
+                "source": "roundHalfToEven(multiply(${last.lines.qty}, ${last.lines.price}), 2)"
+              }
+            ],
+            "sourceSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "first": {
+                  "type": "string"
+                },
+                "last": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "price": {
+                        "type": "number"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "price",
+                      "qty"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "amount",
+                "first",
+                "last",
+                "status",
+                "lines"
+              ]
+            },
+            "validateOutput": true,
+            "sampleSource": {
+              "format": "json",
+              "rootArray": false,
+              "stageInput": true
+            },
+            "targetSchemaId": "ai-schema-19851b50ab88b7f6c002",
+            "targetSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "order": {
+                  "type": "string"
+                },
+                "buyer": {
+                  "type": "string"
+                },
+                "tier": {
+                  "type": "string"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "net": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "net"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "order",
+                "buyer",
+                "tier",
+                "items"
+              ]
+            }
+          }
+        },
+        {
+          "id": "Transformation-End",
+          "type": "end",
+          "name": "Transformation-End",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value.document": "${activities.Map-Fields.output}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Transformation-Start-Map-Fields-success",
+          "source": "Transformation-Start",
+          "target": "Map-Fields",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Map-Fields-Transformation-End-success",
+          "source": "Map-Fields",
+          "target": "Transformation-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "object",
+            "properties": {
+              "document": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "order": {
+                    "type": "string"
+                  },
+                  "buyer": {
+                    "type": "string"
+                  },
+                  "tier": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "net": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "net"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "order",
+                  "buyer",
+                  "tier",
+                  "items"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-publication",
+      "name": "Publication",
+      "activities": [
+        {
+          "id": "Publication-Start",
+          "type": "start",
+          "name": "Publication-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.value}"
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "document": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "order": {
+                      "type": "string"
+                    },
+                    "buyer": {
+                      "type": "string"
+                    },
+                    "tier": {
+                      "type": "string"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "net": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "net"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "order",
+                    "buyer",
+                    "tier",
+                    "items"
+                  ]
+                }
+              }
+            },
+            "outputSchemaId": "ai-schema-19851b50ab88b7f6c002"
+          }
+        },
+        {
+          "id": "Pub-Sub-Publisher",
+          "type": "pubsub",
+          "name": "Pub-Sub-Publisher",
+          "position": {
+            "x": 350.0,
+            "y": 120.0
+          },
+          "config": {
+            "operation": "publish",
+            "topic": "orders.out",
+            "inputMappings": {
+              "data": "${vars.currentElement}"
+            },
+            "resourceId": "ai-pubsub-connection",
+            "waitForDelivery": true
+          }
+        },
+        {
+          "id": "Publication-End",
+          "type": "end",
+          "name": "Publication-End",
+          "position": {
+            "x": 620.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Publication-Start-Pub-Sub-Publisher-success",
+          "source": "Publication-Start",
+          "target": "Pub-Sub-Publisher",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Pub-Sub-Publisher-Publication-End-success",
+          "source": "Pub-Sub-Publisher",
+          "target": "Publication-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [
+        {
+          "id": "Deliver-Items",
+          "type": "iterate",
+          "name": "Deliver-Items",
+          "member_activity_ids": [
+            "Pub-Sub-Publisher"
+          ],
+          "config": {
+            "source": "${input.value.document.items}",
+            "batchSize": 2,
+            "requireArray": true
+          },
+          "position": {
+            "x": 245.0,
+            "y": 40.0
+          },
+          "size": {
+            "width": 245.0,
+            "height": 180.0
+          },
+          "parent_group_id": null
+        }
+      ],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "last": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "price": {
+                      "type": "number"
+                    },
+                    "qty": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "price",
+                    "qty"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "amount",
+              "first",
+              "last",
+              "status",
+              "lines"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "value": {
+            "type": "object",
+            "properties": {
+              "document": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "order": {
+                    "type": "string"
+                  },
+                  "buyer": {
+                    "type": "string"
+                  },
+                  "tier": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "net": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "net"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "order",
+                  "buyer",
+                  "tier",
+                  "items"
+                ]
+              }
+            },
+            "description": "Transformed data for publication."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {}
+        }
+      },
+      "library_origin": null
+    }
+  ],
+  "test_suites": {
+    "AI Router checks": {
+      "cases": [
+        {
+          "name": "Router \u00b7 accepted",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "amount": 1,
+            "status": "OPEN"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "amount": 1,
+                      "status": "OPEN"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "amount": 1,
+                "status": "OPEN"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "output": {
+                "items": [
+                  {
+                    "id": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 filtered",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "amount": 0,
+            "status": "CANCELLED"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "amount": 0,
+                      "status": "CANCELLED"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "amount": 0,
+                "status": "CANCELLED"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "output": {
+                "document": {
+                  "amount": 0,
+                  "status": "CANCELLED"
+                }
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "on": "output",
+              "path": "/status",
+              "equals": "filtered"
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 validation-failed",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "amount": 0,
+            "status": "OPEN"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "amount": 0,
+                      "status": "OPEN"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "amount": 0,
+                "status": "OPEN"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "output": {
+                "document": {
+                  "amount": 0,
+                  "status": "OPEN"
+                }
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "on": "output",
+              "path": "/status",
+              "equals": "validation-failed"
+            }
+          ]
+        }
+      ]
+    },
+    "AI Delivery checks": {
+      "cases": [
+        {
+          "name": "Deliver 0 records",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {
+              "document": {
+                "items": []
+              }
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "sent": true
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-End",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Deliver 1 records",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {
+              "document": {
+                "items": [
+                  0
+                ]
+              }
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "sent": true
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-End",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Deliver 2 records",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {
+              "document": {
+                "items": [
+                  0,
+                  1
+                ]
+              }
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "sent": true
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-End",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Deliver 3 records",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {
+              "document": {
+                "items": [
+                  0,
+                  1,
+                  2
+                ]
+              }
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "sent": true
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-End",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Missing collection",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {}
+          },
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {}
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "name": "Object instead of array",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {
+              "document": {
+                "items": {
+                  "id": 1
+                }
+              }
+            }
+          },
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {}
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "name": "Stop after second send fails",
+          "task": "ai-main-task-publication",
+          "input": {
+            "value": {
+              "document": {
+                "items": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4
+                ]
+              }
+            }
+          },
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "output": {
+                    "sent": true
+                  }
+                },
+                {
+                  "fault": {
+                    "message": "Second send failed",
+                    "code": "UNAVAILABLE"
+                  }
+                }
+              ]
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "on": "fault",
+              "attempt": 2,
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-End",
+              "times": 0
+            }
+          ]
+        }
+      ]
+    },
+    "AI Failure checks": {
+      "cases": [
+        {
+          "name": "Router \u00b7 fail Parse-JSON",
+          "task": "ai-main-task",
+          "input": {
+            "amount": 1,
+            "status": "OPEN"
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "amount": 1,
+                      "status": "OPEN"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "fault": {
+                "message": "Synthetic failure",
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "output": {
+                "items": [
+                  {
+                    "id": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 fail Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "input": {
+            "amount": 1,
+            "status": "OPEN"
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "amount": 1,
+                      "status": "OPEN"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "amount": 1,
+                "status": "OPEN"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "message": "Synthetic failure",
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE"
+              }
+            },
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "output": {
+                "items": [
+                  {
+                    "id": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 fail Map-Fields",
+          "task": "ai-main-task",
+          "input": {
+            "amount": 1,
+            "status": "OPEN"
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "amount": 1,
+                      "status": "OPEN"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "amount": 1,
+                "status": "OPEN"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "fault": {
+                "message": "Synthetic failure",
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE"
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-contract-mapping",
+              "activity": "Map-Fields",
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "id": "qa-delivery"
+}

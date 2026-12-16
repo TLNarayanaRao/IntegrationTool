@@ -3,7 +3,18 @@ WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
 COPY frontend/vendor ./vendor
 RUN ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev
-COPY . /src
+COPY frontend/ /src/frontend/
+COPY backend/app/ /src/backend/app/
+COPY backend/tests/ /src/backend/tests/
+COPY backend/run_deployment.py /src/backend/
+COPY administrator/app/ /src/administrator/app/
+COPY administrator/agent/ /src/administrator/agent/
+COPY administrator/web/ /src/administrator/web/
+COPY scripts/ /src/scripts/
+COPY docs/ /src/docs/
+COPY java-bridge/src/ /src/java-bridge/src/
+COPY java-bridge/test/ /src/java-bridge/test/
+COPY compliance/third_party/ /src/compliance/third_party/
 RUN npm run build
 
 FROM python:3.12-slim-bookworm

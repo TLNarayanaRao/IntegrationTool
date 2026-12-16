@@ -23,6 +23,27 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_plain_english_broker_names_and_generated_recovery_suite(self):
+        requirement = ('Ingest orders from Kafka topic orders.in, parse JSON, then push the validated orders '
+                       'to GCP Pub/Sub topic orders.out. Retry publication twice every 0 seconds.')
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement})
+            self.assertEqual(response.status_code, 200, response.text)
+            project = Project.model_validate({**response.json()['project'], 'id': 'ai-retry-test'})
+            self.assertEqual(project.tasks[0].activities[0].config['topic'], 'orders.in')
+            publication = next(task for task in project.tasks if task.name == 'Publication')
+            publisher = next(item for item in publication.activities if item.type == 'pubsub')
+            self.assertEqual(publisher.config['topic'], 'orders.out')
+            self.assertEqual(publisher.config['advanced']['retryCount'], 2)
+            with patch('app.main.get_project', return_value=project):
+                report = client.post('/api/projects/ai-retry-test/mypyunit',
+                                     json={'suite': project.test_suites['AI Router checks']}).json()
+            self.assertTrue(report['passed'], report)
+            self.assertEqual(len(report['results']), 4)
+            for result in report['results'][2:]:
+                attempts = [step['outcome'] for step in result['trace'] if step['activity'] == publisher.id]
+                self.assertEqual(attempts, ['fault', 'success'])
+
     def test_generated_visual_mapping_uses_datacompose_without_design_files(self):
         requirement = 'Host POST /orders using an HTTP Listener. Parse JSON. Use Native Mapping.'
         with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:

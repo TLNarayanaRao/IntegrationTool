@@ -4,6 +4,31 @@ import type { Project, Task } from "./main";
 type WorkspaceAssets = Pick<Project, "tasks" | "resources" | "schemas">;
 type Schema = Project["schemas"][number];
 
+export function mergeAiSuites(current: Project, generated: Partial<Project>, added: Task[]) {
+  const suites = {...current.test_suites};
+  const taskIds = new Map(generated.tasks?.map((task, i) => [task.id, added[i].id]));
+  const rebind = (row: Record<string, unknown>): Record<string, unknown> => typeof row.task === 'string'
+    ? {...row, task: taskIds.get(row.task) ?? row.task} : {...row};
+  for (const [title, suite] of Object.entries(generated.test_suites ?? {})) {
+    if (!Array.isArray(suite.cases)) continue;
+    const used = new Set(Object.keys(suites).map(name => name.toLowerCase()));
+    let name = title;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${title} ${i}`;
+    suites[name] = {...suite, cases: suite.cases.map(item => {
+      const next = rebind(item);
+      for (const key of ['mocks', 'assertions', 'verify', 'verifyOrder']) {
+        const rows = next[key];
+        if (Array.isArray(rows)) next[key] = rows.map(rebind);
+      }
+      return next;
+    })};
+  }
+  if (Object.keys(suites).length > 32 || new TextEncoder().encode(JSON.stringify(suites)).length > 4 * 1024 * 1024) {
+    throw new Error('The generated tests exceed the project suite limit. Save a suite separately and free space before applying.');
+  }
+  return suites;
+}
+
 export function reuseAiDraftSchemas(existing: Schema[], generated: Schema[], aliases: Map<string, string>): Schema[] {
   const key = (schema: Schema) => {
     let path = (schema.source_path || schema.name).replaceAll("\\", "/");

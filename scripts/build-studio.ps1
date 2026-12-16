@@ -3,6 +3,7 @@ param(
     [ValidateSet('nsis', 'dir')]
     [string]$Target = 'nsis',
     [switch]$PublicRelease,
+    [switch]$QaSigning,
     [string]$ComplianceReview = $env:MINA_COMPLIANCE_REVIEW,
     [switch]$OneTimeKey,
     [string]$TargetMachineFingerprint,
@@ -12,6 +13,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $frontend = Join-Path $root 'frontend'
+. (Join-Path $PSScriptRoot 'windows-release-signing.ps1')
+if ($QaSigning -and $PublicRelease) { throw 'QA signing cannot be used for public releases.' }
+if ($PublicRelease) { Assert-MinaSigningConfiguration }
+$qaArgs = @()
+if ($QaSigning) {
+    Initialize-MinaQaSigning
+    $qaArgs = @('--config','scripts/qa-studio.cjs')
+}
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $package = Get-Content -LiteralPath (Join-Path $frontend 'package.json') -Raw | ConvertFrom-Json
@@ -45,14 +54,18 @@ try {
     }
     # Finish resource edits/signing before hashing the unpacked payload, then
     # compile NSIS from that exact prepackaged directory.
-    & .\node_modules\.bin\electron-builder.cmd --win dir "-c.extraMetadata.version=$Version"
+    & .\node_modules\.bin\electron-builder.cmd --win dir "-c.extraMetadata.version=$Version" @qaArgs
     if ($LASTEXITCODE -ne 0) { throw "Electron Builder failed with exit code $LASTEXITCODE." }
     $buildPython = Join-Path $root 'backend\build\.venv311\Scripts\python.exe'
     $payload = Join-Path $frontend 'release\win-unpacked'
+    if ($QaSigning) { Assert-MinaQaSignature (Join-Path $payload 'MINA Studio.exe') }
+    if ($PublicRelease) { Assert-MinaReleaseSignature (Join-Path $payload 'MINA Studio.exe') }
     foreach ($runtimeName in @('MINARuntime','MINAWorker')) {
         # Electron Builder may sign embedded EXEs. Refresh their manifests
         # after signing, before hashing the enclosing Studio payload.
         $embedded = Join-Path $payload "resources\runtime\$runtimeName"
+        if ($QaSigning) { Assert-MinaQaSignature (Join-Path $embedded "$runtimeName.exe") }
+        if ($PublicRelease) { Assert-MinaReleaseSignature (Join-Path $embedded "$runtimeName.exe") }
         & $buildPython "$root\scripts\artifact-sbom.py" $embedded --output (Join-Path $embedded 'legal\SBOM.artifact.cdx.json') --version $Version
         if ($LASTEXITCODE -ne 0) { throw "Embedded $runtimeName SBOM generation failed." }
     }
@@ -62,8 +75,10 @@ try {
     & $buildPython "$root\scripts\artifact-sbom.py" $payload --output $softwareManifest --version $Version --software-only
     if ($LASTEXITCODE -ne 0) { throw 'Studio artifact compliance verification failed.' }
     if ($Target -eq 'nsis') {
-        & node .\scripts\build-studio-nsis.cjs --win nsis --prepackaged $payload "-c.extraMetadata.version=$Version"
+        & node .\scripts\build-studio-nsis.cjs --win nsis --prepackaged $payload "-c.extraMetadata.version=$Version" @qaArgs
         if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
+        if ($QaSigning) { Assert-MinaQaSignature (Join-Path $frontend "release\MINAStudio-$Version-Setup.exe") }
+        if ($PublicRelease) { Assert-MinaReleaseSignature (Join-Path $frontend "release\MINAStudio-$Version-Setup.exe") }
     }
     # NSIS adds/signs its elevation helper. Hash the final delivered payload,
     # not an earlier pre-installer snapshot. Keep the full hash manifest next
@@ -75,6 +90,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Final payload SBOM generation failed.' }
     & $buildPython "$root\scripts\artifact-sbom.py" $payload --output $manifest --version $Version @inventoryArgs --verify
     if ($LASTEXITCODE -ne 0) { throw 'Packaged payload changed after SBOM generation.' }
+    if ($PublicRelease) {
+        if (!$env:MINA_AUDIT_PYTHON) { throw 'Specify MINA_AUDIT_PYTHON with pip-audit installed.' }
+        & $env:MINA_AUDIT_PYTHON "$root\scripts\audit-python-release.py" $manifest
+        if ($LASTEXITCODE -ne 0) { throw 'Public release payload dependency audit failed.' }
+    }
     if ($Target -eq 'nsis') {
         $verifyArgs = @((Join-Path $frontend "release\MINAStudio-$Version-Setup.exe"))
         if ($installKey) { $verifyArgs += '--expect-key-gate' }

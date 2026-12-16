@@ -1,6 +1,102 @@
 """Compile recognized workbook rule text into the native mapping function catalog."""
+import ast
 import json
+import math
 import re
+
+
+FORMULA_FUNCTIONS = {
+    'if': ('ifThenElse', 3, 3), 'concat': ('concat', 2, 32), 'coalesce': ('coalesce', 2, 16),
+    'upper': ('upperCase', 1, 1), 'lower': ('lowerCase', 1, 1), 'trim': ('trim', 1, 1),
+    'round': ('roundHalfToEven', 2, 2), 'abs': ('abs', 1, 1), 'normalize': ('normalizeSpace', 1, 1),
+    'formatdate': ('formatDate', 2, 2),
+}
+
+
+def workbook_expression(text, resolve, primary, target_type):
+    """Translate a bounded expression tree into editable DataCompose expressions."""
+    if len(text) > 1024:
+        raise ValueError('Expression exceeds 1,024 characters.')
+    refs = {}
+    token = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\$\{([^{}]+)\}|\b(?:if|true|false|null)\b|(?<![=<>!])=(?!=)""", re.I)
+
+    def replace(match):
+        if match[1]:
+            name = f'_ref{len(refs)}'
+            refs[name] = resolve(match[1])
+            return name
+        return {'if': 'choose', 'true': 'True', 'false': 'False', 'null': 'None', '=': '=='}.get(match[0].lower(), match[0])
+
+    if re.search(r'\b_ref\d+\b', text) or '#' in token.sub('', text):
+        raise ValueError('Use field references in braces.')
+    try:
+        tree = ast.parse(token.sub(replace, text), mode='eval')
+    except (SyntaxError, RecursionError):
+        raise ValueError('Invalid expression syntax. Check field references, quotes and parentheses.') from None
+    if len(list(ast.walk(tree))) > 180:
+        raise ValueError('Expression is too complex.')
+    operators = {ast.Add: 'add', ast.Sub: 'subtract', ast.Mult: 'multiply', ast.Div: 'divide',
+                 ast.Eq: 'equal', ast.NotEq: 'notEqual', ast.Gt: 'greaterThan', ast.Lt: 'lessThan',
+                 ast.GtE: 'greaterOrEqual', ast.LtE: 'lessOrEqual'}
+    used = set()
+
+    def compile_node(node, depth=0):
+        if depth > 16:
+            raise ValueError('Expression nesting exceeds 16 levels.')
+        if isinstance(node, ast.Name) and node.id in refs:
+            field = refs[node.id]
+            used.add(field['path'])
+            return '${last.' + field['path'] + '}', field['type']
+        if isinstance(node, ast.Constant):
+            value = node.value
+            if (type(value) is int and value.bit_length() <= 128) or (type(value) is float and math.isfinite(value)):
+                return repr(value), 'number'
+            if value is None or isinstance(value, (bool, str)):
+                return json.dumps(value, ensure_ascii=False), 'null' if value is None else 'boolean' if isinstance(value, bool) else 'string'
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            node = ast.BinOp(ast.Constant(0), ast.Sub() if isinstance(node.op, ast.USub) else ast.Add(), node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in operators:
+            name, args = operators[type(node.op)], [node.left, node.right]
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in operators:
+            name, args = operators[type(node.ops[0])], [node.left, node.comparators[0]]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            key = node.func.id.lower()
+            spec = FORMULA_FUNCTIONS.get('if' if key == 'choose' else key)
+            if not spec or not spec[1] <= len(node.args) <= spec[2]:
+                raise ValueError(f'Unsupported function or argument count for {node.func.id}.')
+            name, args = spec[0], node.args
+        else:
+            raise ValueError('Unsupported expression. Use named functions, comparisons and arithmetic.')
+        compiled = [compile_node(arg, depth + 1) for arg in args]
+        types = ['number' if kind == 'integer' else kind for _, kind in compiled]
+        if name in ('add', 'subtract', 'multiply', 'divide', 'abs', 'roundHalfToEven'):
+            if set(types) != {'number'}:
+                raise ValueError(f'{name} requires numeric operands.')
+            if name == 'roundHalfToEven' and not (isinstance(args[1], ast.Constant) and type(args[1].value) is int and 0 <= args[1].value <= 12):
+                raise ValueError('ROUND precision must be an integer from 0 to 12.')
+            result = 'number'
+        elif name in ('ifThenElse', 'coalesce'):
+            if name == 'ifThenElse' and types[0] != 'boolean':
+                raise ValueError('IF needs a boolean condition.')
+            branches = set(types[1:] if name == 'ifThenElse' else types) - {'null'}
+            if len(branches) > 1:
+                raise ValueError(f'{name} needs compatible result types.')
+            result = next(iter(branches), 'null')
+        elif name in operators.values():
+            if len(set(types) - {'null'}) > 1:
+                raise ValueError(f'{name} needs compatible operands.')
+            result = 'boolean'
+        else:
+            result = 'string'
+        return f'{name}({", ".join(value for value, _ in compiled)})', result
+
+    expression, result = compile_node(tree.body)
+    if primary not in used:
+        raise ValueError(f'Include the Source field {primary} in the expression.')
+    numeric = {'integer', 'number'}
+    if target_type in numeric | {'boolean', 'string'} and result not in (target_type, 'null') and not {result, target_type} <= numeric:
+        raise ValueError(f'Expression returns {result} for a {target_type} target.')
+    return expression
 
 
 def repeating_rule(rule):

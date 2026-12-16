@@ -360,6 +360,7 @@ class AIBuildInputs(BaseModel):
 
 
 class AIBuildRequest(AIBuildInputs):
+    router_framework: bool = False
     requirement: str = Field(min_length=10, max_length=20000)
     scope: Literal['task', 'project'] = 'task'
     current_task: dict[str, Any] | None = None

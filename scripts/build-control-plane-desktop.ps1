@@ -1,5 +1,13 @@
-param([string]$Version = $env:FABRIC_VERSION, [ValidateSet('nsis','dir')][string]$Target = 'nsis')
+param([string]$Version = $env:FABRIC_VERSION, [ValidateSet('nsis','dir')][string]$Target = 'nsis', [switch]$PublicRelease, [switch]$QaSigning)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows-release-signing.ps1')
+if ($QaSigning -and $PublicRelease) { throw 'QA signing cannot be used for public releases.' }
+if ($PublicRelease) { Assert-MinaSigningConfiguration }
+$builderConfig = 'control-plane-desktop/builder.cjs'
+if ($QaSigning) {
+    Initialize-MinaQaSigning
+    $builderConfig = 'scripts/qa-control-plane.cjs'
+}
 $frontend = Join-Path (Split-Path -Parent $PSScriptRoot) 'frontend'
 if ([string]::IsNullOrWhiteSpace($Version)) { $Version = (Get-Content (Join-Path $frontend 'package.json') -Raw | ConvertFrom-Json).version }
 if ($Version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$') { throw 'Supply a semantic version, e.g. 1.2.0.' }
@@ -14,7 +22,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Electron binary download failed.' }
     }
     $env:MINA_CP_VERSION = $Version
-    & .\node_modules\.bin\electron-builder.cmd --config control-plane-desktop/builder.cjs --win $Target
+    & .\node_modules\.bin\electron-builder.cmd --config $builderConfig --win $Target
     if ($LASTEXITCODE -ne 0) { throw 'Control Plane desktop packaging failed.' }
+    if ($QaSigning) {
+        $output = if ($env:MINA_CP_OUTPUT) { $env:MINA_CP_OUTPUT } else { Join-Path $frontend 'release-control-plane' }
+        Assert-MinaQaSignature (Join-Path $output 'win-unpacked\MINA Control Plane.exe')
+        if ($Target -eq 'nsis') { Assert-MinaQaSignature (Join-Path $output "MINAControlPlane-$Version-Setup.exe") }
+    }
+    if ($PublicRelease) {
+        $output = if ($env:MINA_CP_OUTPUT) { $env:MINA_CP_OUTPUT } else { Join-Path $frontend 'release-control-plane' }
+        Assert-MinaReleaseSignature (Join-Path $output 'win-unpacked\MINA Control Plane.exe')
+        if ($Target -eq 'nsis') { Assert-MinaReleaseSignature (Join-Path $output "MINAControlPlane-$Version-Setup.exe") }
+    }
     Write-Host "Windows client ready under $frontend/release-control-plane. No Python backend is bundled."
 } finally { $env:MINA_CP_VERSION = $previousVersion; Pop-Location }

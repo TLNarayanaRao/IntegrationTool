@@ -495,8 +495,8 @@ If a generated task name or ID conflicts, Studio assigns a distinct identity
 and updates calls between generated tasks. Review the generated tasks and
 validation findings before applying.
 
-**Replace Task** rebuilds the current task while retaining its identity and
-package. **Replace Project** rebuilds the open project design. Apply updates
+**Replace Task** rebuilds the current task as the Router entry while retaining its identity and
+package. It adds Main and the five supporting stages. **Replace Project** rebuilds the open project design. Apply updates
 Studio. Save and Run are separate actions. If a model-assisted design fails
 structural validation, including placement into the generated stages, MINA
 requests one corrected design before showing a generation error.
@@ -655,12 +655,41 @@ represents the parsed document from Router. These are rule-stage tests. They
 skip full request schema validation, listeners, lookups, and publication.
 You can mix rule and mapping tests in one preview. A failed test blocks Apply.
 
-Draft a new project-level flow with an ordered success path. **Replace Task** and
-Jira's existing-flow insertion retain their single-task behavior.
+Draft a flow with an ordered success path. Jira's existing-flow insertion remains scoped to the existing task.
+
+### Automated Router testing
+
+Try “Ingest orders from Kafka topic orders.in, parse JSON, then push the validated orders to GCP Pub/Sub topic orders.out. Retry publication twice every 0 seconds.” Review the generated source and destination, then configure the connection details before live use. The retry instruction applies to eligible outbound Publication activities. Select retry counts that fit the destination’s duplicate handling.
+
+After applying the design, open **MYPYUnit → Project suite → AI Router checks**. The suite uses synthetic mocks for transport, parsing and transformation. It checks the Router call, ordered stage execution, outbound calls and acknowledgement order. Filtered and invalid cases verify the rejection status and skipped Publication. The generator includes these paths when it can infer passing fixtures. Short publication retries can also generate a simulated failure followed by success. Review the preview for missing fixtures. Use the mapping preview for actual transformation outputs.
+
+#### Deliver individual records or batches
+
+In **AI Build**, expand **Send individual records or batches** and try this prompt.
+
+> Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.
+
+With 53 orders, Publication sends three arrays of 25, 25 and 3 records. Without “in batches of 25”, each send carries one record. DataCompose For Each builds a collection inside the document. A separate Iterate group in Publication controls the number of outgoing messages. A repeating field alone keeps the document together.
+
+When mapping with a workbook, specify the **target** collection. For example, map `lines.qty` to `shipment.items.net` with `ROUND(${lines.qty} * ${lines.price}, 2)`. Add a worksheet named **Delivery Plan** with one instruction.
+
+| Collection | Batch Size |
+| --- | --- |
+| shipment.items | 25 |
+
+Use a dotted path without indexes and a whole number from 1 through 9999. A blank size means 1. With the worksheet, simply say “Send to GCP Pub/Sub topic orders.out.” Alternatively, omit the sheet and say “Send each record in batches of 25 to GCP Pub/Sub topic orders.out.” AI Build can infer one unambiguous outer target array. Name it explicitly when several exist. Conflicting instructions stop generation.
+
+Use one Kafka, Pub/Sub, EMS, JMS or RabbitMQ destination and a structured array. Nested arrays inside each record travel with it. Flattening across multiple repeating parents, rendering before splitting and conditional multi-destination publication require a separate design. An empty array skips sends. A missing or non-array value fails the generated group.
+
+Studio Router designs add Catch and Rethrow when no explicit handler exists. Processing failures bypass success confirmation. A retry or source redelivery can replay earlier batches. Use stable record keys and an idempotent consumer. Review the connection settings and inspect **AI Delivery checks** and **AI Failure checks** before connecting live systems.
+
+### Build Catch
+
+Choose **AI → Build Catch**. Matching fault entries from the current task’s available execution logs come first. Other suggestions use explicit throws, activity contracts, configured retries and the number of affected activities, including called tasks. These rankings are estimates. Search by task, activity or exception and use **Top 3** for a starting selection. **Handle selected** adds mapped Catch and Throw routes before any catch-all handler. Connected handlers stay in place. Cancel leaves the flow untouched.
 
 ### Choose activities in AI Build
 
-Use the activity name shown in the palette. For example, ask AI Build to use
+Use **Insert activity from palette** to add the exact activity name to the requirement. The menu identifies automatic, contextual and manual activities. For example, ask AI Build to use
 **AMQP Receive Message**, **Parse JSON**, and **Snowflake Insert**. Use
 **Script Transform** when requesting MINA's script-based Transform activity.
 Use explicit settings such as `Source queue: "orders.in"` and
@@ -680,6 +709,29 @@ Connection authentication, partner agreements, schemas and provider-specific
 settings still need to be reviewed before running the flow.
 
 ### Generate from schemas and an Excel mapping workbook
+
+Use **Mapping review** in the design preview to search the source and target paths, original transformation text, and row numbers. The editor shows 30 matches at a time. Enter expressions as text in the Transformation Rule column. Excel formulas that begin with an equals sign are rejected.
+
+| Source | Target | Transformation Rule |
+| --- | --- | --- |
+| first | buyer | `CONCAT(TRIM(${first}), " ", ${last})` |
+| amount | tier | `IF(${amount} >= 1000, "PRIORITY", "STANDARD")` |
+| lines.qty | items.net | `ROUND(${lines.qty} * ${lines.price}, 2)` |
+
+Supported functions are IF, CONCAT, COALESCE, UPPER, LOWER, TRIM, ROUND, ABS, NORMALIZE and FORMATDATE. Use quoted strings, boolean values, comparisons and arithmetic inside expressions. ROUND uses half-to-even rounding with 0–12 decimal places. Include the Source field in each calculation. For repeated records choose a Source field at the same repeating depth as the target. You can use other fields from the current item, an enclosing record or the root. Unrelated arrays require an explicit join before mapping.
+
+### Route a transformed message by business rules
+
+Put a delivery decision on its own line after the input and mapping instructions. For example:
+
+```text
+Host POST /orders using a REST receiver. Parse JSON.
+Skip orders when status is CANCELLED. Amount must be positive.
+Use source schema "source.json" and target schema "target.json" with workbook "mapping.xlsx".
+If amount is at least 1000, send to Kafka topic orders.priority, otherwise send to GCP Pub/Sub topic orders.standard.
+```
+
+The single decision in Publication reads the original parsed request. Each branch sends the transformed document. Use two named Kafka or Pub/Sub topics, EMS queues or topics, JMS queues or RabbitMQ queues. The destinations can share a broker. Review the generated success condition and otherwise links, then configure the connections. **AI Router checks** uses mocks to verify that each reachable accepted branch calls one destination and skips the other. The sample mapping preview runs DataCompose on the supplied sample.
 
 You can also describe field mappings directly. Attach or select source and
 target contracts and put one instruction per line, as in

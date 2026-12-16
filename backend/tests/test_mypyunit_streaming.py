@@ -18,6 +18,24 @@ SAMPLES = Path(__file__).resolve().parents[2] / 'frontend/public/samples'
 
 
 class MypyUnitAndStreamingTests(unittest.TestCase):
+    def test_resilience_trace_caps_attempts_and_omits_payloads(self):
+        from app.mypyunit import Probes
+
+        target = {'task': 'Route', 'activity': 'Lookup'}
+        case = {'traceInvocations': True, 'mocks': [{**target, 'output': {'private': 'fixture'}}]}
+        probes = Probes(case, mock_only=True)
+
+        async def repeat():
+            for _ in range(103):
+                await probes.invoke(('Route', 'Lookup'), 'http', {}, None, None)
+
+        asyncio.run(repeat())
+        report = probes.observation('completed')
+        self.assertEqual(report['coverage'][0]['times'], 103)
+        self.assertEqual(len(report['trace']), 100)
+        self.assertEqual(report['trace'][-1], {**target, 'attempt': 100, 'outcome': 'success'})
+        self.assertNotIn('fixture', json.dumps(report))
+
     def test_studio_route_runs_sample_and_rejects_unmocked_activity(self):
         from fastapi.testclient import TestClient
         from app import main

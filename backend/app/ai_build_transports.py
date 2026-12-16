@@ -49,14 +49,36 @@ LABELS.update({('kafka', 'publish'): 'Kafka Publish Message', ('ems', 'queue_sen
                ('kafka', 'receive'): 'Kafka Receive Message', ('jms', 'receive_message'): 'JMS Queue Receiver'})
 NEGATED = re.compile(r"\b(?:do not|don't|never|without)\s+(?:(?:use|add|run)\s+)?(?:an?\s+)?$", re.I)
 ARTICLE = r'(?:(?:an?|the)\s+)?'
-PAYLOAD_NOUN = r'(?:data|messages?|events?|records?|requests?|notifications?|payload|document|result|output|rows?)'
-SOURCE_VERB = (rf'(?:consum(?:e|ed|ing)|receiv(?:e|ed|ing)|read(?:ing)?|subscrib(?:e|ed|ing))'
+PAYLOAD_NOUN = r'(?:json|xml|data|messages?|events?|records?|requests?|notifications?|payloads?|documents?|results?|outputs?|rows?|orders?|invoices?|transactions?|it|them)'
+SOURCE_VERB = (rf'(?:consum(?:e|ed|ing)|receiv(?:e|ed|ing)|read(?:ing)?|subscrib(?:e|ed|ing)|ingest|pull|pick up|fetch)'
                rf'(?:\s+(?:[\w-]+\s+){{0,2}}{PAYLOAD_NOUN})?'
                r'\s+(?:from|to|via)|listen\s+for\s+(?:messages?|events?|requests?)\s+(?:from|on|via)'
                r'|(?:listen|watch|poll)\s+(?:on|for|in)|watch|poll|host|expose|trigger(?:ed)?\s+(?:from|on|by)')
-TARGET_VERB = (r'(?:publish(?:ed|ing)?|sen(?:d(?:ing)?|t)|post|forward|deliver|write|upload|insert)'
-               rf'(?:\s+(?:the\s+)?(?:(?:mapped|transformed)\s+)?{PAYLOAD_NOUN})?'
-               r'\s+(?:to|into|via)|invoke|call')
+TARGET_VERB = (r'(?:publish(?:ed|ing)?|sen(?:d(?:ing)?|t)|post|forward|deliver|write|upload|insert|push|route|relay|emit)'
+               rf'(?:\s+(?:the\s+)?(?:(?:mapped|transformed|validated|processed|enriched|resulting|json|xml)\s+){{0,2}}{PAYLOAD_NOUN})?'
+               r'\s+(?:to|into|via|onto)|invoke|call')
+
+
+def named_destination(text, kind, direction):
+    """Read broker-qualified names without confusing input and output on the same broker."""
+    protocol = {
+        'kafka': r'(?:apache\s+)?kafka\s+topic',
+        'pubsub': r'(?:(?:gcp|google\s+cloud)\s+)?pub\s*[/ -]?\s*sub\s+' + ('subscription' if direction == 'source' else 'topic'),
+        'ems': r'ems\s+(?:queue|topic)', 'jms': r'jms\s+(?:queue|topic)',
+        'amqp': r'(?:rabbit\s*mq|amqp)\s+queue',
+    }.get(kind)
+    if not protocol:
+        return ''
+    cue = r'from|on|consume|receive|listen to|source' if direction == 'source' else r'to|into|onto|target'
+    pattern = (rf'\b(?:{cue})\s+(?:an?\s+|the\s+)?{protocol}\s+(?:(?:named|called)\s+)?'
+               r'''(?:["'`]([^"'\r\n`]+)["'`]|([\w][\w.-]*))''')
+    for match in re.finditer(pattern, text, re.I):
+        if NEGATED.search(text[max(0, match.start()-40):match.start()]):
+            continue
+        value = match[1] or match[2].rstrip('.')
+        if match[1] or value.lower() not in {'and', 'then', 'for', 'with', 'using', 'to', 'from', 'as', 'on', 'in', 'named', 'called'}:
+            return value
+    return ''
 
 
 def _choices(direction):

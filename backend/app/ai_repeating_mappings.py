@@ -102,6 +102,10 @@ def compile_workbook_mappings(source_fields, target_fields, choices, transforms,
         if mode == 'for-each':
             nodes[target]['select'] = _ref(source)
 
+    for target, rule in calculations.items():
+        if 'workbookSource' in rule:
+            pair(target, rule['workbookSource'], origins[target])
+
     for target, source in selections.items():
         before, after = source_fields[source], target_fields[target]
         location = origins.get(target) or next((origins[parent] for parent in after['repeats'] if parent in collections), 'Workbook mapping')

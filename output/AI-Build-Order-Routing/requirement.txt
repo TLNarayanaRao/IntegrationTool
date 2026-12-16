@@ -1,0 +1,4 @@
+Host POST /orders using a REST receiver. Parse JSON.
+Skip orders when status is CANCELLED. Amount must be positive.
+Use source schema "source.json" and target schema "target.json" with workbook "mapping.xlsx".
+If amount is at least 1000, send to Kafka topic orders.priority, otherwise send to GCP Pub/Sub topic orders.standard.
