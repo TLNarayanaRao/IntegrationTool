@@ -8,13 +8,17 @@ import sys
 sys.path[:0] = [str(Path.cwd()), str(Path(__file__).resolve().parents[2] / 'backend')]
 
 from app.faults import MinaFault
-from app.mypyunit import Probes, check_case
+from app.mypyunit import Probes, check_case, input_rejection_observation
 
 
 async def run(mode, environment, request):
+    case = request['case']
+    rejection = input_rejection_observation(case)
+    if rejection is not None:
+        return rejection
+
     from application import main
 
-    case = request['case']
     probes = Probes(case, mock_only=request['mockOnly'])
     if mode == 'engine':
         from application.engine.faults import MinaFault as ArchiveFault
@@ -48,4 +52,4 @@ if __name__ == '__main__':
     result_stream, sys.stdout = sys.stdout, sys.stderr
     request = json.load(sys.stdin)
     result = check_case(request['case'], asyncio.run(run(*sys.argv[1:], request)))
-    print(json.dumps({key: result[key] for key in ('status', 'passed', 'errors', 'coverage')}), file=result_stream)
+    print(json.dumps({key: result[key] for key in ('status', 'passed', 'errors', 'coverage', 'order', 'trace')}), file=result_stream)

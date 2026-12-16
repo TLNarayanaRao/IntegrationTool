@@ -1,7 +1,8 @@
 from __future__ import annotations
+import json
 from unicodedata import normalize
 from typing import Annotated, Any, Literal
-from pydantic import BaseModel, Field, JsonValue, model_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 from .transform_compat import normalize_transform_activity
 from .variable_state import matches_task_variable_type
 from .flow_intake import CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
@@ -252,8 +253,30 @@ class Project(BaseModel):
     active_environment: str = 'local'
     tasks: list[TaskDefinition] = Field(default_factory=list)
     active_task_id: str = ''
+    test_suites: dict[str, dict[str, JsonValue]] = Field(
+        default_factory=dict, max_length=32, exclude_if=lambda value: not value)
     # Retained in exported JSON for compatibility with projects created before Tasks.
     process: ProcessDefinition | None = None
+
+    @field_validator('test_suites')
+    @classmethod
+    def validate_test_suites(cls, suites):
+        names = {name.lower() for name in suites}
+        if len(names) != len(suites) or any(not name or name != name.strip() or len(name) > 120
+                                            or not name.isprintable() for name in suites):
+            raise ValueError('MYPYUnit suite names must be unique and contain 1–120 printable characters')
+        total = 0
+        for suite in suites.values():
+            cases = suite.get('cases')
+            if not isinstance(cases, list) or not 1 <= len(cases) <= 100 or any(not isinstance(case, dict) for case in cases):
+                raise ValueError('Each saved MYPYUnit suite needs 1–100 case objects')
+            size = len(json.dumps(suite, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8'))
+            if size > 1024 * 1024:
+                raise ValueError('A saved MYPYUnit suite exceeds 1 MiB')
+            total += size
+        if total > 4 * 1024 * 1024:
+            raise ValueError('Saved MYPYUnit suites exceed 4 MiB per project')
+        return suites
 
     @model_validator(mode='after')
     def migrate_process_to_tasks(self):

@@ -95,6 +95,6 @@ python scripts/ci/test-project.py scripts/ci/fixtures/platform-flow.json scripts
 
 The runner executes each case in Run, Debug and both generated
 Python formats. Mismatches and failed executions return a nonzero exit code.
-Set the EAR workflow’s `test_suite` and `test_environment` inputs to gate
+Set the EAR workflow’s `project_test_suite` (a suite name saved in Studio) or `test_suite` (a standalone suite file), along with `test_environment`, to gate
 packaging. Use synthetic data and isolated dependencies for tests that
 perform writes or send messages.

@@ -1,0 +1,49 @@
+.runtime-modal.mypyunit-dialog {
+  width: min(960px, 100%);
+  max-height: min(900px, calc(100dvh - 24px)) !important;
+}
+.runtime-modal.mypyunit-dialog > main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+}
+.mypyunit-dialog > main > * { flex: none; min-width: 0; }
+.mypyunit-dialog > footer { flex-wrap: wrap; }
+.mypyunit-dialog .mypyunit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.mypyunit-dialog label { display: grid; min-width: 0; gap: 4px; }
+.mypyunit-dialog label.mypyunit-check { display: flex; align-items: center; gap: 6px; }
+.mypyunit-dialog .mypyunit-check input { width: auto; margin: 0; }
+.mypyunit-dialog :is(input, select, textarea) { min-width: 0; max-width: 100%; }
+.mypyunit-dialog textarea { resize: vertical; }
+.mypyunit-dialog .mypyunit-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
+.mypyunit-dialog .mypyunit-actions button[aria-pressed="true"] { border-color: var(--accent); }
+.mypyunit-dialog .mypyunit-editor-controls { min-width: 0; border: 0; padding: 0; margin: 0; }
+.mypyunit-editor-controls > * + *, .mypyunit-dialog .mypyunit-section,
+.mypyunit-dialog .mypyunit-section > * + *, .mypyunit-dialog .mypyunit-row > * + * { margin-top: 8px; }
+.mypyunit-dialog :is(.mypyunit-section, .mypyunit-row) {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.mypyunit-dialog summary { cursor: pointer; }
+.mypyunit-dialog .mypyunit-list { display: grid; gap: 8px; justify-items: start; }
+.mypyunit-dialog .mypyunit-row { width: 100%; margin-inline: 0; }
+.mypyunit-dialog .mypyunit-value-children {
+  display: grid;
+  gap: 6px;
+  padding-inline-start: min(1vw, 8px);
+  margin-top: 6px;
+  border-inline-start: 1px solid var(--line);
+}
+.mypyunit-dialog .mypyunit-value-children > button { justify-self: start; }
+.mypyunit-dialog .mypyunit-value-row { display: flex; flex-wrap: wrap; align-items: start; gap: 6px; }
+.mypyunit-dialog .mypyunit-value-row > input { flex: 1 1 7rem; }
+.mypyunit-dialog .mypyunit-value-row > .mypyunit-value { flex: 3 1 13rem; min-width: 0; }

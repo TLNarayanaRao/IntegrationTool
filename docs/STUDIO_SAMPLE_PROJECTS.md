@@ -2,6 +2,8 @@
 
 Open **Samples** from Home or the ribbon. In **Projects**, search by the project’s name, activity or protocol. Choose **Open editable sample** to create a new workspace copy. If you have the sample JSON, **Import existing project** also opens it. See the [installed project catalog](../frontend/public/help/index.html#project-sample-catalog) for every project, its setup label and task names.
 
+Use **Close** or **Esc** to cancel a sample download before Studio starts importing it. A cancelled download creates no project. After import starts, Studio closes the gallery once the new project opens.
+
 Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose **Try Example** to load an example directly into its tool. Open [MYPYUnit](../frontend/public/help/index.html#mypyunit-sample-catalog) and choose **Try in MYPYUnit** to load the example project and tests. Use [MYPYUnit automated flow testing](MYPYUNIT.md) to take the same test format into CI.
 
 ## Run and inspect a sample

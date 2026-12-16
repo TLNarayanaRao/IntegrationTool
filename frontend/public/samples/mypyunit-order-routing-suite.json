@@ -154,6 +154,18 @@
           "activity": "Unavailable",
           "times": 0
         }
+      ],
+      "verifyOrder": [
+        {
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "attempt": 1
+        },
+        {
+          "task": "Retry-Lookup",
+          "activity": "Lookup",
+          "attempt": 2
+        }
       ]
     }
   ]

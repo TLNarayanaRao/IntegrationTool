@@ -41,6 +41,17 @@ def validate_mock(outcome, index):
             raise ValueError(f'Case {index}: a mock fault needs a message and optional type, code and object details')
 
 
+def attempt_key(row):
+    return row['task'], row['activity'], row.get('attempt', 1)
+
+
+def valid_attempt(row, activities):
+    return (isinstance(row, dict)
+            and all(isinstance(row.get(key), str) for key in ('task', 'activity'))
+            and row['activity'] in activities.get(row['task'], ())
+            and type(row.get('attempt', 1)) is int and row.get('attempt', 1) > 0)
+
+
 def validate_suite(project, suite):
     cases = suite.get('cases') if isinstance(suite, dict) else None
     if not isinstance(cases, list) or not 1 <= len(cases) <= 100:
@@ -51,8 +62,8 @@ def validate_suite(project, suite):
     for index, case in enumerate(cases, 1):
         if (not isinstance(case, dict) or not isinstance(case.get('task'), str)
                 or case['task'] not in tasks
-                or case.get('expectedStatus', 'completed') not in ('completed', 'failed')
-                or ('expected' in case and case.get('expectedStatus') == 'failed')):
+                or case.get('expectedStatus', 'completed') not in ('completed', 'failed', 'input_rejected')
+                or ('expected' in case and case.get('expectedStatus', 'completed') != 'completed')):
             raise ValueError(f'Case {index}: invalid task or expected status')
         if tasks[case['task']].library_origin:
             raise ValueError(f'Case {index}: test a project task that calls the protected library')
@@ -63,9 +74,12 @@ def validate_suite(project, suite):
         if type(case.get('validateInput', False)) is not bool or case.get('inputFormat', 'json') not in ('json', 'xml'):
             raise ValueError(f'Case {index}: invalid input validation options')
         input_format = case.get('inputFormat', 'json')
+        if type(case.get('traceInvocations', False)) is not bool:
+            raise ValueError(f'Case {index}: traceInvocations must be a boolean')
+        expects_rejection = case.get('expectedStatus') == 'input_rejected'
         if input_format == 'json' and not isinstance(case.get('input', {}), dict):
             raise ValueError(f'Case {index}: JSON input must be an object')
-        if input_format == 'xml' or case.get('validateInput'):
+        if expects_rejection or input_format == 'xml' or case.get('validateInput'):
             from .subtask_testing import subtask_input, subtask_start
 
             task = tasks[case['task']]
@@ -75,24 +89,35 @@ def validate_suite(project, suite):
                 raise ValueError(f'Case {index}: could not use the Subtask Start schema') from exc
             if boundary['format'] == 'none':
                 raise ValueError(f'Case {index}: input validation requires a Subtask Start schema')
-            if boundary['errors']:
+            if expects_rejection:
+                # Record the outcome of the actual boundary check. Even an
+                # unexpectedly accepted fixture must not execute the flow.
+                case = {**case, '_input_rejected': bool(boundary['errors'])}
+            elif boundary['errors']:
                 raise ValueError(f"Case {index}: input failed Start schema validation ({len(boundary['errors'])} issues)")
-            case = {**case, 'input': boundary.get('input', case.get('input', {}))}
+            else:
+                case = {**case, 'input': boundary.get('input', case.get('input', {}))}
         assertions = case.get('assertions', [])
         if not isinstance(assertions, list) or len(assertions) > 1000:
             raise ValueError(f'Case {index}: assertions must be an array of up to 1,000 entries')
-        if 'expected' not in case and not assertions and case.get('expectedStatus') != 'failed':
-            raise ValueError(f'Case {index}: provide expected output, assertions, or expectedStatus failed')
+        order = case.get('verifyOrder', [])
+        if not isinstance(order, list) or len(order) > 1000 or len(order) == 1:
+            raise ValueError(f'Case {index}: verifyOrder needs at least two and at most 1,000 activity attempts')
+        if expects_rejection and (assertions or case.get('mocks') or order):
+            raise ValueError(f'Case {index}: an input rejection case can only verify zero invocations')
+        if 'expected' not in case and not (assertions or case.get('verify') or order or expects_rejection
+                                          or case.get('expectedStatus') == 'failed'):
+            raise ValueError(f'Case {index}: provide expected output, assertions, invocation checks, or an expected failure or rejection')
+        if any(not valid_attempt(row, activities) for row in order):
+            raise ValueError(f'Case {index}: verifyOrder requires valid task/activity IDs and positive attempts')
+        if len({attempt_key(row) for row in order}) != len(order):
+            raise ValueError(f'Case {index}: duplicate activity attempt in verifyOrder')
         for rule in assertions:
             if (not isinstance(rule, dict) or rule.get('on', 'result') not in ('result', 'input', 'output', 'fault')
                     or not valid_pointer(rule.get('path', '')) or ('equals' in rule) == ('exists' in rule)
                     or ('exists' in rule and type(rule['exists']) is not bool)):
                 raise ValueError(f'Case {index}: each assertion needs a valid JSON Pointer and exactly one equals or exists check')
-            if rule.get('on', 'result') != 'result' and (
-                not all(isinstance(rule.get(key), str) for key in ('task', 'activity'))
-                or rule['activity'] not in activities.get(rule['task'], ())
-                or type(rule.get('attempt', 1)) is not int or rule.get('attempt', 1) < 1
-            ):
+            if rule.get('on', 'result') != 'result' and not valid_attempt(rule, activities):
                 raise ValueError(f'Case {index}: activity assertions require valid task/activity IDs and a positive attempt')
         for field in ('mocks', 'verify'):
             rows = case.get(field, [])
@@ -109,6 +134,8 @@ def validate_suite(project, suite):
                 if field == 'verify':
                     if type(row.get('times')) is not int or row['times'] < 0:
                         raise ValueError(f'Case {index}: verify times must be a nonnegative integer')
+                    if expects_rejection and row['times'] != 0:
+                        raise ValueError(f'Case {index}: an input rejection case can only verify zero invocations')
                 elif 'sequence' in row:
                     if (not isinstance(row['sequence'], list) or not 1 <= len(row['sequence']) <= 1000
                             or 'output' in row or 'fault' in row or type(row.get('repeatLast', False)) is not bool):
@@ -129,6 +156,9 @@ class Probes:
         self.failures = set()
         self.assertions = {}
         self.checked = {}
+        self.order_targets = {attempt_key(row) for row in case.get('verifyOrder', [])}
+        self.observed_order = []
+        self.trace = [] if case.get('traceInvocations') else None
         for index, rule in enumerate(case.get('assertions', []), 1):
             if rule.get('on', 'result') != 'result':
                 key = rule['task'], rule['activity'], rule.get('attempt', 1), rule['on']
@@ -146,6 +176,12 @@ class Probes:
     async def invoke(self, key, kind, config, invoke, fault_class, payload=None):
         self.counts[key] += 1
         attempt = self.counts[key]
+        step = None
+        if self.trace is not None and len(self.trace) < 100:
+            step = {'task': key[0], 'activity': key[1], 'attempt': attempt, 'outcome': 'started'}
+            self.trace.append(step)
+        if (*key, attempt) in self.order_targets:
+            self.observed_order.append({'task': key[0], 'activity': key[1], 'attempt': attempt})
         self.observe(key, attempt, 'input', payload)
         mock = self.mocks.get(key)
         try:
@@ -167,11 +203,15 @@ class Probes:
                     raise ValueError('MYPYUnit requires a mock for this activity')
                 result = await invoke()
         except Exception as error:
+            if step is not None:
+                step['outcome'] = 'fault'
             self.observe(key, attempt, 'fault', {
                 'type': getattr(error, 'fault_type', type(error).__name__), 'code': getattr(error, 'code', ''),
                 'message': str(error), 'details': getattr(error, 'details', {}),
             })
             raise
+        if step is not None:
+            step['outcome'] = 'success'
         self.observe(key, attempt, 'output', result)
         return result
 
@@ -227,6 +267,8 @@ class Probes:
                              for (task, activity), count in sorted(self.counts.items())],
                 'blocked': [{'task': task, 'activity': activity} for task, activity in sorted(self.blocked)],
                 'probeFailures': sorted(self.failures),
+                'order': self.observed_order,
+                'trace': self.trace or [],
                 'assertionResults': {str(index): passed for index, passed in self.checked.items()}}
 
 
@@ -252,10 +294,32 @@ def check_case(case, observation):
         actual = counts.get((row['task'], row['activity']), 0)
         if actual != row['times']:
             errors.append(f"{row['task']}/{row['activity']}: expected {row['times']} invocations, received {actual}")
+    expected_order = [attempt_key(row) for row in case.get('verifyOrder', [])]
+    if expected_order:
+        observed_order = [attempt_key(row) for row in observation.get('order', [])]
+        missing = set(expected_order) - set(observed_order)
+        if missing:
+            for task, activity, attempt in expected_order:
+                if (task, activity, attempt) in missing:
+                    errors.append(f'Expected ordered invocation of {task}/{activity} attempt {attempt} was not observed')
+        elif observed_order != expected_order:
+            index = next(i for i, (expected, actual) in enumerate(zip(expected_order, observed_order)) if expected != actual)
+            task, activity, attempt = expected_order[index]
+            errors.append(f'Invocation order differed at position {index + 1}. Expected {task}/{activity} attempt {attempt}')
     return {**observation, 'passed': not errors, 'errors': errors}
 
 
+def input_rejection_observation(case):
+    if case.get('expectedStatus') == 'input_rejected':
+        status = 'input_rejected' if case['_input_rejected'] else 'input_accepted'
+        return Probes(case, mock_only=True).observation(status)
+    return None
+
+
 async def run_case(project, case, environment, properties, mode, timeout, *, mock_only=True):
+    rejection = input_rejection_observation(case)
+    if rejection is not None:
+        return rejection
     from .debugger import DebugManager
     from .runtime import RuntimeErrorWithLogs, WorkflowRuntime
 

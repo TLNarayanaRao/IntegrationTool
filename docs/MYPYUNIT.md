@@ -1,10 +1,18 @@
 # MYPYUnit automated flow testing
 
-Open **Runtime → MYPYUnit** on the Studio ribbon, or choose **Run → MYPYUnit** from the menu. Load a suite or paste its JSON. Select the environment and execution mode, then choose **Run suite**. Studio shows the duration, result and activity coverage for each execution. Use **Rerun failed cases** to rerun those cases in the selected modes, **Download results** to save the report, or **Save suite** to keep the JSON in source control.
+Open **Runtime → MYPYUnit** on the Studio ribbon, or choose **Run → MYPYUnit** from the menu. In **Visual editor**, add or duplicate a case, choose its task and expected status, and fill in Start input. Use **Edit fields** or **Edit items** to build nested payloads with typed values. For XSD-based Start inputs, select XML and paste the XML document. Expand **Mocks** to select activities by name and return data, raise a fault or define an ordered sequence of outcomes. Expand **Assertions** to check exact output, field values, or whether a field is present. A field path such as `/orders/0/id` points to the first order's ID. **Invocation counts and order** verifies skipped branches, retries and paths into called tasks.
+
+**Save in project** stores the suite under **Suite name**. Use Studio **Save** to write the project, then reopen MYPYUnit and select it from **Project suite**. You can keep up to 32 named suites in a Studio project folder, exported project JSON or `.mpackage`. Open an existing suite to update it or enter a new name to save a copy. **Remove saved suite** removes the project entry. You can keep unfinished cases and check them with **Validate suite** before CI. Use synthetic fixture values because test inputs and mocks are stored in the source project. Production deployment and Python runtime archives exclude the suites.
+
+**Suite JSON** opens the same suite as text for reviewing or pasting existing definitions. Use **Load a suite** to open a standalone file. Studio keeps an edited draft when you close and reopen MYPYUnit in the same project tab. Use **Save suite** to download a standalone JSON copy.
+
+Use **Validate suite** to check case definitions, references and Start contracts without running the flow. Select the environment and execution mode, then choose **Run suite**. Expand **Cases to run** to select a subset. **View results** jumps to the duration, result and activity coverage for each execution. **Rerun failed cases** retries only the failed case and mode combinations and keeps the other results in the report. Use **Download results** to save the report.
 
 Open **Samples → MYPYUnit** to browse test examples by topic. Select **Try in MYPYUnit** to create a fresh editable copy of the project and load the selected cases in MYPYUnit. Choose **Run suite** when ready. The cards cover exact output, field and invocation assertions, mock success and fault paths, retries, subtasks, loops, JSON and XML input contracts, expected failures, deadlines and isolation checks.
 
-The rejected input, exhausted sequence, mismatched field, deadline and isolation examples deliberately produce validation messages or failed tests. Use **Failure reports and reruns** to see a passing case beside a failed case, then rerun the failed case and download the report. Use **Save suite** to take the cases loaded by a card into CI.
+Open **Structured mock response** to edit a nested mock and assert an item inside its array. **Retry recovery and order checks** shows how to configure fault details and successive outcomes. **Array items and missing fields** demonstrates checking an indexed path and asserting that a later item is absent.
+
+The **Rejected input** examples pass when Start rejects invalid JSON or XML before any activity runs. The exhausted sequence, mismatched field, deadline and isolation examples deliberately produce failed tests. Use **Failure reports and reruns** to see a passing case beside a failed case, then rerun the failed execution and download the combined report. Use **Save suite** to take the cases loaded by a card into CI.
 
 See the [MYPYUnit sample case index](../frontend/public/help/index.html#mypyunit-sample-catalog) for the cases and task names behind every card. Use **MYPYUnit Order Routing** as the passing CI example. That project and its separate suite JSON are listed in the CI command below. The workbench is a teaching suite and includes intentionally failing cases.
 
@@ -16,10 +24,15 @@ See the [MYPYUnit sample case index](../frontend/public/help/index.html#mypyunit
 | `name`, `timeoutSeconds` | Optional display name and per-execution deadline. Studio defaults to five seconds per execution, caps requested values at 30 seconds and returns finished results after its 60-second suite deadline. CI caps the case at its `--timeout` value. |
 | `task`, `input` | The task ID and optional JSON input object. |
 | `inputFormat`, `validateInput` | Set `inputFormat: "xml"` to use XML text against the selected Subtask Start XSD and root. Set `validateInput: true` to validate object input against the Subtask Start contract before execution. |
-| `expected`, `expectedStatus` | Check exact JSON output with `expected`, check selected fields with `assertions`, or use `expectedStatus: "failed"` for a job that must finish in failure. |
+| `expected`, `expectedStatus` | Check exact JSON output with `expected`, check selected fields with `assertions`, or use `expectedStatus: "failed"` for a job that must finish in failure. Use `expectedStatus: "input_rejected"` to require the Subtask Start contract to reject the fixture. |
 | `mocks` | Use `{task, activity, output}` or `{task, activity, fault}` for a fixed response. Use `{task, activity, sequence}` to provide one outcome per attempt. A fault needs `message` and can include `type`, `code` and object `details`. A sequence fails if it runs out of outcomes. Set `repeatLast: true` to repeat the final outcome. |
 | `verify` | Optional `{task, activity, times}` entries. `0` asserts that a branch or activity was skipped. Retries each count as a separate invocation. |
+| `verifyOrder` | Supply at least two `{task, activity, attempt}` entries in the required invocation order. Omit `attempt` to check the first invocation. Use it for ordering across tasks or retries. |
 | `assertions` | Check a JSON Pointer using `equals` or `exists`. The default `on` is `result`. For `input`, `output`, or `fault`, provide `task` and `activity` IDs and optionally a one-based `attempt`. |
+
+Invocation counts and order can serve as the entire assertion for a case. `verifyOrder` checks the entry order of the listed attempts. Unlisted activities may run between them. Use ordered checks where the flow guarantees that order. Concurrent branches can start in a different order on another run.
+
+An `input_rejected` case checks the Start contract even if you omit `validateInput`. Studio and CI record the pre-execution result alongside the other cases. If Start accepts the fixture, the case fails and the flow stays unexecuted. The check uses the project's selected JSON Schema or XSD and needs no mocks or output assertions. You can use `verify` with `times: 0` to explicitly assert that an activity was skipped.
 
 Each case gets a new runtime and application-variable state. Mock outcomes pass through activity retry and error policies. Studio runs control activities such as Start, End, synchronous Call Sub Task, Catch, Throw and Log, plus in-memory DataCompose with inline JSON contracts. Mock connector starters, file operations, stylesheet transforms and other activities outside that set. JDBC transaction groups require a live CI run because the group owns a connection outside individual activity calls. Debug suites run called subtasks to completion.
 
@@ -32,7 +45,13 @@ Coverage lists the task and activity IDs reached and the number of attempted inv
 From the repository root, using the Python environment with MINA’s backend dependencies installed:
 
 ```powershell
+python scripts/ci/test-project.py path/to/studio-project --project-suite "Order routing" --mock-only --report mypyunit-results.json --junit mypyunit-results.xml
+```
+
+The project path can point to its folder, exported JSON or `.mpackage`. Give the suite name as displayed in Studio. Standalone suite files still work as a second positional argument:
+
+```powershell
 python scripts/ci/test-project.py frontend/public/samples/mypyunit-order-routing.json frontend/public/samples/mypyunit-order-routing-suite.json --mock-only --report mypyunit-results.json --junit mypyunit-results.xml
 ```
 
-The command runs every case in Run, Debug, Direct Python and Engine Python and exits nonzero on failure. Use `--environment` to select a project profile and `--timeout` for the per-case time limit. Repeat `--mode run|debug|direct|engine` or `--case N` to run a selection. The EAR workflow accepts the suite through `test_suite` and uploads JSON and JUnit reports as `mypyunit-results`, including when a case fails. Use `--mock-only` for isolated ad hoc CI suites. Without it, point any live connectors or files at QA resources. Reports omit actual payloads and connector logs.
+The command runs every case in Run, Debug, Direct Python and Engine Python and exits nonzero on failure. Use `--validate-only` to check the suite without packaging or running a flow. Use `--environment` to select a project profile and `--timeout` for the per-case time limit. Repeat `--mode run|debug|direct|engine` or `--case N` to run a selection. The EAR workflow takes a saved suite name in `project_test_suite` or a standalone file path in `test_suite`. It uploads JSON and JUnit reports as `mypyunit-results`, including when a case fails. Use `--mock-only` for isolated ad hoc CI suites. Without it, point any live connectors or files at QA resources. Reports omit actual payloads and connector logs.

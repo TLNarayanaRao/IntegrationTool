@@ -1,0 +1,216 @@
+import {useState, type ReactNode} from 'react';
+import ValueEditor, {isObject, type JsonObject} from './MypyUnitValueEditor';
+
+export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string}[]};
+type Row = JsonObject;
+type Update = (row: Row) => void;
+const string = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback;
+const rows = (value: unknown) => (Array.isArray(value) ? value : []) as Row[];
+const without = (row: Row, ...keys: string[]) => Object.fromEntries(Object.entries(row).filter(([key]) => !keys.includes(key)));
+const copy = (row: Row) => structuredClone(row);
+const isRowList = (value: unknown): value is Row[] =>
+  Array.isArray(value) && value.length <= 1000 && value.every(isObject);
+
+export function readVisualSuite(source: string): (Row & {cases: Row[]}) | null {
+  try {
+    const suite: unknown = JSON.parse(source);
+    if (!isObject(suite) || !isRowList(suite.cases) || suite.cases.length > 100) return null;
+    for (const item of suite.cases) {
+      if (['mocks', 'assertions', 'verify', 'verifyOrder'].some(key => key in item && !isRowList(item[key]))) return null;
+      if (rows(item.mocks).some(mock => 'sequence' in mock && !isRowList(mock.sequence))) return null;
+    }
+    return {...suite, cases: suite.cases};
+  } catch { /* The JSON editor keeps the draft available for correction. */ }
+  return null;
+}
+
+function Choice({label, value, options, change}: {
+  label: string; value: string; options: {value: string; label: string}[]; change: (value: string) => void;
+}) {
+  return <label>{label}<select value={value} onChange={event => change(event.target.value)}>
+    {!options.some(option => option.value === value) && <option value={value}>{value ? `Unavailable · ${value}` : 'Select…'}</option>}
+    {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+  </select></label>;
+}
+
+function NumberField({label, value, min = 1, max, change}: {
+  label: string; value: unknown; min?: number; max?: number; change: (value: number | undefined) => void;
+}) {
+  return <label>{label}<input type="number" min={min} max={max} step={1} key={String(value)}
+    defaultValue={typeof value === 'number' ? value : ''} onBlur={event => {
+      const input = event.currentTarget;
+      if (!input.value) change(undefined);
+      else if (input.validity.valid) change(input.valueAsNumber);
+      else input.value = typeof value === 'number' ? String(value) : '';
+    }} onKeyDown={event => {if (event.key === 'Enter') event.currentTarget.blur();}}/></label>;
+}
+
+const namedOptions = (items: {id: string; name: string}[]) =>
+  items.map(item => ({value: item.id, label: item.name === item.id ? item.name : `${item.name} · ${item.id}`}));
+const options = (entries: [string, string][]) => entries.map(([value, label]) => ({value, label}));
+
+function Target({tasks, row, change, attempt = false}: {tasks: TestTask[]; row: Row; change: Update; attempt?: boolean}) {
+  const task = tasks.find(item => item.id === row.task);
+  return <div className="mypyunit-fields">
+    <Choice label="Task" value={string(row.task)} options={namedOptions(tasks)} change={next =>
+      change({...row, task: next, activity: tasks.find(item => item.id === next)?.activities[0]?.id ?? ''})}/>
+    <Choice label="Activity" value={string(row.activity)} options={namedOptions(task?.activities ?? [])} change={activity => change({...row, activity})}/>
+    {attempt && <NumberField label="Attempt" value={row.attempt ?? 1} change={value => change(value === undefined ? without(row, 'attempt') : {...row, attempt: value})}/>}
+  </div>;
+}
+
+function editNumber(row: Row, key: string, value: number | undefined) {
+  return value === undefined ? without(row, key) : {...row, [key]: value};
+}
+
+function RowList({label, entries, change, make, children, ordered = false}: {
+  label: string; entries: Row[]; change: (rows: Row[]) => void; make: () => Row;
+  children: (row: Row, update: Update) => ReactNode; ordered?: boolean;
+}) {
+  function move(index: number, offset: number) {
+    const next = entries.slice();
+    [next[index], next[index + offset]] = [next[index + offset], next[index]];
+    change(next);
+  }
+  return <div className="mypyunit-list">
+    {entries.map((row, index) => <fieldset key={index} className="mypyunit-row">
+      <legend>{label} {index + 1}</legend>
+      {children(row, next => change(entries.map((item, i) => i === index ? next : item)))}
+      <div className="mypyunit-actions">
+        {ordered && <>
+          <button type="button" aria-label={`Move ${label} ${index + 1} up`} disabled={!index} onClick={() => move(index, -1)}>Move up</button>
+          <button type="button" aria-label={`Move ${label} ${index + 1} down`} disabled={index === entries.length - 1} onClick={() => move(index, 1)}>Move down</button>
+        </>}
+        <button type="button" aria-label={`Remove ${label} ${index + 1}`} onClick={() => change(entries.filter((_, i) => i !== index))}>Remove</button>
+      </div>
+    </fieldset>)}
+    <button type="button" disabled={entries.length >= 1000} onClick={() => change([...entries, make()])}>Add {label.toLowerCase()}</button>
+  </div>;
+}
+
+function Outcome({row, change, sequence = false}: {row: Row; change: Update; sequence?: boolean}) {
+  const kind = 'sequence' in row ? 'sequence' : 'fault' in row ? 'fault' : 'output';
+  const fault = isObject(row.fault) ? row.fault : {};
+  return <>
+    <Choice label="Mock outcome" value={kind} options={options([
+      ['output', 'Return output'], ['fault', 'Raise fault'], ...(sequence ? [['sequence', 'Sequence by attempt'] as [string, string]] : []),
+    ])} change={next => {
+      const base = without(row, 'output', 'fault', 'sequence', 'repeatLast');
+      if (next === 'fault') change({...base, fault: {message: ''}});
+      else if (next === 'sequence') change({...base, sequence: [without(row, 'task', 'activity')]});
+      else change({...base, output: {}});
+    }}/>
+    {kind === 'output' && <ValueEditor label="Mock output" value={row.output} change={output => change({...row, output})}/>}
+    {kind === 'fault' && <>
+      <div className="mypyunit-fields">
+        {(['message', 'type', 'code'] as const).map(key => <label key={key}>Fault {key}<input value={string(fault[key])} onChange={event =>
+          change({...row, fault: {...fault, [key]: event.target.value}})}/></label>)}
+      </div>
+      <ValueEditor label="Fault details" objectOnly value={fault.details ?? {}} change={details => change({...row, fault: {...fault, details}})}/>
+    </>}
+    {kind === 'sequence' && sequence && <>
+      <label className="mypyunit-check"><input type="checkbox" checked={row.repeatLast === true} onChange={event => change({...row, repeatLast: event.target.checked})}/>Repeat final outcome</label>
+      <RowList label="Outcome" entries={rows(row.sequence)} ordered change={value => change({...row, sequence: value})}
+        make={() => ({output: {}})}>{(item, update) => <Outcome row={item} change={update}/>}</RowList>
+    </>}
+  </>;
+}
+
+function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: TestTask[]}) {
+  const status = string(row.expectedStatus, 'completed');
+  const rejects = status === 'input_rejected';
+  const xml = row.inputFormat === 'xml';
+  const startTarget = () => {
+    const task = tasks.find(item => item.id === row.task);
+    return {task: task?.id ?? '', activity: task?.activities[0]?.id ?? ''};
+  };
+  const updateRows = (key: string) => (value: Row[]) => change({...row, [key]: value});
+  return <>
+    <div className="mypyunit-fields">
+      <label>Case name<input maxLength={120} value={string(row.name)} onChange={event => change({...row, name: event.target.value})}/></label>
+      <Choice label="Task under test" value={string(row.task)} options={namedOptions(tasks)} change={task => change({...row, task})}/>
+      <NumberField label="Timeout (seconds)" value={row.timeoutSeconds} max={300} change={value => change(editNumber(row, 'timeoutSeconds', value))}/>
+      <Choice label="Expected status" value={status} options={options([['completed', 'Completed'], ['failed', 'Task failed'], ['input_rejected', 'Start rejected input']])}
+        change={expectedStatus => change({...row, expectedStatus})}/>
+    </div>
+    {status !== 'completed' && 'expected' in row && <p>Remove exact output to use this expected status.</p>}
+    <details open className="mypyunit-section"><summary>Start input</summary>
+      <Choice label="Input format" value={xml ? 'xml' : 'json'} options={options([['json', 'JSON object'], ['xml', 'XML document']])}
+        change={inputFormat => change({...row, inputFormat})}/>
+      {xml ? <label>XML document<textarea rows={6} value={string(row.input)} onChange={event => change({...row, input: event.target.value})}/></label> :
+        <ValueEditor label="Input object" objectOnly value={isObject(row.input) ? row.input : {}} change={input => change({...row, input})}/>}
+      {((xml && typeof row.input !== 'string') || (!xml && row.input !== undefined && !isObject(row.input))) &&
+        <button type="button" onClick={() => change({...row, input: xml ? '' : {}})}>Initialize {xml ? 'XML' : 'JSON'} input</button>}
+      {!xml && !rejects && <label className="mypyunit-check"><input type="checkbox" checked={row.validateInput === true}
+        onChange={event => change({...row, validateInput: event.target.checked})}/>Validate against Start schema</label>}
+    </details>
+    <details className="mypyunit-section"><summary>Mocks ({rows(row.mocks).length})</summary>
+      {rejects && <p>Start rejection cases must have zero mocks.</p>}
+      <RowList label="Mock" entries={rows(row.mocks)} change={updateRows('mocks')} make={() => ({...startTarget(), output: {}})}>
+        {(item, update) => <><Target tasks={tasks} row={item} change={update}/><Outcome row={item} change={update} sequence/></>}
+      </RowList>
+    </details>
+    <details className="mypyunit-section"><summary>Assertions ({rows(row.assertions).length + Number('expected' in row)})</summary>
+      {rejects && <p>Use zero invocation checks for Start rejection cases.</p>}
+      {('expected' in row || status === 'completed') && <label className="mypyunit-check"><input type="checkbox" checked={'expected' in row}
+        onChange={event => change(event.target.checked ? {...row, expected: {}} : without(row, 'expected'))}/>Check exact output</label>}
+      {'expected' in row && <ValueEditor label="Exact output" value={row.expected} change={expected => change({...row, expected})}/>}
+      <RowList label="Assertion" entries={rows(row.assertions)} change={updateRows('assertions')} make={() => ({on: 'result', path: '', exists: true})}>
+        {(item, update) => {
+          const on = string(item.on, 'result');
+          const check = 'equals' in item ? 'equals' : item.exists === false ? 'missing' : 'exists';
+          return <>
+            <div className="mypyunit-fields">
+              <Choice label="Observe" value={on} options={options([['result', 'Task result'], ['input', 'Activity input'], ['output', 'Activity output'], ['fault', 'Activity fault']])}
+                change={next => update(next === 'result' ? {...without(item, 'task', 'activity', 'attempt'), on: next} : {...startTarget(), ...item, on: next})}/>
+              <label>Field path<input value={string(item.path)} placeholder="/order/id" title="Leave blank for the entire value. Use / between field names." onChange={event => update({...item, path: event.target.value})}/></label>
+              <Choice label="Check" value={check} options={options([['equals', 'Equals'], ['exists', 'Exists'], ['missing', 'Is missing']])}
+                change={next => update(next === 'equals' ? {...without(item, 'exists'), equals: ''} : {...without(item, 'equals'), exists: next === 'exists'})}/>
+            </div>
+            {on !== 'result' && <Target tasks={tasks} row={item} change={update} attempt/>}
+            {check === 'equals' && <ValueEditor label="Expected value" value={item.equals} change={equals => update({...item, equals})}/>}
+          </>;
+        }}
+      </RowList>
+    </details>
+    <details className="mypyunit-section"><summary>Invocation counts ({rows(row.verify).length}) and order ({rows(row.verifyOrder).length})</summary>
+      <RowList label="Count check" entries={rows(row.verify)} change={updateRows('verify')} make={() => ({...startTarget(), times: rejects ? 0 : 1})}>
+        {(item, update) => <><Target tasks={tasks} row={item} change={update}/><NumberField label="Invocations" value={item.times} min={0}
+          change={value => update(editNumber(item, 'times', value))}/></>}
+      </RowList>
+      <RowList label="Order step" entries={rows(row.verifyOrder)} change={updateRows('verifyOrder')} make={startTarget} ordered>
+        {(item, update) => <Target tasks={tasks} row={item} change={update} attempt/>}
+      </RowList>
+    </details>
+  </>;
+}
+
+export default function MypyUnitSuiteEditor({suite, tasks, taskId, change}: {
+  suite: Row & {cases: Row[]}; tasks: TestTask[]; taskId: string; change: (suite: Row) => void;
+}) {
+  const [index, setIndex] = useState(0);
+  const current = Math.min(index, suite.cases.length - 1);
+  const selected = suite.cases[current];
+  const editable = tasks.filter(task => !task.library_origin);
+  const task = editable.find(item => item.id === taskId) ?? editable[0];
+  const add = (row: Row) => {
+    setIndex(suite.cases.length);
+    change({...suite, cases: [...suite.cases, row]});
+  };
+  return <section aria-label="Visual case editor">
+    <div className="mypyunit-actions">
+      {!!suite.cases.length && <Choice label="Edit case" value={String(current)} options={suite.cases.map((item, i) => ({
+        value: String(i), label: `${i + 1}. ${string(item.name) || string(item.task) || 'Untitled case'}`,
+      }))} change={value => setIndex(Number(value))}/>}
+      <button type="button" disabled={suite.cases.length >= 100 || !task} onClick={() => add({name: '', task: task?.id, input: {}, expected: {}})}>Add case</button>
+      {selected && <>
+        <button type="button" disabled={suite.cases.length >= 100} onClick={() => add({...copy(selected), name: (string(selected.name, 'Case') + ' copy').slice(0, 120)})}>Duplicate case</button>
+        <button type="button" onClick={() => {
+          setIndex(Math.max(0, current - 1));
+          change({...suite, cases: suite.cases.filter((_, i) => i !== current)});
+        }}>Remove case</button>
+      </>}
+    </div>
+    {selected && <CaseEditor key={current} row={selected} tasks={editable} change={next => change({...suite, cases: suite.cases.map((item, i) => i === current ? next : item)})}/>}
+  </section>;
+}

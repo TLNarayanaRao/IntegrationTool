@@ -60,8 +60,8 @@ export function sampleReference({ catalog, projects, tools, cards, workbench, wo
    id: 'mypyunit-sample-catalog', title: 'MYPYUnit sample cases and outcomes', category: 'Samples',
    sections: [
     section('Open and run a test', [
-     p('Open Samples → MYPYUnit and click Try in MYPYUnit. Studio loads an editable project and the selected cases. Pick Run, Debug or both, then click Run suite. Expand a result to inspect assertions and coverage. See [MYPYUnit automated flow testing](MYPYUNIT.md) for suite JSON, reports and CI.'),
-     p('The input rejection, depleted mock sequence, assertion mismatch and deadline examples deliberately exercise unsuccessful outcomes. Isolation examples show a blocked connector or transaction. An expected task failure can pass when the suite asserts that outcome and its fault.'),
+     p('Open Samples → MYPYUnit and click Try in MYPYUnit. Studio opens the selected cases in the visual editor. Expand Start input, Mocks, Assertions or Invocation counts and order to change the example. Pick Run, Debug or both, then click Run suite. Expand a result to inspect assertions and coverage. See [MYPYUnit automated flow testing](MYPYUNIT.md) for authoring, reports and CI.'),
+     p('The depleted mock sequence, assertion mismatch and deadline examples deliberately exercise unsuccessful outcomes. Isolation examples show a blocked connector or transaction. An expected task failure or Start input rejection passes when the observed outcome matches the suite.'),
     ]),
     section('Workbench cards', [suiteTable]),
     section('Order Routing suite for CI', [

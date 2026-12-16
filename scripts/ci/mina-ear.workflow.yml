@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       project:
-        description: Path to the Studio .mpackage or JSON in Git
+        description: Path to the Studio project folder, .mpackage or JSON in Git
         type: string
         required: true
         default: scripts/ci/fixtures/ear-qa.json
@@ -29,6 +29,10 @@ on:
         default: false
       test_suite:
         description: Path to a saved MINA JSON test suite to verify before packaging
+        type: string
+        default: ''
+      project_test_suite:
+        description: Name of a MYPYUnit suite saved inside the selected Studio project
         type: string
         default: ''
       test_environment:
@@ -67,19 +71,31 @@ jobs:
           python -m pip install -r "$RUNNER_TEMP/mina-requirements.txt"
           python -m pip check
       - name: Run MYPYUnit in Run, Debug and both Python formats
-        if: inputs.test_suite != ''
+        if: inputs.test_suite != '' || inputs.project_test_suite != ''
         env:
           MINA_PROJECT: ${{ inputs.project }}
           MINA_PROFILE: ${{ inputs.test_environment }}
           MINA_TEST_SUITE: ${{ inputs.test_suite }}
+          MINA_PROJECT_TEST_SUITE: ${{ inputs.project_test_suite }}
           MINA_DATA_DIR: ${{ runner.temp }}/mina-test
         run: |
           mkdir -p "$RUNNER_TEMP/mypyunit-reports"
+          if [[ -n "$MINA_TEST_SUITE" && -n "$MINA_PROJECT_TEST_SUITE" ]]; then
+            echo 'Choose a standalone suite or a project suite.' >&2
+            exit 1
+          fi
+          selector=()
+          positionals=("$MINA_PROJECT")
+          if [[ -n "$MINA_PROJECT_TEST_SUITE" ]]; then
+            selector=("--project-suite=$MINA_PROJECT_TEST_SUITE")
+          else
+            positionals+=("$MINA_TEST_SUITE")
+          fi
           python scripts/ci/test-project.py --environment "$MINA_PROFILE" \
             --report "$RUNNER_TEMP/mypyunit-reports/results.json" \
-            --junit "$RUNNER_TEMP/mypyunit-reports/results.xml" -- "$MINA_PROJECT" "$MINA_TEST_SUITE"
+            --junit "$RUNNER_TEMP/mypyunit-reports/results.xml" "${selector[@]}" -- "${positionals[@]}"
       - name: Upload MYPYUnit reports
-        if: always() && inputs.test_suite != ''
+        if: always() && (inputs.test_suite != '' || inputs.project_test_suite != '')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mypyunit-results

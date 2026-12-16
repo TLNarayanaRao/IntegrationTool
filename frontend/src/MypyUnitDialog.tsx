@@ -1,35 +1,136 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import ModalLayer from './ModalLayer';
+import MypyUnitSuiteEditor, {readVisualSuite, type TestTask} from './MypyUnitSuiteEditor';
+import type {ProjectTestSuites} from './mypyUnitProjectSuites';
+import './mypyunit-editor.css';
 
 type Mode = 'Run' | 'Debug';
 type Result = { case: number; name: string; mode: Mode; passed: boolean; status: string; durationMs: number; errors: string[];
+  order?: { task: string; activity: string; attempt: number }[];
   coverage: { task: string; activity: string; times: number; mocked: boolean }[] };
-type Report = {results: Result[]; complete: boolean; planned: number; passed: boolean};
+type Report = {results: Result[]; complete: boolean; planned: number; passed: boolean; validatedCases?: number};
+type CaseSummary = {number: number; name: string; task: string};
+const outcomeId = (result: Result) => `${result.case}/${result.mode}`;
+export type MypyUnitDraft = {source: string; baseline: string; name: string; selected: string};
+const formatSuite = (suite: unknown) => JSON.stringify(suite, null, 2);
 
-export default function MypyUnitDialog({taskId, environment, environments, example, initialSuite, run, close}: {
+export default function MypyUnitDialog({taskId, tasks, environment, environments, example, initialSuite, draft, projectSuites, setProjectSuites, run, close}: {
   taskId: string; environment: string; environments: string[]; example?: boolean; initialSuite?: string;
-  run: (suite: unknown, options: {environment: string; modes: Mode[]; caseNumbers?: number[]}) => Promise<Report>; close: () => void;
+  tasks: TestTask[];
+  draft?: MypyUnitDraft;
+  projectSuites: ProjectTestSuites;
+  setProjectSuites: (suites: ProjectTestSuites) => void;
+  run: (suite: unknown, options: {environment: string; modes: Mode[]; caseNumbers?: number[]; validateOnly?: boolean}) => Promise<Report>;
+  close: (draft: MypyUnitDraft) => void;
 }) {
-  const [source, setSource] = useState(() => initialSuite ?? JSON.stringify({cases: [{task: taskId, input: {}, expected: {}, mocks: [], verify: []}]}, null, 2));
+  const names = Object.keys(projectSuites).sort((a, b) => a.localeCompare(b));
+  const blankSuite = () => formatSuite({cases: [{task: tasks.find(task => task.id === taskId && !task.library_origin)?.id ??
+    tasks.find(task => !task.library_origin)?.id ?? '', input: {}, expected: {}, mocks: [], verify: []}]});
+  const [selected, setSelected] = useState(draft?.selected ?? (initialSuite ? '' : names[0] ?? ''));
+  const [name, setName] = useState(draft?.name ?? selected);
+  const storedSource = selected && Object.prototype.hasOwnProperty.call(projectSuites, selected) ? formatSuite(projectSuites[selected]) : undefined;
+  const [source, setSource] = useState(() =>
+    (draft && draft.source !== draft.baseline ? draft.source : storedSource ?? draft?.source) ?? initialSuite ?? blankSuite());
+  const baseline = useRef(draft && draft.source !== draft.baseline ? draft.baseline : source);
+  const [editor, setEditor] = useState<'visual' | 'json'>(() => readVisualSuite(source) ? 'visual' : 'json');
+  const [editorVersion, setEditorVersion] = useState(0);
   const [report, setReport] = useState<Report | null>(null);
   const [mode, setMode] = useState<Mode | 'Both'>('Both');
   const [selectedEnvironment, setSelectedEnvironment] = useState(environment);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'run' | 'validate' | null>(null);
   const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const [selectedCases, setSelectedCases] = useState<number[] | null>(null);
+  const reportArea = useRef<HTMLElement>(null);
   const results = report?.results || [];
-  const failedCases = [...new Set(results.filter(result => !result.passed).map(result => result.case))];
-
-  const execute = async (caseNumbers?: number[]) => {
-    setError('');
-    setReport(null);
-    setBusy(true);
+  const failed = results.filter(result => !result.passed);
+  const visualSuite = useMemo(() => readVisualSuite(source), [source]);
+  const cases = useMemo<CaseSummary[]>(() => {
     try {
-      const output = await run(JSON.parse(source), {environment: selectedEnvironment, modes: mode === 'Both' ? ['Run', 'Debug'] : [mode], caseNumbers});
-      setReport(output);
+      const parsed = JSON.parse(source);
+      if (!Array.isArray(parsed?.cases) || parsed.cases.length > 100) return [];
+      return parsed.cases.map((entry: {name?: unknown; task?: unknown} | null, index: number) => ({
+        number: index + 1, name: typeof entry?.name === 'string' ? entry.name : '',
+        task: typeof entry?.task === 'string' ? entry.task : '',
+      }));
+    } catch {
+      return [];
+    }
+  }, [source]);
+  const allCases = cases.map(entry => entry.number);
+  const clearResult = () => {setReport(null); setError(''); setStatus('');};
+  const updateSource = (value: string) => {setSource(value); setSelectedCases(null); clearResult();};
+  const loadSource = (value: string) => {
+    updateSource(value);
+    setEditor(readVisualSuite(value) ? 'visual' : 'json');
+    setEditorVersion(version => version + 1);
+  };
+  const mayReplace = () => source === baseline.current || window.confirm('Replace the unsaved edits in this suite?');
+  const openSource = (value: string, suiteName = '') => {
+    baseline.current = value;
+    setSelected(suiteName);
+    setName(suiteName);
+    loadSource(value);
+  };
+  const closeDialog = () => close({source, baseline: baseline.current, name, selected});
+  const storeSuite = () => {
+    try {
+      const key = name.trim();
+      if (!key || Array.from(key).length > 120 || /[\p{C}\p{Zl}\p{Zp}]/u.test(key)) throw new Error('Enter a suite name with 1–120 printable characters.');
+      if (!visualSuite?.cases.length) throw new Error('Provide a suite with 1–100 case objects before saving.');
+      const collision = names.find(item => item.toLowerCase() === key.toLowerCase());
+      if (collision && collision !== selected) throw new Error('A suite with that name exists. Open it to update it, or choose another name.');
+      if (collision && collision !== key) throw new Error('Use the saved spelling to update this suite.');
+      if (!collision && names.length >= 32) throw new Error('A project can hold up to 32 suites.');
+      const suites = {...projectSuites, [key]: visualSuite};
+      const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+      if (bytes(visualSuite) > 1024 * 1024 || Object.values(suites).reduce((sum, suite) => sum + bytes(suite), 0) > 4 * 1024 * 1024) {
+        throw new Error('Keep each suite within 1 MiB and all project suites within 4 MiB.');
+      }
+      setProjectSuites(suites);
+      baseline.current = source;
+      setSelected(key);
+      setName(key);
+      setError('');
+      setStatus('Suite added to the project. Use Studio Save to keep the project changes.');
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not store the suite.');
+    }
+  };
+
+  const execute = async (action: 'run' | 'validate' | 'retry') => {
+    setError('');
+    setStatus('');
+    setBusy(action === 'validate' ? 'validate' : 'run');
+    try {
+      const suite = JSON.parse(source);
+      const modes: Mode[] = mode === 'Both' ? ['Run', 'Debug'] : [mode];
+      const options = {environment: selectedEnvironment, modes, caseNumbers: selectedCases ?? undefined};
+      if (action === 'retry' && report) {
+        const retried = new Set(failed.map(outcomeId));
+        const merged = report.results.filter(result => !retried.has(outcomeId(result)));
+        for (const retryMode of modes) {
+          const caseNumbers = failed.filter(result => result.mode === retryMode).map(result => result.case);
+          if (!caseNumbers.length) continue;
+          const output = await run(suite, {...options, modes: [retryMode], caseNumbers});
+          merged.push(...output.results);
+        }
+        merged.sort((a, b) => a.case - b.case || modes.indexOf(a.mode) - modes.indexOf(b.mode));
+        const complete = merged.length === report.planned;
+        setReport({...report, results: merged, complete, passed: complete && merged.every(result => result.passed)});
+        setStatus(`Retried ${retried.size} failed ${retried.size === 1 ? 'execution' : 'executions'}.`);
+      } else if (action === 'validate') {
+        const output = await run(suite, {...options, caseNumbers: undefined, validateOnly: true});
+        if (typeof output.validatedCases !== 'number') throw new Error('The runtime did not return suite validation results.');
+        setStatus(`Validated ${output.validatedCases} ${output.validatedCases === 1 ? 'case' : 'cases'}.`);
+      } else {
+        setReport(null);
+        setReport(await run(suite, options));
+      }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'MYPYUnit failed');
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -42,49 +143,102 @@ export default function MypyUnitDialog({taskId, environment, environments, examp
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal" role="dialog" aria-modal="true" aria-labelledby="mypyunit-title" style={{maxHeight: 'calc(100dvh - 24px)'}}>
-    <header><b id="mypyunit-title">MYPYUnit</b><button type="button" aria-label="Close MYPYUnit" disabled={busy} onClick={close}>×</button></header>
-    <main style={{overflow: 'auto', minHeight: 0}}>
-      <p>Run flow tests with connector mocks, field assertions and invocation checks.</p>
-      <label>Environment <select value={selectedEnvironment} disabled={busy} onChange={event => {
-        setSelectedEnvironment(event.target.value); setReport(null);
+  return <ModalLayer className="modal-backdrop" onKeyDown={event => {
+    if (event.key === 'Escape' && !busy && !event.defaultPrevented) {event.stopPropagation(); closeDialog();}
+  }}><div className="runtime-modal mypyunit-dialog" role="dialog" aria-modal="true" aria-labelledby="mypyunit-title">
+    <header><b id="mypyunit-title">MYPYUnit</b><button type="button" aria-label="Close MYPYUnit" disabled={!!busy} onClick={closeDialog}>×</button></header>
+    <main>
+      <div className="mypyunit-actions" role="group" aria-label="Project test suites">
+        <label>Project suite<select disabled={!!busy} value={selected} onChange={event => {
+          const next = event.target.value;
+          if (mayReplace()) openSource(next ? formatSuite(projectSuites[next]) : blankSuite(), next);
+        }}><option value="">Unsaved suite</option>{names.map(item => <option key={item}>{item}</option>)}</select></label>
+        <label>Suite name<input disabled={!!busy} value={name} maxLength={120} onChange={event => setName(event.target.value)}/></label>
+        <button type="button" disabled={!!busy} onClick={storeSuite}>Save in project</button>
+        <button type="button" disabled={!!busy} onClick={() => {if (mayReplace()) openSource(blankSuite());}}>New suite</button>
+        {selected && <button type="button" disabled={!!busy} onClick={() => {
+          if (!window.confirm(`Remove “${selected}” from the project?`)) return;
+          setProjectSuites(Object.fromEntries(Object.entries(projectSuites).filter(([key]) => key !== selected)));
+          setSelected('');
+          setStatus('Suite removed from the project. Use Studio Save to keep the change.');
+        }}>Remove saved suite</button>}
+      </div>
+      <div className="mypyunit-fields">
+      <label>Environment <select value={selectedEnvironment} disabled={!!busy} onChange={event => {
+        setSelectedEnvironment(event.target.value); clearResult();
       }}>{[...new Set([environment, ...environments])].map(item => <option key={item}>{item}</option>)}</select></label>
-      <label>Execution mode <select value={mode} disabled={busy} onChange={event => {
-        setMode(event.target.value as Mode | 'Both'); setReport(null);
+      <label>Execution mode <select value={mode} disabled={!!busy} onChange={event => {
+        setMode(event.target.value as Mode | 'Both'); clearResult();
       }}><option value="Both">Run and Debug</option><option>Run</option><option>Debug</option></select></label>
-      <label>Load a suite <input type="file" accept=".json,application/json" disabled={busy} onChange={async event => {
+      <label>Load a suite <input type="file" accept=".json,application/json" disabled={!!busy} onChange={async event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
-        if (!file) return;
+        if (!file || !mayReplace()) return;
         if (file.size > 1024 * 1024) { setError('Suite exceeds 1 MiB'); return; }
-        try { setSource(await file.text()); setError(''); setReport(null); }
+        try { openSource(await file.text()); }
         catch { setError('Could not read the suite file'); }
       }}/></label>
-      {example && <button type="button" disabled={busy} onClick={async () => {
+      </div>
+      {example && <button type="button" disabled={!!busy} onClick={async () => {
+        if (!mayReplace()) return;
         try {
           const response = await fetch('/samples/mypyunit-order-routing-suite.json');
           if (!response.ok) throw new Error('Example unavailable');
-          setSource(await response.text()); setError(''); setReport(null);
+          openSource(await response.text());
         } catch { setError('Could not load the example suite'); }
       }}>Load sample suite</button>}
-      <label style={{display: 'grid', gap: 6, marginTop: 12}}>Suite JSON<textarea rows={12} value={source} spellCheck={false} disabled={busy} onChange={event => {
-        setSource(event.target.value); setReport(null); setError('');
-      }}/></label>
+      <fieldset disabled={!!busy} className="mypyunit-editor-controls">
+        <div className="mypyunit-actions" role="group" aria-label="Suite editor">
+          <button type="button" aria-pressed={editor === 'visual'} onClick={() => setEditor('visual')}>Visual editor</button>
+          <button type="button" aria-pressed={editor === 'json'} onClick={() => setEditor('json')}>Suite JSON</button>
+        </div>
+        {editor === 'json' ? <label>Suite JSON<textarea rows={12} value={source} spellCheck={false} onChange={event => updateSource(event.target.value)}/></label> :
+          visualSuite ? <MypyUnitSuiteEditor key={editorVersion} suite={visualSuite} tasks={tasks} taskId={taskId}
+            change={suite => updateSource(JSON.stringify(suite, null, 2))}/> :
+            <p role="alert">Open Suite JSON to correct the suite structure before editing it visually.</p>}
+      </fieldset>
+      {cases.length > 1 && <details>
+        <summary>Cases to run · {selectedCases?.length ?? cases.length} of {cases.length}</summary>
+        <button type="button" disabled={!!busy} onClick={() => {setSelectedCases(null); clearResult();}}>Select all</button>
+        <button type="button" disabled={!!busy} onClick={() => {setSelectedCases([]); clearResult();}}>Clear selection</button>
+        <div style={{maxHeight: '12rem', overflow: 'auto'}}>
+          {cases.map(entry => <label key={entry.number} style={{display: 'block'}}>
+            <input type="checkbox" disabled={!!busy} checked={(selectedCases ?? allCases).includes(entry.number)}
+              onChange={event => {
+                const selected = new Set(selectedCases ?? allCases);
+                if (event.target.checked) selected.add(entry.number);
+                else selected.delete(entry.number);
+                setSelectedCases(allCases.filter(number => selected.has(number)));
+                clearResult();
+              }}/>
+            Case {entry.number}{entry.name ? ` · ${entry.name}` : entry.task ? ` · ${entry.task}` : ''}
+          </label>)}
+        </div>
+      </details>}
       {error && <p role="alert">{error}</p>}
-      {report && <section aria-live="polite" aria-label="Test results">
+      {status && <p role="status">{status}</p>}
+      {report && <section ref={reportArea} tabIndex={-1} aria-live="polite" aria-label="Test results">
         <h3>{results.filter(result => result.passed).length} of {report.planned} executions passed</h3>
         {!report.complete && <p role="status">The suite reached the Studio deadline. Results include completed executions.</p>}
-        {failedCases.length > 0 && <button type="button" disabled={busy} onClick={() => void execute(failedCases)}>Rerun failed cases</button>}
-        <button type="button" disabled={busy} onClick={() => save(JSON.stringify(report, null, 2), 'mypyunit-results.json')}>Download results</button>
+        {failed.length > 0 && <button type="button" disabled={!!busy} onClick={() => void execute('retry')}>Rerun failed cases</button>}
+        <button type="button" disabled={!!busy} onClick={() => save(JSON.stringify(report, null, 2), 'mypyunit-results.json')}>Download results</button>
         {results.map(result => <details key={`${result.case}-${result.mode}`} open={!result.passed}>
-          <summary>Case {result.case}{result.name ? ` · ${result.name}` : ''} · {result.mode} · {result.passed ? 'Passed' : result.status === 'timeout' ? 'Timed out' : 'Failed'} · {result.durationMs} ms · {result.coverage.length} activities</summary>
+          <summary>Case {result.case}{result.name ? ` · ${result.name}` : ''} · {result.mode} · {result.passed ? result.status === 'input_rejected' ? 'Passed (input rejected)' : 'Passed' : result.status === 'timeout' ? 'Timed out' : 'Failed'} · {result.durationMs} ms · {result.coverage.length} activities</summary>
           {result.errors.map(message => <p key={message}>{message}</p>)}
           {result.coverage.map(item => <div key={JSON.stringify([item.task, item.activity])}>
             {item.task} / {item.activity} · {item.times} {item.times === 1 ? 'invocation' : 'invocations'}{item.mocked ? ' · mocked' : ''}
           </div>)}
+          {!!result.order?.length && <ol aria-label="Observed invocation order">{result.order.map(item =>
+            <li key={JSON.stringify([item.task, item.activity, item.attempt])}>{item.task} / {item.activity} · attempt {item.attempt}</li>)}</ol>}
         </details>)}
       </section>}
     </main>
-    <footer><button type="button" onClick={close} disabled={busy}>Close</button><button type="button" onClick={() => save(source, 'mypyunit-suite.json')} disabled={busy}>Save suite</button><button className="primary" type="button" onClick={() => void execute()} disabled={busy}>{busy ? 'Running suite…' : 'Run suite'}</button></footer>
+    <footer>
+      <button type="button" onClick={closeDialog} disabled={!!busy}>Close</button>
+      {report && <button type="button" onClick={() => reportArea.current?.focus()}>View results</button>}
+      <button type="button" onClick={() => save(source, 'mypyunit-suite.json')} disabled={!!busy}>Save suite</button>
+      <button type="button" onClick={() => void execute('validate')} disabled={!!busy}>{busy === 'validate' ? 'Validating…' : 'Validate suite'}</button>
+      <button className="primary" type="button" onClick={() => void execute('run')} disabled={!!busy || selectedCases?.length === 0}>{busy === 'run' ? 'Running suite…' : 'Run suite'}</button>
+    </footer>
   </div></ModalLayer>;
 }

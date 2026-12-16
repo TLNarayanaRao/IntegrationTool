@@ -1259,11 +1259,15 @@ async def run_mypyunit(project_id: str, payload: dict):
     environment = payload.get('environment', project.active_environment)
     if not isinstance(environment, str) or environment not in project.properties:
         raise HTTPException(400, 'Select an environment in this project')
+    validate_only = payload.get('validateOnly', False)
+    if type(validate_only) is not bool:
+        raise HTTPException(400, 'validateOnly must be a boolean')
     try:
         if len(json.dumps(payload, allow_nan=False).encode()) > 1024 * 1024:
             raise ValueError('MYPYUnit request exceeds 1 MiB')
         cases = await asyncio.to_thread(validate_suite, project, payload.get('suite'))
-        properties = _environment_values(project, environment)
+        if not validate_only:
+            properties = _environment_values(project, environment)
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     results = []
@@ -1276,6 +1280,9 @@ async def run_mypyunit(project_id: str, payload: dict):
             or any(type(index) is not int or not 1 <= index <= len(cases) for index in selected)
             or len(set(selected)) != len(selected)):
         raise HTTPException(400, 'Choose valid, unique case numbers')
+    if validate_only:
+        return {'passed': True, 'complete': True, 'planned': len(selected) * len(modes),
+                'validatedCases': len(cases), 'results': []}
     complete = True
     try:
         async with asyncio.timeout(60):
@@ -1294,7 +1301,8 @@ async def run_mypyunit(project_id: str, payload: dict):
                     results.append({'case': index, 'name': case.get('name', ''), 'mode': mode,
                                     'status': result['status'], 'durationMs': round((perf_counter() - started) * 1000, 2),
                                     'passed': result['passed'],
-                                    'errors': result['errors'], 'coverage': result['coverage']})
+                                    'trace': result.get('trace', []),
+                                    'errors': result['errors'], 'coverage': result['coverage'], 'order': result.get('order', [])})
     except TimeoutError:
         complete = False
     return {'passed': complete and all(row['passed'] for row in results),
@@ -1745,7 +1753,7 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
             return output
         if isinstance(value, list): return [scrub(child, f'{path}[{index}]') for index, child in enumerate(value)]
         return value
-    sanitized_project = item.model_dump()
+    sanitized_project = item.model_dump(exclude={'test_suites'})
     sanitized_project.pop('libraries', None)
     sanitized_project['properties'] = {environment: properties}
     sanitized_project = scrub(sanitized_project)

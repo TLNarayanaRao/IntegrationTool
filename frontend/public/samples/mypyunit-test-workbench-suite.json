@@ -409,11 +409,12 @@
       "task": "Validate-XML",
       "inputFormat": "xml",
       "input": "<invoice><id>23</id></invoice>",
-      "assertions": [
+      "expectedStatus": "input_rejected",
+      "verify": [
         {
-          "on": "result",
-          "path": "/order/id",
-          "equals": 23
+          "task": "Validate-XML",
+          "activity": "Start",
+          "times": 0
         }
       ]
     },
@@ -541,6 +542,90 @@
           "output": {}
         }
       ]
+    },
+    {
+      "name": "Reject nonnumeric order ID",
+      "task": "Validate-JSON",
+      "input": {
+        "orderId": "invalid"
+      },
+      "expectedStatus": "input_rejected",
+      "verify": [
+        {
+          "task": "Validate-JSON",
+          "activity": "Start",
+          "times": 0
+        }
+      ]
+    },
+    {
+      "name": "Verify caller and nested invocation order",
+      "task": "Call-Order-Route",
+      "input": {
+        "orderId": "N-101"
+      },
+      "verifyOrder": [
+        {
+          "task": "Call-Order-Route",
+          "activity": "Call-Route"
+        },
+        {
+          "task": "Route-Order",
+          "activity": "Lookup"
+        },
+        {
+          "task": "Route-Order",
+          "activity": "Accepted"
+        },
+        {
+          "task": "Call-Order-Route",
+          "activity": "End"
+        }
+      ]
+    },
+    {
+      "name": "Inspect a structured mock response",
+      "task": "Route-Order",
+      "input": {"orderId": "SO-2001"},
+      "mocks": [{"task": "Route-Order", "activity": "Lookup", "output": {
+        "accepted": true,
+        "routing": {"region": "west", "priorities": [2, 4]}
+      }}],
+      "assertions": [
+        {"on": "input", "task": "Route-Order", "activity": "Lookup", "path": "/orderId", "equals": "SO-2001"},
+        {"on": "output", "task": "Route-Order", "activity": "Lookup", "path": "/routing/priorities/1", "equals": 4},
+        {"on": "result", "path": "/accepted", "equals": true}
+      ],
+      "verify": [{"task": "Route-Order", "activity": "Unavailable", "times": 0}]
+    },
+    {
+      "name": "Verify retry recovery order",
+      "task": "Retry-Lookup",
+      "input": {"orderId": "SO-2002"},
+      "mocks": [{"task": "Retry-Lookup", "activity": "Lookup", "sequence": [
+        {"fault": {"message": "Retry this lookup", "type": "ConnectionError", "code": "TEMPORARY", "details": {"retryable": true}}},
+        {"output": {"accepted": true}}
+      ]}],
+      "assertions": [
+        {"on": "fault", "task": "Retry-Lookup", "activity": "Lookup", "path": "/details/retryable", "equals": true},
+        {"on": "result", "path": "/accepted", "equals": true}
+      ],
+      "verifyOrder": [
+        {"task": "Retry-Lookup", "activity": "Lookup", "attempt": 1},
+        {"task": "Retry-Lookup", "activity": "Lookup", "attempt": 2},
+        {"task": "Retry-Lookup", "activity": "Accepted"}
+      ]
+    },
+    {
+      "name": "Check items and missing fields",
+      "task": "Iterate-Orders",
+      "input": {"orders": [{"id": 41}, {"id": 42}]},
+      "assertions": [
+        {"path": "/orders/0/id", "equals": 41},
+        {"path": "/orders/1/id", "equals": 42},
+        {"path": "/orders/2", "exists": false}
+      ],
+      "verify": [{"task": "Iterate-Orders", "activity": "Review-Order", "times": 2}]
     }
   ]
 }

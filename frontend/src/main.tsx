@@ -5,7 +5,8 @@ import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
-import MypyUnitDialog from "./MypyUnitDialog";
+import MypyUnitDialog, {type MypyUnitDraft} from "./MypyUnitDialog";
+import {remapSuiteActivities, type ProjectTestSuites} from "./mypyUnitProjectSuites";
 import {mypyUnitSampleCards} from "./mypyUnitSampleCards";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
 import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
@@ -329,6 +330,7 @@ export type Project = {
   active_task_id: string;
   process?: any;
   libraries?: LibraryPin[];
+  test_suites?: ProjectTestSuites;
 };
 
 class StudioErrorBoundary extends Component<React.PropsWithChildren, { error: Error | null }> {
@@ -1407,10 +1409,13 @@ const normalizeProject = (value: any): Project => {
       groups: Array.isArray(task.groups) ? task.groups.map((group: any) => ({ ...group, member_activity_ids: Array.isArray(group.member_activity_ids) ? group.member_activity_ids : [], config: group.config && typeof group.config === "object" ? group.config : {}, position: group.position || { x: 100, y: 100 }, size: group.size || { width: 420, height: 220 }, parent_group_id: group.parent_group_id || null })) : [],
     });
   });
+  const suiteActivityAliases = new Map<string, Map<string, string>>();
   const migratedTasks = normalizedTasks.map((rawTask: Task) => {
     if (rawTask.library_origin) return rawTask;
     const task = repairCopiedTask(rawTask);
     const aliases = Object.fromEntries(task.activities.map((activity: Node) => [activity.id, activityReferenceName(activity.name)]));
+    const renamed = new Map(Object.entries(aliases).filter(([from, to]) => from !== to));
+    if (renamed.size) suiteActivityAliases.set(task.id, renamed);
     const references = Object.fromEntries(task.activities.flatMap((activity: Node) => [
       [activity.id, aliases[activity.id]],
       [String(activity.name || ""), aliases[activity.id]],
@@ -1436,6 +1441,7 @@ const normalizeProject = (value: any): Project => {
   });
   const fallback = structuredClone(initial);
   const next = { ...fallback, ...source, tasks: migratedTasks.length ? normalizeTaskKinds(migratedTasks) : fallback.tasks } as Project;
+  if (next.test_suites && suiteActivityAliases.size) next.test_suites = remapSuiteActivities(next.test_suites, suiteActivityAliases);
   next.active_task_id = next.tasks.some((task) => task.id === source.active_task_id && !task.library_origin)
     ? source.active_task_id : next.tasks.find(task => !task.library_origin)?.id || "";
   next.resources = Array.isArray(source.resources) ? source.resources : [];
@@ -1826,6 +1832,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const keyboardDebugAction = useRef<string | null>(null);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [mypyUnitOpen, setMypyUnitOpen] = useState(!!entry?.mypyUnitSuite);
+  const [mypyUnitDraft, setMypyUnitDraft] = useState<MypyUnitDraft>();
   const [historyProject, setHistoryProject] = useState<string>();
   const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget } | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
@@ -1981,10 +1988,13 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return seedAddedProtocols(previous, namesChanged ? normalizeObjectNames(updated, previous) : updated);
     });
   }, []);
-  const mutateTask = (fn: (t: Task) => Task) =>
+  const mutateTask = (fn: (t: Task) => Task, activityRename?: [string, string]) =>
     editorOpen && !task.library_origin && setProject((p) => ({
       ...p,
       tasks: p.tasks.map((t) => (t.id === p.active_task_id ? fn(t) : t)),
+      ...(activityRename && p.test_suites
+        ? {test_suites: remapSuiteActivities(p.test_suites, new Map([[p.active_task_id, new Map([activityRename])]]))}
+        : {}),
       process: undefined,
     }));
   const saveTaskVariables = (taskId: string, variables: TaskVariable[]) =>
@@ -5033,7 +5043,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     })),
                     groups: (t.groups || []).map((group) => ({ ...group, member_activity_ids: group.member_activity_ids.map((id) => id === selected ? to : id) })),
                   };
-                });
+                }, renamed && selected !== nextSelected ? [selected, nextSelected] : undefined);
               }}
               handleExceptions={(types: string[]) => createExceptionHandlers(node.id, types)}
               navigateTask={selectTask}
@@ -5093,7 +5103,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setActiveTab("configuration");
           setEventContractsOpen(false);
         } : undefined}/>}
-      {mypyUnitOpen && <MypyUnitDialog taskId={project.active_task_id} environment={project.active_environment} environments={Object.keys(project.properties)} initialSuite={entry?.mypyUnitSuite} example={!entry?.mypyUnitSuite && project.active_task_id === 'Route-Order' && project.tasks.some(task => task.id === 'Route-Order' && task.activities.some(item => item.id === 'Lookup'))} close={() => setMypyUnitOpen(false)} run={async (suite, options) => {
+      {mypyUnitOpen && <MypyUnitDialog taskId={project.active_task_id} tasks={project.tasks} environment={project.active_environment} environments={Object.keys(project.properties)}
+        initialSuite={entry?.mypyUnitSuite} draft={mypyUnitDraft} projectSuites={project.test_suites ?? {}}
+        setProjectSuites={suites => setProject(current => {
+          const next = {...current};
+          if (Object.keys(suites).length) next.test_suites = suites;
+          else delete next.test_suites;
+          return next;
+        })}
+        example={!entry?.mypyUnitSuite && project.active_task_id === 'Route-Order' && project.tasks.some(task => task.id === 'Route-Order' && task.activities.some(item => item.id === 'Lookup'))}
+        close={draft => {setMypyUnitDraft(draft); setMypyUnitOpen(false);}} run={async (suite, options) => {
         const current = latestProject.current;
         const saved = await writeProject(current.id, JSON.stringify(current), true);
         if (!saved.ok) throw new Error('Unable to synchronize the project with the runtime');
@@ -7192,41 +7211,70 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
   const [samples, setSamples] = useState<SampleProject[]>([]), [search, setSearch] = useState(""), [loading, setLoading] = useState(true), [opening, setOpening] = useState(""), [error, setError] = useState("");
   const [routerSample, setRouterSample] = useState<SampleProject | null>(null);
   const [tab, setTab] = useState<(typeof sampleTabs)[number]>("Projects");
+  const [importing, setImporting] = useState(false);
+  const sampleRequest = useRef<{ controller: AbortController; importing: boolean } | null>(null);
   const tabsId = useId();
   useEffect(() => {
-    let active = true;
-    fetch(`/samples/catalog.json?v=${encodeURIComponent(String(import.meta.env.VITE_APP_VERSION || "current"))}`, { cache: "no-store" }).then((response) => {
+    const controller = new AbortController();
+    fetch(`/samples/catalog.json?v=${encodeURIComponent(String(import.meta.env.VITE_APP_VERSION || "current"))}`, { cache: "no-store", signal: controller.signal }).then((response) => {
       if (!response.ok) throw new Error("The installed sample catalog is unavailable.");
       return response.json();
     }).then((items: SampleProject[]) => {
-      if (!active) return;
+      if (controller.signal.aborted) return;
       const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
       setSamples(items.sort((a, b) => byName.compare(a.name, b.name)));
-    }).catch((reason) => active && setError(reason.message)).finally(() => active && setLoading(false));
-    return () => { active = false; };
+    }).catch((reason) => { if (!controller.signal.aborted) setError(reason.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => {
+      controller.abort();
+      sampleRequest.current?.controller.abort();
+    };
   }, []);
   const visible = samples.filter((sample) => `${sample.name} ${sample.category} ${sample.description} ${sample.activities.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
   const visibleTests = mypyUnitSampleCards.filter(card => [card.title, card.description, ...card.cases].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
-  const open = async (sample: SampleProject, starter?: Def) => {
-    setOpening(sample.id); setError("");
+  const closeGallery = () => {
+    if (sampleRequest.current?.importing) return;
+    sampleRequest.current?.controller.abort();
+    onClose();
+  };
+  const loadSample = async (label: string, download: (signal: AbortSignal) => Promise<{ file: File; suite?: string }>, importError: string) => {
+    if (sampleRequest.current) return;
+    const request = { controller: new AbortController(), importing: false };
+    sampleRequest.current = request;
+    const { signal } = request.controller;
+    setOpening(label);
+    setError("");
     try {
-      const response = await fetch(sample.file, { cache: "no-store" });
+      const { file, suite } = await download(signal);
+      signal.throwIfAborted();
+      request.importing = true;
+      setImporting(true);
+      if (!await onImport(file, undefined, suite)) throw new Error(importError);
+      onClose();
+    } catch (reason) {
+      if (!signal.aborted) setError(reason instanceof Error ? reason.message : importError);
+    } finally {
+      sampleRequest.current = null;
+      if (!signal.aborted) {
+        setOpening("");
+        setImporting(false);
+      }
+    }
+  };
+  const open = (sample: SampleProject, starter?: Def) =>
+    loadSample(sample.id, async signal => {
+      const response = await fetch(sample.file, { cache: "no-store", signal });
       if (!response.ok) throw new Error(`Unable to load installed sample ${sample.name}.`);
       const original = await response.json();
       const project = starter ? seedAddedProtocols(undefined, normalizeProject(configureRouterSample(original, starter, connectionDefaults))) : original;
       // Opening a sample creates a new project; keep an earlier edited copy intact.
       project.id = `${sample.id}-${newStudioId()}`;
-      const imported = await onImport(new File([JSON.stringify(project)], `${sample.id}.json`, { type: "application/json" }));
-      if (!imported) throw new Error("Unable to create the sample project. Check the Studio log for details.");
-      onClose();
-    } catch (reason: any) { setError(reason?.message || "Unable to open sample project."); }
-    finally { setOpening(""); }
-  };
-  const openTest = async (card: (typeof mypyUnitSampleCards)[number]) => {
-    setOpening(card.title); setError("");
-    try {
+      return { file: new File([JSON.stringify(project)], `${sample.id}.json`, { type: "application/json" }) };
+    }, "Unable to create the sample project. Check the Studio log for details.");
+  const openTest = (card: (typeof mypyUnitSampleCards)[number]) =>
+    loadSample(card.title, async signal => {
       const [projectResponse, suiteResponse] = await Promise.all([
-        fetch("/samples/mypyunit-test-workbench.json"), fetch("/samples/mypyunit-test-workbench-suite.json"),
+        fetch("/samples/mypyunit-test-workbench.json", { signal }), fetch("/samples/mypyunit-test-workbench-suite.json", { signal }),
       ]);
       if (!projectResponse.ok || !suiteResponse.ok) throw new Error("The installed MYPYUnit sample files could not be loaded.");
       const [project, suite] = await Promise.all([projectResponse.json(), suiteResponse.json()]);
@@ -7236,17 +7284,13 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
       project.name = `MYPYUnit ${card.title}`;
       project.active_task_id = cases[0].task;
       const file = new File([JSON.stringify(project)], "mypyunit-test-workbench.json", {type: "application/json"});
-      const imported = await onImport(file, undefined, JSON.stringify({cases}, null, 2));
-      if (!imported) throw new Error("Unable to open the MYPYUnit project. Check the Studio log for details.");
-      onClose();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to open the MYPYUnit sample."); }
-    finally { setOpening(""); }
-  };
+      return { file, suite: JSON.stringify({cases}, null, 2) };
+    }, "Unable to open the MYPYUnit project. Check the Studio log for details.");
   const back = () => {setRouterSample(null); setError("");};
-  return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !opening) onClose(); }}
-    onKeyDown={event => {if (event.key === "Escape" && !opening) {event.stopPropagation(); routerSample ? back() : onClose();}}}>
+  return <ModalLayer className="modal-backdrop sample-gallery-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeGallery(); }}
+    onKeyDown={event => {if (event.key === "Escape") {event.stopPropagation(); if (routerSample && !opening) back(); else closeGallery();}}}>
     <div className={`sample-gallery${routerSample ? " router-starter-picker" : ""}`} role="dialog" aria-modal="true" aria-labelledby="sample-gallery-title">
-    <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed samples"}</b><small>{routerSample ? routerSample.name : "Explore editable projects, tools and tests bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={onClose} disabled={!!opening}>×</button></div>
+    <div className="sample-gallery-header"><span><BookOpen/><span><b id="sample-gallery-title">{routerSample ? "Choose a Router starter" : "Installed samples"}</b><small>{routerSample ? routerSample.name : "Explore editable projects, tools and tests bundled with MINA Studio"}</small></span></span><button aria-label="Close samples" onClick={closeGallery} disabled={importing}>×</button></div>
     {routerSample ? <>
       <p className="router-starter-description">Choose an activity to import Router as a Starter Task. Use Import as is to keep Router callable as a Subtask.</p>
       <div className="sample-gallery-content router-starter-options">{routerStarterChoices.map((starter, index) =>
@@ -7285,7 +7329,7 @@ function SampleGallery({ onClose, onImport, onTryTool }: {
       <button disabled={!!opening} onClick={() => {setError(""); if (isRouterSample(sample)) setRouterSample(sample); else void open(sample);}}>{opening === sample.id ? <><LoaderCircle/> Opening…</> : <><FolderOpen/> {isRouterSample(sample) ? "Choose Router starter" : "Open editable sample"}</>}</button>
       {sample.kit && <a className="sample-kit-download" href={sample.kit} download>Download sample kit</a>}
     </article>)}{tab === "Projects" && !loading && !visible.length && <div className="sample-gallery-empty">No installed samples match your search.</div>}</div>
-    <div className="sample-gallery-footer">{tab === "Projects" ? <><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a></> : <span>{tab === "MYPYUnit" ? "Open a case to load its project and test suite. Choose Run suite when you are ready." : "Open the matching command from Studio’s Tools menu to try an example."}</span>}<button onClick={onClose} disabled={!!opening}>Close</button></div></>}{tab !== "Tools" && error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
+    <div className="sample-gallery-footer">{tab === "Projects" ? <><span>Each opening creates a separate editable project. API examples use public local-only demo credentials; secure examples need certificate setup.</span><a href="/samples/http-rest/README.md" download="MINA-API-Samples-Guide.md">API setup guide</a><a href="/samples/http-rest/MINA-HTTP-REST-Examples.zip" download>Download API helper kit</a></> : <span>{tab === "MYPYUnit" ? "Open a case to load its project and test suite. Choose Run suite when you are ready." : "Open the matching command from Studio’s Tools menu to try an example."}</span>}<button onClick={closeGallery} disabled={importing}>Close</button></div></>}{tab !== "Tools" && error && <p className="sample-gallery-error" role="alert"><AlertTriangle/>{error}</p>}
   </div></ModalLayer>;
 }
 function IntegrationBrandArtwork({ className = "", animated = true }: { className?: string; animated?: boolean }) {
