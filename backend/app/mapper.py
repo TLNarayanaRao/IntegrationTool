@@ -704,8 +704,10 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
 def transform_value(value: Any, functions: list[Any], lookup_tables=None):
     for spec in functions or []:
         name, args = (spec, []) if isinstance(spec, str) else (spec.get('name'), spec.get('args', []))
-        if str(name).lower().replace('-', '') == 'lookuptable' and args and isinstance(args[0], str):
+        if str(name).lower().replace('-', '') in ('lookuptable', 'requirelookup') and args and isinstance(args[0], str):
             if args[0] not in (lookup_tables or {}): raise ValueError(f'Lookup table {args[0]!r} was not found')
+            if str(name).lower().replace('-', '') == 'requirelookup' and str(value) not in lookup_tables[args[0]]:
+                raise ValueError(f'Value is missing from the required lookup table {args[0]!r}.')
             args = [(lookup_tables or {})[args[0]], *args[1:]]
         value = apply_function(name, value, args)
     return value
@@ -1229,7 +1231,44 @@ def rewrite_references(expression: str, rewrite) -> str:
     return ''.join(result)
 
 
-def evaluate_condition(expression: Any, resolve) -> bool:
+def _any_item_condition(condition, resolve):
+    """Evaluate one filter row against the same item at each repeated path."""
+    paths = {}
+    def collect(ref):
+        if ref.startswith('${input.request.'):
+            paths[ref] = ref[len('${input.request.'):-1].split('.')
+        return ref
+    rewrite_references(condition, collect)
+    if not paths:
+        return evaluate_condition(condition, resolve)
+    request = resolve('${input.request}')
+
+    def descend(pending, values):
+        while pending:
+            current, remaining = pending.pop()
+            if isinstance(current, list):
+                repeated = {}
+                for ref, parts in remaining.items():
+                    if parts and parts[0].isdigit():
+                        values[ref] = get_path(current, '.'.join(parts))
+                    else:
+                        repeated[ref] = parts
+                if not repeated:
+                    continue
+                return any(descend([*pending, (item, repeated)], dict(values)) for item in current)
+            groups = {}
+            for ref, parts in remaining.items():
+                if not parts:
+                    values[ref] = current
+                    continue
+                groups.setdefault(parts[0], {})[ref] = parts[1:]
+            for field, children in groups.items():
+                pending.append((current.get(field) if isinstance(current, dict) else None, children))
+        return evaluate_condition(condition, lambda ref: values[ref] if ref in values else resolve(ref), _item=True)
+    return descend([(request, paths)], {})
+
+
+def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
     """Evaluate conditions without splitting literals, references or function arguments.
 
     Logical operators have conventional precedence (not, and, or). The caller
@@ -1237,6 +1276,8 @@ def evaluate_condition(expression: Any, resolve) -> bool:
     """
     text = str(expression or '').strip()
     if not text: return False
+    if text.startswith('any-item(') and text.endswith(')'):
+        return _any_item_condition(text[9:-1], resolve)
     tokens = []
     depth = 0
     quote = None
@@ -1263,7 +1304,7 @@ def evaluate_condition(expression: Any, resolve) -> bool:
     # No top-level tokens means an enclosing pair of parentheses, provided it
     # spans the whole expression rather than a function call.
     if text.startswith('(') and text.endswith(')') and not tokens:
-        return evaluate_condition(text[1:-1], resolve)
+        return evaluate_condition(text[1:-1], resolve, _item=_item)
     for keyword, reducer in (('or', any), ('and', all)):
         cuts = [index for index in tokens if text[index:index + len(keyword)].lower() == keyword
                 and (index == 0 or text[index - 1].isspace())
@@ -1274,15 +1315,21 @@ def evaluate_condition(expression: Any, resolve) -> bool:
                 parts.append(text[start:index]); start = index + len(keyword)
             parts.append(text[start:])
             if any(not part.strip() for part in parts): raise ValueError('Missing logical condition operand')
-            return reducer(evaluate_condition(part, resolve) for part in parts)
+            return reducer(evaluate_condition(part, resolve, _item=_item) for part in parts)
     if re.match(r'^not\s*\(', text, re.I) or re.match(r'^not\s+', text, re.I):
-        return not evaluate_condition(text[3:].strip(), resolve)
+        return not evaluate_condition(text[3:].strip(), resolve, _item=_item)
     for index in tokens:
         operator = next((op for op in ('!=', '>=', '<=', '==', '=', '>', '<') if text.startswith(op, index)), None)
         if not operator: continue
         left_text, right_text = text[:index].strip(), text[index + len(operator):].strip()
         if not left_text or not right_text: raise ValueError('Missing comparison operand')
         left, right = resolve(left_text), resolve(right_text)
+        if _item and type(right) in (int, float) and left_text.startswith('${input.request.'):
+            # XML samples often expose numeric text. Quoted literals still compare as text.
+            if isinstance(left, str) and re.fullmatch(r'[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', left.strip()):
+                left, right = Decimal(left.strip()), Decimal(str(right))
+            elif isinstance(left, bool):
+                return operator == '!='
         if operator in ('=', '=='): return left == right
         if operator == '!=': return left != right
         if left is None or right is None: return False
@@ -1740,8 +1787,10 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                     parameters = definition.get('parameters') or []
                     if len(values) != len(parameters): raise ValueError(f'Custom function {name!r} expects {len(parameters)} arguments, received {len(values)}')
                     return evaluate_source(definition.get('expression', ''), dict(zip(('$' + param for param in parameters), values)), depth + 1)
-                if name == 'lookuptable' and len(values) > 1 and isinstance(values[1], str):
+                if name in ('lookuptable', 'requirelookup') and len(values) > 1 and isinstance(values[1], str):
                     if values[1] not in lookup_tables: raise ValueError(f'Lookup table {values[1]!r} was not found')
+                    if name == 'requirelookup' and str(values[0]) not in lookup_tables[values[1]]:
+                        raise ValueError(f'Value is missing from the required lookup table {values[1]!r}.')
                     values[1] = lookup_tables[values[1]]
                 return apply_function(function_name, values[0] if values else None, values[1:])
             source_path = _clean_path(text)

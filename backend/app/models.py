@@ -330,6 +330,7 @@ class AIBuildAsset(BaseModel):
     content: str = Field(max_length=2_796_204)
 
 class AIBuildFileRoles(BaseModel):
+    infer_workbook_contracts: bool = False
     source_schema: str | None = Field(default=None, min_length=1, max_length=512)
     target_schema: str | None = Field(default=None, min_length=1, max_length=512)
     mapping_workbooks: list[Annotated[str, Field(min_length=1, max_length=512)]] | None = Field(default=None, max_length=12)

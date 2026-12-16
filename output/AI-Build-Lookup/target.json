@@ -1,0 +1,18 @@
+{
+  "shipments": [
+    {
+      "products": [
+        {
+          "description": "Coffee",
+          "class": "Priority",
+          "decimals": 2
+        },
+        {
+          "description": "Unlisted",
+          "class": "Standard",
+          "decimals": 0
+        }
+      ]
+    }
+  ]
+}

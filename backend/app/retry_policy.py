@@ -123,6 +123,7 @@ class RetryPlan:
         self.backoff = 'fixed'
         self.jitter = False
         self.respect_retry_after = True
+        self.simulated_elapsed = 0
         self.faults = set()
         if policy.get('action') == 'retry':
             settings = policy
@@ -169,7 +170,12 @@ class RetryPlan:
         if self.respect_retry_after:
             wait = max(wait, retry_after_seconds(error))
             if wait > self.maximum: return None
-        if self.elapsed_limit and elapsed + wait >= self.elapsed_limit: return None
+        if self.elapsed_limit and elapsed + self.simulated_elapsed + wait >= self.elapsed_limit: return None
+        trace = getattr(error, '_mypyunit_retry_trace', None)
+        if isinstance(trace, dict):
+            trace['simulatedDelaySeconds'] = wait
+            self.simulated_elapsed += wait
+            return 0
         return wait
 
 

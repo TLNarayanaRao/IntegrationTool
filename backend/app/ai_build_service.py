@@ -19,6 +19,27 @@ from .store import get_project, project_dir
 async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
     staged = request.scope == 'project' or request.router_framework
     prompt, delivery, automatic = extract_delivery(request.requirement)
+    handler = None
+    use_properties = False
+    deadline = None
+    if staged:
+        def option(match):
+            nonlocal handler, use_properties, deadline
+            if match[1]:
+                if handler:
+                    raise ValueError('Choose one Router error outcome.')
+                handler = 'rethrow' if match[1].lower() == 'rethrow' else 'fallback'
+            elif match[2]:
+                deadline = int(match[2])
+                if not 1 <= deadline <= 604800:
+                    raise ValueError('Retry time must be between 1 and 604800 seconds.')
+            else:
+                use_properties = True
+            return ''
+        directive = (r'(?im)(?:^|(?<=[.!?]))[ \t]*(?:on error,? log and (rethrow|return (?:a )?fallback)'
+                     r'|limit retry time to (\d+) seconds?|use (?:environment |project )?retry properties)(?:\.|[ \t]*$)')
+        parts = prompt.split('```')
+        prompt = '```'.join(re.sub(directive, option, part) if i % 2 == 0 else part for i, part in enumerate(parts))
     prompt, route = extract_route(prompt)
     if (delivery or automatic) and not staged:
         raise ValueError('Per-item publication and automatic error handling need the Router framework.')
@@ -105,6 +126,9 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
                 apply_route(proposal, route, assets)
             if delivery:
                 compile_delivery(proposal, delivery, assets)
+            if handler:
+                from .ai_delivery import add_router_handler
+                add_router_handler(proposal, handler)
             if delivery or automatic or request.router_framework:
                 guard_routers(proposal)
         checked = _review_proposal(proposal)
@@ -130,7 +154,12 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         context += (' Studio adds confirmation locally. Keep the receiver, mapper and publishers on one linear '
                     'success path to End. Omit separate acknowledgement and delivery subtasks.')
     try:
-        checked = await generate(prompt, request.scope, request.current_task, design_context=context, finalize=finalize)
+        if (request.design_file_roles and request.design_file_roles.infer_workbook_contracts and
+                prompt.strip() in ('', 'Transform the source document into the target document.')):
+            from .ai_builder import local_proposal
+            checked = finalize(local_proposal('Transform the source document into the target document.', 'project'))
+        else:
+            checked = await generate(prompt, request.scope, request.current_task, design_context=context, finalize=finalize)
     except NoBuildActivities:
         if not has_mapping:
             raise
@@ -140,7 +169,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     if has_mapping:
         checked['mappingReview'] = assets.get('mappingReview', [])
     if has_rules:
-        generated, gaps = await asyncio.to_thread(generate_policy_samples, stage_rules)
+        generated, gaps = await asyncio.to_thread(generate_policy_samples, stage_rules, assets['source'][0] if assets.get('source') else None)
         tests = await test_policy_samples(policy_tasks, generated)
         checked['generatedRuleTests'] = [{**result, 'fixture': sample.content} for result, sample in zip(tests, generated)]
         checked['ruleCoverageGaps'] = gaps
@@ -157,5 +186,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         [result] = await test_mapping_samples(sample_design, [automatic_sample], assets['target'][0])
         checked['automaticSampleResult'] = result
     if staged:
+        if use_properties or deadline:
+            from .ai_resilience import configure_retry_options
+            configure_retry_options(checked, use_properties, deadline)
         add_routing_suite(checked, stage_rules, route[1] if route else None)
     return checked

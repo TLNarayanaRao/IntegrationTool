@@ -1,0 +1,3204 @@
+{
+  "name": "Order-Filters",
+  "description": "Host POST /orders using an HTTP Listener. Use the Filters worksheet.",
+  "resources": [
+    {
+      "id": "ai-http-server-connection",
+      "type": "http",
+      "name": "HTTP server Connection",
+      "package_path": "Default",
+      "config": {
+        "connectorMode": "server",
+        "host": "127.0.0.1",
+        "port": 8080,
+        "scheme": "http"
+      },
+      "library_origin": null
+    }
+  ],
+  "packaging": {
+    "artifact_name": "ai-generated-integration",
+    "version": "1.0.0",
+    "format": "mpkg",
+    "target": "on-prem",
+    "environment": "production"
+  },
+  "schemas": [
+    {
+      "id": "ai-schema-b7ccbe44e1584af02ff3",
+      "name": "source.json.schema.json",
+      "content": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"orders\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"orderitem\": {\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"object\",\n            \"properties\": {\n              \"qty\": {\n                \"type\": \"integer\"\n              }\n            },\n            \"required\": [\n              \"qty\"\n            ]\n          }\n        }\n      },\n      \"required\": [\n        \"orderitem\"\n      ]\n    }\n  },\n  \"required\": [\n    \"orders\"\n  ]\n}",
+      "source_path": "source.json.schema.json",
+      "sample": false,
+      "package_path": "AI-Build",
+      "library_origin": null
+    }
+  ],
+  "tasks": [
+    {
+      "id": "ai-main-task",
+      "name": "Router",
+      "activities": [
+        {
+          "id": "HTTP-Listener",
+          "type": "http_listener",
+          "name": "HTTP-Listener",
+          "position": {
+            "x": 80.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "listen",
+            "path": "/orders",
+            "method": "POST",
+            "resourceId": "ai-http-server-connection"
+          }
+        },
+        {
+          "id": "Parse-JSON",
+          "type": "json",
+          "name": "Parse-JSON",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "operation": "parse",
+            "schemaId": "ai-schema-b7ccbe44e1584af02ff3",
+            "validateOutput": true,
+            "unwrapDocumentEnvelope": false,
+            "inputMappings": {
+              "jsonString": "${activities.HTTP-Listener.output.body}"
+            }
+          }
+        },
+        {
+          "id": "Call-Main",
+          "type": "call_task",
+          "name": "Call-Main",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-main",
+            "inputMappings": {
+              "request": "${activities.Parse-JSON.output}",
+              "original": "${input}",
+              "transactionId": "uuid()"
+            }
+          }
+        },
+        {
+          "id": "HTTP-Send-Response",
+          "type": "http_response",
+          "name": "HTTP-Send-Response",
+          "position": {
+            "x": 665.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "response",
+            "statusCode": 200,
+            "contentType": "application/json",
+            "inputMappings": {
+              "body": "${activities.Call-Main.output.value}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Router-Fault",
+          "type": "catch",
+          "name": "Catch-Router-Fault",
+          "position": {
+            "x": 80.0,
+            "y": 450.0
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "Rethrow-Router-Fault",
+          "type": "rethrow",
+          "name": "Rethrow-Router-Fault",
+          "position": {
+            "x": 275.0,
+            "y": 450.0
+          },
+          "config": {
+            "operation": "rethrow"
+          }
+        },
+        {
+          "id": "filtered",
+          "type": "http_response",
+          "name": "filtered",
+          "position": {
+            "x": 860.0,
+            "y": 270.0
+          },
+          "config": {
+            "operation": "response",
+            "statusCode": 204,
+            "inputMappings": {
+              "body": "\"\""
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "HTTP-Listener-Parse-JSON-success",
+          "source": "HTTP-Listener",
+          "target": "Parse-JSON",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Parse-JSON-Call-Main-success",
+          "source": "Parse-JSON",
+          "target": "Call-Main",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Main-HTTP-Send-Response-success",
+          "source": "Call-Main",
+          "target": "HTTP-Send-Response",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Main-filtered-success_condition",
+          "source": "Call-Main",
+          "target": "filtered",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${activities.Call-Main.output.status} = \"filtered\"",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Propagate-Router-Fault",
+          "source": "Catch-Router-Fault",
+          "target": "Rethrow-Router-Fault",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "starter",
+      "description": "Host POST /orders using an HTTP Listener. Use the Filters worksheet.",
+      "package_path": "Default",
+      "input_schema": {},
+      "output_schema": {},
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-main",
+      "name": "Main",
+      "activities": [
+        {
+          "id": "Main-Start",
+          "type": "start",
+          "name": "Main-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "orders": {
+                  "type": "object",
+                  "properties": {
+                    "orderitem": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "orderitem"
+                  ]
+                }
+              },
+              "required": [
+                "orders"
+              ]
+            },
+            "outputSchemaId": "ai-schema-b7ccbe44e1584af02ff3"
+          }
+        },
+        {
+          "id": "Filters",
+          "type": "call_task",
+          "name": "Filters",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-filters",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Validation",
+          "type": "call_task",
+          "name": "Validation",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-validations",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Enrichment",
+          "type": "call_task",
+          "name": "Enrichment",
+          "position": {
+            "x": 665.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-enrichment",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Transformation",
+          "type": "call_task",
+          "name": "Transformation",
+          "position": {
+            "x": 860.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-transformation",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Publication",
+          "type": "call_task",
+          "name": "Publication",
+          "position": {
+            "x": 1055.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-publication",
+            "inputMappings": {
+              "request": "${input.request}",
+              "original": "${input.original}",
+              "transactionId": "${input.transactionId}",
+              "value": "${activities.Transformation.output.value}"
+            }
+          }
+        },
+        {
+          "id": "Main-End",
+          "type": "end",
+          "name": "Main-End",
+          "position": {
+            "x": 1250.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last.value}",
+              "transactionId": "${input.transactionId}"
+            }
+          }
+        },
+        {
+          "id": "Main-End-Filters",
+          "type": "end",
+          "name": "Main-End-Filters",
+          "position": {
+            "x": 1445.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Main-Start-Filters-success",
+          "source": "Main-Start",
+          "target": "Filters",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Validation-success",
+          "source": "Filters",
+          "target": "Validation",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Validation-Enrichment-success",
+          "source": "Validation",
+          "target": "Enrichment",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Enrichment-Transformation-success",
+          "source": "Enrichment",
+          "target": "Transformation",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Transformation-Publication-success",
+          "source": "Transformation",
+          "target": "Publication",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Publication-Main-End-success",
+          "source": "Publication",
+          "target": "Main-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Main-End-Filters-success_condition",
+          "source": "Filters",
+          "target": "Main-End-Filters",
+          "label": "",
+          "type": "success_condition",
+          "condition": "${last.rejected} = true",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {},
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-filters",
+      "name": "Filters",
+      "activities": [
+        {
+          "id": "Filters-Start",
+          "type": "start",
+          "name": "Filters-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "orders": {
+                  "type": "object",
+                  "properties": {
+                    "orderitem": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "orderitem"
+                  ]
+                }
+              },
+              "required": [
+                "orders"
+              ]
+            },
+            "outputSchemaId": "ai-schema-b7ccbe44e1584af02ff3"
+          }
+        },
+        {
+          "id": "Filters-End",
+          "type": "end",
+          "name": "Filters-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        },
+        {
+          "id": "Filters-Reject-1",
+          "type": "log",
+          "name": "Filters-Reject-1",
+          "position": {
+            "x": 470.0,
+            "y": 270.0
+          },
+          "config": {
+            "operation": "write",
+            "level": "INFO",
+            "inputMappings": {
+              "message": "concat(\"Filtered: Order contains a zero quantity. transactionId=\", ${input.transactionId})"
+            }
+          }
+        },
+        {
+          "id": "Filters-End-Rejected-1",
+          "type": "end",
+          "name": "Filters-End-Rejected-1",
+          "position": {
+            "x": 665.0,
+            "y": 270.0
+          },
+          "config": {
+            "inputMappings": {
+              "rejected": true,
+              "status": "\"filtered\"",
+              "transactionId": "${input.transactionId}",
+              "reason": "\"Order contains a zero quantity\""
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Filters-Start-Filters-Reject-1-success_condition",
+          "source": "Filters-Start",
+          "target": "Filters-Reject-1",
+          "label": "",
+          "type": "success_condition",
+          "condition": "any-item(${input.request.orders.orderitem.qty} = 0)",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Start-Filters-End-success_no_match",
+          "source": "Filters-Start",
+          "target": "Filters-End",
+          "label": "",
+          "type": "success_no_match",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Reject-1-Filters-End-Rejected-1-success",
+          "source": "Filters-Reject-1",
+          "target": "Filters-End-Rejected-1",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-validations",
+      "name": "Validation",
+      "activities": [
+        {
+          "id": "Validations-Start",
+          "type": "start",
+          "name": "Validations-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "orders": {
+                  "type": "object",
+                  "properties": {
+                    "orderitem": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "orderitem"
+                  ]
+                }
+              },
+              "required": [
+                "orders"
+              ]
+            },
+            "outputSchemaId": "ai-schema-b7ccbe44e1584af02ff3"
+          }
+        },
+        {
+          "id": "Validations-End",
+          "type": "end",
+          "name": "Validations-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Validations-Start-Validations-End-success",
+          "source": "Validations-Start",
+          "target": "Validations-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-enrichment",
+      "name": "Enrichment",
+      "activities": [
+        {
+          "id": "Enrichment-Start",
+          "type": "start",
+          "name": "Enrichment-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "orders": {
+                  "type": "object",
+                  "properties": {
+                    "orderitem": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "orderitem"
+                  ]
+                }
+              },
+              "required": [
+                "orders"
+              ]
+            },
+            "outputSchemaId": "ai-schema-b7ccbe44e1584af02ff3"
+          }
+        },
+        {
+          "id": "Enrichment-End",
+          "type": "end",
+          "name": "Enrichment-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Enrichment-Start-Enrichment-End-success",
+          "source": "Enrichment-Start",
+          "target": "Enrichment-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-transformation",
+      "name": "Transformation",
+      "activities": [
+        {
+          "id": "Transformation-Start",
+          "type": "start",
+          "name": "Transformation-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "orders": {
+                  "type": "object",
+                  "properties": {
+                    "orderitem": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "orderitem"
+                  ]
+                }
+              },
+              "required": [
+                "orders"
+              ]
+            },
+            "outputSchemaId": "ai-schema-b7ccbe44e1584af02ff3"
+          }
+        },
+        {
+          "id": "Transformation-End",
+          "type": "end",
+          "name": "Transformation-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Transformation-Start-Transformation-End-success",
+          "source": "Transformation-Start",
+          "target": "Transformation-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-publication",
+      "name": "Publication",
+      "activities": [
+        {
+          "id": "Publication-Start",
+          "type": "start",
+          "name": "Publication-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.value}"
+            },
+            "outputSchema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "properties": {
+                "orders": {
+                  "type": "object",
+                  "properties": {
+                    "orderitem": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "qty": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "qty"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "orderitem"
+                  ]
+                }
+              },
+              "required": [
+                "orders"
+              ]
+            },
+            "outputSchemaId": "ai-schema-b7ccbe44e1584af02ff3"
+          }
+        },
+        {
+          "id": "Publication-End",
+          "type": "end",
+          "name": "Publication-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Publication-Start-Publication-End-success",
+          "source": "Publication-Start",
+          "target": "Publication-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ],
+            "description": "Transformed data for publication."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "orders": {
+                "type": "object",
+                "properties": {
+                  "orderitem": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "qty": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "qty"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "orderitem"
+                ]
+              }
+            },
+            "required": [
+              "orders"
+            ]
+          }
+        }
+      },
+      "library_origin": null
+    }
+  ],
+  "test_suites": {
+    "AI Router checks": {
+      "cases": [
+        {
+          "name": "Router \u00b7 accepted",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 filtered",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": 0
+                }
+              ]
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": 0
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "on": "output",
+              "path": "/status",
+              "equals": "filtered"
+            }
+          ]
+        }
+      ]
+    },
+    "AI Failure checks": {
+      "cases": [
+        {
+          "name": "Router \u00b7 fail Parse-JSON",
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "simulateRetryDelays": true,
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ]
+        }
+      ]
+    },
+    "AI Resilience Lab": {
+      "cases": [
+        {
+          "name": "Router \u00b7 healthy delivery",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Parse-JSON \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Main-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Filters-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Validations-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Enrichment-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Transformation-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orders": {
+              "orderitem": [
+                {
+                  "qty": -1
+                }
+              ]
+            }
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Publication-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Listener",
+              "output": {
+                "body": {
+                  "orders": {
+                    "orderitem": [
+                      {
+                        "qty": -1
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orders": {
+                  "orderitem": [
+                    {
+                      "qty": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "HTTP-Send-Response",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "filtered",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "id": "order-filters",
+  "active_task_id": "ai-main-task"
+}

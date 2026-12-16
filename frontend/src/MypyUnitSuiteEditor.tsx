@@ -1,7 +1,7 @@
 import {useState, type ReactNode} from 'react';
 import ValueEditor, {isObject, type JsonObject} from './MypyUnitValueEditor';
 
-export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string; config?: JsonObject}[];
+export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string; type?: string; config?: JsonObject}[];
   transitions?: {source: string; target: string; type?: string}[]};
 type Row = JsonObject;
 type Update = (row: Row) => void;
@@ -131,6 +131,7 @@ function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: Test
       <label>Case name<input maxLength={120} value={string(row.name)} onChange={event => change({...row, name: event.target.value})}/></label>
       <Choice label="Task under test" value={string(row.task)} options={namedOptions(tasks)} change={task => change({...row, task})}/>
       <NumberField label="Timeout (seconds)" value={row.timeoutSeconds} max={300} change={value => change(editNumber(row, 'timeoutSeconds', value))}/>
+      <label className="mypyunit-check"><input type="checkbox" checked={row.simulateRetryDelays === true} onChange={e=>change({...row, simulateRetryDelays:e.target.checked})}/>Simulate waits for mocked retries</label>
       <Choice label="Expected status" value={status} options={options([['completed', 'Completed'], ['failed', 'Task failed'], ['input_rejected', 'Start rejected input']])}
         change={expectedStatus => change({...row, expectedStatus})}/>
     </div>

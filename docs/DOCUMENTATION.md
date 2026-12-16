@@ -623,6 +623,22 @@ In a project-level AI Build requirement or Jira new-project description, write
 rules in plain English. **Filters** runs before **Validation**. Rules within
 each stage run in written order, followed by workbook rules for that stage.
 
+Attach a JSON or XML sample, JSON Schema or XSD as **Source**. For filters alone you can leave **Target** empty. Choose the XSD root when the document declares several roots. AI Build adds the Router parser if needed.
+
+```text
+Host POST /orders using an HTTP Listener.
+If orders.orderitem.qty=0 skip that request and end the flow.
+```
+
+Alternatively, attach an Excel workbook with a **Filters** worksheet. Enter plain text in the Condition column. Message is optional.
+
+| Condition | Message |
+| --- | --- |
+| orders.orderitem.qty=0 | Order contains a zero quantity |
+| Skip requests when orders.status is CANCELLED | Order was cancelled |
+
+The generated `any-item(...)` condition checks repeated items. If any item matches, the whole request stops. The same item must match both comparisons in `orders.orderitem.qty=0 and orders.orderitem.status is NEW`. Numeric comparisons accept numeric XML text. Quote a value to compare it as text. An empty collection has no matching item. The filtered path logs the reason, skips downstream work and returns HTTP 204 or follows the existing message confirmation path.
+
 ```text
 Host POST /orders using an HTTP Listener. Parse JSON.
 Skip orders when status is CANCELLED. Amount must be positive.
@@ -663,6 +679,32 @@ Try “Ingest orders from Kafka topic orders.in, parse JSON, then push the valid
 
 After applying the design, open **MYPYUnit → Project suite → AI Router checks**. The suite uses synthetic mocks for transport, parsing and transformation. It checks the Router call, ordered stage execution, outbound calls and acknowledgement order. Filtered and invalid cases verify the rejection status and skipped Publication. The generator includes these paths when it can infer passing fixtures. Short publication retries can also generate a simulated failure followed by success. Review the preview for missing fixtures. Use the mapping preview for actual transformation outputs.
 
+#### Build a flow from one Excel workbook
+
+In **AI Build**, expand **Build a flow from one Excel workbook** to download the example. Attach the workbook under **Add design files** without attaching schemas. Choose **Build from workbook**. A blank requirement produces a reusable transformation locally. To generate a starter and publication instead, describe the endpoints, for example “Receive orders from Kafka topic orders.in. Publish to GCP Pub/Sub topic orders.out.” Configure actual connections before live use.
+
+Each mapping row needs **Source**, **Target** and **Transformation Rule**. Use dotted JSON paths with `[]` for each repeating record, such as `lines[].qty` and `shipment.items[].units`. Use consistent paths throughout the workbook. Each field used in a calculation must be declared in a source row. Optional **Source Type** and **Target Type** accept string, integer, number and boolean. Without a declared type, Studio uses the sample cell type or the copied field's type and reports defaults to string.
+
+Complete **Sample Input** for every source field to run the mapping automatically with one example per repeating record. Complete **Sample Output** to compare the entire result. Use synthetic data and literal cells. A mismatch blocks Apply. Review inferred schemas, mapping rows and generated tests before applying. Use explicit contracts for XML, scalar arrays, required fields and detailed validation constraints. Existing Filters, Validations and lookup sheets can accompany the mapping.
+
+#### Translate product codes with workbook tables
+
+In AI Build, select a source and target contract and a mapping workbook. Add a worksheet named **Lookup Products**. Use **Key** and **Value** in the first row, then enter pairs such as `AB` and `Coffee`. Format keys as text so codes like `001` keep their leading zeros. Use one value type per table, either text, numbers or booleans. Table names and keys are case-sensitive. Use distinct names across selected workbooks. Lookup sheets are excluded from the mapping worksheet selector.
+
+Write these as literal text in **Transformation Rule**, without an Excel equals prefix. Set **Source** to a field used by the expression and **Target** to the destination field.
+
+| Rule | Behavior |
+| --- | --- |
+| `LOOKUP(UPPER(TRIM(${lines.sku})), "Products", "Unlisted")` | Normalize each SKU and return the matching name or Unlisted. |
+| `LOOKUP(${lines.sku}, "Products")` | Report a mapping error for any unknown key. |
+| `IF(AND(${lines.active}, OR(${lines.total} >= 100, NOT(${lines.region} = "US"))), "Priority", "Standard")` | Select the output using multiple conditions within each record. |
+
+AND and OR accept two to eight boolean arguments and evaluate only as far as required. NOT accepts one. Only referenced tables are copied into the generated DataCompose activity. The workbook is unnecessary at runtime. Each table supports 5,000 entries and the combined embedded tables must fit in 1 MiB. Rebuild or edit the saved tables to change translations.
+
+In **DataCompose → Map & Test → Lookup tables and execution limits**, choose or create a table, enter individual pairs or paste two columns without headers, and select the value type. Search to preview an exact match. A duplicate key stops the entire paste. Run the mapping again after editing. In the visual mapping dialog, use **Save mappings** to keep your edits. The advanced JSON editor remains available for complex values.
+
+In DataCompose expressions use `requireLookup(${input.sku}, "Products")` to raise an error or `lookupTable(${input.sku}, "Products", "Unlisted")` to supply a default. Existing `lookupTable` expressions without a fallback still return null for missing keys.
+
 #### Deliver individual records or batches
 
 In **AI Build**, expand **Send individual records or batches** and try this prompt.
@@ -680,6 +722,8 @@ When mapping with a workbook, specify the **target** collection. For example, ma
 Use a dotted path without indexes and a whole number from 1 through 9999. A blank size means 1. With the worksheet, simply say “Send to GCP Pub/Sub topic orders.out.” Alternatively, omit the sheet and say “Send each record in batches of 25 to GCP Pub/Sub topic orders.out.” AI Build can infer one unambiguous outer target array. Name it explicitly when several exist. Conflicting instructions stop generation.
 
 Use one Kafka, Pub/Sub, EMS, JMS or RabbitMQ destination and a structured array. Nested arrays inside each record travel with it. Flattening across multiple repeating parents, rendering before splitting and conditional multi-destination publication require a separate design. An empty array skips sends. A missing or non-array value fails the generated group.
+
+For selective retries, add a separate sentence such as “Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff.” Use fixed or exponential backoff and up to ten fault conditions. Conditions match the fault type or code raised by the connector. Verify which faults the real destination raises. Open **MYPYUnit → AI Retry checks** on eligible single-send flows to see final-attempt recovery, excluded faults and simulated waits. See [Resilience Lab](MYPYUNIT.md#resilience-lab) to generate more outage tests.
 
 Studio Router designs add Catch and Rethrow when no explicit handler exists. Processing failures bypass success confirmation. A retry or source redelivery can replay earlier batches. Use stable record keys and an idempotent consumer. Review the connection settings and inspect **AI Delivery checks** and **AI Failure checks** before connecting live systems.
 

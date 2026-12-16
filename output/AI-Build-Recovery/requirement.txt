@@ -1,0 +1,1 @@
+Receive orders from Kafka topic orders.in. Parse JSON. Send to GCP Pub/Sub topic orders.out. Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff. Use retry properties. Limit retry time to 50 seconds. On error log and return a fallback.

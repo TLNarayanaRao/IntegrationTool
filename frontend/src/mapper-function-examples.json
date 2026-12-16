@@ -68,6 +68,7 @@
   "clamp": {"args": [120, 0, 100], "result": 100.0},
   "lookup": {"args": ["US", {"US": "United States"}, "Unknown"], "result": "United States"},
   "lookupTable": {"args": ["US", "countries", "Unknown"], "result": "United States", "lookupTables": {"countries": {"US": "United States"}}},
+  "requireLookup": {"args": ["CA", "countries"], "result": "Canada", "lookupTables": {"countries": {"CA": "Canada"}}},
   "enrich": {"args": [{"id": 7}, {"status": "ready"}], "result": {"id": 7, "status": "ready"}},
   "chunks": {"args": [[1, 2, 3, 4, 5], 2], "result": [[1, 2], [3, 4], [5]]},
   "joinBy": {"args": [[{"id": 1, "name": "Ada"}], [{"id": 1, "team": "Sales"}], "id", "id"], "result": [{"id": 1, "name": "Ada", "team": "Sales"}]},

@@ -19,7 +19,8 @@ from .ai_activity_catalog import SOURCE_OUTPUTS
 from .ai_builder import QUEUE_RECEIVERS
 from .ai_delivery import worksheet_plan
 from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
-from .ai_workbook_rules import pipeline_expression, recalculate_expression, repeating_rule, transformation_pipeline, workbook_expression
+from .ai_workbook_rules import (lookup_sheet_name, pipeline_expression, read_lookup_sheet, recalculate_expression,
+                                repeating_rule, transformation_pipeline, workbook_expression)
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .mapper import local_schema_target, rewrite_references, validate_mapping_rules
@@ -241,7 +242,18 @@ def _read_rule_sheet(sheet, source_shape):
             raise ValueError(f'{sheet.title} row {index} needs a literal Condition and optional Message.')
         from .ai_build_stages import compile_condition
         location = f'{sheet.title} row {index}'
-        compiled = compile_condition(condition.value.strip(), location)
+        expression = condition.value.strip()
+        if sheet.title.strip().casefold() == 'filters' and '${' not in expression:
+            from .ai_rule_inference import infer_rule
+            try:
+                text = expression.removesuffix('.').strip()
+                inferred = infer_rule(text) or infer_rule('Skip when ' + text)
+                if not inferred or inferred[0] != 'Filters':
+                    raise ValueError('Use a skip condition in Filters.')
+                expression = inferred[1]
+            except (ValueError, SyntaxError) as error:
+                raise ValueError(f'{location}: {error}') from error
+        compiled = compile_condition(expression, location)
 
         _check_rule_fields(compiled, source_shape, location)
         yield (compiled,
@@ -268,7 +280,8 @@ def _open_workbook(content):
 
 
 def _mapping_sheets(book):
-    return [sheet.title for sheet in book.worksheets if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan')]
+    return [sheet.title for sheet in book.worksheets
+            if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan') and not lookup_sheet_name(sheet.title)]
 
 
 def inspect_assets(uploads, workspace_schemas=()):
@@ -294,17 +307,24 @@ def inspect_assets(uploads, workspace_schemas=()):
             elif key.endswith('.xlsx'):
                 with closing(_open_workbook(files[key])) as book:
                     result[path] = {'worksheets': _mapping_sheets(book)}
+                    rules = [s.title for s in book.worksheets if s.title.strip().casefold() in RULE_SHEETS]
+                    if rules:
+                        result[path]['ruleSheets'] = rules
         except (ValueError, etree.Error) as exc:
             result[path] = {'error': str(exc)}
     return result
 
 
-def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None):
+def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, tables=None, infer=None):
     with closing(_open_workbook(content)) as book:
         mapping_sheets = _mapping_sheets(book)
         if sheet_name and (mapping_sheets or selected_sheet) and sheet_name not in mapping_sheets:
             raise ValueError(f'Mapping worksheet {sheet_name} was not found.')
         for sheet in book.worksheets:
+            if lookup_sheet_name(sheet.title):
+                if tables is None:
+                    raise ValueError('Attach source and target schemas to use lookup tables.')
+                read_lookup_sheet(sheet, tables)
             if sheet.title.strip().casefold() == 'delivery plan' and delivery is not None:
                 if delivery:
                     raise ValueError('Use only one Delivery Plan across workbooks.')
@@ -351,6 +371,8 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_s
             operation = str(transform.value or '').strip() if transform else ''
             if not operation and not legacy:
                 raise ValueError(f'Workbook row {index} needs a Transformation Rule. Use Copy for a direct mapping.')
+            if infer is not None:
+                infer.add(sheet.title, index, normals, row, cells[0].value.strip(), cells[1].value.strip(), operation)
             yield index, *(cell.value.strip() for cell in cells), operation
 
 
@@ -535,10 +557,11 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     chosen_sheets = {}
     if file_roles:
         if file_roles.source_schema or file_roles.target_schema:
-            if not file_roles.source_schema or not file_roles.target_schema:
+            if not file_roles.source_schema:
                 raise ValueError('Select both the source schema and target schema in Design file roles.')
-            roles = {'source': uploaded_role(file_roles.source_schema, 'Source schema'),
-                     'target': uploaded_role(file_roles.target_schema, 'Target schema')}
+            roles = {'source': uploaded_role(file_roles.source_schema, 'Source schema')}
+            if file_roles.target_schema:
+                roles['target'] = uploaded_role(file_roles.target_schema, 'Target schema')
         if file_roles.mapping_workbooks is not None:
             chosen_books = list(dict.fromkeys(uploaded_role(name, 'Mapping workbooks', workbook=True)
                                               for name in file_roles.mapping_workbooks))
@@ -591,9 +614,30 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     schema_names = [name for name in names if suffix(name) != '.xlsx']
     if len(schema_names) < 2:
         schema_names = list(dict.fromkeys([*schema_names, *(name for name in selected if not name.endswith('.xlsx'))]))
+    if file_roles and file_roles.source_schema and not file_roles.target_schema and len(schema_names) > 1:
+        raise ValueError('Select both the source and target schema when multiple contracts are attached.')
     books = chosen_books if chosen_books is not None else [
         name for name in dict.fromkeys([*names, *selected]) if suffix(name) == '.xlsx']
     sheet = re.search(r'(?:\bmapping\s+sheet|^\s*sheet)\s*[:=]\s*["`\']([^"`\']+)["`\']', requirement, re.I | re.M)
+    inferred = None
+    if file_roles and file_roles.infer_workbook_contracts:
+        from .ai_workbook_contracts import WorkbookContracts
+        if schema_names or not books:
+            raise ValueError('Build from workbook requires an included mapping workbook and no separate schemas.')
+        inferred = WorkbookContracts()
+        for book in books:
+            try:
+                for _ in _workbook(load(book), chosen_sheets.get(book, sheet[1] if sheet else ''), {key: [] for key in stage_rules},
+                                   selected_sheet=book in chosen_sheets, tables={}, infer=inferred):
+                    pass
+            except ValueError as exc:
+                raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+        for role, payload in inferred.documents():
+            filename = f'{role}.schema.json'
+            files[filename] = payload
+            schema_paths[filename] = filename
+            schema_names.append(filename)
+            roles[role] = filename
     for name, position in resolved:
         prefix = requirement[max(0, position-65):position]
         role = re.search(r'\b(source|target)(?:\s+(?:xsd|schema|contract|sample|example|document)(?:\s+(?:file|path))?)?(?:\s+(?:is|at|from))?\s*[:=]?\s*$', prefix, re.I)
@@ -635,6 +679,26 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 candidates['source' if source_hint else 'target'].append(schema_name)
         if all(len(matches) == 1 for matches in candidates.values()):
             roles = {role: matches[0] for role, matches in candidates.items()}
+    if len(schema_names) == 1 and 'target' not in roles and not inline_mappings and (declared_rules or books):
+        name = schema_names[0]
+        document, _ = _design_contract(schema_paths[name], load(name), sample=name in saved_samples)
+        catalog = _xsd_catalog([document], workspace_schemas)
+        root = getattr(file_roles, 'source_root', None)
+        if not root and (match := re.search(r'\bsource root\s*[:=]?\s*["`\']?([\w.-]+)', requirement, re.I)):
+            root = match[1]
+        source = _contract(document, root, catalog)
+        for _, condition, _, location in declared_rules:
+            _check_rule_fields(condition, source[0], location)
+        for book in books:
+            try:
+                if list(_workbook(load(book), '', stage_rules, source[0], delivery=delivery)):
+                    raise ValueError('Attach a target schema to use field mappings.')
+            except ValueError as exc:
+                raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+        if not any(stage_rules.values()):
+            raise ValueError('Attach a target schema or provide a filter or validation rule.')
+        schemas = [document] + [catalog[k] for k in sorted(source[-1]) if catalog[k]['id'] != document['id']]
+        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas, 'delivery': next(iter(delivery), None)}
     if len(roles) == 2:
         primary = [roles['source'], roles['target']]
     elif len(schema_names) == 2:
@@ -667,6 +731,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     choices, transforms, calculations, origins, recalculations, collections = {}, {}, {}, {}, {}, {}
     workbook_rows = 0
     mapping_review = []
+    tables, used_tables = {}, {}
     known_source, known_target = ({item['path']: item for item in fields(shape, include_structures=True)}
                                    for shape in (source_mapping, target_mapping))
     if books or inline_mappings:
@@ -706,7 +771,8 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                             try:
                                 if len(origin['repeats']) != len(destination['repeats']) or collection(destination):
                                     raise ValueError('Use matching record depths for the source and target.')
-                                expression = workbook_expression(transform, resolve, src, destination['type'])
+                                expression = workbook_expression(transform, resolve, src, destination['type'],
+                                                                 tables=tables, used_tables=used_tables)
                             except ValueError as exc:
                                 raise ValueError(f'{position} {row} ({dst}): {exc}') from exc
                             calculations[dst] = {'target': dst, 'targetType': destination['type'], 'enabled': True,
@@ -723,10 +789,22 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             except ValueError as exc:
                 raise ValueError(f'{label}: {exc}') from exc
 
+        # Collect all worksheets first so references can cross workbook boundaries.
+        batches = []
+        total = 0
         for book in books:
             worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
-            compile_rows(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets, delivery=delivery),
-                         schema_paths[book], 'Workbook row')
+            try:
+                rows = list(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets,
+                                      delivery=delivery, tables=tables))
+            except ValueError as exc:
+                raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+            total += len(rows)
+            if total > 5000:
+                raise ValueError('Use at most 5,000 target mappings across instructions and workbooks.')
+            batches.append((rows, schema_paths[book]))
+        for rows, filename in batches:
+            compile_rows(rows, filename, 'Workbook row')
         workbook_rows = len(origins)
         compile_rows(inline_mappings, 'Requirements', 'Line')
 
@@ -800,6 +878,12 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     if errors:
         raise ValueError('Generated mapping is invalid: ' + errors[0])
     decisions = [f'Use {schema_paths[primary[0]]} as the source and {schema_paths[primary[1]]} as the target.']
+    if len(json.dumps(used_tables, ensure_ascii=False).encode()) > 1024 * 1024:
+        raise ValueError('Referenced lookup tables exceed 1 MiB. Reduce the table size.')
+    for name, table in used_tables.items():
+        decisions.append(f'Embed lookup table {name} with {len(table)} entries in DataCompose.')
+    for name in sorted(tables.keys() - used_tables.keys()):
+        findings.append(f'Lookup table {name} is unused and was excluded.')
     decisions.extend(f'Infer the {role} contract from {schema_paths[name]}. Review fields, optionality, and repeats against representative data.'
                      for role, name in zip(('source', 'target'), primary) if named_schemas[name][1])
     if source_mapping is not source[0] or target_mapping is not target[0]:
@@ -827,10 +911,14 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 decisions.append('Upload the source example as UTF-8 to run it as a local mapping test.')
         else:
             decisions.append('The source example exceeds the 256 KiB test limit. Upload a smaller representative sample to test the mapping.')
+    if inferred:
+        source_sample = inferred.example()
+        decisions.extend(inferred.notes)
     return {'schemas': schemas, 'contracts': contracts, 'source': source, 'target': target,
             'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
             'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings, 'mappingReview': mapping_review,
-            'stageRules': stage_rules, 'sourceSample': source_sample, 'delivery': next(iter(delivery), None)}
+            'stageRules': stage_rules, 'sourceSample': source_sample, 'delivery': next(iter(delivery), None),
+            'lookupTables': used_tables}
 
 
 def _step(identifier, kind, config, position):
@@ -1026,6 +1114,8 @@ def attach_mapping(proposal, assets, requirement=''):
         parse_config['unwrapDocumentEnvelope'] = False
     map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True,
                   'sampleSource': {'format': parser_kind, 'rootArray': source_shape.get('type') == 'array'}}
+    if assets.get('lookupTables'):
+        map_config['lookupTables'] = assets['lookupTables']
     if source_kind == 'json' and assets['sourceMapping'] is not source_shape:
         map_config['sampleSource']['rootDocument'] = True
     if json_on_xsd:

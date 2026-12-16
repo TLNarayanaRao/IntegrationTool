@@ -13,19 +13,55 @@ FORMULA_FUNCTIONS = {
 }
 
 
-def workbook_expression(text, resolve, primary, target_type):
+def lookup_sheet_name(title):
+    match = re.fullmatch(r'lookup[ -]+([a-z_][\w.-]*)', title.strip(), re.I)
+    return match[1] if match else None
+
+
+def read_lookup_sheet(sheet, tables):
+    name = lookup_sheet_name(sheet.title)
+    if name in tables:
+        raise ValueError(f'Duplicate lookup table {name}. Use distinct names across workbooks.')
+    if (sheet.max_row or 0) > 5001 or (sheet.max_column or 0) > 2:
+        raise ValueError(f'{sheet.title}: use only Key and Value columns and up to 5,000 entries.')
+    rows = sheet.iter_rows(max_row=5002, max_col=2)
+    if [str(c.value).strip().lower() for c in next(rows, ())] != ['key', 'value']:
+        raise ValueError(f'{sheet.title} row 1 needs Key and Value headers.')
+    table, kind = {}, None
+    for index, (key, value) in enumerate(rows, 2):
+        if key.value is None and value.value is None:
+            continue
+        label = f'{sheet.title} row {index}'
+        if index > 5001 or key.data_type in ('f', 'e') or value.data_type in ('f', 'e'):
+            raise ValueError(f'{label}: use literal cells within 5,000 rows.')
+        if not isinstance(key.value, str) or not key.value.strip():
+            raise ValueError(f'{label}: format the key as text to preserve leading zeros.')
+        if key.value in table:
+            raise ValueError(f'{label}: duplicate key in {name}.')
+        result = {str: 'string', int: 'number', float: 'number', bool: 'boolean'}.get(type(value.value))
+        if not result or (kind and kind != result) or (result == 'number' and not math.isfinite(value.value)):
+            raise ValueError(f'{label}: use one consistent value type without blanks.')
+        kind = result
+        table[key.value] = value.value
+    if not table:
+        raise ValueError(f'{sheet.title}: add at least one lookup entry.')
+    tables[name] = (table, kind)
+
+
+def workbook_expression(text, resolve, primary, target_type, *, tables=None, used_tables=None):
     """Translate a bounded expression tree into editable DataCompose expressions."""
     if len(text) > 1024:
         raise ValueError('Expression exceeds 1,024 characters.')
     refs = {}
-    token = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\$\{([^{}]+)\}|\b(?:if|true|false|null)\b|(?<![=<>!])=(?!=)""", re.I)
+    token = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\$\{([^{}]+)\}|\b(?:and|or|not)(?=\s*\()|\b(?:if|true|false|null)\b|<>|(?<![=<>!])=(?!=)""", re.I)
 
     def replace(match):
         if match[1]:
             name = f'_ref{len(refs)}'
             refs[name] = resolve(match[1])
             return name
-        return {'if': 'choose', 'true': 'True', 'false': 'False', 'null': 'None', '=': '=='}.get(match[0].lower(), match[0])
+        return {'if': 'choose', 'true': 'True', 'false': 'False', 'null': 'None', '=': '==',
+                '<>': '!=', 'and': 'all_of', 'or': 'any_of', 'not': 'negate'}.get(match[0].lower(), match[0])
 
     if re.search(r'\b_ref\d+\b', text) or '#' in token.sub('', text):
         raise ValueError('Use field references in braces.')
@@ -61,6 +97,42 @@ def workbook_expression(text, resolve, primary, target_type):
             name, args = operators[type(node.ops[0])], [node.left, node.comparators[0]]
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
             key = node.func.id.lower()
+            if key in ('lookup', 'lookuptable', 'requirelookup'):
+                args = node.args
+                if len(args) not in (2, 3) or (key == 'requirelookup' and len(args) != 2) or not isinstance(args[1], ast.Constant) or not isinstance(args[1].value, str):
+                    raise ValueError('Use LOOKUP(field, "table", optionalFallback) or REQUIRELOOKUP(field, "table").')
+                table_name = args[1].value
+                if table_name not in (tables or {}):
+                    raise ValueError(f'Missing lookup worksheet "Lookup {table_name}". Table names are case-sensitive.')
+                table, result = tables[table_name]
+                field, field_type = compile_node(args[0], depth + 1)
+                if field_type != 'string':
+                    raise ValueError('Lookup keys must be text.')
+                if used_tables is not None:
+                    used_tables[table_name] = table
+                values = [field, json.dumps(table_name, ensure_ascii=False)]
+                if len(args) == 3:
+                    fallback, fallback_type = compile_node(args[2], depth + 1)
+                    if fallback_type == 'integer':
+                        fallback_type = 'number'
+                    if fallback_type not in (result, 'null'):
+                        raise ValueError(f'Fallback for {table_name} must be {result}.')
+                    values.append(fallback)
+                operator = 'requireLookup' if key != 'lookuptable' and len(args) == 2 else 'lookupTable'
+                return f'{operator}({", ".join(values)})', result
+            if key in ('all_of', 'any_of', 'negate'):
+                if not (len(node.args) == 1 if key == 'negate' else 2 <= len(node.args) <= 8):
+                    raise ValueError('NOT needs one condition. AND and OR need two to eight conditions.')
+                parts = [compile_node(arg, depth + 1) for arg in node.args]
+                if any(kind != 'boolean' for _, kind in parts):
+                    raise ValueError('AND, OR and NOT require boolean conditions.')
+                expr = parts[-1][0]
+                if key == 'negate':
+                    return f'not({expr})', 'boolean'
+                for condition, _ in reversed(parts[:-1]):
+                    expr = (f'ifThenElse({condition}, {expr}, false)' if key == 'all_of'
+                            else f'ifThenElse({condition}, true, {expr})')
+                return expr, 'boolean'
             spec = FORMULA_FUNCTIONS.get('if' if key == 'choose' else key)
             if not spec or not spec[1] <= len(node.args) <= spec[2]:
                 raise ValueError(f'Unsupported function or argument count for {node.func.id}.')

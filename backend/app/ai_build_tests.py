@@ -6,12 +6,15 @@ from .ai_activity_catalog import SOURCE_OUTPUTS
 from .mypyunit import Probes
 from .retry_policy import outbound_activity
 from .ai_rule_inference import generate_policy_samples
+from .ai_resilience import add_resilience_suite, exception_path, retry_profile, simulated_fault
 
 
 def mock_response(item, request, enrichment):
     kind, config = item['type'], item['config']
     operation = config.get('operation')
     if operation in ('parse', 'idoc_parser'):
+        if config.get('includeStructuredDocument'):
+            return {'structuredDocument': request}
         return {'value': request} if kind == 'avro' else request
     field = SOURCE_OUTPUTS.get((kind, operation))
     if field == 'messages.0.data':
@@ -36,7 +39,7 @@ def with_collection(value, path, items):
     return result
 
 
-def routing_cases(project, examples):
+def routing_cases(project, examples, baselines=None):
     tasks = {task['id']: task for task in project['tasks']}
     for router in tasks.values():
         if not (router['name'] == 'Router' or router['name'].startswith('Router-')):
@@ -109,25 +112,27 @@ def routing_cases(project, examples):
             if outcome != 'accepted':
                 case['assertions'] = [{'task': router['id'], 'activity': main_call['id'],
                                        'on': 'output', 'path': '/status', 'equals': outcome}]
+            if baselines is not None:
+                baselines.append((outcome, case))
             yield case
             if outcome == 'accepted':
                 for index, item in enumerate(destinations):
                     if selected not in (None, index):
                         continue
-                    advanced = item['config'].get('advanced') or {}
-                    if advanced.get('retryEnabled') is not True or advanced.get('retryIntervalSeconds') not in (0, 1, 2):
+                    plan = retry_profile(item, project)
+                    if not plan or not plan.count:
                         continue
                     target = {'task': publication['id'], 'activity': item['id']}
                     original = next((row for row in mocks if row['task'] == target['task'] and row['activity'] == item['id']), None)
                     if original is None:
                         continue
-                    fault = {'type': 'ConnectionError', 'code': 'UNAVAILABLE', 'message': 'Synthetic delivery outage'}
+                    fault = simulated_fault(min(plan.faults, default='ConnectionError'))
                     recovery = {**target, 'sequence': [{'fault': fault}, {'output': original['output']}]}
                     yield {**case, 'name': f'{router["name"]} · recover {item["name"]}'[:120],
-                           'mocks': [recovery if row is original else row for row in mocks],
+                           'simulateRetryDelays': True, 'mocks': [recovery if row is original else row for row in mocks],
                            'verify': [{**row, 'times': 2} if row['task'] == target['task'] and row['activity'] == target['activity']
                                       else row for row in verify],
-                           'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': 'UNAVAILABLE'},
+                           'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': fault['code']},
                                           {**target, 'on': 'output', 'attempt': 2, 'path': '', 'exists': True}]}
 
 
@@ -178,23 +183,78 @@ def failure_cases(project, cases):
                                    or target in case['verifyOrder'] and task['name'] == 'Publication'):
                 continue
             seen.add(key)
-            retry = item['config'].get('advanced') or {}
-            if retry.get('retryEnabled') and retry.get('retryIntervalSeconds') != 0:
+            plan = retry_profile(item, project)
+            if not plan or (item['config'].get('errorPolicy') or {}).get('action') in ('continue', 'ignore'):
                 continue
-            attempts = 1 + (int(retry.get('retryCount', 0)) if retry.get('retryEnabled') else 0)
-            failure = {**target, 'fault': {'message': 'Synthetic failure', 'type': 'ConnectionError', 'code': 'UNAVAILABLE'}}
+            attempts = 1 + plan.count
+            failure = {**target, 'fault': simulated_fault(min(plan.faults, default='ConnectionError'))}
             checks = [{**target, 'times': attempts}]
             for a in router['activities']:
                 if a['id'] in ('Catch-Router-Fault', 'Rethrow-Router-Fault'):
                     checks.append({'task': router['id'], 'activity': a['id'], 'times': 1})
                 if a['type'] == 'confirm' or a['config'].get('operation') in ('sqs_ack', 'cdc_ack'):
                     checks.append({'task': router['id'], 'activity': a['id'], 'times': 0})
-            checks.extend({**v, 'times': 0} for v in case['verify']
-                          if tasks[v['task']]['name'] == 'Publication' and v['activity'] != item['id'])
+            prior = case['verifyOrder'][:case['verifyOrder'].index(target)] if target in case['verifyOrder'] else []
+            checks.extend({**v, 'times': int({'task': v['task'], 'activity': v['activity']} in prior)} for v in case['verify']
+                          if tasks[v['task']]['name'] == 'Publication' and (v['task'], v['activity']) != key[1:])
             yield {'name': f'{router["name"]} · fail {item["id"]}'[:120], 'task': router['id'],
-                   'input': case['input'], 'traceInvocations': True, 'expectedStatus': 'failed',
+                   'input': case['input'], 'traceInvocations': True, 'expectedStatus': 'failed', 'simulateRetryDelays': True,
                    'mocks': [failure if m is mock else m for m in case['mocks']], 'verify': checks,
-                   'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': 'UNAVAILABLE'}]}
+                   'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': failure['fault']['code']}]}
+
+
+def retry_cases(project, cases):
+    """Exercise each selected fault at the final retry and an excluded fault at attempt one."""
+    tasks = {task['id']: task for task in project['tasks']}
+    for case in cases:
+        if ' · accepted' not in case['name']:
+            continue
+        for target in case['verifyOrder']:
+            task = tasks[target['task']]
+            if task['name'] != 'Publication':
+                continue
+            item = next(a for a in task['activities'] if a['id'] == target['activity'])
+            plan = retry_profile(item, project)
+            original = next((m for m in case['mocks'] if all(m[k] == v for k, v in target.items())), None)
+            if not plan or not plan.count or not original:
+                continue
+            def replace_mock(behavior):
+                return [{**target, **behavior} if m is original else m for m in case['mocks']]
+            def counts(times):
+                return [{**v, 'times': times} if all(v[k] == val for k, val in target.items()) else v
+                        for v in case['verify']]
+            attempts = [{**target, 'attempt': i + 1} for i in range(plan.count + 1)]
+            for name in sorted(plan.faults or {'ConnectionError'}):
+                fault = simulated_fault(name)
+                order = [entry for step in case['verifyOrder'] for entry in (attempts if step == target else [step])]
+                yield {**case, 'name': f'{name} · recover on call {len(attempts)} · {item["name"]}'[:120],
+                       'simulateRetryDelays': True, 'verify': counts(len(attempts)), 'verifyOrder': order,
+                       'mocks': replace_mock({'sequence': [{'fault': fault}] * plan.count + [{'output': original['output']}]}),
+                       'assertions': [{**a, 'on': 'fault', 'path': '/code', 'equals': fault['code']} for a in attempts[:-1]]
+                                     + [{**attempts[-1], 'on': 'output', 'path': '', 'equals': original['output']}]}
+            if not plan.faults or 'MinaFault' in plan.faults:
+                continue
+            fault = next((f for f in map(simulated_fault, ['403', '400', 'TimeoutError', 'ConnectionError', 'ValidationError'])
+                          if not plan.faults.intersection({f['code'], f['type']})), None)
+            if fault:
+                calls = []
+                owner = task['id']
+                for step in reversed(case['verifyOrder']):
+                    activity = next(a for a in tasks[step['task']]['activities'] if a['id'] == step['activity'])
+                    if activity['type'] == 'call_task' and activity['config']['taskId'] == owner:
+                        owner = step['task']
+                        calls.append((owner, step['activity']))
+                route = exception_path(tasks, (target['task'], target['activity']), calls, fault)
+                if not route or route[1] != 'failed':
+                    continue
+                checks = [{**target, 'times': 1}]
+                for a in tasks[case['task']]['activities']:
+                    if a['type'] == 'confirm' or a['config'].get('operation') in ('sqs_ack', 'cdc_ack'):
+                        checks.append({'task': case['task'], 'activity': a['id'], 'times': 0})
+                yield {'name': f'{fault["code"]} · no retry · {item["name"]}'[:120], 'task': case['task'],
+                       'input': case['input'], 'traceInvocations': True, 'expectedStatus': 'failed',
+                       'simulateRetryDelays': True, 'mocks': replace_mock({'fault': fault}), 'verify': checks,
+                       'assertions': [{**target, 'on': 'fault', 'path': '/code', 'equals': fault['code']}]}
 
 
 def add_routing_suite(proposal, stage_rules=None, route_condition=None):
@@ -216,7 +276,8 @@ def add_routing_suite(proposal, stage_rules=None, route_condition=None):
     project = proposal['project']
     cases = []
     size = 0
-    for case in routing_cases(project, examples):
+    baselines = []
+    for case in routing_cases(project, examples, baselines):
         size += len(json.dumps(case).encode())
         if len(cases) >= 100 or size > 900_000 or len(case['mocks']) > 1000:
             proposal['planningDecisions'].append('Additional routing tests exceeded the suite limits. Split the design to cover remaining paths.')
@@ -228,7 +289,8 @@ def add_routing_suite(proposal, stage_rules=None, route_condition=None):
             f'Created {len(cases)} MYPYUnit routing checks. External calls, parsers and transformations use synthetic mocks.')
     else:
         proposal['planningDecisions'].append('No automatic routing fixture was available. Add a representative input in MYPYUnit.')
-    for name, generated in [('AI Delivery checks', boundary_cases(project)), ('AI Failure checks', failure_cases(project, cases))]:
+    for name, generated in [('AI Delivery checks', boundary_cases(project)), ('AI Failure checks', failure_cases(project, cases)),
+                            ('AI Retry checks', retry_cases(project, cases))]:
         rows, size = [], 0
         for row in generated:
             size += len(json.dumps(row).encode())
@@ -239,3 +301,5 @@ def add_routing_suite(proposal, stage_rules=None, route_condition=None):
         if rows:
             project.setdefault('test_suites', {})[name] = {'cases': rows}
             proposal['planningDecisions'].append(f'{name} includes {len(rows)} isolated MYPYUnit cases.')
+    if cases:
+        add_resilience_suite(project, baselines, proposal['planningDecisions'])

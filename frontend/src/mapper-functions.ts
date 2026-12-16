@@ -85,6 +85,7 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
 
   fn("Collection", "lookup", "lookup(value, table, default?)", "Look up a key in an object table.", 'lookup($value, ${input.table}, "Unknown")', 'lookup({})'),
   fn("Collection", "lookupTable", "lookupTable(value, name, default?)", "Look up a key in a named table saved with this activity.", 'lookupTable($value, "countries", "Unknown")', 'lookupTable("countries", "Unknown")'),
+  fn("Collection", "requireLookup", "requireLookup(value, name)", "Look up a case-sensitive key in a saved table. A missing table or key raises a mapping error.", 'requireLookup($value, "countries")', 'requireLookup("countries")'),
   fn("Collection", "enrich", "enrich(record, fields)", "Merge enrichment fields into a record; enrichment replaces matching fields.", 'enrich($value, ${input.fields})', 'enrich({})'),
   fn("Collection", "chunks", "chunks(records, size)", "Split records into bounded batches.", 'chunks($value, 100)', 'chunks(100)'),
   fn("Collection", "joinBy", "joinBy(left, right, leftKey, rightKey)", "Join records by matching keys; every match produces a merged record.", 'joinBy($value, ${input.right}, "id", "id")', 'joinBy([], "id", "id")'),

@@ -1,0 +1,1 @@
+Host POST /orders using a REST receiver. Parse JSON. Use source schema "source.json", target schema "target.json" and workbook "mapping.xlsx". Return the mapped JSON.

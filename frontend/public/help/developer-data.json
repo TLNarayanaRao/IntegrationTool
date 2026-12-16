@@ -1,10 +1,10 @@
 {
   "version": "1.0.3",
-  "fingerprint": "d4eca15bde9d7db9b1be308f672b7d3b7c25cff599b371b1e4fbd917704eba57",
+  "fingerprint": "4d7af8860c841c01d8a76aee564513fba455c9e0835312db6c8034e3c62fddd2",
   "counts": {
     "activities": 147,
     "groups": 15,
-    "functions": 115,
+    "functions": 116,
     "connections": 13,
     "pages": 182
   },
@@ -35448,7 +35448,7 @@
                 ],
                 [
                   "Schema mapping engine",
-                  "backend/app/mapper.py:1515\ndef execute("
+                  "backend/app/mapper.py:1562\ndef execute("
                 ],
                 [
                   "Direct Python implementation; inspect operation map",
@@ -35625,7 +35625,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1515,
+          "line": 1562,
           "symbol": "def execute(",
           "role": "Schema mapping engine"
         },
@@ -50825,11 +50825,11 @@
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:9222\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:9268\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
-                  "frontend/src/main.tsx:9070\nfunction DebugToolsDialog("
+                  "frontend/src/main.tsx:9116\nfunction DebugToolsDialog("
                 ],
                 [
                   "Input/output/variables viewer",
@@ -50929,13 +50929,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 9222,
+          "line": 9268,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 9070,
+          "line": 9116,
           "symbol": "function DebugToolsDialog(",
           "role": "Test bench/tools"
         },
@@ -51107,7 +51107,7 @@
                 ],
                 [
                   "Transformation mapping",
-                  "backend/app/mapper.py:1515\ndef execute("
+                  "backend/app/mapper.py:1562\ndef execute("
                 ],
                 [
                   "Map & Test endpoint",
@@ -51203,7 +51203,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1515,
+          "line": 1562,
           "symbol": "def execute(",
           "role": "Transformation mapping"
         },
@@ -54207,7 +54207,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6600\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6646\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -54267,7 +54267,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6600,
+          "line": 6646,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },
@@ -54357,7 +54357,7 @@
               "rows": [
                 [
                   "Asset editing and test reports",
-                  "frontend/src/TransformationTools.tsx:15\nexport default function TransformationTools"
+                  "frontend/src/TransformationTools.tsx:16\nexport default function TransformationTools"
                 ],
                 [
                   "Regression suite execution",
@@ -54405,7 +54405,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/TransformationTools.tsx",
-          "line": 15,
+          "line": 16,
           "symbol": "export default function TransformationTools",
           "role": "Asset editing and test reports"
         },
@@ -54907,7 +54907,7 @@
               "rows": [
                 [
                   "Project, tool and test tabs",
-                  "frontend/src/main.tsx:7291\nfunction SampleGallery("
+                  "frontend/src/main.tsx:7337\nfunction SampleGallery("
                 ],
                 [
                   "Runnable tool fixtures",
@@ -54947,7 +54947,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 7291,
+          "line": 7337,
           "symbol": "function SampleGallery(",
           "role": "Project, tool and test tabs"
         },
@@ -55015,7 +55015,7 @@
                 ],
                 [
                   "Attempt and assertion tracking",
-                  "backend/app/mypyunit.py:151\nclass Probes:"
+                  "backend/app/mypyunit.py:153\nclass Probes:"
                 ],
                 [
                   "CI runner and report generation",
@@ -55063,7 +55063,7 @@
         },
         {
           "file": "backend/app/mypyunit.py",
-          "line": 151,
+          "line": 153,
           "symbol": "class Probes:",
           "role": "Attempt and assertion tracking"
         },
@@ -55623,36 +55623,40 @@
                   "frontend/src/mapper-functions.ts:87\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupTable"
                 ],
                 [
+                  "requireLookup\nrequireLookup(value, name)",
+                  "frontend/src/mapper-functions.ts:88\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: requireLookup"
+                ],
+                [
                   "enrich\nenrich(record, fields)",
-                  "frontend/src/mapper-functions.ts:88\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: enrich"
+                  "frontend/src/mapper-functions.ts:89\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: enrich"
                 ],
                 [
                   "chunks\nchunks(records, size)",
-                  "frontend/src/mapper-functions.ts:89\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: chunks"
+                  "frontend/src/mapper-functions.ts:90\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: chunks"
                 ],
                 [
                   "joinBy\njoinBy(left, right, leftKey, rightKey)",
-                  "frontend/src/mapper-functions.ts:90\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinBy"
+                  "frontend/src/mapper-functions.ts:91\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinBy"
                 ],
                 [
                   "group\ngroup(values, path?)",
-                  "frontend/src/mapper-functions.ts:91\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: group"
+                  "frontend/src/mapper-functions.ts:92\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: group"
                 ],
                 [
                   "top\ntop(values, count?)",
-                  "frontend/src/mapper-functions.ts:92\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: top"
+                  "frontend/src/mapper-functions.ts:93\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: top"
                 ],
                 [
                   "distinctValues\ndistinctValues(values)",
-                  "frontend/src/mapper-functions.ts:93\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: distinctValues"
+                  "frontend/src/mapper-functions.ts:94\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: distinctValues"
                 ],
                 [
                   "sort\nsort(values, descending?)",
-                  "frontend/src/mapper-functions.ts:94\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sort"
+                  "frontend/src/mapper-functions.ts:95\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sort"
                 ],
                 [
                   "reverse\nreverse(values)",
-                  "frontend/src/mapper-functions.ts:95\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverse"
+                  "frontend/src/mapper-functions.ts:96\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverse"
                 ],
                 [
                   "first\nfirst(values)",
@@ -55660,107 +55664,107 @@
                 ],
                 [
                   "last\nlast(values)",
-                  "frontend/src/mapper-functions.ts:97\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: last"
+                  "frontend/src/mapper-functions.ts:98\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: last"
                 ],
                 [
                   "indexOf\nindexOf(values, item)",
-                  "frontend/src/mapper-functions.ts:98\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexOf"
+                  "frontend/src/mapper-functions.ts:99\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexOf"
                 ],
                 [
                   "subsequence\nsubsequence(values, start, end?)",
-                  "frontend/src/mapper-functions.ts:99\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subsequence"
+                  "frontend/src/mapper-functions.ts:100\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subsequence"
                 ],
                 [
                   "flatten\nflatten(values)",
-                  "frontend/src/mapper-functions.ts:100\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flatten"
+                  "frontend/src/mapper-functions.ts:101\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flatten"
                 ],
                 [
                   "join\njoin(values, separator)",
-                  "frontend/src/mapper-functions.ts:101\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: join"
+                  "frontend/src/mapper-functions.ts:102\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: join"
                 ],
                 [
                   "split\nsplit(value, pattern)",
-                  "frontend/src/mapper-functions.ts:102\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: split"
+                  "frontend/src/mapper-functions.ts:103\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: split"
                 ],
                 [
                   "deepEqual\ndeepEqual(value, other)",
-                  "frontend/src/mapper-functions.ts:103\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deepEqual"
+                  "frontend/src/mapper-functions.ts:104\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deepEqual"
                 ],
                 [
                   "string\nstring(value)",
-                  "frontend/src/mapper-functions.ts:105\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: string"
+                  "frontend/src/mapper-functions.ts:106\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: string"
                 ],
                 [
                   "boolean\nboolean(value)",
-                  "frontend/src/mapper-functions.ts:106\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: boolean"
+                  "frontend/src/mapper-functions.ts:107\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: boolean"
                 ],
                 [
                   "jsonParse\njsonParse(value)",
-                  "frontend/src/mapper-functions.ts:107\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonParse"
+                  "frontend/src/mapper-functions.ts:108\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonParse"
                 ],
                 [
                   "jsonRender\njsonRender(value)",
-                  "frontend/src/mapper-functions.ts:108\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonRender"
+                  "frontend/src/mapper-functions.ts:109\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonRender"
                 ],
                 [
                   "render-xml\nrender-xml(value, rootName?, pretty?)",
-                  "frontend/src/mapper-functions.ts:109\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: render-xml"
+                  "frontend/src/mapper-functions.ts:110\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: render-xml"
                 ],
                 [
                   "coalesce\ncoalesce(value, …fallbacks)",
-                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: coalesce"
+                  "frontend/src/mapper-functions.ts:112\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: coalesce"
                 ],
                 [
                   "default\ndefault(value, fallback)",
-                  "frontend/src/mapper-functions.ts:112\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: default"
+                  "frontend/src/mapper-functions.ts:113\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: default"
                 ],
                 [
                   "exists\nexists(value)",
-                  "frontend/src/mapper-functions.ts:113\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: exists"
+                  "frontend/src/mapper-functions.ts:114\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: exists"
                 ],
                 [
                   "empty\nempty(value)",
-                  "frontend/src/mapper-functions.ts:114\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: empty"
+                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: empty"
                 ],
                 [
                   "not\nnot(value)",
-                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: not"
+                  "frontend/src/mapper-functions.ts:116\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: not"
                 ],
                 [
                   "ifThenElse\nifThenElse(condition, trueValue, falseValue)",
-                  "frontend/src/mapper-functions.ts:116\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ifThenElse"
+                  "frontend/src/mapper-functions.ts:117\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ifThenElse"
                 ],
                 [
                   "uuid\nuuid()",
-                  "frontend/src/mapper-functions.ts:117\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: uuid"
+                  "frontend/src/mapper-functions.ts:118\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: uuid"
                 ],
                 [
                   "base64Encode\nbase64Encode(value)",
-                  "frontend/src/mapper-functions.ts:119\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Encode"
+                  "frontend/src/mapper-functions.ts:120\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Encode"
                 ],
                 [
                   "base64Decode\nbase64Decode(value)",
-                  "frontend/src/mapper-functions.ts:120\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Decode"
+                  "frontend/src/mapper-functions.ts:121\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Decode"
                 ],
                 [
                   "hexEncode\nhexEncode(value)",
-                  "frontend/src/mapper-functions.ts:121\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexEncode"
+                  "frontend/src/mapper-functions.ts:122\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexEncode"
                 ],
                 [
                   "hexDecode\nhexDecode(value)",
-                  "frontend/src/mapper-functions.ts:122\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexDecode"
+                  "frontend/src/mapper-functions.ts:123\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexDecode"
                 ],
                 [
                   "urlEncode\nurlEncode(value)",
-                  "frontend/src/mapper-functions.ts:123\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlEncode"
+                  "frontend/src/mapper-functions.ts:124\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlEncode"
                 ],
                 [
                   "urlDecode\nurlDecode(value)",
-                  "frontend/src/mapper-functions.ts:124\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlDecode"
+                  "frontend/src/mapper-functions.ts:125\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlDecode"
                 ],
                 [
                   "hash\nhash(value, algorithm?)",
-                  "frontend/src/mapper-functions.ts:125\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hash"
+                  "frontend/src/mapper-functions.ts:126\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hash"
                 ]
               ]
             }

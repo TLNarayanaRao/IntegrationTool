@@ -1,12 +1,12 @@
 {
   "version": "1.0.3",
-  "fingerprint": "d4eca15bde9d7db9b1be308f672b7d3b7c25cff599b371b1e4fbd917704eba57",
+  "fingerprint": "4d7af8860c841c01d8a76aee564513fba455c9e0835312db6c8034e3c62fddd2",
   "counts": {
     "activities": 147,
     "groups": 15,
-    "functions": 115,
+    "functions": 116,
     "connections": 13,
-    "pages": 535
+    "pages": 536
   },
   "pages": [
     {
@@ -49406,6 +49406,63 @@
       "source": "frontend/src/mapper-functions.ts"
     },
     {
+      "id": "function-requirelookup",
+      "title": "requireLookup",
+      "category": "Functions / Collection",
+      "sections": [
+        {
+          "title": "Overview",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "Look up a case-sensitive key in a saved table. A missing table or key raises a mapping error."
+            }
+          ]
+        },
+        {
+          "title": "Signature",
+          "blocks": [
+            {
+              "kind": "code",
+              "text": "requireLookup(value, name)"
+            }
+          ]
+        },
+        {
+          "title": "Input / example",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "Insertion template: replace $value and other placeholders with data expressions or typed constants for your mapping context."
+            },
+            {
+              "kind": "code",
+              "text": "requireLookup($value, \"countries\")"
+            }
+          ]
+        },
+        {
+          "title": "Output",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "Look up a case-sensitive key in a saved table. A missing table or key raises a mapping error."
+            }
+          ]
+        },
+        {
+          "title": "Errors and usage",
+          "blocks": [
+            {
+              "kind": "p",
+              "text": "Use Map & Test with representative values. Invalid types, missing arguments or malformed patterns can fail evaluation. Optional arguments use the function implementation defaults; the signature is the authoritative editor insertion guide."
+            }
+          ]
+        }
+      ],
+      "source": "frontend/src/mapper-functions.ts"
+    },
+    {
       "id": "function-enrich",
       "title": "enrich",
       "category": "Functions / Collection",
@@ -61069,6 +61126,39 @@
               "text": "In a project-level AI Build requirement or Jira new-project description, write rules in plain English. **Filters** runs before **Validation**. Rules within each stage run in written order, followed by workbook rules for that stage."
             },
             {
+              "kind": "p",
+              "text": "Attach a JSON or XML sample, JSON Schema or XSD as **Source**. For filters alone you can leave **Target** empty. Choose the XSD root when the document declares several roots. AI Build adds the Router parser if needed."
+            },
+            {
+              "kind": "code",
+              "text": "Host POST /orders using an HTTP Listener.\nIf orders.orderitem.qty=0 skip that request and end the flow."
+            },
+            {
+              "kind": "p",
+              "text": "Alternatively, attach an Excel workbook with a **Filters** worksheet. Enter plain text in the Condition column. Message is optional."
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Condition",
+                "Message"
+              ],
+              "rows": [
+                [
+                  "orders.orderitem.qty=0",
+                  "Order contains a zero quantity"
+                ],
+                [
+                  "Skip requests when orders.status is CANCELLED",
+                  "Order was cancelled"
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "The generated `any-item(...)` condition checks repeated items. If any item matches, the whole request stops. The same item must match both comparisons in `orders.orderitem.qty=0 and orders.orderitem.status is NEW`. Numeric comparisons accept numeric XML text. Quote a value to compare it as text. An empty collection has no matching item. The filtered path logs the reason, skips downstream work and returns HTTP 204 or follows the existing message confirmation path."
+            },
+            {
               "kind": "code",
               "text": "Host POST /orders using an HTTP Listener. Parse JSON.\nSkip orders when status is CANCELLED. Amount must be positive."
             },
@@ -61103,6 +61193,67 @@
             {
               "kind": "p",
               "text": "After applying the design, open **MYPYUnit → Project suite → AI Router checks**. The suite uses synthetic mocks for transport, parsing and transformation. It checks the Router call, ordered stage execution, outbound calls and acknowledgement order. Filtered and invalid cases verify the rejection status and skipped Publication. The generator includes these paths when it can infer passing fixtures. Short publication retries can also generate a simulated failure followed by success. Review the preview for missing fixtures. Use the mapping preview for actual transformation outputs."
+            },
+            {
+              "kind": "heading",
+              "text": "Build a flow from one Excel workbook"
+            },
+            {
+              "kind": "p",
+              "text": "In **AI Build**, expand **Build a flow from one Excel workbook** to download the example. Attach the workbook under **Add design files** without attaching schemas. Choose **Build from workbook**. A blank requirement produces a reusable transformation locally. To generate a starter and publication instead, describe the endpoints, for example “Receive orders from Kafka topic orders.in. Publish to GCP Pub/Sub topic orders.out.” Configure actual connections before live use."
+            },
+            {
+              "kind": "p",
+              "text": "Each mapping row needs **Source**, **Target** and **Transformation Rule**. Use dotted JSON paths with `[]` for each repeating record, such as `lines[].qty` and `shipment.items[].units`. Use consistent paths throughout the workbook. Each field used in a calculation must be declared in a source row. Optional **Source Type** and **Target Type** accept string, integer, number and boolean. Without a declared type, Studio uses the sample cell type or the copied field's type and reports defaults to string."
+            },
+            {
+              "kind": "p",
+              "text": "Complete **Sample Input** for every source field to run the mapping automatically with one example per repeating record. Complete **Sample Output** to compare the entire result. Use synthetic data and literal cells. A mismatch blocks Apply. Review inferred schemas, mapping rows and generated tests before applying. Use explicit contracts for XML, scalar arrays, required fields and detailed validation constraints. Existing Filters, Validations and lookup sheets can accompany the mapping."
+            },
+            {
+              "kind": "heading",
+              "text": "Translate product codes with workbook tables"
+            },
+            {
+              "kind": "p",
+              "text": "In AI Build, select a source and target contract and a mapping workbook. Add a worksheet named **Lookup Products**. Use **Key** and **Value** in the first row, then enter pairs such as `AB` and `Coffee`. Format keys as text so codes like `001` keep their leading zeros. Use one value type per table, either text, numbers or booleans. Table names and keys are case-sensitive. Use distinct names across selected workbooks. Lookup sheets are excluded from the mapping worksheet selector."
+            },
+            {
+              "kind": "p",
+              "text": "Write these as literal text in **Transformation Rule**, without an Excel equals prefix. Set **Source** to a field used by the expression and **Target** to the destination field."
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Rule",
+                "Behavior"
+              ],
+              "rows": [
+                [
+                  "`LOOKUP(UPPER(TRIM(${lines.sku})), \"Products\", \"Unlisted\")`",
+                  "Normalize each SKU and return the matching name or Unlisted."
+                ],
+                [
+                  "`LOOKUP(${lines.sku}, \"Products\")`",
+                  "Report a mapping error for any unknown key."
+                ],
+                [
+                  "`IF(AND(${lines.active}, OR(${lines.total} >= 100, NOT(${lines.region} = \"US\"))), \"Priority\", \"Standard\")`",
+                  "Select the output using multiple conditions within each record."
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "AND and OR accept two to eight boolean arguments and evaluate only as far as required. NOT accepts one. Only referenced tables are copied into the generated DataCompose activity. The workbook is unnecessary at runtime. Each table supports 5,000 entries and the combined embedded tables must fit in 1 MiB. Rebuild or edit the saved tables to change translations."
+            },
+            {
+              "kind": "p",
+              "text": "In **DataCompose → Map & Test → Lookup tables and execution limits**, choose or create a table, enter individual pairs or paste two columns without headers, and select the value type. Search to preview an exact match. A duplicate key stops the entire paste. Run the mapping again after editing. In the visual mapping dialog, use **Save mappings** to keep your edits. The advanced JSON editor remains available for complex values."
+            },
+            {
+              "kind": "p",
+              "text": "In DataCompose expressions use `requireLookup(${input.sku}, \"Products\")` to raise an error or `lookupTable(${input.sku}, \"Products\", \"Unlisted\")` to supply a default. Existing `lookupTable` expressions without a fallback still return null for missing keys."
             },
             {
               "kind": "heading",
@@ -61144,6 +61295,10 @@
             {
               "kind": "p",
               "text": "Use one Kafka, Pub/Sub, EMS, JMS or RabbitMQ destination and a structured array. Nested arrays inside each record travel with it. Flattening across multiple repeating parents, rendering before splitting and conditional multi-destination publication require a separate design. An empty array skips sends. A missing or non-array value fails the generated group."
+            },
+            {
+              "kind": "p",
+              "text": "For selective retries, add a separate sentence such as “Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff.” Use fixed or exponential backoff and up to ten fault conditions. Conditions match the fault type or code raised by the connector. Verify which faults the real destination raises. Open **MYPYUnit → AI Retry checks** on eligible single-send flows to see final-attempt recovery, excluded faults and simulated waits. See [Resilience Lab](MYPYUNIT.md#resilience-lab) to generate more outage tests."
             },
             {
               "kind": "p",
@@ -61664,7 +61819,23 @@
             },
             {
               "kind": "p",
-              "text": "**Fault profile** selects a simulated connection loss, timeout, rate limit (429), unavailable service (503) or access denial (403). These are raised faults with a type and code. The timeout profile raises a timeout immediately. Choose **Test every failure count** to generate one case per recovery threshold, up to five consecutive faults. Each case checks every injected fault and the first successful response. The displayed retry count comes from the activity configuration. Inherited settings and runtime error policies may change the actual result."
+              "text": "Select a successful case with a fixed output mock called once. The lab skips mocks explicitly checked as unused or called repeatedly. Select one fault or **Test all 7 fault profiles** for connection loss, timeout, 429, 502, 503, 504 and 403. These are injected faults with a type and code. They do not contact the service."
+            },
+            {
+              "kind": "p",
+              "text": "The preview uses the activity retry policy and selected environment. For dynamic budgets, enter the expected retries for the selected fault. **Test every failure count** adds recovery tests up to the smaller of the selected count (1–5) and the applicable budget. Excluded faults and disabled retries produce a single failed attempt without a recovery case. Recovery keeps the baseline checks and verifies the successful response after the faults. Choose **Must not run during outage** to check that a success activity is skipped."
+            },
+            {
+              "kind": "p",
+              "text": "**Required outage activity** checks that the selected activity runs once after the last fault. **Expected outage behavior** checks the final outcome of the entry task independently. For a publish failure in a subtask, select the Router catch activity, choose **Task fails** if the handler rethrows, and select the Router confirmation under **Must not run during outage**. For a graceful fallback, choose **Task completes** and optionally enter the entire expected JSON result, such as `{\"accepted\":false}`. Leave the result blank to skip output comparison."
+            },
+            {
+              "kind": "p",
+              "text": "Use a baseline without injected faults. If the retry count depends on a deadline or circuit breaker, enter the number of expected retries for eligible faults. The lab still respects known exclusions. If the fault filter itself cannot be resolved, test each profile separately."
+            },
+            {
+              "kind": "p",
+              "text": "**Simulate waits for mocked retries** sets `simulateRetryDelays` on each case. The runtime calculates backoff and applies elapsed limits, then records the scheduled seconds on each traced retry without sleeping. Execution duration shows actual elapsed time. Clear this option to exercise wall-clock waits with an appropriate timeout. Real connector errors always use normal delays."
             },
             {
               "kind": "heading",
@@ -61672,11 +61843,43 @@
             },
             {
               "kind": "p",
+              "text": "AI Build automatically saves **AI Resilience Lab** for supported Router designs. Expand the suite in the AI Build preview to review the cases. After applying the design, open **Runtime → MYPYUnit → Project suite → AI Resilience Lab** and choose **Run suite**. For CI use `--project-suite \"AI Resilience Lab\" --mock-only`."
+            },
+            {
+              "kind": "p",
+              "text": "The healthy case checks the call sequence into Main and its subtasks. Failure cases enter a real child task and inject a fault at Start or a mocked dependency. Checks cover skipped downstream work, Catch and Rethrow in order where generated, and zero source confirmations on processing failure. Successful delivery and retry recovery must confirm once when the source uses confirmation. A separate case fails the confirmation itself after delivery. Filtered and rejected business messages with generated fixtures check confirmation without publication."
+            },
+            {
+              "kind": "p",
+              "text": "Restricted retry policies exercise exhaustion, recovery on the final allowed attempt and an excluded fault. Unrestricted retries use a representative connection error. Tests simulate retry waits and mock connector operations. They cannot prove broker settlement or prevent duplicate delivery."
+            },
+            {
+              "kind": "heading",
+              "text": "Custom handlers and retry properties"
+            },
+            {
+              "kind": "p",
+              "text": "Try this AI Build requirement in a new project."
+            },
+            {
+              "kind": "p",
+              "text": "> Receive orders from Kafka topic orders.in. Parse JSON. Send to GCP Pub/Sub topic orders.out. Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff. Use retry properties. Limit retry time to 50 seconds. On error log and return a fallback."
+            },
+            {
+              "kind": "p",
+              "text": "**Use retry properties** adds typed `publication.retry*` defaults to each environment. The tests capture the generated defaults, so changing a value later can surface a regression. With this deadline, 15 and 30 seconds fit, but the next 60 seconds exceed the limit. The fallback completes with `{\"accepted\":false}` and bypasses the success confirmation. For HTTP the fallback uses a 503 response. Use **On error log and rethrow** instead to expect task failure."
+            },
+            {
+              "kind": "p",
+              "text": "The lab follows explicit error transitions before ordered Catch activities. It checks linear log, fallback, throw and rethrow paths. A child failure reaches the calling task as a task execution error. The generator resolves direct property references and known fixture paths without evaluating arbitrary expressions. Review planning notes for conditional handler branches, missing properties, circuit or jitter timing uncertainties and suite limits. Use the manual lab for additional expectations."
+            },
+            {
+              "kind": "p",
               "text": "AI Build saves **AI Router checks** in the generated project. Select the suite after applying or run it in CI with `--project-suite \"AI Router checks\" --mock-only`. Appending another design allocates a unique suite name and rebinds its task references. These are isolated routing tests. Review their synthetic responses and add business assertions before using them as release gates."
             },
             {
               "kind": "p",
-              "text": "For generated per-record delivery, run **AI Delivery checks** to exercise empty, single, exact and partial batches, missing paths and object inputs. With retries disabled, a second-send failure also checks that processing stops before the third send. **AI Failure checks** injects faults into eligible parsers, mappings and senders on accepted routes. It checks that the Router catches and rethrows the fault and skips success confirmation. Delayed retry activities are excluded from these permanent fault cases. Select each suite separately in Studio or pass its name to the same CI command. These tests use synthetic inputs and mocked connectors. Compare real transformation values using a representative mapping preview and test broker delivery independently."
+              "text": "For generated per-record delivery, run **AI Delivery checks** to exercise empty, single, exact and partial batches, missing paths and object inputs. With retries disabled, a second-send failure also checks that processing stops before the third send. **AI Failure checks** injects faults into eligible parsers, mappings and senders on accepted routes. It checks that the Router catches and rethrows the fault and skips success confirmation. For eligible single-send routes, **AI Retry checks** tests recovery on the last allowed attempt for each requested fault and immediate failure for a fault outside a restricted list. Generated retry tests simulate waits. Select each suite separately in Studio or pass its name to the same CI command. These tests use synthetic inputs and mocked connectors. Compare real transformation values using a representative mapping preview and test broker delivery independently."
             },
             {
               "kind": "heading",
@@ -61684,7 +61887,7 @@
             },
             {
               "kind": "p",
-              "text": "Open **Samples → MYPYUnit → Resilience Lab → Try in MYPYUnit**. Choose **Resilience Lab** in the editor, keep one failure and the **Unavailable** fallback, then select **Create three test cases** and **Run suite**. The execution paths show the first lookup succeeding, a failed lookup recovering on attempt two, and repeated failure taking the fallback. Increase failures to two to demonstrate how a retry budget of one falls short."
+              "text": "Open **Samples → MYPYUnit → Resilience Lab → Try in MYPYUnit**. Choose **Resilience Lab** in the editor, keep one failure and the **Unavailable** fallback, then select **Create three test cases** and **Run suite**. The execution paths show the first lookup succeeding, a failed lookup recovering on attempt two, and repeated failure taking the fallback. Reopen the lab, select all seven profiles and choose Accepted as the activity to skip during outages. Generate 15 cases and run both modes for 30 executions."
             },
             {
               "kind": "p",
@@ -104860,7 +105063,7 @@
                 ],
                 [
                   "Schema mapping engine",
-                  "backend/app/mapper.py:1515\ndef execute("
+                  "backend/app/mapper.py:1562\ndef execute("
                 ],
                 [
                   "Direct Python implementation; inspect operation map",
@@ -105037,7 +105240,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1515,
+          "line": 1562,
           "symbol": "def execute(",
           "role": "Schema mapping engine"
         },
@@ -120237,11 +120440,11 @@
                 ],
                 [
                   "Ribbon controls",
-                  "frontend/src/main.tsx:9222\nfunction DebugRibbon("
+                  "frontend/src/main.tsx:9268\nfunction DebugRibbon("
                 ],
                 [
                   "Test bench/tools",
-                  "frontend/src/main.tsx:9070\nfunction DebugToolsDialog("
+                  "frontend/src/main.tsx:9116\nfunction DebugToolsDialog("
                 ],
                 [
                   "Input/output/variables viewer",
@@ -120341,13 +120544,13 @@
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 9222,
+          "line": 9268,
           "symbol": "function DebugRibbon(",
           "role": "Ribbon controls"
         },
         {
           "file": "frontend/src/main.tsx",
-          "line": 9070,
+          "line": 9116,
           "symbol": "function DebugToolsDialog(",
           "role": "Test bench/tools"
         },
@@ -120519,7 +120722,7 @@
                 ],
                 [
                   "Transformation mapping",
-                  "backend/app/mapper.py:1515\ndef execute("
+                  "backend/app/mapper.py:1562\ndef execute("
                 ],
                 [
                   "Map & Test endpoint",
@@ -120615,7 +120818,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 1515,
+          "line": 1562,
           "symbol": "def execute(",
           "role": "Transformation mapping"
         },
@@ -123619,7 +123822,7 @@
               "rows": [
                 [
                   "Packaging UI",
-                  "frontend/src/main.tsx:6600\nfunction PackageDialog("
+                  "frontend/src/main.tsx:6646\nfunction PackageDialog("
                 ],
                 [
                   "Archive orchestration",
@@ -123679,7 +123882,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 6600,
+          "line": 6646,
           "symbol": "function PackageDialog(",
           "role": "Packaging UI"
         },
@@ -123769,7 +123972,7 @@
               "rows": [
                 [
                   "Asset editing and test reports",
-                  "frontend/src/TransformationTools.tsx:15\nexport default function TransformationTools"
+                  "frontend/src/TransformationTools.tsx:16\nexport default function TransformationTools"
                 ],
                 [
                   "Regression suite execution",
@@ -123817,7 +124020,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/TransformationTools.tsx",
-          "line": 15,
+          "line": 16,
           "symbol": "export default function TransformationTools",
           "role": "Asset editing and test reports"
         },
@@ -124319,7 +124522,7 @@
               "rows": [
                 [
                   "Project, tool and test tabs",
-                  "frontend/src/main.tsx:7291\nfunction SampleGallery("
+                  "frontend/src/main.tsx:7337\nfunction SampleGallery("
                 ],
                 [
                   "Runnable tool fixtures",
@@ -124359,7 +124562,7 @@
       "sourceRefs": [
         {
           "file": "frontend/src/main.tsx",
-          "line": 7291,
+          "line": 7337,
           "symbol": "function SampleGallery(",
           "role": "Project, tool and test tabs"
         },
@@ -124427,7 +124630,7 @@
                 ],
                 [
                   "Attempt and assertion tracking",
-                  "backend/app/mypyunit.py:151\nclass Probes:"
+                  "backend/app/mypyunit.py:153\nclass Probes:"
                 ],
                 [
                   "CI runner and report generation",
@@ -124475,7 +124678,7 @@
         },
         {
           "file": "backend/app/mypyunit.py",
-          "line": 151,
+          "line": 153,
           "symbol": "class Probes:",
           "role": "Attempt and assertion tracking"
         },
@@ -125035,36 +125238,40 @@
                   "frontend/src/mapper-functions.ts:87\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupTable"
                 ],
                 [
+                  "requireLookup\nrequireLookup(value, name)",
+                  "frontend/src/mapper-functions.ts:88\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: requireLookup"
+                ],
+                [
                   "enrich\nenrich(record, fields)",
-                  "frontend/src/mapper-functions.ts:88\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: enrich"
+                  "frontend/src/mapper-functions.ts:89\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: enrich"
                 ],
                 [
                   "chunks\nchunks(records, size)",
-                  "frontend/src/mapper-functions.ts:89\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: chunks"
+                  "frontend/src/mapper-functions.ts:90\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: chunks"
                 ],
                 [
                   "joinBy\njoinBy(left, right, leftKey, rightKey)",
-                  "frontend/src/mapper-functions.ts:90\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinBy"
+                  "frontend/src/mapper-functions.ts:91\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinBy"
                 ],
                 [
                   "group\ngroup(values, path?)",
-                  "frontend/src/mapper-functions.ts:91\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: group"
+                  "frontend/src/mapper-functions.ts:92\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: group"
                 ],
                 [
                   "top\ntop(values, count?)",
-                  "frontend/src/mapper-functions.ts:92\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: top"
+                  "frontend/src/mapper-functions.ts:93\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: top"
                 ],
                 [
                   "distinctValues\ndistinctValues(values)",
-                  "frontend/src/mapper-functions.ts:93\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: distinctValues"
+                  "frontend/src/mapper-functions.ts:94\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: distinctValues"
                 ],
                 [
                   "sort\nsort(values, descending?)",
-                  "frontend/src/mapper-functions.ts:94\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sort"
+                  "frontend/src/mapper-functions.ts:95\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sort"
                 ],
                 [
                   "reverse\nreverse(values)",
-                  "frontend/src/mapper-functions.ts:95\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverse"
+                  "frontend/src/mapper-functions.ts:96\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverse"
                 ],
                 [
                   "first\nfirst(values)",
@@ -125072,107 +125279,107 @@
                 ],
                 [
                   "last\nlast(values)",
-                  "frontend/src/mapper-functions.ts:97\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: last"
+                  "frontend/src/mapper-functions.ts:98\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: last"
                 ],
                 [
                   "indexOf\nindexOf(values, item)",
-                  "frontend/src/mapper-functions.ts:98\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexOf"
+                  "frontend/src/mapper-functions.ts:99\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexOf"
                 ],
                 [
                   "subsequence\nsubsequence(values, start, end?)",
-                  "frontend/src/mapper-functions.ts:99\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subsequence"
+                  "frontend/src/mapper-functions.ts:100\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subsequence"
                 ],
                 [
                   "flatten\nflatten(values)",
-                  "frontend/src/mapper-functions.ts:100\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flatten"
+                  "frontend/src/mapper-functions.ts:101\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flatten"
                 ],
                 [
                   "join\njoin(values, separator)",
-                  "frontend/src/mapper-functions.ts:101\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: join"
+                  "frontend/src/mapper-functions.ts:102\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: join"
                 ],
                 [
                   "split\nsplit(value, pattern)",
-                  "frontend/src/mapper-functions.ts:102\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: split"
+                  "frontend/src/mapper-functions.ts:103\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: split"
                 ],
                 [
                   "deepEqual\ndeepEqual(value, other)",
-                  "frontend/src/mapper-functions.ts:103\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deepEqual"
+                  "frontend/src/mapper-functions.ts:104\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deepEqual"
                 ],
                 [
                   "string\nstring(value)",
-                  "frontend/src/mapper-functions.ts:105\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: string"
+                  "frontend/src/mapper-functions.ts:106\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: string"
                 ],
                 [
                   "boolean\nboolean(value)",
-                  "frontend/src/mapper-functions.ts:106\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: boolean"
+                  "frontend/src/mapper-functions.ts:107\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: boolean"
                 ],
                 [
                   "jsonParse\njsonParse(value)",
-                  "frontend/src/mapper-functions.ts:107\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonParse"
+                  "frontend/src/mapper-functions.ts:108\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonParse"
                 ],
                 [
                   "jsonRender\njsonRender(value)",
-                  "frontend/src/mapper-functions.ts:108\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonRender"
+                  "frontend/src/mapper-functions.ts:109\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonRender"
                 ],
                 [
                   "render-xml\nrender-xml(value, rootName?, pretty?)",
-                  "frontend/src/mapper-functions.ts:109\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: render-xml"
+                  "frontend/src/mapper-functions.ts:110\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: render-xml"
                 ],
                 [
                   "coalesce\ncoalesce(value, …fallbacks)",
-                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: coalesce"
+                  "frontend/src/mapper-functions.ts:112\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: coalesce"
                 ],
                 [
                   "default\ndefault(value, fallback)",
-                  "frontend/src/mapper-functions.ts:112\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: default"
+                  "frontend/src/mapper-functions.ts:113\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: default"
                 ],
                 [
                   "exists\nexists(value)",
-                  "frontend/src/mapper-functions.ts:113\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: exists"
+                  "frontend/src/mapper-functions.ts:114\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: exists"
                 ],
                 [
                   "empty\nempty(value)",
-                  "frontend/src/mapper-functions.ts:114\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: empty"
+                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: empty"
                 ],
                 [
                   "not\nnot(value)",
-                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: not"
+                  "frontend/src/mapper-functions.ts:116\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: not"
                 ],
                 [
                   "ifThenElse\nifThenElse(condition, trueValue, falseValue)",
-                  "frontend/src/mapper-functions.ts:116\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ifThenElse"
+                  "frontend/src/mapper-functions.ts:117\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ifThenElse"
                 ],
                 [
                   "uuid\nuuid()",
-                  "frontend/src/mapper-functions.ts:117\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: uuid"
+                  "frontend/src/mapper-functions.ts:118\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: uuid"
                 ],
                 [
                   "base64Encode\nbase64Encode(value)",
-                  "frontend/src/mapper-functions.ts:119\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Encode"
+                  "frontend/src/mapper-functions.ts:120\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Encode"
                 ],
                 [
                   "base64Decode\nbase64Decode(value)",
-                  "frontend/src/mapper-functions.ts:120\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Decode"
+                  "frontend/src/mapper-functions.ts:121\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Decode"
                 ],
                 [
                   "hexEncode\nhexEncode(value)",
-                  "frontend/src/mapper-functions.ts:121\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexEncode"
+                  "frontend/src/mapper-functions.ts:122\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexEncode"
                 ],
                 [
                   "hexDecode\nhexDecode(value)",
-                  "frontend/src/mapper-functions.ts:122\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexDecode"
+                  "frontend/src/mapper-functions.ts:123\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexDecode"
                 ],
                 [
                   "urlEncode\nurlEncode(value)",
-                  "frontend/src/mapper-functions.ts:123\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlEncode"
+                  "frontend/src/mapper-functions.ts:124\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlEncode"
                 ],
                 [
                   "urlDecode\nurlDecode(value)",
-                  "frontend/src/mapper-functions.ts:124\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlDecode"
+                  "frontend/src/mapper-functions.ts:125\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlDecode"
                 ],
                 [
                   "hash\nhash(value, algorithm?)",
-                  "frontend/src/mapper-functions.ts:125\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hash"
+                  "frontend/src/mapper-functions.ts:126\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hash"
                 ]
               ]
             }

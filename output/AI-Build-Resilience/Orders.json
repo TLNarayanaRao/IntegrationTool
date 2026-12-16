@@ -1,0 +1,5429 @@
+{
+  "name": "Order-Retry-Demo",
+  "description": "Receive orders from Kafka topic orders.in. Parse JSON. Send to GCP Pub/Sub topic orders.out. Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff.",
+  "resources": [
+    {
+      "id": "ai-kafka-connection",
+      "type": "kafka",
+      "name": "KAFKA Connection",
+      "package_path": "Default",
+      "config": {},
+      "library_origin": null
+    },
+    {
+      "id": "ai-pubsub-connection",
+      "type": "pubsub",
+      "name": "PUBSUB Connection",
+      "package_path": "Default",
+      "config": {},
+      "library_origin": null
+    }
+  ],
+  "packaging": {
+    "artifact_name": "ai-generated-integration",
+    "version": "1.0.0",
+    "format": "mpkg",
+    "target": "on-prem",
+    "environment": "production"
+  },
+  "schemas": [],
+  "tasks": [
+    {
+      "id": "ai-main-task",
+      "name": "Router",
+      "activities": [
+        {
+          "id": "Kafka-Receive-Message",
+          "type": "kafka",
+          "name": "Kafka-Receive-Message",
+          "position": {
+            "x": 80.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "receive",
+            "topic": "orders.in",
+            "groupId": "mina",
+            "maxMessages": 1,
+            "valueDeserializer": "String",
+            "resourceId": "ai-kafka-connection",
+            "acknowledgeMode": "Client",
+            "confirmOnSuccess": true,
+            "enableAutoCommit": false,
+            "maxPollRecords": 1
+          }
+        },
+        {
+          "id": "Parse-JSON",
+          "type": "json",
+          "name": "Parse-JSON",
+          "position": {
+            "x": 275.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "parse",
+            "inputMappings": {
+              "jsonString": "${Kafka-Receive-Message.messages.0.data}"
+            },
+            "unwrapDocumentEnvelope": false
+          }
+        },
+        {
+          "id": "Call-Main",
+          "type": "call_task",
+          "name": "Call-Main",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-main",
+            "inputMappings": {
+              "request": "${activities.Parse-JSON.output}",
+              "original": "${input}",
+              "transactionId": "string(coalesce(${activities.Parse-JSON.output.transactionId}, uuid()))"
+            }
+          }
+        },
+        {
+          "id": "Confirm-Source-Message",
+          "type": "confirm",
+          "name": "Confirm-Source-Message",
+          "position": {
+            "x": 665.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "ackId": "${activities.Kafka-Receive-Message.output.ackId}"
+            },
+            "failIfMissing": true
+          }
+        },
+        {
+          "id": "Catch-Router-Fault",
+          "type": "catch",
+          "name": "Catch-Router-Fault",
+          "position": {
+            "x": 80.0,
+            "y": 300.0
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "Rethrow-Router-Fault",
+          "type": "rethrow",
+          "name": "Rethrow-Router-Fault",
+          "position": {
+            "x": 275.0,
+            "y": 300.0
+          },
+          "config": {
+            "operation": "rethrow"
+          }
+        },
+        {
+          "id": "End",
+          "type": "end",
+          "name": "End",
+          "position": {
+            "x": 860.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "end",
+            "inputMappings": {
+              "result": "${activities.Call-Main.output.value}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Kafka-Receive-Message-Parse-JSON-success",
+          "source": "Kafka-Receive-Message",
+          "target": "Parse-JSON",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Parse-JSON-Call-Main-success",
+          "source": "Parse-JSON",
+          "target": "Call-Main",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Call-Main-Confirm-Source-Message-success",
+          "source": "Call-Main",
+          "target": "Confirm-Source-Message",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Confirm-Source-Message-End-success",
+          "source": "Confirm-Source-Message",
+          "target": "End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Propagate-Router-Fault",
+          "source": "Catch-Router-Fault",
+          "target": "Rethrow-Router-Fault",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "starter",
+      "description": "Receive orders from Kafka topic orders.in. Parse JSON. Send to GCP Pub/Sub topic orders.out. Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff.",
+      "package_path": "Default",
+      "input_schema": {},
+      "output_schema": {},
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-main",
+      "name": "Main",
+      "activities": [
+        {
+          "id": "Main-Start",
+          "type": "start",
+          "name": "Main-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {}
+          }
+        },
+        {
+          "id": "Filters",
+          "type": "call_task",
+          "name": "Filters",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-filters",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Validation",
+          "type": "call_task",
+          "name": "Validation",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-validations",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Enrichment",
+          "type": "call_task",
+          "name": "Enrichment",
+          "position": {
+            "x": 665.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-enrichment",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Transformation",
+          "type": "call_task",
+          "name": "Transformation",
+          "position": {
+            "x": 860.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-transformation",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Publication",
+          "type": "call_task",
+          "name": "Publication",
+          "position": {
+            "x": 1055.0,
+            "y": 120.0
+          },
+          "config": {
+            "taskId": "ai-main-task-publication",
+            "inputMappings": {
+              "request": "${input.request}",
+              "original": "${input.original}",
+              "transactionId": "${input.transactionId}",
+              "value": "${activities.Transformation.output.value}"
+            }
+          }
+        },
+        {
+          "id": "Main-End",
+          "type": "end",
+          "name": "Main-End",
+          "position": {
+            "x": 1250.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last.value}",
+              "transactionId": "${input.transactionId}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Main-Start-Filters-success",
+          "source": "Main-Start",
+          "target": "Filters",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Filters-Validation-success",
+          "source": "Filters",
+          "target": "Validation",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Validation-Enrichment-success",
+          "source": "Validation",
+          "target": "Enrichment",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Enrichment-Transformation-success",
+          "source": "Enrichment",
+          "target": "Transformation",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Transformation-Publication-success",
+          "source": "Transformation",
+          "target": "Publication",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Publication-Main-End-success",
+          "source": "Publication",
+          "target": "Main-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {},
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-filters",
+      "name": "Filters",
+      "activities": [
+        {
+          "id": "Filters-Start",
+          "type": "start",
+          "name": "Filters-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {}
+          }
+        },
+        {
+          "id": "Filters-End",
+          "type": "end",
+          "name": "Filters-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Filters-Start-Filters-End-success",
+          "source": "Filters-Start",
+          "target": "Filters-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {}
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-validations",
+      "name": "Validation",
+      "activities": [
+        {
+          "id": "Validations-Start",
+          "type": "start",
+          "name": "Validations-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {}
+          }
+        },
+        {
+          "id": "Validations-End",
+          "type": "end",
+          "name": "Validations-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Validations-Start-Validations-End-success",
+          "source": "Validations-Start",
+          "target": "Validations-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {}
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-enrichment",
+      "name": "Enrichment",
+      "activities": [
+        {
+          "id": "Enrichment-Start",
+          "type": "start",
+          "name": "Enrichment-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {}
+          }
+        },
+        {
+          "id": "Enrichment-End",
+          "type": "end",
+          "name": "Enrichment-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Enrichment-Start-Enrichment-End-success",
+          "source": "Enrichment-Start",
+          "target": "Enrichment-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {}
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-transformation",
+      "name": "Transformation",
+      "activities": [
+        {
+          "id": "Transformation-Start",
+          "type": "start",
+          "name": "Transformation-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.request}"
+            },
+            "outputSchema": {}
+          }
+        },
+        {
+          "id": "Transformation-End",
+          "type": "end",
+          "name": "Transformation-End",
+          "position": {
+            "x": 275.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Transformation-Start-Transformation-End-success",
+          "source": "Transformation-Start",
+          "target": "Transformation-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {}
+        }
+      },
+      "library_origin": null
+    },
+    {
+      "id": "ai-main-task-publication",
+      "name": "Publication",
+      "activities": [
+        {
+          "id": "Publication-Start",
+          "type": "start",
+          "name": "Publication-Start",
+          "position": {
+            "x": 80.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "payload": "${input.value}"
+            },
+            "outputSchema": {}
+          }
+        },
+        {
+          "id": "Pub-Sub-Publisher",
+          "type": "pubsub",
+          "name": "Pub-Sub-Publisher",
+          "position": {
+            "x": 275.0,
+            "y": 100.0
+          },
+          "config": {
+            "operation": "publish",
+            "topic": "orders.out",
+            "inputMappings": {
+              "data": "${input.value}"
+            },
+            "resourceId": "ai-pubsub-connection",
+            "waitForDelivery": true,
+            "advanced": {
+              "retryEnabled": true,
+              "retryCount": 3,
+              "retryIntervalSeconds": 15,
+              "retryBackoff": "exponential",
+              "retryFaultTypes": "TimeoutError,429,503"
+            }
+          }
+        },
+        {
+          "id": "Publication-End",
+          "type": "end",
+          "name": "Publication-End",
+          "position": {
+            "x": 470.0,
+            "y": 120.0
+          },
+          "config": {
+            "inputMappings": {
+              "value": "${last}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Publication-Start-Pub-Sub-Publisher-success",
+          "source": "Publication-Start",
+          "target": "Pub-Sub-Publisher",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        },
+        {
+          "id": "Pub-Sub-Publisher-Publication-End-success",
+          "source": "Pub-Sub-Publisher",
+          "target": "Publication-End",
+          "label": "",
+          "type": "success",
+          "condition": "",
+          "bw_xpath": null,
+          "color": ""
+        }
+      ],
+      "groups": [],
+      "kind": "subtask",
+      "description": "",
+      "package_path": "AI-Build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "description": "Original parsed request from Router."
+          },
+          "original": {
+            "description": "Original Router input before parsing."
+          },
+          "transactionId": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Transformed data for publication."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "value": {}
+        }
+      },
+      "library_origin": null
+    }
+  ],
+  "test_suites": {
+    "AI Router checks": {
+      "cases": [
+        {
+          "name": "Router \u00b7 accepted",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 recover Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 2
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "on": "output",
+              "attempt": 2,
+              "path": "",
+              "exists": true
+            }
+          ]
+        }
+      ]
+    },
+    "AI Failure checks": {
+      "cases": [
+        {
+          "name": "Router \u00b7 fail Parse-JSON",
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "simulateRetryDelays": true,
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 fail Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "simulateRetryDelays": true,
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "type": "HttpError",
+                "code": "429",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            }
+          ]
+        }
+      ]
+    },
+    "AI Retry checks": {
+      "cases": [
+        {
+          "name": "429 \u00b7 recover on call 4 \u00b7 Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "output",
+              "path": "",
+              "equals": {
+                "accepted": true
+              }
+            }
+          ]
+        },
+        {
+          "name": "503 \u00b7 recover on call 4 \u00b7 Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "503",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "503",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "503",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "output",
+              "path": "",
+              "equals": {
+                "accepted": true
+              }
+            }
+          ]
+        },
+        {
+          "name": "TimeoutError \u00b7 recover on call 4 \u00b7 Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "TimeoutError",
+                    "code": "TIMEOUT",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "TimeoutError",
+                    "code": "TIMEOUT",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "TimeoutError",
+                    "code": "TIMEOUT",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "output",
+              "path": "",
+              "equals": {
+                "accepted": true
+              }
+            }
+          ]
+        },
+        {
+          "name": "403 \u00b7 no retry \u00b7 Pub-Sub-Publisher",
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "expectedStatus": "failed",
+          "simulateRetryDelays": true,
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "type": "HttpError",
+                "code": "403",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "on": "fault",
+              "path": "/code",
+              "equals": "403"
+            }
+          ]
+        }
+      ]
+    },
+    "AI Resilience Lab": {
+      "cases": [
+        {
+          "name": "Router \u00b7 healthy delivery",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Parse-JSON \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Main-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Filters-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Validations-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Enrichment-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Transformation-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Publication-Start \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 429 \u00b7 exhausted",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "type": "HttpError",
+                "code": "429",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 429 \u00b7 recover on call 4",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "429",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 0
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "429"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "output",
+              "path": "",
+              "equals": {
+                "accepted": true
+              }
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 503 \u00b7 exhausted",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "type": "HttpError",
+                "code": "503",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 503 \u00b7 recover on call 4",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "503",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "503",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "HttpError",
+                    "code": "503",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 0
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "503"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "output",
+              "path": "",
+              "equals": {
+                "accepted": true
+              }
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 TIMEOUT \u00b7 exhausted",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "type": "TimeoutError",
+                "code": "TIMEOUT",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 TIMEOUT \u00b7 recover on call 4",
+          "task": "ai-main-task",
+          "traceInvocations": true,
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "sequence": [
+                {
+                  "fault": {
+                    "type": "TimeoutError",
+                    "code": "TIMEOUT",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "TimeoutError",
+                    "code": "TIMEOUT",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "fault": {
+                    "type": "TimeoutError",
+                    "code": "TIMEOUT",
+                    "message": "Synthetic delivery outage"
+                  }
+                },
+                {
+                  "output": {
+                    "accepted": true
+                  }
+                }
+              ]
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 4
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 0
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 0
+            }
+          ],
+          "simulateRetryDelays": true,
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 2,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 3,
+              "on": "fault",
+              "path": "/code",
+              "equals": "TIMEOUT"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 4,
+              "on": "output",
+              "path": "",
+              "equals": {
+                "accepted": true
+              }
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Pub-Sub-Publisher \u00b7 403 \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "fault": {
+                "type": "HttpError",
+                "code": "403",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "403"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 0
+            }
+          ]
+        },
+        {
+          "task": "ai-main-task",
+          "input": {
+            "orderId": "DEMO-101",
+            "amount": 25,
+            "status": "NEW"
+          },
+          "traceInvocations": true,
+          "name": "Router \u00b7 Confirm-Source-Message \u00b7 UNAVAILABLE \u00b7 no retry",
+          "simulateRetryDelays": true,
+          "expectedStatus": "failed",
+          "mocks": [
+            {
+              "task": "ai-main-task",
+              "activity": "Kafka-Receive-Message",
+              "output": {
+                "messages": [
+                  {
+                    "data": {
+                      "orderId": "DEMO-101",
+                      "amount": 25,
+                      "status": "NEW"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "output": {
+                "orderId": "DEMO-101",
+                "amount": 25,
+                "status": "NEW"
+              }
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "output": {
+                "accepted": true
+              }
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "fault": {
+                "type": "ConnectionError",
+                "code": "UNAVAILABLE",
+                "message": "Synthetic delivery outage"
+              }
+            }
+          ],
+          "assertions": [
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "attempt": 1,
+              "on": "fault",
+              "path": "/code",
+              "equals": "UNAVAILABLE"
+            }
+          ],
+          "verifyOrder": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters"
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation"
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment"
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation"
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start"
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start"
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "attempt": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault"
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault"
+            }
+          ],
+          "verify": [
+            {
+              "task": "ai-main-task",
+              "activity": "Parse-JSON",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Call-Main",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Main-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Filters",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-filters",
+              "activity": "Filters-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Validation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-validations",
+              "activity": "Validations-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Enrichment",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-enrichment",
+              "activity": "Enrichment-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Transformation",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-transformation",
+              "activity": "Transformation-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-main",
+              "activity": "Publication",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Publication-Start",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task-publication",
+              "activity": "Pub-Sub-Publisher",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Catch-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Rethrow-Router-Fault",
+              "times": 1
+            },
+            {
+              "task": "ai-main-task",
+              "activity": "Confirm-Source-Message",
+              "times": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "id": "retry-demo"
+}

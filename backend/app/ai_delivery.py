@@ -104,6 +104,31 @@ def compile_delivery(proposal, spec, assets):
         'Missing arrays fail. Earlier sends can be replayed after a failure, so use an idempotent consumer.')
 
 
+def add_router_handler(proposal, outcome):
+    for task in proposal['project']['tasks']:
+        if not any(a['type'] == 'call_task' and a['id'].startswith('Call-Main') for a in task['activities']):
+            continue
+        if any(a['type'] == 'catch' for a in task['activities']) or any(e['type'] == 'error' for e in task['transitions']):
+            raise ValueError('The Router already has a handler. Choose one error handling strategy.')
+        http = any(a['type'] == 'http_response' for a in task['activities'])
+        terminal = ('Rethrow-Error', 'rethrow', {'operation': 'rethrow'})
+        if outcome == 'fallback':
+            payload = '__mina_constant__:{"accepted":false}'
+            terminal = (('Fallback-Response', 'http_response', {'operation': 'response', 'statusCode': 503, 'inputMappings': {'body': payload}})
+                        if http else ('Fallback-End', 'end', {'inputMappings': {'result': payload}}))
+        y = max(a['position']['y'] for a in task['activities']) + 180
+        chain = [('Catch-Error', 'catch', {'catchAll': True}),
+                 ('Log-Error', 'log', {'level': 'ERROR', 'message': 'Router processing failed'}), terminal]
+        for i, (name, kind, cfg) in enumerate(chain):
+            task['activities'].append({'id': name, 'name': name, 'type': kind, 'config': cfg,
+                                       'position': {'x': 80 + 195*i, 'y': y}})
+            if i:
+                task['transitions'].append({'id': 'Handle-' + name, 'type': 'success',
+                                            'source': chain[i-1][0], 'target': name})
+        proposal.setdefault('planningDecisions', []).append(
+            f'{task["name"]} logs errors and uses {terminal[0]}. No additional source confirmation is issued.')
+
+
 def guard_routers(proposal):
     for task in proposal['project']['tasks']:
         steps = task['activities']

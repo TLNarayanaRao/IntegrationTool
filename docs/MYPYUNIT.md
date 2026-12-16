@@ -18,17 +18,41 @@ See the [MYPYUnit sample case index](../frontend/public/help/index.html#mypyunit
 
 ## Resilience Lab
 
-**Fault profile** selects a simulated connection loss, timeout, rate limit (429), unavailable service (503) or access denial (403). These are raised faults with a type and code. The timeout profile raises a timeout immediately. Choose **Test every failure count** to generate one case per recovery threshold, up to five consecutive faults. Each case checks every injected fault and the first successful response. The displayed retry count comes from the activity configuration. Inherited settings and runtime error policies may change the actual result.
+Select a successful case with a fixed output mock called once. The lab skips mocks explicitly checked as unused or called repeatedly. Select one fault or **Test all 7 fault profiles** for connection loss, timeout, 429, 502, 503, 504 and 403. These are injected faults with a type and code. They do not contact the service.
+
+The preview uses the activity retry policy and selected environment. For dynamic budgets, enter the expected retries for the selected fault. **Test every failure count** adds recovery tests up to the smaller of the selected count (1–5) and the applicable budget. Excluded faults and disabled retries produce a single failed attempt without a recovery case. Recovery keeps the baseline checks and verifies the successful response after the faults. Choose **Must not run during outage** to check that a success activity is skipped.
+
+**Required outage activity** checks that the selected activity runs once after the last fault. **Expected outage behavior** checks the final outcome of the entry task independently. For a publish failure in a subtask, select the Router catch activity, choose **Task fails** if the handler rethrows, and select the Router confirmation under **Must not run during outage**. For a graceful fallback, choose **Task completes** and optionally enter the entire expected JSON result, such as `{"accepted":false}`. Leave the result blank to skip output comparison.
+
+Use a baseline without injected faults. If the retry count depends on a deadline or circuit breaker, enter the number of expected retries for eligible faults. The lab still respects known exclusions. If the fault filter itself cannot be resolved, test each profile separately.
+
+**Simulate waits for mocked retries** sets `simulateRetryDelays` on each case. The runtime calculates backoff and applies elapsed limits, then records the scheduled seconds on each traced retry without sleeping. Execution duration shows actual elapsed time. Clear this option to exercise wall-clock waits with an appropriate timeout. Real connector errors always use normal delays.
 
 ## AI-generated suites
 
+AI Build automatically saves **AI Resilience Lab** for supported Router designs. Expand the suite in the AI Build preview to review the cases. After applying the design, open **Runtime → MYPYUnit → Project suite → AI Resilience Lab** and choose **Run suite**. For CI use `--project-suite "AI Resilience Lab" --mock-only`.
+
+The healthy case checks the call sequence into Main and its subtasks. Failure cases enter a real child task and inject a fault at Start or a mocked dependency. Checks cover skipped downstream work, Catch and Rethrow in order where generated, and zero source confirmations on processing failure. Successful delivery and retry recovery must confirm once when the source uses confirmation. A separate case fails the confirmation itself after delivery. Filtered and rejected business messages with generated fixtures check confirmation without publication.
+
+Restricted retry policies exercise exhaustion, recovery on the final allowed attempt and an excluded fault. Unrestricted retries use a representative connection error. Tests simulate retry waits and mock connector operations. They cannot prove broker settlement or prevent duplicate delivery.
+
+### Custom handlers and retry properties
+
+Try this AI Build requirement in a new project.
+
+> Receive orders from Kafka topic orders.in. Parse JSON. Send to GCP Pub/Sub topic orders.out. Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff. Use retry properties. Limit retry time to 50 seconds. On error log and return a fallback.
+
+**Use retry properties** adds typed `publication.retry*` defaults to each environment. The tests capture the generated defaults, so changing a value later can surface a regression. With this deadline, 15 and 30 seconds fit, but the next 60 seconds exceed the limit. The fallback completes with `{"accepted":false}` and bypasses the success confirmation. For HTTP the fallback uses a 503 response. Use **On error log and rethrow** instead to expect task failure.
+
+The lab follows explicit error transitions before ordered Catch activities. It checks linear log, fallback, throw and rethrow paths. A child failure reaches the calling task as a task execution error. The generator resolves direct property references and known fixture paths without evaluating arbitrary expressions. Review planning notes for conditional handler branches, missing properties, circuit or jitter timing uncertainties and suite limits. Use the manual lab for additional expectations.
+
 AI Build saves **AI Router checks** in the generated project. Select the suite after applying or run it in CI with `--project-suite "AI Router checks" --mock-only`. Appending another design allocates a unique suite name and rebinds its task references. These are isolated routing tests. Review their synthetic responses and add business assertions before using them as release gates.
 
-For generated per-record delivery, run **AI Delivery checks** to exercise empty, single, exact and partial batches, missing paths and object inputs. With retries disabled, a second-send failure also checks that processing stops before the third send. **AI Failure checks** injects faults into eligible parsers, mappings and senders on accepted routes. It checks that the Router catches and rethrows the fault and skips success confirmation. Delayed retry activities are excluded from these permanent fault cases. Select each suite separately in Studio or pass its name to the same CI command. These tests use synthetic inputs and mocked connectors. Compare real transformation values using a representative mapping preview and test broker delivery independently.
+For generated per-record delivery, run **AI Delivery checks** to exercise empty, single, exact and partial batches, missing paths and object inputs. With retries disabled, a second-send failure also checks that processing stops before the third send. **AI Failure checks** injects faults into eligible parsers, mappings and senders on accepted routes. It checks that the Router catches and rethrows the fault and skips success confirmation. For eligible single-send routes, **AI Retry checks** tests recovery on the last allowed attempt for each requested fault and immediate failure for a fault outside a restricted list. Generated retry tests simulate waits. Select each suite separately in Studio or pass its name to the same CI command. These tests use synthetic inputs and mocked connectors. Compare real transformation values using a representative mapping preview and test broker delivery independently.
 
 ## Resilience Lab walkthrough
 
-Open **Samples → MYPYUnit → Resilience Lab → Try in MYPYUnit**. Choose **Resilience Lab** in the editor, keep one failure and the **Unavailable** fallback, then select **Create three test cases** and **Run suite**. The execution paths show the first lookup succeeding, a failed lookup recovering on attempt two, and repeated failure taking the fallback. Increase failures to two to demonstrate how a retry budget of one falls short.
+Open **Samples → MYPYUnit → Resilience Lab → Try in MYPYUnit**. Choose **Resilience Lab** in the editor, keep one failure and the **Unavailable** fallback, then select **Create three test cases** and **Run suite**. The execution paths show the first lookup succeeding, a failed lookup recovering on attempt two, and repeated failure taking the fallback. Reopen the lab, select all seven profiles and choose Accepted as the activity to skip during outages. Generate 15 cases and run both modes for 30 executions.
 
 For your own flow, choose a completed case with a fixed output mock that runs once per request. Save edits before generating a new suite. The lab keeps the other mocks and uses the flow’s existing retry settings. Recovery checks the successful mock response and any original task result checks. A sustained outage must reach the selected activity and complete, or fail the task if you choose **Task fails**. Add assertions for your business-specific fallback result. Save the scenarios in the project to run them in CI.
 

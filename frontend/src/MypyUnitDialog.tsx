@@ -16,7 +16,8 @@ const outcomeId = (result: Result) => `${result.case}/${result.mode}`;
 export type MypyUnitDraft = {source: string; baseline: string; name: string; selected: string};
 const formatSuite = (suite: unknown) => JSON.stringify(suite, null, 2);
 
-export default function MypyUnitDialog({taskId, tasks, environment, environments, example, initialSuite, draft, projectSuites, setProjectSuites, run, close}: {
+export default function MypyUnitDialog({taskId, tasks, environment, environments, retryProperties, example, initialSuite, draft, projectSuites, setProjectSuites, run, close}: {
+  retryProperties?: Record<string, {key:string; value:unknown}[]>;
   taskId: string; environment: string; environments: string[]; example?: boolean; initialSuite?: string;
   tasks: TestTask[];
   draft?: MypyUnitDraft;
@@ -200,7 +201,8 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
           <button type="button" aria-pressed={editor === 'lab'} onClick={() => setEditor('lab')}>Resilience Lab</button>
         </div>
         {editor === 'json' ? <label>Suite JSON<textarea rows={12} value={source} spellCheck={false} onChange={event => updateSource(event.target.value)}/></label> :
-          editor === 'lab' && visualSuite ? <ResilienceLab cases={visualSuite.cases} tasks={tasks} create={(suite, title) => {
+          editor === 'lab' && visualSuite ? <ResilienceLab key={selectedEnvironment} cases={visualSuite.cases} tasks={tasks}
+            properties={Object.fromEntries((retryProperties?.[selectedEnvironment] ?? []).map(row=>[row.key,row.value]))} create={(suite, title) => {
             if (!mayReplace()) return;
             openSource(formatSuite(suite));
             baseline.current = '';

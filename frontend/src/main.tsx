@@ -5076,7 +5076,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setActiveTab("configuration");
           setEventContractsOpen(false);
         } : undefined}/>}
-      {mypyUnitOpen && <MypyUnitDialog taskId={project.active_task_id} tasks={project.tasks} environment={project.active_environment} environments={Object.keys(project.properties)}
+      {mypyUnitOpen && <MypyUnitDialog taskId={project.active_task_id} tasks={project.tasks} retryProperties={project.properties} environment={project.active_environment} environments={Object.keys(project.properties)}
         initialSuite={entry?.mypyUnitSuite} draft={mypyUnitDraft} projectSuites={project.test_suites ?? {}}
         setProjectSuites={suites => setProject(current => {
           const next = {...current};
@@ -5972,8 +5972,21 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
     added[0].name = task.name;
   }
   const nextTasks = normalizeProject({ ...current, tasks: added, active_task_id: added[0].id }).tasks;
+  const properties = Object.fromEntries(Object.entries(current.properties).map(([env, existing]) => {
+    const rows = [...existing];
+    for (const row of generated.properties?.[env] ?? generated.properties?.local ?? []) {
+      if (!row.key.startsWith("publication.retry")) continue;
+      const previous = existing.find(item => item.key === row.key);
+      if (previous && (previous.value !== row.value || previous.data_type !== row.data_type)) {
+        throw new Error(`Review the existing ${row.key} property in ${env} before applying different retry defaults.`);
+      }
+      if (!previous) rows.push(row);
+    }
+    return [env, rows];
+  }));
   const candidate: Project = {
     ...current,
+    properties,
     ...(replacingProject ? {
       name: activityReferenceName(generated.name || current.name),
       description: generated.description ?? current.description,
@@ -5997,7 +6010,7 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   return { scope: mode, project: candidate, tasks: nextTasks, issues };
 }
 
-type AIDesignFileOptions = { roots?: { id: string; label: string }[]; worksheets?: string[]; sample?: boolean; error?: string };
+type AIDesignFileOptions = { roots?: { id: string; label: string }[]; worksheets?: string[]; ruleSheets?: string[]; sample?: boolean; error?: string };
 
 function readAIDesignFiles(files: File[]) {
   return Promise.all(files.map(file => new Promise<{ name: string; content: string }>((resolve, reject) => {
@@ -6161,9 +6174,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       if (!controller.signal.aborted) setBusy(false);
     }
   };
-  const generate = async () => {
+  const generate = async (fromWorkbook = false) => {
     if (newProject && !name) return;
-    if (!!sourceSchema !== !!targetSchema) {
+    if (!sourceSchema && targetSchema) {
       setError("Select both the source schema and target schema in Design file roles.");
       return;
     }
@@ -6185,6 +6198,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           ...(!jiraSeed && {router_framework: true}),
           current_task: scope === "task" ? currentTask : undefined, samples,
           design_file_roles: sourceSchema || hasWorkbooks ? {
+            infer_workbook_contracts: fromWorkbook,
             source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
             source_root: sourceRoot || undefined, target_root: targetRoot || undefined,
             mapping_workbooks: hasWorkbooks ? designFiles.filter(file => mappingWorkbooks.includes(file.name)).map(file => file.name) : undefined,
@@ -6194,7 +6208,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       const response = await fetch(jiraSeed ? "/api/ai/jira/design" : "/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
         body: JSON.stringify(jiraSeed ? { ...inputs, story: requirement.trim(), name, issue_key: jiraSeed.issueKey }
-          : { ...inputs, requirement: requirement.trim() }),
+          : { ...inputs, requirement: requirement.trim() || (fromWorkbook ? "Transform the source document into the target document." : "") }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "AI Build could not generate a design.");
@@ -6337,6 +6351,23 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
+          <details>
+            <summary>Skip requests using a filter or Excel worksheet</summary>
+            <p>Try <code>If orders.orderitem.qty=0 skip that request and end the flow.</code> A match on any item filters the entire request. Select the source JSON, XML or XSD. A target schema is optional for filters alone.</p>
+            <p>In an Excel worksheet named <b>Filters</b>, enter one rule per row under <b>Condition</b>, with an optional <b>Message</b>.</p>
+          </details>
+          <details>
+            <summary>Retry selected publication failures</summary>
+            <p>Add <code>Use retry properties. Limit retry time to 20 seconds.</code> to configure environment defaults and a retry deadline. Choose <code>On error log and rethrow.</code> or <code>On error log and return a fallback.</code> for a custom Router handler.</p>
+            <p>Try adding this sentence to your requirement. <code>Retry publication 3 times every 15 seconds only on timeouts, 429 and 503 with exponential backoff.</code></p>
+            <p>Open AI Retry checks in MYPYUnit to test recovery and excluded faults with simulated delays. Check that the destination can handle duplicates before deployment.</p>
+          </details>
+          <details>
+            <summary>Translate codes with Excel lookup sheets</summary>
+            <p>Add a worksheet named <b>Lookup Countries</b> with Key and Value headers. Format keys as text. Enter the following rules as plain text in the mapping worksheet.</p>
+            <p><code>{'LOOKUP(UPPER(TRIM(${country})), "Countries", "Unknown")'}</code> uses a fallback. Omit the fallback to flag unknown codes.</p>
+            <p><code>{'IF(AND(${active}, ${amount} >= 100), "Priority", "Standard")'}</code> combines multiple conditions. OR and NOT also work.</p>
+          </details>
           {!jiraSeed && <details>
             <summary>Send individual records or batches</summary>
             <p>Try “Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.” Omit the batch phrase for one send per item.</p>
@@ -6363,6 +6394,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             </select>
           </label>}
           <small>Describe rules in plain English, such as “Skip orders when status is CANCELLED” or “Amount must be positive”.</small>
+          {!jiraSeed && <details>
+            <summary>Build a flow from one Excel workbook</summary>
+            <p>Download the example, attach it under Add design files and select Build from workbook. Leave the prompt blank for a reusable subtask or describe the source and destination.</p>
+            <a href="/samples/ai-build-orders.xlsx" download>Download order mapping and filters</a>
+          </details>}
           <label>Add design files
             <small>Use JSON or XML examples, schemas, or Excel mapping workbooks.</small>
             <input type="file" multiple accept=".xsd,.xml,.json,.schema,.xlsx" disabled={busy} onChange={event => {
@@ -6431,7 +6467,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
                         {fileOptions.assets[file.name].worksheets?.map(sheet => <option key={sheet}>{sheet}</option>)}
                       </select>
                     </label>}
-                    {fileOptions?.assets[file.name]?.worksheets?.length === 0 && <small>No mapping worksheets.</small>}
+                    {fileOptions?.assets[file.name]?.ruleSheets?.length ? <small>Rule sheets · {fileOptions.assets[file.name].ruleSheets?.join(", ")}</small> :
+                      fileOptions?.assets[file.name]?.worksheets?.length === 0 && <small>No mapping worksheets.</small>}
                     {fileOptions?.assets[file.name]?.error && <small role="alert">{fileOptions.assets[file.name].error}</small>}
                   </>}
                 </div> : <span>{file.name}</span>}
@@ -6478,7 +6515,15 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               </li>)}
             </ul>}
           </div>}
-          <button className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={generate}>
+          {!jiraSeed && hasWorkbooks && !uploadedSchemas.length && <div>
+            <button type="button" className="generate-workbook-design primary" disabled={busy || (newProject && !name) || !mappingWorkbooks.length ||
+              (!!requirement.trim() && requirement.trim().length < 10) || !fileOptions || scope === "task"} onClick={() => generate(true)}>
+              <WandSparkles size={16}/> Build from workbook
+            </button>
+            <p>Generate JSON schemas from Source, Target and Transformation Rule. Use <code>items[].qty</code> for repeats. Add Source Type, Target Type, Sample Input and Sample Output for automatic checks.</p>
+            <small>Describe the transports above or leave the prompt empty for a reusable transformation. Review the generated design before applying.</small>
+          </div>}
+          <button className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={() => generate()}>
             <WandSparkles/> {busy ? "Generating…" : "Generate design preview"}
           </button>
           {(error || generated && !preview) && <p className="ai-builder-error" role="alert">
@@ -6492,10 +6537,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             {preview.proposal.project.test_suites && <details open>
               <summary>Generated MYPYUnit tests</summary>
               <p>Open MYPYUnit after applying. Routing checks use synthetic mocks for connectors, parsing and transformation.</p>
-              {Object.entries(preview.proposal.project.test_suites).map(([name, suite]) => <div key={name}>
-                <b>{name}</b>
+              {preview.proposal.project.test_suites['AI Resilience Lab'] && <p>Select <b>AI Resilience Lab</b> to verify nested faults, retry limits and whether the Router confirms delivery. Mocked retries simulate the configured waits.</p>}
+              {Object.entries(preview.proposal.project.test_suites).map(([name, suite]) => <details key={name} open={name==='AI Router checks'}>
+                <summary>{name} · {Array.isArray(suite.cases) ? suite.cases.length : 0} cases</summary>
                 <ul>{Array.isArray(suite.cases) && suite.cases.map((item, i) => <li key={i}>{item.name} · {item.mocks.length} mocks</li>)}</ul>
-              </div>)}
+              </details>)}
             </details>}
             {preview.proposal.activityReview && <details open={preview.proposal.activityReview.setup.length > 0}>
               <summary>Activity eligibility and setup</summary>

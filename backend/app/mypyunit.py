@@ -76,6 +76,8 @@ def validate_suite(project, suite):
         input_format = case.get('inputFormat', 'json')
         if type(case.get('traceInvocations', False)) is not bool:
             raise ValueError(f'Case {index}: traceInvocations must be a boolean')
+        if type(case.get('simulateRetryDelays', False)) is not bool:
+            raise ValueError(f'Case {index}: simulateRetryDelays must be a boolean')
         expects_rejection = case.get('expectedStatus') == 'input_rejected'
         if input_format == 'json' and not isinstance(case.get('input', {}), dict):
             raise ValueError(f'Case {index}: JSON input must be an object')
@@ -159,6 +161,7 @@ class Probes:
         self.order_targets = {attempt_key(row) for row in case.get('verifyOrder', [])}
         self.observed_order = []
         self.trace = [] if case.get('traceInvocations') else None
+        self.simulate_retry_delays = case.get('simulateRetryDelays') is True
         for index, rule in enumerate(case.get('assertions', []), 1):
             if rule.get('on', 'result') != 'result':
                 key = rule['task'], rule['activity'], rule.get('attempt', 1), rule['on']
@@ -194,8 +197,12 @@ class Probes:
                     mock = sequence[min(attempt, len(sequence)) - 1]
                 fault = mock.get('fault')
                 if fault is not None:
-                    raise fault_class(fault['message'], fault_type=fault.get('type', 'UserDefinedException'),
-                                      code=fault.get('code', ''), details=deepcopy(fault.get('details')))
+                    error = fault_class(fault['message'], fault_type=fault.get('type', 'UserDefinedException'),
+                                        code=fault.get('code', ''), details=deepcopy(fault.get('details')))
+                    if self.simulate_retry_delays:
+                        # Only the exception created for this mock carries the test clock.
+                        error._mypyunit_retry_trace = step if step is not None else {}
+                    raise error
                 result = deepcopy(mock['output'])
             else:
                 if self.mock_only and not self.isolated_activity(kind, config):

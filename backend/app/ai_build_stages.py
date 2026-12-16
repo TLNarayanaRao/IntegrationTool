@@ -209,13 +209,14 @@ def _declared_paths(requirement, label):
 def _success_path(task):
     from .models import Activity, is_event_activity
 
-    if task.get('groups') or any(edge.get('type', 'success') != 'success' for edge in task['transitions']):
+    if task.get('groups') or any(edge.get('type', 'success') not in ('success','error') for edge in task['transitions']):
         raise ValueError(f'{task["name"]}: describe one ordered success path so the build can place activities in the six stages.')
     by_id = {node['id']: node for node in task['activities']}
     starts = [node for node in by_id.values() if is_event_activity(Activity.model_validate(node))]
     if len(starts) != 1:
         raise ValueError(f'{task["name"]}: the staged flow needs one listener or Start.')
-    outgoing = {edge['source']: edge['target'] for edge in task['transitions']}
+    success = [e for e in task['transitions'] if e.get('type', 'success') == 'success']
+    outgoing = {edge['source']: edge['target'] for edge in success}
     path, seen = [], set()
     current = starts[0]
     while current and current['id'] not in seen:
@@ -224,9 +225,10 @@ def _success_path(task):
         current = by_id.get(outgoing.get(current['id']))
     detached = set(by_id).difference(seen)
     handlers = [node for node in task['activities'] if node['id'] in detached]
-    handler_edges = [item for item in task['transitions'] if item['source'] in detached and item['target'] in detached]
-    if current or len(outgoing) != len(task['transitions']) or any(node['type'] not in ('catch', 'throw', 'rethrow') for node in handlers) or (
-            handlers and not any(node['type'] == 'catch' for node in handlers)) or path[-1]['type'] not in ('end', 'http_response'):
+    handler_edges = [item for item in task['transitions'] if item['source'] in detached or item['type'] == 'error']
+    if (current or len(outgoing) != len(success) or any(e['target'] not in detached for e in handler_edges)
+            or any(node['type'] not in ('catch', 'throw', 'rethrow', 'log', 'end', 'http_response') for node in handlers)
+            or path[-1]['type'] not in ('end', 'http_response')):
         raise ValueError(f'{task["name"]}: the staged flow needs one connected success path to End or HTTP Send Response.')
     return path, handlers, handler_edges
 
@@ -260,6 +262,36 @@ def _generated_acknowledgement(entry):
     return None
 
 
+def retry_options(tail):
+    """Restrict retries to explicitly named faults, never widen a malformed list."""
+    clause = re.split(r'[.!?;\n]', tail, maxsplit=1)[0].strip(' ,')
+    extra = {}
+    backoff = re.search(r'\b(?:with|using) (?:an? )?(fixed|exponential) backoff\b', clause, re.I)
+    if backoff:
+        extra['retryBackoff'] = backoff[1].lower()
+        clause = (clause[:backoff.start()] + clause[backoff.end():]).strip(' ,')
+    condition = re.match(r'^(?:only )?(?:on|for)\s+(.+)$', clause, re.I)
+    if condition:
+        names = {'timeouts': 'TimeoutError', 'timeout': 'TimeoutError', 'timeout error': 'TimeoutError',
+                 'connection loss': 'ConnectionError', 'connection errors': 'ConnectionError',
+                 'connection error': 'ConnectionError', 'rate limits': '429', 'rate limiting': '429',
+                 'service unavailable': '503', 'bad gateway': '502', 'gateway timeout': '504'}
+        selected = []
+        for raw in re.split(r'\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)\s*', condition[1].lower()):
+            label = re.sub(r'^http(?: status)?\s+', '', raw.strip())
+            value = label if re.fullmatch(r'[45]\d\d', label) else names.get(label)
+            if not value:
+                raise ValueError(f'Unrecognized publication retry condition {raw!r}. Use timeouts, connection errors or HTTP status codes.')
+            if value not in selected:
+                selected.append(value)
+        if len(selected) > 10:
+            raise ValueError('Choose up to ten publication retry conditions.')
+        extra['retryFaultTypes'] = ','.join(selected)
+    elif re.search(r'\b(?:on|only|except|excluding|unless|backoff)\b', clause, re.I):
+        raise ValueError('Use “Retry publication twice every 2 seconds only on timeouts, 429 and 503 with exponential backoff.”')
+    return extra
+
+
 def apply_publication_retry(proposal, requirement, publication):
     match = re.search(r'(?<!do not )(?<!never )(?<!without )(?<!don\x27t )\bretry (?:the )?(?:publication|publisher|delivery|send) '
                       r'(?:up to )?(once|twice|\d{1,4} times?)\b(?: (?:every|after) (\d{1,6}) seconds?)?', requirement, re.I)
@@ -269,15 +301,18 @@ def apply_publication_retry(proposal, requirement, publication):
     seconds = int(match[2] or 1)
     if count > 100 or seconds > 86400:
         raise ValueError('Publication retries support up to 100 retries and 86400 seconds between attempts.')
+    options = retry_options(requirement[match.end():])
     configured = []
     for item in publication:
         config = item['config']
         if outbound_activity(item['type'], config.get('operation', '')):
-            config.setdefault('advanced', {}).update(retryEnabled=count > 0, retryCount=count, retryIntervalSeconds=seconds)
+            config.setdefault('advanced', {}).update(retryEnabled=count > 0, retryCount=count, retryIntervalSeconds=seconds, **options)
             configured.append(item['name'])
     if configured:
         proposal.setdefault('planningDecisions', []).append(
-            f'Applied {count} retries at {seconds}s intervals to {", ".join(configured)}. Check duplicate delivery handling before deployment.')
+            f'Applied {count} retries with {options.get("retryBackoff", "fixed")} backoff starting at {seconds}s '
+            f'to {", ".join(configured)} for {options.get("retryFaultTypes", "all eligible faults")}. '
+            'Check duplicate delivery handling before deployment.')
     else:
         proposal.setdefault('planningDecisions', []).append('No outbound Publication activity supports the requested retries.')
 
@@ -334,7 +369,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     keys = _declared_paths(requirement, 'business keys?')
     explicit_transactions = _declared_paths(requirement, r'transaction[ -]?id(?: field)?')
     schema_transactions = []
-    if assets and 'contracts' in assets:
+    if assets and ('contracts' in assets or assets.get('filterSchemas')):
         from .mapper_assistant import fields
         paths = [item['path'] for item in fields(assets.get('sourceMapping', assets['source'][0]))
                  if item['type'] in ('string', 'integer', 'number') and not item['repeats']]
@@ -452,6 +487,25 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)
         source_field = SOURCES.get((source['type'], source['config'].get('operation')))
         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
+        if assets and assets.get('filterSchemas'):
+            shape, xsd, root, kind, _ = assets['source']
+            project.setdefault('schemas', []).extend(assets['filterSchemas'])
+            if not parsed:
+                if (terminal['type'] == 'http_response' and terminal['config'].get('inputMappings', {}).get('body') == '${last.body}'
+                        and not stages['Publication'] and not stages['Transformation']):
+                    terminal['config']['inputMappings']['body'] = '${last}'
+                parsed = node('Parse-' + kind.upper(), kind, {'operation': 'parse'})
+                router_steps.append(parsed)
+            if parsed['type'] != kind and not (xsd and parsed['type'] == 'json'):
+                raise ValueError('Choose a source contract matching the Router parser.')
+            cfg = parsed['config']
+            cfg.update(schemaId=assets['filterSchemas'][0]['id'], validateOutput=True)
+            if xsd:
+                cfg.update(schemaText=xsd, rootElement=root, nilAsNull=True)
+                if parsed['type'] == 'json':
+                    cfg.update(schemaType='XSD', xsdTreeOutput=True)
+            if parsed['type'] == 'json':
+                cfg['unwrapDocumentEnvelope'] = False
         if parsed and source_field and parsed['type'] in ('json', 'xml') and router_steps.index(parsed) > (
                 router_steps.index(source) if source in router_steps else -1):
             cfg = parsed['config']
@@ -506,7 +560,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             raise ValueError(f'{task["name"]}: rules need structured request fields. Add Parse JSON or Parse XML before checking the request, or attach the source and target contracts.')
         request_path = request[:-1] + '.'
         transaction_paths = transactions or (
-            ['transactionId'] if not (assets and 'contracts' in assets) and
+            ['transactionId'] if not (assets and 'source' in assets) and
             (parsed and parsed['type'] == 'json' or source['type'] in ('http_listener', 'rest')) else []
         )
         transaction = (f'string(coalesce({", ".join(request_path + path + "}" for path in transaction_paths)}, uuid()))'
@@ -519,7 +573,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             router_logs.append(node('Log-Request', 'log', {'operation': 'write', 'level': 'INFO',
                                     'inputMappings': {'message': message, **({'payload': business_keys} if keys else {})}}))
 
-        source_contract = {}
+        source_contract = assets['source'][0] if assets and assets.get('filterSchemas') else {}
         target_contract = {}
         source_asset = (parsed or {}).get('config', {}).get('schemaId')
         target_asset = None
@@ -719,6 +773,9 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                 router_flow.append(rejected)
                 router_edges.append(edge(junction, rejected, 'success_condition', f'{_ref(main["id"], "status")} = {json.dumps(status)}'))
         position(router_flow)
+        moved = {edge['source'] for edge in handler_edges} - {a['id'] for a in [*router_flow, *handlers]}
+        if moved:
+            raise ValueError('An error transition crosses task boundaries. Use a Router Catch or add the handler inside the subtask.')
         task.update(name='Router' if len(roots) == 1 else f'Router-{index}',
                     activities=[*router_flow, *handlers], transitions=[*router_edges, *handler_edges])
     root_ids = {task['id'] for task in roots}
@@ -736,10 +793,12 @@ def _rule_steps(name, start, accepted, rules, node, edge):
     checks = [start] + [node(f'{name}-Check-{i}', 'basic', {'operation': 'empty'}) for i in range(2, len(rules) + 1)]
     steps, edges = [*checks, accepted], []
     for i, (condition, reason) in enumerate(rules):
+        if name == 'Filters' and '${input.request.' in condition:
+            condition = f'any-item({condition})'
         check, following = checks[i], (checks + [accepted])[i + 1]
         log = node(f'{name}-Reject-{i + 1}', 'log', {'operation': 'write', 'level': 'INFO' if name == 'Filters' else 'WARN',
             'inputMappings': {'message': f'concat({json.dumps(label + (": " + reason if reason else "") + ". transactionId=")}, ${{input.transactionId}})'}})
-        rejected = node(f'{name}-End-Rejected-{i + 1}', 'end', {'inputMappings': {'rejected': True, 'status': status,
+        rejected = node(f'{name}-End-Rejected-{i + 1}', 'end', {'inputMappings': {'rejected': True, 'status': json.dumps(status),
                         'transactionId': '${input.transactionId}', 'reason': json.dumps(reason or label)}})
         log['position']['y'] = rejected['position']['y'] = 270
         steps.extend([log, rejected])

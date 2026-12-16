@@ -23,7 +23,7 @@ COMPARISONS = {
 FIELD = r'`[^`]+`|[A-Za-z_@][\w@.-]*(?: [A-Za-z_][\w-]*){0,4}?'
 QUALIFY = re.compile(rf'^(?P<field>{FIELD})\s+(?:must\s+(?:be\s+)?|to\s+be\s+)?(?:is\s+)?(?P<qualifier>not empty|present|required|missing|empty|non-positive|non-negative|positive|negative)$', re.I)
 OPERATOR = '|'.join(re.escape(operator) for operator in COMPARISONS)
-COMPARE = re.compile(rf'^(?P<field>{FIELD})\s*(?:(?:must\s+be|to\s+be|be)\s+)?(?:is\s+(?=(?:{OPERATOR})\s))?(?P<op>{OPERATOR})(?!\w)\s*(?P<value>.+)$', re.I)
+COMPARE = re.compile(rf'^(?P<field>{FIELD})\s*(?:(?:must\s+be|to\s+be|be)\s+)?(?:is\s+(?=(?:{OPERATOR})\s))?(?P<op>{OPERATOR})(?:(?<=[=<>])|(?!\w))\s*(?P<value>.+)$', re.I)
 ATOM = re.compile(rf'(?P<literal>{QUOTED}|[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b)|(?P<ref>\$\{{input\.(?:request|enrichment)(?:\.[^}}]+)?\}})|(?P<op>>=|<=|!=|==|[=<>])', re.I)
 OUTCOMES = ('accepted', 'filtered', 'validation-failed')
 
@@ -39,6 +39,7 @@ def _parts(text, pattern):
 
 def _path(field):
     field = field.strip('`')
+    field = re.sub(r'^input\.request\.', 'request.', field, flags=re.I)
     if field.lower().startswith('the '):
         field = field[4:]
     if ' ' in field:
@@ -83,6 +84,17 @@ def _clause(text):
 
 def infer_rule(sentence):
     sentence = re.sub(r'^(?:\s*[-*]\s+|\s*\d+[.)]\s+)', '', sentence).strip()
+    # Accept condition-first instructions, including compact workbook notation.
+    condition_first = re.fullmatch(
+        r'(?:(?:if|when)\s+)?(.+?)\s*,?\s+(?:then\s+)?(?:skip|drop|discard|filter out|ignore)\s+'
+        r'(?:(?:this|that|the|entire|whole|incoming|input)\s+)*(?:request|message|order|record|document)'
+        r'(?:\s+and\s+(?:end|stop|terminate)\s+(?:(?:the|this)\s+)?(?:flow|process|processing))?', sentence, re.I)
+    if condition_first:
+        condition = re.sub(r'^(?:from (?:the )?input request[, ]+)?(?:if |when )?(?:any )?(?:element |field )?',
+                           '', condition_first[1], flags=re.I)
+        sentence = 'Skip when ' + condition
+    if re.match(r'^(?:filter|skip|drop|discard|ignore)\b', sentence, re.I):
+        sentence = re.sub(r'\s+and\s+(?:end|stop|terminate)\s+(?:(?:the|this)\s+)?(?:flow|process|processing)$', '', sentence, flags=re.I)
     reverse = re.fullmatch(r'if\s+(.+),\s*(?:then\s+)?(skip|drop|filter out|reject)\b.*', sentence, re.I)
     if reverse:
         sentence = f'{reverse[2]} when {reverse[1]}'
@@ -109,6 +121,8 @@ def infer_rule(sentence):
         body = f'status is {shorthand[1].upper()}'
     elif subject:
         body = body[subject.end():]
+        if stage == 'Filters':
+            body = re.sub(r'^any\s+(?=[\w@-]+\.)', '', body, flags=re.I)
     condition = ' '.join(f'{_clause(text.strip())} {join}'.rstrip() for text, join in _parts(body, JOINS))
     return stage, f'not ({condition})' if invert else condition
 
@@ -155,7 +169,7 @@ def _candidate_values(stage_rules):
     return {path: list(dict.fromkeys(json.dumps(v) for v in values))[:8] or ['true', 'false'] for path, values in values.items()}
 
 
-def generate_policy_samples(stage_rules):
+def generate_policy_samples(stage_rules, source_shape=None):
     from .mapper import evaluate_condition, get_path, set_path
     from .models import AIBuildSample
 
@@ -181,9 +195,17 @@ def generate_policy_samples(stage_rules):
             fixture = {'request': {}}
             for path, value in zip(paths, assignment):
                 set_path(fixture, path, json.loads(value))
+            def shape_arrays(value, schema):
+                if isinstance(schema, dict) and schema.get('type') == 'array':
+                    return [shape_arrays(value, schema.get('items'))]
+                if isinstance(value, dict) and isinstance(schema, dict):
+                    return {k: shape_arrays(v, schema.get('properties', {}).get(k)) for k, v in value.items()}
+                return value
+            fixture['request'] = shape_arrays(fixture['request'], source_shape)
             resolve = lambda text: get_path(fixture, text[8:-1]) if text.startswith('${input.') else _value(text)
             outcome = next((status for stage, status in zip(('Filters', 'Validations'), OUTCOMES[1:])
-                            if any(evaluate_condition(condition, resolve) for condition, _ in stage_rules.get(stage, []))), 'accepted')
+                            if any(evaluate_condition(f'any-item({condition})' if stage == 'Filters' else condition, resolve)
+                                   for condition, _ in stage_rules.get(stage, []))), 'accepted')
             if outcome not in cases:
                 cases[outcome] = AIBuildSample(name=f'Generated {outcome}', content=json.dumps(fixture, indent=2), expected_outcome=outcome)
             if len(cases) == len(desired):

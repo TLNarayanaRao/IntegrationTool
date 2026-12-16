@@ -1,0 +1,20 @@
+{
+  "orders": [
+    {
+      "items": [
+        {
+          "sku": " ab ",
+          "amount": 125,
+          "active": true,
+          "currency": "USD"
+        },
+        {
+          "sku": "xx",
+          "amount": 10,
+          "active": false,
+          "currency": "JPY"
+        }
+      ]
+    }
+  ]
+}

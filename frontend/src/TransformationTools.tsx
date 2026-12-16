@@ -1,4 +1,5 @@
-import {useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
+import LookupTableEditor from './LookupTableEditor';
 import { studioObjectName } from './studioObjectName';
 import './transformation-tools.css';
 
@@ -19,7 +20,9 @@ export default function TransformationTools({config, sampleInputText, setConfig,
   const [name, setName] = useState('Regression-case'), [input, setInput] = useState(currentSample);
   const [expected, setExpected] = useState(generatedJson);
   const [expectFailure, setExpectFailure] = useState(false), [expectedError, setExpectedError] = useState('');
-  const [tables, setTables] = useState(JSON.stringify(config.lookupTables || {}, null, 2));
+  const savedTables = useMemo(()=>JSON.stringify(config.lookupTables || {}, null, 2), [config.lookupTables]);
+  const [tables, setTables] = useState(savedTables);
+  useEffect(() => setTables(savedTables), [savedTables]);
   const [templateName, setTemplateName] = useState(config.templateName || 'Transformation'), [version, setVersion] = useState(config.templateVersion || '1.0.0');
   const [report, setReport] = useState<any>(null), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const cases = config.testCases || [];
@@ -61,7 +64,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
     try {
       const value = JSON.parse(tables);
       if (!value || Array.isArray(value) || typeof value !== 'object' || Object.values(value).some(item => !item || Array.isArray(item) || typeof item !== 'object')) throw new Error('Each named lookup table must be a JSON object');
-      setConfig({lookupTables:value}); setMessage('Lookup tables saved.');
+      setConfig({lookupTables:value}); setTables(JSON.stringify(value, null, 2)); setMessage('Lookup tables saved.');
     } catch (error:any) {setMessage(error.message);}
   };
   const exportTemplate = () => run(async () => {
@@ -103,7 +106,12 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{item.name}{item.expectedError ? ' · Expected error' : ''}</b><button type="button" disabled={busy} onClick={()=>loadCase(item)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
     </details>
     <details><summary>Lookup tables and execution limits</summary>
-      <label>Named lookup tables JSON<textarea aria-label="Lookup tables JSON" value={tables} onChange={event=>setTables(event.target.value)}/></label><button type="button" onClick={saveTables}>Save tables</button>
+      <LookupTableEditor tables={config.lookupTables || {}} disabled={tables !== savedTables}
+        onSave={lookupTables => {setConfig({lookupTables});setReport(null);setMessage('Lookup tables updated. Run the mapping again.');}}/>
+      <details><summary>Advanced JSON editor</summary>
+        <label>Named lookup tables JSON<textarea aria-label="Lookup tables JSON" value={tables} onChange={event=>setTables(event.target.value)}/></label><button type="button" onClick={saveTables}>Save tables</button>
+        <button type="button" disabled={tables === savedTables} onClick={()=>setTables(savedTables)}>Discard JSON edits</button>
+      </details>
       <p>Use lookupTable(${'{'}input.code{'}'}, "countries", "Unknown") in a mapping. Keys are case-sensitive.</p>
       {[['maxIterations','Maximum evaluation steps',100000],['maxExecutionMs','Execution limit (ms)',30000],['maxOutputSizeKb','Output limit (KB)',0]].map(([key,label,fallback])=><label key={String(key)}>{label}<input type="number" min={key==='maxOutputSizeKb'?0:1} value={config[String(key)] ?? fallback} onChange={event=>{const value=Number(event.target.value); if(Number.isInteger(value)&&value>=(key==='maxOutputSizeKb'?0:1))setConfig({[String(key)]:value});}}/></label>)}
     </details>
