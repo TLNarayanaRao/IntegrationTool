@@ -17,6 +17,40 @@ from app.transformation import differences, execute_batches, read_template, run_
 
 
 class TransformationCapabilityTests(unittest.TestCase):
+    def test_record_tools_and_string_edge_cases(self):
+        rows = [{'id': 1, 'cost': {'amount': 0.1}}, {'id': '2', 'cost': {'amount': 0.2}}, {'id': 3}]
+        self.assertEqual(apply_function('sumBy', rows, ['cost.amount']), 0.3)
+        self.assertEqual(apply_function('indexBy', rows, ['id']), {str(row['id']): row for row in rows})
+        with self.assertRaisesRegex(ValueError, 'record 4'):
+            apply_function('indexBy', [*rows, {'id': '1'}], ['id'])
+        self.assertEqual(apply_function('indexBy', [*rows, {'id':'1'}], ['id','last'])['1'], {'id':'1'})
+        with self.assertRaisesRegex(ValueError, 'record 1'):
+            apply_function('sumBy', [{'price':'3'}], ['price'])
+        self.assertEqual(apply_function('translate','abcabc',['abac','XY']), 'XYXY')
+        self.assertEqual(apply_function('substring','abcdef',[1,-1]), '')
+        self.assertEqual(apply_function('substringBefore','abc',['']), '')
+        self.assertEqual(apply_function('substringAfter','abc',['']), 'abc')
+        self.assertEqual(apply_function('sumBy',[{'v':9007199254740993}],['v']),9007199254740993)
+
+    def test_saved_xml_and_json_cases(self):
+        config = {'mappings':[{'target':'Order.name','source':'${last.names}'}],
+                  'targetSchema':'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:orders" elementFormDefault="qualified"><xs:element name="Order"><xs:complexType><xs:sequence><xs:element name="name" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'}
+        case = {'input':{'names':['Ada','Grace']}, 'expectedXml':'<o:Order xmlns:o="urn:orders"><o:name>Ada</o:name><o:name>Grace</o:name></o:Order>'}
+        config['testCases'] = [case]
+        self.assertTrue(run_cases(config)['passed'])
+        mismatch = run_cases(config,[{**case, 'expectedXml':case['expectedXml'].replace('Grace','Lin')}])
+        self.assertIn('/Order/name[2]',mismatch['results'][0]['error'])
+        for compiler in (raw_python_files,engine_python_files):
+            run = self.run_archive(compiler,self.project(config),['run_tests.py'])
+            self.assertEqual(run.returncode,0,run.stderr + run.stdout)
+        raw = {'mappings':[{'target':'val','source':'${last}'}], 'sampleSource':{'stageInput':True}}
+        self.assertTrue(run_cases(raw,[{'inputJson':'"<a/>"','expected':{'val':'<a/>'}}])['passed'])
+        for invalid in ('{"id":1,"id":2}', 'NaN', '1e999'):
+            self.assertFalse(run_cases(raw,[{'inputJson':invalid,'expectedError':'number'}])['passed'])
+        large = run_cases({'mappings':[{'target':'ids','constant':list(range(300))}]},[{'input':{},'expected':{'ids':[]}}])
+        self.assertTrue(large['results'][0]['differencesTruncated'])
+        self.assertEqual(len(large['results'][0]['differences']),100)
+
     def test_json_patterns_formats_properties_and_conditional_contracts(self):
         schema = {'type':'object', 'patternProperties':{'^code_':{'type':'string','pattern':'^[A-Z]{2}$'}}, 'additionalProperties':False}
         self.assertEqual(validate_output({'code_country':'US'},schema), [])

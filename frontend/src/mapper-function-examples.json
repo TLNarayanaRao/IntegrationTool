@@ -73,6 +73,8 @@
   "chunks": {"args": [[1, 2, 3, 4, 5], 2], "result": [[1, 2], [3, 4], [5]]},
   "joinBy": {"args": [[{"id": 1, "name": "Ada"}], [{"id": 1, "team": "Sales"}], "id", "id"], "result": [{"id": 1, "name": "Ada", "team": "Sales"}]},
   "group": {"args": [[{"product": "A", "id": 1}, {"product": "B", "id": 2}, {"product": "A", "id": 3}], "product"], "result": [[{"product": "A", "id": 1}, {"product": "A", "id": 3}], [{"product": "B", "id": 2}]]},
+  "indexBy": {"args": [[{"id":"A","qty":2},{"id":"B","qty":3}],"id"], "result":{"A":{"id":"A","qty":2},"B":{"id":"B","qty":3}}},
+  "sumBy": {"args": [[{"cost":{"amount":12.5}},{"cost":{"amount":7.25}}],"cost.amount"], "result":19.75},
   "top": {"args": [[7, 2, 9, 3], 2], "result": [9, 7]},
   "distinctValues": {"args": [[2, 1, 2]], "result": [2, 1]},
   "sort": {"args": [[3, 1, 2]], "result": [1, 2, 3]},

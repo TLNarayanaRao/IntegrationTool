@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import math
 import time
 from itertools import islice
 from .mapper import execute, flatten_schema, validate_output
@@ -73,6 +74,9 @@ def _sample_document(config, value, sample_format=None):
             value = value.get('structuredDocument', value)
         input_value = {'request': value, 'value': value, 'original': input_value} if source.get('stageInput') else value
     shape = config.get('sourceSchema')
+    if isinstance(source_schema, str) and source_schema.lstrip().startswith(('{', '[')):
+        # The schema editor sends text, while saved tasks normally store an object.
+        shape = json.loads(source_schema)
     properties = shape.get('properties') if isinstance(shape, dict) else None
     array_field = properties.get('value') if isinstance(properties, dict) else None
     array_view = isinstance(array_field, dict) and array_field.get('type') == 'array'
@@ -102,13 +106,43 @@ def test_mapping(config, value, *, executor=execute, collect_rule_errors=False, 
     return {'output': result, 'valid': not errors, 'validationErrors': errors, **diagnostics}
 
 
+def preview_output(config, mapped):
+    """Use the same serialized document in Map & Test and saved XML assertions."""
+    output = mapped['output']
+    schema = config.get('targetSchema') or config.get('targetSchemaText')
+    if config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('nativeXmlOutput'):
+        return output['xmlString'], 'xml'
+    if isinstance(output, str):
+        return output, 'xml' if output.lstrip().startswith('<') else 'text'
+    if mapped['valid'] and isinstance(schema, str) and schema.lstrip().startswith('<'):
+        from .data_formats import DataFormats, render_xsd_value, xsd_shape
+        bundle = DataFormats.schema_bundle({
+            '_formatSchemaPath': config.get('xmlTargetSchemaPath', ''),
+            '_formatSchemaAssets': (config.get('xmlSchemaDocuments') or {}).items(),
+        }, {}, schema)
+        shape = xsd_shape(schema, bundle=bundle)
+        value = output.get(shape['xml']['name'], output) if isinstance(output, dict) else output
+        return render_xsd_value(shape, value, pretty=True, default_namespace=True), 'xml'
+    return json.dumps(output, indent=2, ensure_ascii=False, allow_nan=False), 'json'
+
+
 def case_json(case, field):
     if field + 'Json' not in case:
         return case[field]
     text = case[field + 'Json']
     if not isinstance(text, str) or len(text) > 64 * 1024:
         raise ValueError(f'{field.capitalize()} JSON must be text of at most 65,536 characters')
-    return json.loads(text)
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError(f'Duplicate JSON key in {field}')
+        return result
+    def invalid(_):
+        raise ValueError(f'Non-finite number in {field}')
+    def finite(token):
+        number = float(token)
+        return number if math.isfinite(number) else invalid(token)
+    return json.loads(text.removeprefix('\ufeff'), object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
 
 
 def differences(expected, actual, path='$', limit=100):
@@ -126,6 +160,7 @@ def differences(expected, actual, path='$', limit=100):
                 else: walk(wanted[key], received[key], child)
         elif isinstance(wanted, list) and isinstance(received, list):
             for index in range(max(len(wanted), len(received))):
+                if len(result) >= limit: break
                 child = f'{current}/{index}'
                 if index >= len(received): add('missing', child, wanted[index])
                 elif index >= len(wanted): add('unexpected', child, received=received[index])
@@ -146,29 +181,45 @@ def run_cases(config, cases=None):
         if not isinstance(case, dict): raise ValueError('Each test case must be an object')
         name = case.get('name') or f'Case {index + 1}'
         expected_error = case.get('expectedError')
+        xml = 'expectedXml' in case
+        if xml and (not isinstance(case['expectedXml'], str) or not 0 < len(case['expectedXml']) <= 65536
+                    or any(key in case for key in ('expected', 'expectedJson', 'expectedError'))):
+            raise ValueError(f'{name}: use only expectedXml with up to 65,536 characters')
         if 'expectedError' in case:
             if not isinstance(expected_error, str) or not expected_error.strip() or len(expected_error) > 512:
                 raise ValueError(f'{name}: enter an expected error of at most 512 characters')
             if 'expected' in case or 'expectedJson' in case:
                 raise ValueError(f'{name}: choose either expected output or an expected error')
-        elif 'expected' not in case and 'expectedJson' not in case:
+        elif not xml and 'expected' not in case and 'expectedJson' not in case:
             raise ValueError(f'{name}: expected output is required')
         try:
             sample = case_json(case, 'input') if 'inputJson' in case else case.get('input')
-            expected = case_json(case, 'expected') if not expected_error else None
+            expected = case['expectedXml'] if xml else case_json(case, 'expected') if not expected_error else None
         except Exception as error:
             results.append({'name': name, 'passed': False, 'differences': [], 'error': str(error)})
             continue
         try:
-            mapped = test_mapping(config, sample)
+            mapped = test_mapping(config, sample, sample_format='json' if 'inputJson' in case else None)
         except Exception as error:
             passed = isinstance(error, ValueError) and bool(expected_error and expected_error.casefold() in str(error).casefold())
             results.append({'name': name, 'passed': passed, 'differences': [], 'error': str(error)})
             continue
-        changes = [] if expected_error else differences(expected, mapped['output'])
+        if xml:
+            from .ai_output_check import first_output_difference
+            try:
+                text, kind = preview_output(config, mapped)
+                problem = first_output_difference(expected, text, 'xml', {}) if kind == 'xml' else 'Expected XML output.'
+            except Exception as error:
+                problem = f'XML comparison failed: {error}'
+            if problem:
+                results.append({'name':name, **mapped, 'passed':False, 'differences':[], 'error':problem})
+                continue
+        changes = [] if expected_error or xml else differences(expected, mapped['output'], limit=101)
         passed = (any(expected_error.casefold() in error.casefold() for error in mapped['validationErrors'])
                   if expected_error else mapped['valid'] and not changes)
-        result = {'name': name, **mapped, 'differences': changes, 'passed': passed}
+        result = {'name': name, **mapped, 'differences': changes[:100], 'passed': passed}
+        if len(changes) > 100:
+            result['differencesTruncated'] = True
         if expected_error and not passed:
             result['error'] = f'Expected a mapping or validation error containing: {expected_error}'
         results.append(result)
@@ -194,6 +245,7 @@ def schema_impact(previous, current, mappings=None):
 
 ASSET_KEYS = ('mappings', 'targetSchema', 'targetSchemaText', 'sourceSchema', 'sourceSchemaText', 'lookupTables', 'testCases', 'maxIterations', 'maxExecutionMs', 'maxOutputSizeKb', 'nullPolicy', 'typeCoercion', 'customFunctions', 'copyNil', 'removeEmptyStructures', 'trimStrings', 'defaultValue', 'onMappingError', 'validateOutput', 'maxSuiteMs', 'maxBatchSizeKb', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'xpathVersion', 'nativeXmlOutput')
 ASSET_KEYS += ('generatedXmlBinding', 'xmlBindingPreferences', 'xmlTargetSchemaPath', 'xmlSchemaDocuments', 'sourceCoercions')
+ASSET_KEYS += ('sampleSource', 'xmlSourceSchemaPath')
 
 
 def template(config, name, version):

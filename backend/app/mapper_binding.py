@@ -138,7 +138,8 @@ def _binding_xpath_namespaces(mappings):
 
 
 def generate_binding(mappings, schema='', source_schema='', *, preferences=None, _legacy=False,
-                     _legacy_group_keys=False, _legacy_active_rules=False, _xpath_namespaces=None):
+                     _legacy_group_keys=False, _legacy_active_rules=False, _xpath_namespaces=None,
+                     _allow_record_tools=True):
     if not isinstance(mappings, list) or not mappings or len(mappings) > 5000:
         raise ValueError('A generated binding needs 1 to 5000 mapping rules')
     if any(not isinstance(rule, dict) for rule in mappings):
@@ -169,7 +170,10 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
     fields, namespace, qualified = _contract(schema, 'target')
     source_fields, source_namespace, source_qualified = _contract(source_schema, 'source')
     nsmap = {'xsl': XSL[1:-1], 'mina': META}
-    document_functions = any(re.search(r'\b' + name + r'\b', json.dumps(binding_rules).replace('-', ''), re.I) for name in DOCUMENT_FUNCTIONS)
+    serialized_rules = json.dumps(binding_rules).replace('-', '')
+    record_tools = _allow_record_tools and bool(re.search(r'\b(?:indexby|sumby)\(|"name": "(?:indexby|sumby)"', serialized_rules, re.I))
+    document_names = DOCUMENT_FUNCTIONS | {'indexby', 'sumby'} if record_tools else DOCUMENT_FUNCTIONS
+    document_functions = record_tools or any(re.search(r'\b' + name + r'\b', serialized_rules, re.I) for name in DOCUMENT_FUNCTIONS)
     if document_functions: nsmap.update(DOCUMENT_NAMESPACES)
     if preferences is not None:
         if not isinstance(preferences, dict) or any(key not in {'implicitExistence', 'omitOptionalNil', 'copyNil'}
@@ -185,7 +189,7 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
     metadata.text = json.dumps({'mappings': mappings, 'schema': schema, 'sourceSchema': source_schema,
                                **({'preferences': preferences} if preferences is not None else {})},
                                ensure_ascii=True, allow_nan=False)
-    if document_functions: install_document_functions(binding)
+    if document_functions: install_document_functions(binding, record_tools=record_tools)
     template = etree.SubElement(binding, XSL + 'template', match='/')
     def source_path(path):
         if isinstance(path, str) and path.startswith('${') and path.endswith('}'):
@@ -350,7 +354,7 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
             if isinstance(source, str) and re.fullmatch(r'[+-]?\d+(?:\.\d+)?', source):
                 return source
             call = re.fullmatch(r'([A-Za-z][\w-]*)\((.*)\)', str(source), re.S)
-            if call and call[1].lower().replace('-', '') in DOCUMENT_FUNCTIONS:
+            if call and call[1].lower().replace('-', '') in document_names:
                 args = _function_arguments(call[2])
                 if not args: raise ValueError(f'{target}: document function requires an input')
                 return "md:call(" + _literal(call[1].lower().replace('-', '')) + ', ' + value(args[0]) + ', [' + ', '.join(value(arg) for arg in args[1:]) + '])'
@@ -400,7 +404,7 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
         for function in rule.get('functions', []):
             name = function if isinstance(function, str) else function.get('name', '') if isinstance(function, dict) else ''
             key = str(name).lower().replace('-', '')
-            if key in DOCUMENT_FUNCTIONS:
+            if key in document_names:
                 args = function.get('args', []) if isinstance(function, dict) else []
                 if not isinstance(args, list): raise ValueError(f'{target}: function arguments must be an array')
                 expression = 'md:call(' + _literal(key) + ', ' + expression + ', [' + ', '.join(
@@ -503,7 +507,8 @@ def reopen_binding(stylesheet):
             generated = parse_xml(generate_binding(data['mappings'], data['schema'], data['sourceSchema'],
                                                    preferences=data.get('preferences'), _legacy=legacy,
                                                    _legacy_group_keys=legacy_group_keys, _legacy_active_rules=legacy_active_rules,
-                                                   _xpath_namespaces=namespaces))
+                                                   _xpath_namespaces=namespaces,
+                                                   _allow_record_tools=binding.find(XSL + "function[@name='md:record-tool']") is not None))
         except ValueError:
             continue
         if canonical == etree.tostring(generated, method='c14n'):

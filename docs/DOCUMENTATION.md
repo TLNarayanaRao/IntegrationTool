@@ -573,6 +573,12 @@ For an XML flow generated from an XSD, Map & Test also accepts a matching
 JSON object with or without the XSD root wrapper. It validates and prepares
 the sample before running the formulas. **Copy errors** copies the error
 summary and the reported field diagnostics.
+
+Under **Saved transformation tests**, select **Use current input and generated output** after a successful run. This captures the pair for review. Give the case a unique name and select **Save case**. Saving under an existing case name updates it. Keep sensitive production data out of saved fixtures. **Run case** checks one example, **Run saved suite** checks all examples, and **Rerun failed cases** checks the failures from the last run. The report shows how many cases ran. Rerun the complete suite before deployment.
+
+Expected output accepts JSON or XML. JSON checks distinguish missing values from null, preserve integer identifiers and show the first 100 differences. XML checks compare element and attribute namespaces, child order, values and repeated elements. Prefix spelling and indentation between elements can differ. An XML mismatch reports the first differing path. Exported Python projects can run these saved checks with `python run_tests.py` from the extracted project directory.
+
+Use `indexBy(${last.orders}, "id")` to create an object keyed by order ID. It rejects missing and duplicate keys. Supply `"first"` or `"last"` as the third argument to choose which duplicate to keep. Integer keys become strings. Use `sumBy(${last.orders}, "cost.amount")` to total a numeric field. It skips missing and null amounts and reports the record number for invalid values. Text numbers require an explicit conversion first.
 AI Build uses the selected contract to discover nested fields and repeats.
 XSD attributes use `@name` and simple content uses `#text`. XML and JSON
 samples for an XSD-generated mapping use the same field names for these
@@ -703,7 +709,11 @@ AND and OR accept two to eight boolean arguments and evaluate only as far as req
 
 In **DataCompose → Map & Test → Lookup tables and execution limits**, choose or create a table, enter individual pairs or paste two columns without headers, and select the value type. Search to preview an exact match. A duplicate key stops the entire paste. Run the mapping again after editing. In the visual mapping dialog, use **Save mappings** to keep your edits. The advanced JSON editor remains available for complex values.
 
-In DataCompose expressions use `requireLookup(${input.sku}, "Products")` to raise an error or `lookupTable(${input.sku}, "Products", "Unlisted")` to supply a default. Existing `lookupTable` expressions without a fallback still return null for missing keys.
+In DataCompose or another activity input, use `requireLookup(${input.sku}, "Products")` to raise an error or `lookupTable(${input.sku}, "Products", "Unlisted")` to supply a default. Existing `lookupTable` expressions without a fallback still return null for missing keys.
+
+For other activities, open **Input → Lookup tables**, create the table and add its key/value pairs. Each activity owns its tables. A table created in DataCompose is unavailable to End or Call Sub Task unless you also define it there. An unknown table name raises an error even when a fallback is supplied.
+
+Input expressions evaluate only the selected branch of `ifThenElse`. Both `default` and `coalesce` stop at the first value that is neither null nor an empty string. For example, `coalesce(${input.description}, requireLookup(${input.sku}, "Products"))` only checks the table when the description is absent or empty. Zero and false are valid values.
 
 #### Deliver individual records or batches
 

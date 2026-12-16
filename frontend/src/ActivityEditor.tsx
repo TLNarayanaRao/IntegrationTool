@@ -55,6 +55,7 @@ import DataNodeIcon from "./DataNodeIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityReferenceName, newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
+import LookupTableEditor from "./LookupTableEditor";
 const Braces = DataNodeIcon;
 
 export { activityReferenceName };
@@ -2719,6 +2720,11 @@ export default function ActivityEditor({
         updateCustomFunctions={updateCustomFunctions}
         before={<>
           {inputSetup}
+          <details className="transformation-tools activity-lookups">
+            <summary>Lookup tables ({Object.keys(cfg.lookupTables || {}).length})</summary>
+            <p>These tables belong to this activity. Use lookupTable for a fallback or requireLookup to fail on an unknown key.</p>
+            <LookupTableEditor tables={cfg.lookupTables || {}} disabled={false} onSave={tables => set("lookupTables", tables)}/>
+          </details>
           {node.type === "avro" && <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
           {isParseRender(node) && cfg.operation !== "parse" && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="input" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
         </>}
@@ -4920,7 +4926,8 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
   const initialInput = config.sampleInput ?? {};
   const savedInputText = config.sampleInputText ?? (typeof initialInput === "string" && initialInput.trimStart().startsWith("<") ? initialInput : JSON.stringify(initialInput, null, 2));
   const [inputText, setInputText] = useState(savedInputText);
-  const [outputText, setOutputText] = useState(() => config.lastTestOutputText ?? (config.lastTestOutput !== undefined ? JSON.stringify(config.lastTestOutput, null, 2) : ""));
+  const [outputText, setOutputText] = useState("");
+  const [baseline, setBaseline] = useState<string>();
   const [status, setStatus] = useState<"idle" | "running" | "valid" | "error">("idle");
   const [message, setMessage] = useState("Enter representative input data, then execute the mappings saved in the Input tab.");
   const [diagnostics, setDiagnostics] = useState<MappingTestDiagnostic[]>([]);
@@ -4948,12 +4955,14 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
     targetSchema: targetSchemaText || config.targetSchema, targetSchemaText};
   const changeInput = (text: string) => {
     preview.current?.abort();
+    setBaseline(undefined);
     setDiagnostics([]);
     setCopyStatus(null);
     setInputText(text); setOutputText(""); setStatus("idle"); setMessage("Run the mapping test for this input.");
   };
   const run = async () => {
     preview.current?.abort();
+    setBaseline(undefined);
     const controller = new AbortController();
     preview.current = controller;
     setDiagnostics([]);
@@ -4963,7 +4972,9 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
     try {
       const xml = inputText.trimStart().startsWith("<");
       const sample = xml ? {input: inputText} : {inputJson: inputText};
-      const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...sample, mappings, options: {...previewConfig, customFunctions} }) });
+      const {testCases, templateHistory, sampleInput, sampleInputText, lastTestOutput, lastTestOutputText, ...settings} = previewConfig;
+      const functions = [...new Map([...(config.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()];
+      const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...sample, mappings, options: {...settings, customFunctions:functions} }) });
       const result = await response.json();
       if (controller.signal.aborted) return;
       if (!response.ok && result.mappingErrors?.length) {
@@ -4981,7 +4992,8 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
       setDiagnostics([...recovered, ...(result.validationErrors || []).map((message: string) => ({ message }))]);
       const recoveryMessage = recovered.length ? ` The mapping error policy handled ${result.mappingErrorsTruncated ? "at least " : ""}${recovered.length} field ${recovered.length === 1 ? "error" : "errors"}.` : "";
       setMessage((result.valid === false ? "Output validation failed." : config.xmlStylesheet ? "XSLT binding executed successfully." : `${result.mappingCount ?? mappings.length} mapping rule${(result.mappingCount ?? mappings.length) === 1 ? "" : "s"} executed.`) + recoveryMessage);
-      setConfig({ sampleInput: xml ? inputText : JSON.parse(inputText.replace(/^\uFEFF/, "")), sampleInputText: inputText, lastTestOutput: result.output ?? {}, lastTestOutputText: result.outputText });
+      if (result.valid !== false) setBaseline(result.outputFormat === "text" ? JSON.stringify(result.output) : result.outputText);
+      setConfig({ sampleInput: xml ? inputText : JSON.parse(inputText.replace(/^\uFEFF/, "")), sampleInputText: inputText, lastTestOutput: result.output, lastTestOutputText: result.outputText });
     } catch (error: any) {
       if (controller.signal.aborted) return;
       setStatus("error"); setMessage(error.message || "Mapping test failed"); setOutputText("");
@@ -5020,7 +5032,10 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
         {!!functions?.length && <small>Functions <code>{functions.join(" → ")}</code></small>}
       </li>)}</ol>}
     </section>}
-    <TransformationTools config={previewConfig} sampleInputText={inputText} setConfig={setConfig} customFunctions={customFunctions}/>
+    <TransformationTools config={previewConfig} sampleInputText={inputText} baseline={baseline} setConfig={(patch:any)=>{
+      if (Object.keys(patch).some(key=>!["testCases","templateName","templateVersion","templateHistory","contractBaseline"].includes(key))) changeInput(inputText);
+      setConfig(patch);
+    }} customFunctions={customFunctions}/>
     <footer className={status}><span>{status === "valid" ? <CheckCircle2/> : status === "error" ? <AlertTriangle/> : <FlaskConical/>}<b>{message}</b></span><button type="button" className="run-map-test" disabled={status === "running" || (!mappings.length && !config.xmlStylesheet)} onClick={run}><FlaskConical/>{status === "running" ? "Running…" : "Run mapping test"}</button></footer>
   </div>;
 }

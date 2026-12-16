@@ -22,6 +22,50 @@ from app.raw_python import engine_python_files, raw_python_files
 
 
 class PythonMapperParityTests(unittest.TestCase):
+    @staticmethod
+    def function_matrix():
+        catalog = Path(__file__).parents[2] / 'frontend/src/mapper-function-examples.json'
+        examples = json.loads(catalog.read_text(encoding='utf-8'))
+        sample, expressions, expected, tables = {}, {}, {}, {}
+        for name, case in examples.items():
+            for table, entries in case.get('lookupTables', {}).items():
+                tables.setdefault(table, {}).update(entries)
+            sample[name] = {'v' + str(i): value for i, value in enumerate(case['args'])}
+            args = ', '.join('${input.' + name + '.' + key + '}' for key in sample[name])
+            call = f'{name}({args})'
+            expressions[name] = f'exists({call})' if case.get('variable') else call
+            expected[name] = True if case.get('variable') else case['result']
+        for name, args in [('ifThenElse', 'true, "ok"'), ('default', '"ok"'), ('coalesce', 'null, "ok"')]:
+            expressions[name+'Lazy'] = f'{name}({args}, requireLookup("missing", "countries"))'
+            expected[name+'Lazy'] = 'ok'
+        return sample, expressions, expected, tables
+
+    def test_catalog_across_activity_input_resolvers(self):
+        from typing import get_args
+        from app.models import Activity, ActivityKind
+        from app.runtime import WorkflowRuntime
+        sample, expressions, expected, tables = self.function_matrix()
+        ctx = dict(input=sample, last=sample, properties={}, vars={}, activities={})
+        runtime = WorkflowRuntime()
+        for kind in get_args(ActivityKind):
+            with self.subTest(activity=kind):
+                activity = Activity(id=kind, name=kind, type=kind, config={
+                    'inputMappings': expressions, 'lookupTables': tables})
+                cfg = runtime.resolve_activity_config(activity, ctx)
+                self.assertEqual({key:cfg[key] for key in expressions}, expected)
+        with self.assertRaisesRegex(RuntimeError, 'countries.*not found'):
+            runtime.resolve('lookupTable("US", "countries")', ctx)
+
+    def test_catalog_in_datacompose_and_end_in_both_archives(self):
+        sample, expressions, expected, tables = self.function_matrix()
+        project = self.project([dict(target=k, source=v) for k,v in expressions.items()],
+            {'result.composed':'${last}', **{'result.input.'+k:v for k,v in expressions.items()}})
+        for activity in project['tasks'][0]['activities'][1:]:
+            activity['config']['lookupTables'] = tables
+        result = {'composed':expected, 'input':expected}
+        self.assert_studio(project, sample, result)
+        self.assert_exports(project, sample, result, test_zip=True)
+
     def project(self, mappings=None, input_mappings=None):
         activities = [dict(id='Start', name='Start', type='start', config={})]
         if mappings is not None:
@@ -32,8 +76,20 @@ class PythonMapperParityTests(unittest.TestCase):
             transitions=[dict(id=f't{i}', source=a['id'], target=b['id'])
                          for i, (a, b) in enumerate(zip(activities, activities[1:]))])])
 
-    def exported_result(self, compiler, project, payload, *, error=None, test_zip=False):
-        files = compiler(project, {'local': []})
+    def test_named_xpath_properties_survive_profile_filtering(self):
+        from app.raw_python import _profile_closure
+        project = self.project([{'target':'one', 'source': """xpath1("project:getModuleProperty('region')")"""}],
+            {'result.first':'${last.one}', 'result.second':r'xpath2("project:getModuleProperty(\"region\")")'})
+        profile = [{'key':'region', 'value':'us-east', 'data_type':'string'},
+                   {'key':'unused', 'value':'unrelated', 'data_type':'string'}]
+        self.assertEqual(_profile_closure(project, {'local':profile})['local'], profile[:1])
+        for compiler in (raw_python_files, engine_python_files):
+            result = self.exported_result(compiler, project, {'xmlString':'<orders/>'},
+                                          profiles={'local':profile}, test_zip=True)
+            self.assertEqual(result, {'first':'us-east', 'second':['us-east']})
+
+    def exported_result(self, compiler, project, payload, *, error=None, test_zip=False, profiles=None):
+        files = compiler(project, profiles or {'local': []})
         with tempfile.TemporaryDirectory() as directory:
             for name, body in files.items():
                 path = Path(directory) / name

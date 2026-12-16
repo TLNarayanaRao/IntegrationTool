@@ -24,7 +24,7 @@ def _casefold_table():
                             for i in range(0x110000) if chr(i).casefold() != chr(i).lower()) + '}'
 
 
-def install(binding):
+def install(binding, *, record_tools=False):
     """Embed deterministic, portable function declarations in a generated binding."""
     etree.SubElement(binding, XSL + 'variable', name='md:casefold', select=_casefold_table())
     def function(name, params, expression):
@@ -34,7 +34,8 @@ def install(binding):
         etree.SubElement(node, XSL + 'sequence', select=expression)
 
     function('fail', 'message', "error(QName('urn:mina:mapper:documents:1', 'md:INVALID'), $message)")
-    function('number', 's', """if (not(contains(lower-case($s),'e'))) then xs:decimal($s) else
+    integer_case = "if (matches($s,'^-?[0-9]+$')) then xs:integer($s) else " if record_tools else ''
+    function('number', 's', integer_case + """if (not(contains(lower-case($s),'e'))) then xs:decimal($s) else
       (let $parts := tokenize(lower-case($s),'e'), $e := xs:integer($parts[2]), $m := replace($parts[1],'^-',''),
       $digits := replace($m,'\\.',''), $p := (if (contains($m,'.')) then string-length(substring-before($m,'.')) else string-length($m)) + $e
       return if (abs($e) gt 1000) then md:fail('Numeric exponent exceeds 1000') else
@@ -74,7 +75,11 @@ def install(binding):
     function('redact-bytes', 'v names replacement-bytes', "if ($v instance of map(*)) then 2 + sum(for $k in map:keys($v) return md:bytes($k)+2+(if (md:foldcase($k)=$names) then $replacement-bytes else md:redact-bytes($v($k),$names,$replacement-bytes))) else if ($v instance of array(*)) then 2 + sum(for $i in 1 to array:size($v) return 1+md:redact-bytes($v($i),$names,$replacement-bytes)) else md:bytes($v)")
     function('redact', 'v names replacement', "if ($v instance of map(*)) then map:merge(for $k in map:keys($v) return map:entry($k,if (md:foldcase($k)=$names) then $replacement else md:redact($v($k),$names,$replacement))) else if ($v instance of array(*)) then array:join(for $i in 1 to array:size($v) return [md:redact($v($i),$names,$replacement)]) else $v")
     _install_records(function)
-    function('call', 'name input args', """let $v := md:check(if ($name='masktext' and $input instance of node()) then string($input) else md:json($input)), $n := array:size($args), $a := if ($n ge 1) then $args(1) else (), $b := if ($n ge 2) then $args(2) else (), $c := if ($n ge 3) then $args(3) else () return md:check(
+    extra_dispatch = ''
+    if record_tools:
+        _install_record_tools(function)
+        extra_dispatch = "if ($name=('indexby','sumby')) then md:record-tool($name,$v,$args) else "
+    function('call', 'name input args', """let $v := md:check(if ($name='masktext' and $input instance of node()) then string($input) else md:json($input)), $n := array:size($args), $a := if ($n ge 1) then $args(1) else (), $b := if ($n ge 2) then $args(2) else (), $c := if ($n ge 3) then $args(3) else () return md:check(""" + extra_dispatch + """
       if ($name='jsonpointer') then (if ($n=(1,2)) then (let $p := if ($a instance of node()) then string($a) else $a, $found := md:get($v,md:parts(if (starts-with($p,'#')) then md:unquote(substring($p,2)) else $p)) return if ($found?exists) then $found?value else if ($n=2) then md:json($b) else md:fail('JSON Pointer target missing')) else md:fail('jsonPointer arity'))
       else if ($name='jsonpatch') then (let $ops := md:check(md:json($a)) return if ($n ne 1 or not($ops instance of array(*)) or array:size($ops) gt 10000) then md:fail('Invalid patch operations') else fold-left(1 to array:size($ops),map{'exists':true(),'value':$v},function($state,$i){md:patch-one($state,$ops($i))})?value)
       else if ($name='jsonmergepatch') then (if ($n=1) then md:merge($v,md:check(md:json($a))) else md:fail('jsonMergePatch arity'))
@@ -96,6 +101,40 @@ def install(binding):
         for arity in arities:
             params = ['v'] + ['a' + str(i) for i in range(1, arity)]
             function(name, ' '.join(params), "md:call('" + name.lower() + "', $v, [" + ', '.join('$' + p for p in params[1:]) + '])')
+
+
+def _install_record_tools(function):
+    function('field', 'row path', r"""if (empty($path)) then $row
+      else if ($row instance of map(*) and not(some $part in $path satisfies starts-with($part,'[')) and map:contains($row,string-join($path,'.'))) then $row(string-join($path,'.'))
+      else if ($row instance of map(*)) then md:field($row($path[1]),tail($path))
+      else if ($row instance of array(*)) then
+        (let $i := if (starts-with($path[1],'[')) then xs:integer(translate($path[1],'[]',''))
+                   else if (matches($path[1],'^[0-9]+$')) then xs:integer($path[1])+1
+                   else md:fail('Select one array item in the field path')
+         return if ($i ge 1 and $i le array:size($row)) then md:field($row($i),tail($path)) else ())
+      else ()""")
+    function('record-tool', 'name input args', r"""let $rows := md:object-rows($input), $n := array:size($args)
+      return if (not($n=1 or ($name='indexby' and $n=2))) then md:fail('Invalid record function argument count')
+      else if (not($args(1) instance of xs:string or $args(1) instance of node())) then md:fail('Expected a field path')
+      else let $path := replace(string($args(1)),'^\s+|\s+$',''),
+        $mode := if ($n=2) then string($args(2)) else 'error'
+      return if ($path='' or not($mode=('first','last','error'))) then md:fail('Invalid field path or duplicate policy')
+      else if (not(matches($path,'^[^.\[\]]+(\[[0-9]+\]|\.[^.\[\]]+)*$'))) then md:fail('Invalid record field path')
+      else let $parts := tokenize(replace($path,'\[','.['),'\.')
+      return if ($name='sumby') then sum(for $i in 1 to array:size($rows)
+        return let $v := md:field($rows($i),$parts)
+        return if (empty($v) or $v instance of xs:numeric) then $v
+               else md:fail(concat('sumBy record ',$i,': expected a number at ',$path)))
+      else fold-left(1 to array:size($rows),map{},function($index,$i){
+        let $key := md:field($rows($i),$parts)
+        return if (not((if ($key instance of xs:string) then normalize-space($key) ne ''
+                        else $key instance of xs:integer)))
+          then md:fail(concat('indexBy record ',$i,': invalid key at ',$path))
+        else if ($mode='last' or not(map:contains($index,string($key)))) then map:put($index,string($key),$rows($i))
+        else if ($mode='first') then $index else md:fail(concat('indexBy record ',$i,': duplicate key at ',$path))})""")
+    function('sumBy', 'rows path', "md:call('sumby',$rows,[$path])")
+    function('indexBy', 'rows path', "md:call('indexby',$rows,[$path])")
+    function('indexBy', 'rows path mode', "md:call('indexby',$rows,[$path,$mode])")
 
 
 def _install_records(function):

@@ -13,12 +13,10 @@ async function post(path: string, body: any) {
 const sampleText = (value: unknown) => typeof value === 'string' && value.trimStart().startsWith('<')
   ? value : JSON.stringify(value ?? null, null, 2);
 
-export default function TransformationTools({config, sampleInputText, setConfig, customFunctions = []}: any) {
+export default function TransformationTools({config, sampleInputText, setConfig, customFunctions = [], baseline}: any) {
   const currentSample = sampleInputText ?? config.sampleInputText ?? sampleText(config.sampleInput ?? {});
-  const generatedJson = typeof config.lastTestOutput === 'object' && config.lastTestOutputText?.trimStart().startsWith('{')
-    ? config.lastTestOutputText : JSON.stringify(config.lastTestOutput ?? {}, null, 2);
   const [name, setName] = useState('Regression-case'), [input, setInput] = useState(currentSample);
-  const [expected, setExpected] = useState(generatedJson);
+  const [expected, setExpected] = useState('');
   const [expectFailure, setExpectFailure] = useState(false), [expectedError, setExpectedError] = useState('');
   const savedTables = useMemo(()=>JSON.stringify(config.lookupTables || {}, null, 2), [config.lookupTables]);
   const [tables, setTables] = useState(savedTables);
@@ -27,6 +25,11 @@ export default function TransformationTools({config, sampleInputText, setConfig,
   const [report, setReport] = useState<any>(null), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const cases = config.testCases || [];
   const current = () => ({...config, customFunctions:[...new Map([...(config.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()]});
+  const runCases = (selected:any[]) => run(async()=>{
+    setReport(null);
+    const {testCases, templateHistory, sampleInput, sampleInputText, lastTestOutput, lastTestOutputText, ...settings} = current();
+    setReport(await post('suite',{config:settings,cases:selected}));
+  });
   const schemaOf = (value:any) => value.targetSchema && Object.keys(value.targetSchema).length ? value.targetSchema : value.targetSchemaText;
   const run = async (operation: () => Promise<void>) => {
     setBusy(true); setMessage('');
@@ -40,13 +43,14 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       if (cases.length >= 200 && !cases.some(matches)) throw new Error('A suite supports up to 200 cases');
       const xmlSample = input.trimStart().startsWith('<');
       if (input.length > 65536 || (!expectFailure && expected.length > 65536)) throw new Error('Sample input and expected output can each hold up to 65,536 characters.');
-      if (!xmlSample) JSON.parse(input);
+      if (!xmlSample) JSON.parse(input.replace(/^\uFEFF/,''));
       if (expectFailure && !expectedError.trim()) throw new Error('Enter the text expected in the mapping or validation error.');
-      if (!expectFailure) JSON.parse(expected);
+      const xmlExpected = expected.trimStart().startsWith('<');
+      if (!expectFailure && !xmlExpected) JSON.parse(expected.replace(/^\uFEFF/,''));
       const next = {
         name: caseName,
         ...(xmlSample ? {input} : {inputJson:input}),
-        ...(expectFailure ? {expectedError:expectedError.trim()} : {expectedJson:expected}),
+        ...(expectFailure ? {expectedError:expectedError.trim()} : xmlExpected ? {expectedXml:expected} : {expectedJson:expected}),
       };
       setConfig({testCases:[...cases.filter((item:any) => !matches(item)), next]});
       setReport(null);
@@ -56,7 +60,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
   const loadCase = (item: any) => {
     setName(item.name);
     setInput(item.inputJson ?? sampleText(item.input));
-    setExpected(item.expectedJson ?? JSON.stringify(item.expected ?? null, null, 2));
+    setExpected(item.expectedXml ?? item.expectedJson ?? JSON.stringify(item.expected ?? null, null, 2));
     setExpectFailure(typeof item.expectedError === 'string');
     setExpectedError(item.expectedError ?? '');
   };
@@ -64,7 +68,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
     try {
       const value = JSON.parse(tables);
       if (!value || Array.isArray(value) || typeof value !== 'object' || Object.values(value).some(item => !item || Array.isArray(item) || typeof item !== 'object')) throw new Error('Each named lookup table must be a JSON object');
-      setConfig({lookupTables:value}); setTables(JSON.stringify(value, null, 2)); setMessage('Lookup tables saved.');
+      setConfig({lookupTables:value}); setReport(null); setTables(JSON.stringify(value, null, 2)); setMessage('Lookup tables saved.');
     } catch (error:any) {setMessage(error.message);}
   };
   const exportTemplate = () => run(async () => {
@@ -95,15 +99,17 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       <label>Case name<input value={name} onChange={event=>setName(event.target.value)}/></label>
       <label className="transformation-test-expect-error"><input type="checkbox" checked={expectFailure} onChange={event=>setExpectFailure(event.target.checked)}/> Expect a mapping or validation error</label>
       <button type="button" disabled={busy} onClick={()=>setInput(currentSample)}>Use current test input</button>
-      {!expectFailure && <button type="button" disabled={busy || config.lastTestOutput === undefined} onClick={()=>setExpected(generatedJson)}>Use generated output</button>}
+      {!expectFailure && <button type="button" disabled={busy || baseline === undefined} onClick={()=>{setInput(currentSample);setExpected(baseline);setMessage('Current input and output captured. Review both before saving.');}}>Use current input and generated output</button>}
       <div className="transformation-test-pair">
         <label>Input JSON or XML<textarea aria-label="Regression input JSON or XML" value={input} onChange={event=>setInput(event.target.value)}/></label>
         {expectFailure
           ? <label>Error message contains<input maxLength={512} value={expectedError} onChange={event=>setExpectedError(event.target.value)}/></label>
-          : <label>Expected output JSON<textarea aria-label="Regression expected JSON" value={expected} onChange={event=>setExpected(event.target.value)}/></label>}
+          : <label>Expected output JSON or XML<textarea aria-label="Regression expected JSON or XML" value={expected} onChange={event=>setExpected(event.target.value)}/></label>}
       </div>
-      <button type="button" disabled={busy} onClick={capture}>Save case</button><button type="button" disabled={busy || !cases.length} onClick={()=>run(async()=>setReport(await post('suite',{config:current(),cases})))}>Run saved suite</button>
-      {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{item.name}{item.expectedError ? ' · Expected error' : ''}</b><button type="button" disabled={busy} onClick={()=>loadCase(item)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
+      <button type="button" disabled={busy} onClick={capture}>Save case</button>
+      <button type="button" disabled={busy || !cases.length} onClick={()=>runCases(cases)}>Run saved suite</button>
+      {report?.results && !report.passed && <button type="button" disabled={busy} onClick={()=>runCases(cases.filter((item:any)=>report.results.some((row:any)=>!row.passed && row.name===item.name)))}>Rerun failed cases</button>}
+      {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{item.name}{item.expectedError ? ' · Expected error' : item.expectedXml ? ' · XML' : ''}</b><button type="button" disabled={busy} onClick={()=>runCases([item])}>Run case</button><button type="button" disabled={busy} onClick={()=>loadCase(item)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
     </details>
     <details><summary>Lookup tables and execution limits</summary>
       <LookupTableEditor tables={config.lookupTables || {}} disabled={tables !== savedTables}
@@ -123,7 +129,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       {(config.templateHistory || []).map((asset:any,index:number)=><div className="transformation-case" key={index}><b>{asset.name} · {asset.version}</b><button type="button" disabled={busy} onClick={()=>run(async()=>{const result=await post('template',{asset});setConfig({...result.config,targetSchemaId:'',sourceSchemaId:'',templateName:result.name,templateVersion:result.version});setTables(JSON.stringify(result.config.lookupTables || {},null,2));setTemplateName(result.name);setVersion(result.version);setMessage('Template version restored. Run saved tests before deployment.');})}>Restore</button></div>)}
     </details>
     {message && <p role="status">{message}</p>}
-    {report?.results && <div className="transformation-results" role="status"><b>{report.passed?'Suite passed':'Suite failed'} · {report.count} cases</b>{report.results.map((item:any,index:number)=><article className={item.passed?'valid':'invalid'} key={index}><b>{item.name} · {item.passed?'passed':'failed'}</b>{item.error && <p>{item.error}</p>}{item.validationErrors?.map((error:string)=><p key={error}>{error}</p>)}{item.differences?.map((difference:any,i:number)=><p key={i}><code>{difference.path}</code> · {difference.kind}: expected {JSON.stringify(difference.expected)}, received {JSON.stringify(difference.actual)}</p>)}</article>)}</div>}
+    {report?.results && <div className="transformation-results" role="status"><b>{report.passed?'Selected tests passed':'Selected tests failed'} · {report.count} cases</b>{report.results.map((item:any,index:number)=><article className={item.passed?'valid':'invalid'} key={index}><b>{item.name} · {item.passed?'passed':'failed'}</b>{item.error && <p>{item.error}</p>}{item.validationErrors?.map((error:string)=><p key={error}>{error}</p>)}{item.differences?.map((difference:any,i:number)=><p key={i}><code>{difference.path}</code> · {difference.kind}: expected {JSON.stringify(difference.expected)}, received {JSON.stringify(difference.actual)}</p>)}{item.differencesTruncated && <small>Showing the first 100 differences.</small>}</article>)}</div>}
     {report?.schemaImpact && <pre aria-label="Schema change report">{JSON.stringify(report.schemaImpact,null,2)}</pre>}
   </section>;
 }

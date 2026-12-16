@@ -101,7 +101,7 @@ These functions execute in native DataCompose rules and generated XSLT bindings.
 
 ## XSLT bindings for document functions
 
-**Generate XSLT binding** detects the eight functions in source expressions and
+**Generate XSLT binding** detects document and record functions in source expressions and
 pipeline descriptors. It embeds their implementations in a self-contained
 **XSLT 3.0** stylesheet; no Python callback, extension function or external import
 is required. Bindings without these functions continue to use XSLT 2.0. Manual
@@ -109,6 +109,20 @@ XSLT 1.0, 2.0 and 3.0 bindings are accepted. MINA executes 2.0/3.0 with its isol
 Saxon worker and includes the Saxon requirement in both Python archive formats.
 Generated bindings can be reopened as editable visual rules; hand-editing them
 continues to switch to manual binding mode.
+
+Use `sumBy(${input.rows}, "prices[1].net")` to total the first price in each record.
+Use `indexBy(${input.rows}, "product.id", "last")` to build a JSON lookup object.
+In a generated binding, the source XML element `rows` contains a JSON array of
+objects. Both functions accept dotted paths. Bracket positions start at one.
+Missing and null amounts are skipped. Numeric strings cause an error. Duplicate
+keys fail by default. Choose `"first"` or `"last"` to keep one record per key.
+These functions also work as pipeline steps. Generated bindings use the same
+100,000-record and 8 MiB document limits as the other record functions.
+
+For visual mappings with a JSON output limit, Studio and the runtime count
+compact UTF-8 JSON bytes, including escaped characters. A limit of 1 KB allows
+1,024 bytes. XML limits apply to the serialized XML. Numeric conversions reject
+NaN and infinity so the activity's mapping error policy can handle them.
 
 JSON has maps, arrays and nulls that do not have a direct XML text-field type.
 For these functions, supply JSON document/record arguments as JSON text inside

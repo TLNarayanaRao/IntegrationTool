@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import json
 import ssl
 import tempfile
 import unittest
@@ -14,6 +15,32 @@ from app.transfer import transfer
 
 
 class InputXPathAndConnectorTests(unittest.TestCase):
+    def test_xpath_help_examples_in_datacompose_and_shared_inputs(self):
+        from app.mapper import execute
+        source = Path(__file__).parents[2] / 'frontend/src/xpath-catalog.ts'
+        catalog = json.JSONDecoder().raw_decode(source.read_text(encoding='utf-8').split('[]> = ', 1)[1])[0]
+        runtime = WorkflowRuntime()
+        for version, entries in catalog.items():
+            for entry in entries:
+                example = entry['example']
+                sample = {'xmlString': example.get('xml', '<orders/>')}
+                ctx = dict(input=sample, last=sample, properties=example.get('properties', {}), activities={}, vars={})
+                expression = f'xpath{version[0]}({json.dumps(example["expression"])}, ${{input.xmlString}})'
+                for mode in ('input', 'mapper'):
+                    with self.subTest(version=version, expression=expression, mode=mode):
+                        def evaluate():
+                            if mode == 'input':
+                                return runtime.map_input_values({'x': expression}, ctx)['x']
+                            return execute(ctx, [{'target':'x', 'source':expression}], {'nullPolicy':'keep'})['x']
+                        if example.get('error'):
+                            with self.assertRaisesRegex((ValueError, RuntimeError), 'FONS0005'):
+                                evaluate()
+                        elif example.get('variable'):
+                            expected_type = (int, float) if entry['name'] == 'ext:timestamp' else str
+                            self.assertIsInstance(evaluate(), expected_type)
+                        else:
+                            self.assertEqual(evaluate(), json.loads(example['result']))
+
     def test_xpath_in_generic_input_run_debug_and_both_archives(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         helper=PythonMapperParityTests()

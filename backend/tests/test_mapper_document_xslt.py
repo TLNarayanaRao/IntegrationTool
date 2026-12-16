@@ -75,6 +75,15 @@ def fixture():
         source = 'null' if name == 'maskText' and value is None else '${input.' + field + '}'
         rules.append({'target': 'result.' + field, 'source': source, 'functions': [{'name': name, 'args': args}]})
         expected[field] = FUNCTIONS[name.lower()](value, *args)
+    rows = [{'id': 1, 'prices': [{'net': 0.1}]}, {'id': '1', 'prices': [{'net': 0.2}]},
+            {'id': 9007199254740993, 'prices': []}, {'id': 'empty', 'prices': [{'net': None}]}]
+    etree.SubElement(root, 'items').text = json.dumps(rows)
+    rules.extend([
+        {'target':'result.total', 'source':'sumBy(${input.items}, "prices[1].net")'},
+        {'target':'result.first', 'source':'indexBy(${input.items}, "id", "first")'},
+        {'target':'result.last', 'source':'${input.items}', 'functions':[{'name':'indexBy','args':['id','last']}]},
+    ])
+    expected.update(total=0.3, first={str(r['id']):r for r in reversed(rows)}, last={str(r['id']):r for r in rows})
     return root, rules, expected
 
 
@@ -96,6 +105,14 @@ def target_schema(expected):
 
 
 class MapperDocumentXsltTests(unittest.TestCase):
+    def test_record_binding_rejects_duplicate_and_invalid_fields(self):
+        for call, records in [('indexBy','[{"id":1},{"id":"1"}]'), ('indexBy','[{"id":false}]'),
+                              ('indexBy','[{"id":1.5}]'), ('sumBy','[{"id":"3"}]')]:
+            with self.subTest(records=records):
+                rules = [{'target':'result.v','source':call+'(${input.rows}, "id")'}]
+                with self.assertRaisesRegex(ValueError, call+' record'):
+                    transform_xml(parse_xml('<input><rows>'+records+'</rows></input>'), generate_binding(rules))
+
     def test_generated_binding_round_trip_and_standalone_execution(self):
         root, rules, expected = fixture()
         stylesheet = generate_binding(rules)

@@ -280,7 +280,8 @@ def mapped(config: dict, ctx: Context) -> dict:
                 rule = {'constant': literal if parsed else resolve(value, ctx)}
             rules.append({**rule, 'target': path})
         if has_active_copy: rules.extend(mapping_expression(rule) for rule in activity_occurrence_rules(entries))
-        return execute_mapping(mapping_document(ctx), rules, {'validateOutput': False, 'nullPolicy': 'keep', 'inputMappingSemantics': True, 'customFunctions': config.get('customFunctions') or ctx.attributes.get('customFunctions', [])})
+        return execute_mapping(mapping_document(ctx), rules, {'validateOutput': False, 'nullPolicy': 'keep', 'inputMappingSemantics': True,
+            'lookupTables': config.get('lookupTables') or {}, 'customFunctions': config.get('customFunctions') or ctx.attributes.get('customFunctions', [])})
     result = {}
     for path, expression in entries.items():
         if path == '$occurrences': continue
@@ -418,7 +419,7 @@ async def execute(kind: str, raw: dict, ctx: Context, activity_id: str, name: st
         key: value for key, value in (raw.get('inputMappings') or {}).items()
         if key not in ignored_confirm_handles
     }
-    resolved_input = mapped({'inputMappings': input_mappings, 'customFunctions': raw.get('customFunctions')}, ctx)
+    resolved_input = mapped({'inputMappings': input_mappings, 'customFunctions': raw.get('customFunctions'), 'lookupTables': raw.get('lookupTables')}, ctx)
     if kind == 'json': cfg['_mappedInput'] = resolved_input
     for key, value in resolved_input.items():
         cfg[key] = value

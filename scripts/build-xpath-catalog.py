@@ -42,7 +42,7 @@ def example_for(entry, version, root):
     if '/' in expression and (re.search(r'(?<![\w:/])/(?:orders|[,)])', expression) or name == 'document-uri') \
             or context_item or name == 'lang':
         example['xml'] = source
-    if name == 'xs:QName':
+    if name in ('xs:QName', 'id', 'element-with-id', 'idref'):
         example['xml'] = XML
     if properties:
         example['properties'] = properties

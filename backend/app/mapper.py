@@ -517,14 +517,66 @@ def _render_xml(value: Any, root_name: str = 'root', pretty: bool = False) -> st
     return ElementTree.tostring(root, encoding='unicode')
 
 
-def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
+def apply_function(name: str, value: Any = None, args: list[Any] | None = None, *, lookup_tables=None):
     """Execute the built-in integration-mapper function catalog."""
     args = list(args or []); key = str(name or '').lower().replace('-', '').replace('_', '')
     if key in ('jsonpointer', 'jsonpatch', 'jsonmergepatch', 'jsondiff', 'joinrecords', 'deduplicaterecords',
                'redactkeys', 'masktext', 'reconcilerecords', 'aggregaterecords', 'pivotrecords', 'unpivotrecords'):
         from .mapping_documents import FUNCTIONS
         return FUNCTIONS[key](value, *args)
-    text = '' if value is None else str(value)
+    if key in ('indexby', 'sumby'):
+        if not isinstance(value, list) or not args or not isinstance(args[0], str) or not args[0].strip():
+            raise ValueError(f'{name} requires an array and a nonempty field path')
+        path = args[0]
+        if key == 'indexby':
+            mode = args[1] if len(args) > 1 else 'error'
+            if mode not in ('first', 'last', 'error') or len(args) > 2:
+                raise ValueError('indexBy duplicate policy must be error, first or last')
+            result = {}
+            for position, row in enumerate(value, 1):
+                field = get_path(row, path)
+                if type(field) not in (int, str) or not str(field).strip():
+                    raise ValueError(f'indexBy record {position}: {path} must be a string or integer key')
+                token = str(field)
+                if token in result:
+                    if mode == 'error':
+                        raise ValueError(f'indexBy record {position}: duplicate key at {path}')
+                    if mode == 'first':
+                        continue
+                result[token] = row
+            return result
+        if len(args) != 1:
+            raise ValueError('sumBy requires exactly one field path')
+        whole, fractional = 0, Decimal(0)
+        has_decimal = False
+        for position, row in enumerate(value, 1):
+            if not isinstance(row, dict):
+                raise ValueError(f'sumBy record {position}: expected an object')
+            field = get_path(row, path)
+            if field is None:
+                continue
+            if type(field) not in (int, float) or type(field) is float and not math.isfinite(field):
+                raise ValueError(f'sumBy record {position}: {path} must be a finite number')
+            if type(field) is int:
+                whole += field
+            else:
+                has_decimal = True
+                fractional += Decimal(str(field))
+        if not has_decimal:
+            return whole
+        total = float(Decimal(whole) + fractional)
+        if not math.isfinite(total):
+            raise ValueError('sumBy total exceeds the numeric range')
+        return total
+    if key in ('lookuptable', 'requirelookup') and args and isinstance(args[0], str):
+        table_name = args[0]
+        if table_name not in (lookup_tables or {}):
+            raise ValueError(f'Lookup table {table_name!r} was not found')
+        args[0] = lookup_tables[table_name]
+        if not isinstance(args[0], dict):
+            raise ValueError(f'Lookup table {table_name!r} must be an object')
+        if key == 'requirelookup' and str(value) not in args[0]:
+            raise ValueError(f'Value is missing from the required lookup table {table_name!r}.')
     if key in ('lookup', 'lookuptable'):
         if not args or not isinstance(args[0], dict): raise ValueError('lookup requires a lookup table object')
         return args[0].get(str(value), args[1] if len(args) > 1 else None)
@@ -579,6 +631,7 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
         count = int(args[0]) if args else 1
         if count < 0: raise ValueError('top count must be nonnegative')
         return sorted(value or [], reverse=True)[:count]
+    text = '' if value is None else str(value)
     if key == 'concat': return ''.join('' if item is None else str(item) for item in [value, *args])
     if key in ('uppercase','upper'): return text.upper()
     if key in ('lowercase','lower'): return text.lower()
@@ -605,10 +658,14 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
         return '-'.join(parts)
     if key == 'stringlength': return len(text)
     if key == 'substring':
-        start = max(0, int(args[0]) - 1) if args else 0; end = start + int(args[1]) if len(args) > 1 else None
+        start = max(0, int(args[0]) - 1) if args else 0; end = start + max(0, int(args[1])) if len(args) > 1 else None
         return text[start:end]
-    if key == 'substringbefore': return text.split(str(args[0]), 1)[0] if args and str(args[0]) in text else ''
-    if key == 'substringafter': return text.split(str(args[0]), 1)[1] if args and str(args[0]) in text else ''
+    if key in ('substringbefore', 'substringafter'):
+        if not args: return ''
+        delimiter = str(args[0])
+        if not delimiter: return text if key == 'substringafter' else ''
+        before, found, after = text.partition(delimiter)
+        return (before if key == 'substringbefore' else after) if found else ''
     if key == 'replace': return re.sub(str(args[0]), str(args[1]), text) if len(args) > 1 else text
     if key in ('tokenize','split'): return re.split(str(args[0] if args else ','), text)
     if key == 'join': return str(args[0] if args else ',').join(map(str, value or []))
@@ -617,14 +674,19 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
     if key == 'endswith': return text.endswith(str(args[0] if args else ''))
     if key == 'contains': return str(args[0] if args else '') in text
     if key == 'compare': return (text > str(args[0])) - (text < str(args[0])) if args else 0
-    if key == 'translate': return text.translate(str.maketrans(str(args[0]), str(args[1]))) if len(args) > 1 else text
+    if key == 'translate':
+        if len(args) < 2: return text
+        table, replacements = {}, str(args[1])
+        for index, char in enumerate(str(args[0])):
+            table.setdefault(ord(char), replacements[index] if index < len(replacements) else None)
+        return text.translate(table)
     if key == 'padleft': return text.rjust(int(args[0]), str(args[1] if len(args) > 1 else ' ')[:1])
     if key == 'padright': return text.ljust(int(args[0]), str(args[1] if len(args) > 1 else ' ')[:1])
     if key == 'capitalize': return text.capitalize()
     if key == 'prefix': return str(args[0] if args else '') + text
     if key == 'suffix': return text + str(args[0] if args else '')
     if key in ('string','tostring'): return '' if value is None else str(value)
-    if key in ('number','decimal'): return float(value)
+    if key in ('number','decimal'): return _finite_number(value)
     if key in ('integer','tointeger'): return _integer_value(value)
     if key == 'boolean': return value if isinstance(value, bool) else str(value).strip().lower() in ('true','1','yes','on')
     if key == 'strictboolean': return _coerce(value, 'boolean', 'safe')
@@ -687,8 +749,8 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
         except (ValueError, AttributeError, IndexError): return -1
     if key == 'subsequence': return list(value or [])[int(args[0] if args else 0):int(args[1]) if len(args) > 1 else None]
     if key == 'flatten': return [item for group in (value or []) for item in (group if isinstance(group, list) else [group])]
-    if key == 'jsonparse': return json.loads(text)
-    if key == 'jsonrender': return json.dumps(value, separators=(',', ':') if args and args[0] is False else None, default=str)
+    if key == 'jsonparse': return json.loads(text, parse_float=_finite_number, parse_constant=_finite_number)
+    if key == 'jsonrender': return json.dumps(value, separators=(',', ':') if args and args[0] is False else None, default=str, allow_nan=False)
     if key in ('renderxml', 'xmlrender'): return _render_xml(value, str(args[0]) if args and args[0] not in (None, '') else 'root', bool(args[1]) if len(args) > 1 else False)
     if key == 'base64encode': return base64.b64encode(text.encode()).decode()
     if key == 'base64decode': return base64.b64decode(text).decode()
@@ -701,15 +763,17 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None):
     raise ValueError(f'Unsupported mapper function {name!r}')
 
 
+def _finite_number(value):
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
+    return result
+
+
 def transform_value(value: Any, functions: list[Any], lookup_tables=None):
     for spec in functions or []:
         name, args = (spec, []) if isinstance(spec, str) else (spec.get('name'), spec.get('args', []))
-        if str(name).lower().replace('-', '') in ('lookuptable', 'requirelookup') and args and isinstance(args[0], str):
-            if args[0] not in (lookup_tables or {}): raise ValueError(f'Lookup table {args[0]!r} was not found')
-            if str(name).lower().replace('-', '') == 'requirelookup' and str(value) not in lookup_tables[args[0]]:
-                raise ValueError(f'Value is missing from the required lookup table {args[0]!r}.')
-            args = [(lookup_tables or {})[args[0]], *args[1:]]
-        value = apply_function(name, value, args)
+        value = apply_function(name, value, args, lookup_tables=lookup_tables)
     return value
 
 
@@ -742,7 +806,7 @@ def _coerce(value: Any, target_type: str, policy: str, check=None):
         if isinstance(value, bool): raise ValueError(f'Expected {target_type}, received boolean')
         if isinstance(value, (int, float)): return value
         if policy == 'strict': raise ValueError(f'Expected {target_type}, received {type(value).__name__}')
-        return float(value)
+        return _finite_number(value)
     if target in ('boolean', 'bool'):
         if isinstance(value, bool): return value
         if policy == 'strict': raise ValueError(f'Expected {target_type}, received {type(value).__name__}')
@@ -1787,12 +1851,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                     parameters = definition.get('parameters') or []
                     if len(values) != len(parameters): raise ValueError(f'Custom function {name!r} expects {len(parameters)} arguments, received {len(values)}')
                     return evaluate_source(definition.get('expression', ''), dict(zip(('$' + param for param in parameters), values)), depth + 1)
-                if name in ('lookuptable', 'requirelookup') and len(values) > 1 and isinstance(values[1], str):
-                    if values[1] not in lookup_tables: raise ValueError(f'Lookup table {values[1]!r} was not found')
-                    if name == 'requirelookup' and str(values[0]) not in lookup_tables[values[1]]:
-                        raise ValueError(f'Value is missing from the required lookup table {values[1]!r}.')
-                    values[1] = lookup_tables[values[1]]
-                return apply_function(function_name, values[0] if values else None, values[1:])
+                return apply_function(function_name, values[0] if values else None, values[1:], lookup_tables=lookup_tables)
             source_path = _clean_path(text)
             if loop_contexts and (source_path == 'vars.currentGroup' or source_path.startswith(('vars.currentGroup.', 'vars.currentGroup['))):
                 current, group = loop_contexts[-1][:2]
@@ -1902,7 +1961,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if collection_item:
                 target_type = target_type.removesuffix('[]')
             value = _coerce(value, target_type, str(options.get('typeCoercion') or 'safe').lower(), tick)
-            if collect_errors:
+            if collect_errors or isinstance(value, float):
                 check_preview_numbers(value)
             return value
         except Exception as error:
@@ -2127,5 +2186,13 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     validation_errors = validate_output(result, schema, tick, xsd_options=options) if options.get('validateOutput', True) else []
     if validation_errors: raise ValueError('Target schema validation failed: ' + '; '.join(validation_errors))
     maximum_kb = int(options.get('maxOutputSizeKb') or 0)
-    if maximum_kb and len(str(result).encode('utf-8')) > maximum_kb * 1024: raise ValueError(f'Mapped output exceeds {maximum_kb} KB limit')
+    if maximum_kb:
+        remaining = maximum_kb * 1024
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False, default=str)
+        for chunk in encoder.iterencode(result):
+            remaining -= len(chunk.encode('utf-8'))
+            if remaining < 0:
+                raise ValueError(f'Mapped output exceeds {maximum_kb} KB limit')
+        if (clock.monotonic() - started) * 1000 > maximum_ms:
+            raise MappingExecutionLimit('Transformation execution deadline exceeded')
     return result

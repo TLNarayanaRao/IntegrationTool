@@ -5,6 +5,26 @@ from xml.etree import ElementTree as ET
 from app.main import mapper_test
 
 class MapperPreviewTests(unittest.TestCase):
+    def test_text_json_schema_preserves_wrapped_root_array(self):
+        result = mapper_test({'inputJson':'[{"id":"A"},{"id":"B"}]',
+            'options':{'sourceSchema':'{"type":"object","properties":{"value":{"type":"array"}}}',
+                       'sampleSource':{'format':'json'}},
+            'mappings':[{'target':'ids','source':'${last.value.id}'}]})
+        self.assertEqual(result['output'], {'ids':['A','B']})
+
+    def test_compact_utf8_limit_and_nonfinite_number_handling(self):
+        from app.mapper import execute
+        options = {'maxOutputSizeKb':1}
+        for value in ('"'*510, 'é'*510, '\x01'*170):
+            with self.assertRaisesRegex(ValueError,'exceeds 1 KB'):
+                execute({}, [{'target':'v','constant':value}], options)
+        exact = 'é'*508
+        self.assertEqual(execute({}, [{'target':'v','constant':exact}], options), {'v':exact})
+        for expr in ('number("Infinity")','jsonParse("[1e999]")','decimal("NaN")'):
+            with self.assertRaisesRegex(ValueError,'non-finite'):
+                execute({}, [{'target':'v','source':expr}])
+            self.assertEqual(execute({}, [{'target':'v','source':expr}], {'onMappingError':'use-null'}), {'v':None})
+
     def test_json_output_is_generated_without_changing_runtime_value(self):
         result = mapper_test({'input':{'name':'Ada'},'mappings':[{'source':'${input.name}','target':'person.name'}]})
         self.assertEqual(result['output'], {'person':{'name':'Ada'}})

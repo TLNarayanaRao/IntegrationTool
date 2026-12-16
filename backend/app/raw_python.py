@@ -340,9 +340,25 @@ def _profile_closure(project: dict, profiles: dict[str, list[dict]]) -> dict[str
 
     includes_outbound = any(outbound_activity(activity['type'], (activity.get('config') or {}).get('operation', ''))
                             for task in project.get('tasks') or [] for activity in task.get('activities') or [])
-    searchable = repr({'tasks': project.get('tasks') or [], 'resources': project.get('resources') or [], 'schemas': project.get('schemas') or []})
+    referenced = {key: project.get(key) or [] for key in ('tasks', 'resources', 'schemas', 'custom_functions')}
+    searchable = repr(referenced)
     expressions = set(re.findall(r'\$\{([^}]+)\}', searchable))
     explicit_properties = {value.removeprefix('properties.') for value in expressions if value.startswith('properties.')}
+    # XPath and stylesheets can name a property without a template reference.
+    # Inspect the original strings so quoting in repr does not change the key.
+    if 'getModuleProperty' in searchable:
+        property_call = re.compile(r""":getModuleProperty\s*\(\s*(['"])([^'"]+)\1\s*\)""")
+        pending_values = [referenced]
+        while pending_values:
+            value = pending_values.pop()
+            if isinstance(value, dict):
+                pending_values.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                pending_values.extend(value)
+            elif isinstance(value, str) and 'getModuleProperty' in value:
+                from html import unescape
+                text = unescape(value).replace(r'\"', '"').replace(r"\'", "'")
+                explicit_properties.update(match[2] for match in property_call.finditer(text))
     result = {}
     for environment, values in profiles.items():
         by_key = {str(item.get('key') or ''): item for item in values}
@@ -1819,6 +1835,12 @@ def _has_mapper_xsd_projection(project):
             if activity.get('type') not in ('mapper', 'transform', 'ai_transform'):
                 continue
             config = activity.get('config') or {}
+            # Saved tests run outside the task graph and can parse or render
+            # XML even when the runtime task has no XML connector.
+            if any(isinstance(case, dict) and ('expectedXml' in case or
+                    isinstance(case.get('input'), str) and case['input'].lstrip('\ufeff \t\r\n').startswith('<'))
+                   for case in config.get('testCases') or []):
+                return True
             reference = config.get('targetSchemaId')
             selected = next((asset for asset in schemas if reference and reference in (asset.get('id'), asset.get('name'))), None)
             schema = selected.get('content') if selected else config.get('targetSchema') or config.get('targetSchemaText')
@@ -1955,6 +1977,8 @@ def _transformation_tools(project, package):
     if not assets: return {}
     root = Path(__file__).parent
     files = {f'{package.replace(".", "/")}/transformation.py': (root / 'transformation.py').read_bytes()}
+    if any('expectedXml' in case for config in assets.values() for case in config.get('testCases') or [] if isinstance(case, dict)):
+        files[f'{package.replace(".", "/")}/ai_output_check.py'] = (root / 'ai_output_check.py').read_bytes()
     prefix = f'from {package}.transformation import run_cases, execute_batches\nASSETS = {assets!r}\n'
     files['run_tests.py'] = (prefix + """import json, sys
 results = {name: run_cases(config) for name, config in ASSETS.items() if config.get('testCases')}

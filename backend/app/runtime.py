@@ -1171,7 +1171,9 @@ class WorkflowRuntime(DataFormats):
         # Resolve environment, input, variable, and previous-output expressions in every activity field.
         literal_keys = {'script', 'libraries', 'outputs', 'sourceSchema', 'mappings', 'inputMappings', 'targetSchema', 'targetSchemaText', 'sourceSchemaText', 'schemaText', 'interfaceSchemaText', 'lookupTables', 'testCases', 'templateHistory', 'customFunctions', 'contractBaseline', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'sourceCoercions'}
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
-        cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, ctx)
+        # Keep tables private to this activity, including nested input mappings.
+        local = {**ctx, '_lookupTables': activity.config['lookupTables']} if activity.config.get('lookupTables') else ctx
+        cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, local)
         cfg.update({key: value for key, value in activity.config.items() if key in literal_keys})
         if activity.type in ('mapper', 'transform', 'ai_transform') and (cfg.get('targetSchemaId') or cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId')):
             from .xsd_catalog import inherit_schema_selection
@@ -1189,7 +1191,7 @@ class WorkflowRuntime(DataFormats):
         mapped_input = {}
         execution_scope = str(ctx.get('context', {}).get('executionId') or ctx.get('context', {}).get('debugSessionId') or '')
         if execution_scope: cfg['_executionScope'] = execution_scope
-        mapped_input = self.map_input_values(activity.config.get('inputMappings', {}), ctx)
+        mapped_input = self.map_input_values(activity.config.get('inputMappings', {}), local)
         mapped_paths = set(activity.config.get('inputMappings', {}))
         def merge_input(target, values, parent=''):
             for key, value in values.items():
@@ -2280,17 +2282,16 @@ class WorkflowRuntime(DataFormats):
         def evaluate_argument(value):
             return self.evaluate_function_expression(value, ctx, variables, depth + 1, condition_paths=condition_paths)
 
-        if condition_paths:
-            operator = name.lower().replace('-', '').replace('_', '')
-            if operator == 'ifthenelse':
-                position = 1 if arguments and evaluate_argument(arguments[0]) else 2
-                return evaluate_argument(arguments[position]) if position < len(arguments) else None
-            if operator in ('default', 'coalesce'):
-                for value in arguments:
-                    result = evaluate_argument(value)
-                    if result not in (None, ''):
-                        return result
-                return None
+        operator = name.lower().replace('-', '').replace('_', '')
+        if operator == 'ifthenelse':
+            position = 1 if arguments and evaluate_argument(arguments[0]) else 2
+            return evaluate_argument(arguments[position]) if position < len(arguments) else None
+        if operator in ('default', 'coalesce'):
+            for value in arguments:
+                result = evaluate_argument(value)
+                if result not in (None, ''):
+                    return result
+            return None
         args = [evaluate_argument(item) for item in arguments]
         if name in ('xpath', 'xpath1', 'xpath2'):
             from .mapper_xml import parse_xml, xpath_value, xpath_context_source
@@ -2305,7 +2306,7 @@ class WorkflowRuntime(DataFormats):
             if len(args) != len(definition.parameters): raise RuntimeError(f'Custom function {function_name!r} expects {len(definition.parameters)} arguments, received {len(args)}')
             bindings = dict(zip(('$' + parameter for parameter in definition.parameters), args))
             return self.evaluate_function_expression(definition.expression, ctx, bindings, depth + 1, condition_paths=condition_paths)
-        try: return apply_function(name, args[0] if args else None, args[1:])
+        try: return apply_function(name, args[0] if args else None, args[1:], lookup_tables=ctx.get('_lookupTables'))
         except (TypeError, ValueError, IndexError) as exc: raise RuntimeError(str(exc)) from exc
 
     def resolve(self, value, ctx):

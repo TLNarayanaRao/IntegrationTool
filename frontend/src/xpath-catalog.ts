@@ -318,7 +318,8 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "'a1'"
         ],
         "expression": "id('a1')",
-        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]"
+        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
+        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
       }
     },
     {
@@ -1676,7 +1677,8 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "'a1'"
         ],
         "expression": "id('a1')",
-        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]"
+        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
+        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
       }
     },
     {
@@ -1712,6 +1714,7 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
         ],
         "expression": "idref('a1')",
         "result": "[]",
+        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>",
         "note": "The sample document has no typed ID references, so the result is an empty sequence."
       }
     },
@@ -2724,7 +2727,8 @@ export const xpathCatalog: Record<string,(XPathFunction & {example:XPathExample}
           "'a1'"
         ],
         "expression": "element-with-id('a1')",
-        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]"
+        "result": "[{\"@{http://www.w3.org/XML/1998/namespace}id\": \"a1\", \"#text\": \"  12  \"}]",
+        "xml": "<orders xmlns:p=\"urn:mina:example\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xml:lang=\"en-US\" xml:base=\"https://example.org/orders/\"><price>12</price><price>8</price><p:item xml:id=\"a1\">  12  </p:item><missing xsi:nil=\"true\"/></orders>"
       }
     },
     {
