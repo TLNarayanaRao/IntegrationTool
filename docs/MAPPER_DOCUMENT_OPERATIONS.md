@@ -99,6 +99,14 @@ such as `application/json-patch+json` or `application/merge-patch+json`. The rem
 API must implement the corresponding update behavior; DataCompose does not change it.
 These functions execute in native DataCompose rules and generated XSLT bindings.
 
+## Matching JSON values in collections
+
+Use `distinctValues(${input.rows})` to keep the first copy of each record, including nested objects and arrays. Object field order does not affect matching. Array order does. For example, `distinctValues([true, 1, 1.0, "1", false, 0])` returns `[true, 1, "1", false, 0]`.
+
+The same rules apply to equality, grouping, `indexOf` and `joinBy` keys. A numeric ID of 1 now joins with 1.0. A boolean flag does not match the number 1. If an existing mapping deliberately treats flags as numbers, use `ifThenElse(${input.flag}, 1, 0)` before comparing. Missing or null join keys are skipped.
+
+In **Map & Test → Saved transformation tests**, use **Expect a mapping or validation error** for negative cases such as division by zero. Invalid fixture JSON fails the test even if its error text matches. **Rerun failed cases** keeps the original case positions, including unnamed cases and cases with duplicate names. Load a specific duplicate before saving changes to it.
+
 ## XSLT bindings for document functions
 
 **Generate XSLT binding** detects document and record functions in source expressions and

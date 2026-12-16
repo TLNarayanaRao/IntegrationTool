@@ -6,6 +6,28 @@ from app.mapper import apply_function, execute, transform_value, validate_mappin
 
 
 class ExtendedFunctionsTests(unittest.TestCase):
+    def test_json_identity_and_conditional_branches(self):
+        from app.mapper import validate_output
+        values = [False, 0, 0.0, '0', None, None, [True], [1], [1.0]]
+        self.assertEqual(json.dumps(apply_function('distinctValues', values)), '[false, 0, "0", null, [true], [1]]')
+        self.assertFalse(apply_function('equal', False, [0]))
+        self.assertTrue(apply_function('notEqual', {'a':False}, [{'a':0}]))
+        self.assertTrue(apply_function('deepEqual', {'a':1,'b':[2]}, [{'b':[2.0],'a':1.0}]))
+        self.assertTrue(validate_output(values, {'uniqueItems':True}))
+        self.assertFalse(validate_output([True,1,'1'], {'uniqueItems':True}))
+        rule = {'target':'x','operator':'when-otherwise','condition':'${input.flag} = 1',
+                'source':'"number"','otherwise':'"other"'}
+        self.assertEqual(execute({'input':{'flag':True}},[rule]), {'x':'other'})
+        self.assertEqual(execute({'input':{'flag':1.0}},[rule]), {'x':'number'})
+
+    def test_expected_arithmetic_error_does_not_hide_fixture_errors(self):
+        from app.transformation import run_cases
+        config = {'mappings':[{'target':'ratio','source':'divide(10, ${last.qty})'}]}
+        cases = [{'input':{'qty':0},'expectedError':'division by zero'},
+                 {'input':{'qty':1},'expectedError':'division by zero'},
+                 {'inputJson':'{','expectedError':'expecting property name'}]
+        self.assertEqual([item['passed'] for item in run_cases(config,cases)['results']], [True,False,False])
+
     def test_studio_function_help_examples_match_the_mapping_engine(self):
         catalog = Path(__file__).parents[2] / 'frontend' / 'src' / 'mapper-function-examples.json'
         for name, example in json.loads(catalog.read_text(encoding='utf-8')).items():

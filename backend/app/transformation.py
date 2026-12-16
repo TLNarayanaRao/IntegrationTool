@@ -154,6 +154,7 @@ def differences(expected, actual, path='$', limit=100):
         if len(result) >= limit: return
         if isinstance(wanted, dict) and isinstance(received, dict):
             for key in sorted(wanted.keys() | received.keys()):
+                if len(result) >= limit: break
                 child = current + '/' + str(key).replace('~', '~0').replace('/', '~1')
                 if key not in received: add('missing', child, wanted[key])
                 elif key not in wanted: add('unexpected', child, received=received[key])
@@ -201,7 +202,7 @@ def run_cases(config, cases=None):
         try:
             mapped = test_mapping(config, sample, sample_format='json' if 'inputJson' in case else None)
         except Exception as error:
-            passed = isinstance(error, ValueError) and bool(expected_error and expected_error.casefold() in str(error).casefold())
+            passed = isinstance(error, (ValueError, ArithmeticError)) and bool(expected_error and expected_error.casefold() in str(error).casefold())
             results.append({'name': name, 'passed': passed, 'differences': [], 'error': str(error)})
             continue
         if xml:

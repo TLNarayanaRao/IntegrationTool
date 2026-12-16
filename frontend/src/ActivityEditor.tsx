@@ -1,8 +1,7 @@
 import { avroMappingSchema, hasXsdDependencies, isAvroSchemaAsset, isXsdSchema, projectSchemaContract } from "./schemaAssets";
-import XPathFunctionPalette from "./XPathFunctionPalette";
+import XPathFunctionPalette, {XPathFunctionHelp} from "./XPathFunctionPalette";
 import FunctionHelpDialog, {ProjectFunctionExample} from "./FunctionHelpDialog";
-import mapperFunctionSamples from "./mapper-function-examples.json";
-import {designerXPathFunctions} from "./xpathPalette";
+import {bundledXPathFunctions, designerXPathFunctions} from "./xpathPalette";
 import XsdStructurePicker from "./XsdStructurePicker";
 import {selectXsdStructure, selectedSchemaText} from "./xsdSelection";
 import ModalLayer from "./ModalLayer";
@@ -2254,6 +2253,7 @@ function DocumentationStructure({ title, fields }: { title: string; fields: Data
 }
 
 function ActivityDocumentation({ node, contract }: { node: any; contract: Contract }) {
+  const [help,setHelp] = useState<(typeof mapperFunctionCatalog)[number]>();
   const setupFields = contract.configuration.filter(field => isActivityInputSetupField(node.type, field));
   const configurationFields = contract.configuration.filter(field => !isActivityInputSetupField(node.type, field));
   const doc = activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : ["http", "basic"].includes(node.type) && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
@@ -2271,7 +2271,12 @@ function ActivityDocumentation({ node, contract }: { node: any; contract: Contra
     <section><h3>Errors and runtime policy</h3><div className="documentation-errors">{contract.errors.map((error) => <article key={error.type}><code>{error.type}</code><span>{error.description}</span></article>)}</div><p>Use the Errors tab to choose propagate, continue, or transition handling. The Advanced tab controls automatic payload logging and retry behavior for outbound calls.</p></section>
     <section><h3>Mapping rules</h3><p>Every mappable field accepts a typed constant, an environment property such as <code>{'${properties.connections.http.host}'}</code>, a function expression, or a field selected from the hierarchical execution-path data tree. String constants require matching single or double quotes. Press Enter to validate; invalid mappings appear in dark red.</p></section>
     <ActivityEditorGuidance type={node.type}/>
-    <section><h3>Mapping function reference</h3><div className="documentation-fields">{mapperFunctionCatalog.map(definition => <article key={definition.name}><b>{definition.signature}</b><code>{definition.category}</code><p>{definition.description}</p></article>)}</div></section>
+    <section><h3>Mapping function reference</h3><div className="documentation-fields">{mapperFunctionCatalog.map(definition =>
+      <article key={definition.name} onDoubleClick={()=>setHelp(definition)}>
+        <b>{definition.signature}</b><code>{definition.category}</code><p>{definition.description}</p>
+        <button type="button" onClick={()=>setHelp(definition)} aria-label={`Examples for ${definition.name}`}>View example</button>
+      </article>)}</div></section>
+    {help && <FunctionHelpDialog {...help} onClose={()=>setHelp(undefined)}/>}
   </div>;
 }
 
@@ -3562,7 +3567,6 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
     `custom:${fn.name}(${fn.parameters.map(name => `$${name}`).join(", ")})`;
   const builtInHelp = functionHelp?.kind === "built-in" ? mapperFunctionCatalog.find(item => item.name === functionHelp.name) : undefined;
   const projectHelp = functionHelp?.kind === "project" ? customFunctions.find((fn: any) => fn.name === functionHelp.name) : undefined;
-  const sample = builtInHelp ? (mapperFunctionSamples as Record<string, {args: unknown[]; result: unknown; variable?: boolean; lookupTables?: unknown}>)[builtInHelp.name] : undefined;
   const constantItem = (label: string, value: any, type: string) => {
     const literal = JSON.stringify(value);
     const selected = selectedSource === literal;
@@ -3624,19 +3628,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
   </div>;
   return <aside className="source-pane"><div className="source-tabs"><button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Data</button><button className={tab === "functions" ? "active" : ""} onClick={() => setTab("functions")}>Functions</button><button className={tab === "constants" ? "active" : ""} onClick={() => setTab("constants")}>Constants</button></div><input className="source-search" aria-label={`Search ${tab}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${tab}…`}/>{tab === "data" ? renderData() : tab === "functions" ? <div className="source-list function-list"><div className="custom-function-heading"><h4>PROJECT FUNCTIONS · {customFunctions.length}</h4><button type="button" disabled={!updateCustomFunctions} onClick={() => setCreatingFunction(true)}><Plus/> New</button></div>{customFunctions.filter((fn: any) => fn.name.toLowerCase().includes(query)).map((fn: any) => functionRow(fn.name, projectSignature(fn), projectSignature(fn), "project"))}{xpathFunctions && <XPathFunctionPalette search={search} onSelect={setSelectedSource}/>}<h4>BUILT-IN FUNCTIONS · {functionItems.length}</h4>{mapperFunctionCategories.map((category) => { const definitions = functionItems.filter((item) => item.category === category); return definitions.length ? <details className="function-category" key={category} open={!!query || category === "String"}><summary><span className="tree-disclosure"/><b>{category}</b><code>{definitions.length}</code></summary>{definitions.map(functionItem)}</details> : null; })}</div> : <div className="source-list constants-list"><h4>TYPED CONSTANTS</h4>{constantItem("Empty string", "", "string")}{constantItem("True", true, "boolean")}{constantItem("False", false, "boolean")}{constantItem("Zero", 0, "integer")}{constantItem("Empty object", {}, "object")}{constantItem("Empty array", [], "array")}{constantItem("Null", null, "null")}</div>}{creatingFunction && <CreateFunctionDialog names={customFunctions.map((fn: any) => fn.name)} close={() => setCreatingFunction(false)} create={createFunction}/>}
     {onInsert && <div className="condition-source-actions"><button type="button" disabled={!selectedSource} onClick={() => onInsert(selectedSource)}>Insert selected</button></div>}
-    {builtInHelp && <FunctionHelpDialog name={builtInHelp.name} category={builtInHelp.category} description={builtInHelp.description}
-      signature={builtInHelp.signature} onClose={() => setFunctionHelp(null)}>
-      {sample && <>
-        <h3>Sample inputs</h3>
-        {sample.args.length ? <pre>{JSON.stringify(sample.args, null, 2)}</pre> : <p>This function takes no arguments.</p>}
-        {sample.lookupTables !== undefined && <><h3>Sample lookup tables</h3><pre>{JSON.stringify(sample.lookupTables, null, 2)}</pre></>}
-        <h3>Example expression</h3>
-        <pre>{builtInHelp.name + "(" + sample.args.map(arg => JSON.stringify(arg)).join(", ") + ")"}</pre>
-        <h3>{sample.variable ? "Example result" : "Expected result"}</h3>
-        <pre>{JSON.stringify(sample.result, null, 2)}</pre>
-        {sample.variable && <p>The result varies each time the function runs.</p>}
-      </>}
-    </FunctionHelpDialog>}
+    {builtInHelp && <FunctionHelpDialog {...builtInHelp} onClose={() => setFunctionHelp(null)}/>}
     {projectHelp && <FunctionHelpDialog name={projectHelp.name} category="Project function" signature={projectSignature(projectHelp)}
       description={projectHelp.description || "A reusable expression defined in this project. Supply arguments in signature order."}
       onClose={() => setFunctionHelp(null)}>
@@ -4581,6 +4573,9 @@ function MapperXPathBuilder({ config, target, targetType, savedSource, apply }: 
       id:preferred.get(item.name)===item.args.length ? item.name : `${item.name}#${item.args.length}`};
   });
   const selectedFunction = functions.find(item => item.id === functionName);
+  const [showFunctionHelp,setShowFunctionHelp] = useState(false);
+  const helpEntry = selectedFunction && bundledXPathFunctions(version).find(entry =>
+    entry.name === selectedFunction.name && entry.args.length === selectedFunction.args.length);
   const query = (functionFilter || "").trim().toLowerCase();
   const visibleFunctions = functions.filter(item=>item.id===functionName || !query ||
     `${item.name} ${item.category} ${item.signature || ""}`.toLowerCase().includes(query));
@@ -4654,7 +4649,11 @@ function MapperXPathBuilder({ config, target, targetType, savedSource, apply }: 
       <optgroup key={category} label={category}>{visibleFunctions.filter(item=>item.category===category).map(item=>
         <option key={item.id} value={item.id}>{item.id===item.name ? item.name : `${item.name} (${item.args.length} arguments)`}</option>)}</optgroup>)}</select></label>
     {selectedFunction && <div className="mapper-xpath-arguments">
-      {selectedFunction.description && <p>{selectedFunction.description}</p>}{selectedFunction.signature && <code>{selectedFunction.signature}</code>}
+      <div onDoubleClick={()=>setShowFunctionHelp(true)}>
+        {selectedFunction.description && <p>{selectedFunction.description}</p>}{selectedFunction.signature && <code>{selectedFunction.signature}</code>}
+      </div>
+      {helpEntry && <button type="button" onClick={()=>setShowFunctionHelp(true)}>Function help</button>}
+      {showFunctionHelp && helpEntry && <XPathFunctionHelp entry={helpEntry} version={version} onClose={()=>setShowFunctionHelp(false)}/>}
       {selectedFunction.args.map((label, index) => <label key={label}>{label}<input value={argumentsByIndex[index] || ""}
         placeholder="Drop a field or enter XPath" onChange={event => setArgument(index, event.target.value)}
         onDragOver={event => {if (event.dataTransfer.types.includes("application/x-mina-xpath")) event.preventDefault();}}

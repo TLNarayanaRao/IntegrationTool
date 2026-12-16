@@ -325,10 +325,14 @@ def mapping_source_parent(path):
 
 
 def mapping_group_identity(key):
-    if isinstance(key, (dict, list)):
-        return type(key), json.dumps(key, sort_keys=True, default=str)
-    kind = 'number' if type(key) in (int, float) else type(key)
-    return kind, key if isinstance(key, (int, float, str, type(None))) else str(key)
+    """Hashable JSON identity. Object order is irrelevant and booleans aren't numbers."""
+    if isinstance(key, dict):
+        return dict, frozenset((name, mapping_group_identity(item)) for name, item in key.items())
+    if isinstance(key, (list, tuple)):
+        return type(key), tuple(mapping_group_identity(item) for item in key)
+    if type(key) in (int, float) or isinstance(key, Decimal):
+        return 'number', key
+    return type(key), key if isinstance(key, (bool, str, type(None), bytes)) else str(key)
 
 
 def activity_group_focus(context):
@@ -417,10 +421,6 @@ def set_path(target: dict, path: str, value: Any):
             parent = '.'.join(parts[:index + 1])
             raise ValueError(f'{path}: cannot map a child of non-object target {parent}')
     current[parts[-1]] = deepcopy(value) if isinstance(value, (dict, list, tuple)) else value
-
-def _values(value: Any, args: list[Any]) -> list[Any]:
-    return list(value) if isinstance(value, (list, tuple, set)) and not args else [value, *args]
-
 
 def _arithmetic_operand(value):
     if type(value) is int or isinstance(value, str) and re.fullmatch(r'[+-]?\d+', value.strip()):
@@ -594,19 +594,22 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
     if key == 'joinby':
         if not isinstance(value, list) or len(args) < 3 or not isinstance(args[0], list): raise ValueError('joinBy requires two arrays and their key paths')
         index = {}
-        for row in args[0]: index.setdefault(json.dumps(get_path(row, str(args[2])), sort_keys=True), []).append(row)
+        for row in args[0]:
+            right_key = get_path(row, str(args[2]))
+            if right_key is not None:
+                index.setdefault(mapping_group_identity(right_key), []).append(row)
         result = []
         for row in value:
             left_key = get_path(row, str(args[1]))
             if left_key is None: continue
-            for match in index.get(json.dumps(left_key, sort_keys=True), []):
+            for match in index.get(mapping_group_identity(left_key), ()):
                 if len(result) >= 100000: raise ValueError('joinBy exceeds 100000 result records')
                 result.append({**row, **match})
         return result
-    if key in ('equal', 'notequal', 'greaterthan', 'lessthan', 'greaterorequal', 'lessorequal'):
+    if key in ('equal', 'deepequal', 'notequal', 'greaterthan', 'lessthan', 'greaterorequal', 'lessorequal'):
         other = args[0] if args else None
-        if key == 'equal': return value == other
-        if key == 'notequal': return value != other
+        if key in ('equal', 'deepequal'): return mapping_group_identity(value) == mapping_group_identity(other)
+        if key == 'notequal': return mapping_group_identity(value) != mapping_group_identity(other)
         if key == 'greaterthan': return value > other
         if key == 'lessthan': return value < other
         if key == 'greaterorequal': return value >= other
@@ -624,13 +627,40 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         groups = {}
         for item in value or []:
             group_key = get_path(item, str(args[0])) if args and args[0] else item
-            token = json.dumps(group_key, sort_keys=True, default=str)
+            token = mapping_group_identity(group_key)
             groups.setdefault(token, []).append(item)
         return list(groups.values())
     if key == 'top':
         count = int(args[0]) if args else 1
         if count < 0: raise ValueError('top count must be nonnegative')
         return sorted(value or [], reverse=True)[:count]
+    if key == 'distinctvalues':
+        unique = {}
+        for item in value or []:
+            unique.setdefault(mapping_group_identity(item), item)
+        return list(unique.values())
+    if key == 'indexof':
+        if isinstance(value, (list, tuple)) and args:
+            wanted = mapping_group_identity(args[0])
+            return next((i for i, item in enumerate(value) if mapping_group_identity(item) == wanted), -1)
+        try: return value.index(args[0])
+        except (ValueError, AttributeError, IndexError): return -1
+    if key == 'count':
+        return len(value) if isinstance(value, (list, tuple, dict, set, str)) and not args else len(args) + 1
+    if key in ('min','max','sum','average','avg'):
+        values = value if not args and isinstance(value, (list, tuple, set)) else [value, *args]
+        numeric = (_arithmetic_operand(item) for item in values)
+        if key == 'min': return min(numeric, default=None)
+        if key == 'max': return max(numeric, default=None)
+        if key == 'sum': return sum(numeric)
+        return sum(numeric) / len(values) if values else 0
+    if key == 'flatten': return [item for group in (value or []) for item in (group if isinstance(group, list) else [group])]
+    if key == 'first': return value[0] if value else None
+    if key == 'last': return value[-1] if value else None
+    if key == 'reverse' and isinstance(value, (list, tuple)): return list(reversed(value))
+    if key == 'sort': return sorted(value or [], reverse=bool(args and str(args[0]).lower() in ('desc','true','1')))
+    if key == 'subsequence': return list(value or [])[int(args[0] if args else 0):int(args[1]) if len(args) > 1 else None]
+    if key == 'jsonrender': return json.dumps(value, separators=(',', ':') if args and args[0] is False else None, default=str, allow_nan=False)
     text = '' if value is None else str(value)
     if key == 'concat': return ''.join('' if item is None else str(item) for item in [value, *args])
     if key in ('uppercase','upper'): return text.upper()
@@ -708,14 +738,6 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
     if key == 'power': return math.pow(float(value), float(args[0]))
     if key in ('modulo','mod'): return _arithmetic_operand(value) % _arithmetic_operand(args[0])
     if key == 'clamp': return max(float(args[0]), min(float(args[1]), float(value)))
-    if key in ('min','max','sum','average','avg','count'):
-        values = _values(value, args)
-        if key == 'count': return len(value) if isinstance(value, (list, tuple, dict, set, str)) and not args else len(values)
-        numeric = [_arithmetic_operand(item) for item in values]
-        if key == 'min': return min(numeric) if numeric else None
-        if key == 'max': return max(numeric) if numeric else None
-        if key == 'sum': return sum(numeric)
-        return sum(numeric) / len(numeric) if numeric else 0
     now = datetime.now(timezone.utc)
     if key == 'currentdate': return now.date().isoformat()
     if key == 'currenttime': return now.time().isoformat(timespec='seconds')
@@ -738,19 +760,8 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
     if key in ('default','coalesce'):
         return next((item for item in [value, *args] if item not in (None, '')), None)
     if key == 'ifthenelse': return args[0] if bool(value) and args else (args[1] if len(args) > 1 else None)
-    if key == 'distinctvalues': return list(dict.fromkeys(value or []))
-    if key == 'deepequal': return value == (args[0] if args else None)
-    if key == 'sort': return sorted(value or [], reverse=bool(args and str(args[0]).lower() in ('desc','true','1')))
-    if key == 'reverse': return list(reversed(value)) if isinstance(value, (list, tuple)) else text[::-1]
-    if key == 'first': return value[0] if value else None
-    if key == 'last': return value[-1] if value else None
-    if key == 'indexof':
-        try: return value.index(args[0])
-        except (ValueError, AttributeError, IndexError): return -1
-    if key == 'subsequence': return list(value or [])[int(args[0] if args else 0):int(args[1]) if len(args) > 1 else None]
-    if key == 'flatten': return [item for group in (value or []) for item in (group if isinstance(group, list) else [group])]
+    if key == 'reverse': return text[::-1]
     if key == 'jsonparse': return json.loads(text, parse_float=_finite_number, parse_constant=_finite_number)
-    if key == 'jsonrender': return json.dumps(value, separators=(',', ':') if args and args[0] is False else None, default=str, allow_nan=False)
     if key in ('renderxml', 'xmlrender'): return _render_xml(value, str(args[0]) if args and args[0] not in (None, '') else 'root', bool(args[1]) if len(args) > 1 else False)
     if key == 'base64encode': return base64.b64encode(text.encode()).decode()
     if key == 'base64decode': return base64.b64decode(text).decode()
@@ -1109,12 +1120,7 @@ def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=Non
              'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf')):
         return [f'{field["path"]}: required field is not mapped' for field in flatten_schema(schema)
                 if field.get('required') and get_path(document, field['path']) is None]
-    def fingerprint(value):
-        if isinstance(value, bool): return ('boolean', value)
-        if isinstance(value, (int, float)): return ('number', value)
-        if isinstance(value, dict): return ('object', tuple(sorted((key, fingerprint(item)) for key, item in value.items())))
-        if isinstance(value, list): return ('array', tuple(fingerprint(item) for item in value))
-        return (type(value).__name__, value)
+    fingerprint = mapping_group_identity
     def matches(value, expected):
         if expected == 'null': return value is None
         if expected == 'object': return isinstance(value, dict)
@@ -1394,8 +1400,9 @@ def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
                 left, right = Decimal(left.strip()), Decimal(str(right))
             elif isinstance(left, bool):
                 return operator == '!='
-        if operator in ('=', '=='): return left == right
-        if operator == '!=': return left != right
+        if operator in ('=', '==', '!='):
+            same = mapping_group_identity(left) == mapping_group_identity(right)
+            return not same if operator == '!=' else same
         if left is None or right is None: return False
         try:
             if operator == '>': return left > right

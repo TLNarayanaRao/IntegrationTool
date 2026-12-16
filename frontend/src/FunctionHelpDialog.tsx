@@ -1,5 +1,29 @@
 import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import ModalLayer from './ModalLayer';
+import samples from './mapper-function-examples.json';
+
+type Sample = {args:unknown[]; result:unknown; variable?:boolean; lookupTables?:unknown};
+
+function BuiltInExample({name, signature}: {name:string; signature:string}) {
+  const example = (samples as Record<string, Sample>)[name];
+  if (!example) return null;
+  const labels = signature.slice(signature.indexOf('(')+1,signature.lastIndexOf(')')).split(',').map(label=>label.trim().replace(/\?$/,''));
+  const type = (value:unknown) => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+  return <>
+    <h3>Sample inputs</h3>
+    {example.args.length ? <dl>{example.args.map((value,index)=><div key={index}>
+      <dt>{labels[index] || 'Argument '+(index+1)} ({type(value)})</dt>
+      <dd><pre>{JSON.stringify(value,null,2)}</pre></dd>
+    </div>)}</dl> : <p>This function takes no arguments.</p>}
+    {signature.includes('?') && <p>A question mark marks an optional argument.</p>}
+    {example.lookupTables !== undefined && <><h3>Sample lookup tables</h3><pre>{JSON.stringify(example.lookupTables,null,2)}</pre></>}
+    <h3>Example expression</h3>
+    <pre>{name+'('+example.args.map(arg=>JSON.stringify(arg)).join(', ')+')'}</pre>
+    <h3>{example.variable ? 'Example result' : 'Expected result'} ({type(example.result)})</h3>
+    <pre>{JSON.stringify(example.result,null,2)}</pre>
+    {example.variable && <p>The result varies each time the function runs.</p>}
+  </>;
+}
 
 export default function FunctionHelpDialog({name, category, description, signature, onClose, children}: {
   name: string;
@@ -7,7 +31,7 @@ export default function FunctionHelpDialog({name, category, description, signatu
   description: string;
   signature: string;
   onClose: () => void;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -23,6 +47,7 @@ export default function FunctionHelpDialog({name, category, description, signatu
 
   return <ModalLayer className="xpath-help-layer">
     <dialog ref={dialog} className="xpath-help-dialog" aria-labelledby={titleId}
+      onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}
       onKeyDown={event => {
         if (event.key !== 'Escape') return;
         event.preventDefault();
@@ -38,7 +63,7 @@ export default function FunctionHelpDialog({name, category, description, signatu
         <p>{description}</p>
         <h3>Signature</h3>
         <pre>{signature}</pre>
-        {children}
+        {children ?? <BuiltInExample name={name} signature={signature}/>}
       </div>
     </dialog>
   </ModalLayer>;

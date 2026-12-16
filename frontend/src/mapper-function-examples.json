@@ -32,7 +32,7 @@
   "padRight": {"args": ["42", 5, "."], "result": "42..."},
   "tokenize": {"args": ["a,b,c", ","], "result": ["a", "b", "c"]},
   "currentDate": {"args": [], "result": "2026-01-15", "variable": true},
-  "currentTime": {"args": [], "result": "11:42:18+00:00", "variable": true},
+  "currentTime": {"args": [], "result": "11:42:18", "variable": true},
   "currentDateTime": {"args": [], "result": "2026-01-15T11:42:18+00:00", "variable": true},
   "parseDate": {"args": ["2026-01-15"], "result": "2026-01-15T00:00:00+00:00"},
   "formatDate": {"args": ["2026-01-15", "yyyy/MM/dd"], "result": "2026/01/15"},

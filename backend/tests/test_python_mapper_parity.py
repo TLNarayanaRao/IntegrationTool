@@ -22,6 +22,32 @@ from app.raw_python import engine_python_files, raw_python_files
 
 
 class PythonMapperParityTests(unittest.TestCase):
+    def test_structured_collection_identity_in_mapping_and_end(self):
+        from app.main import mapper_test
+        sample = {'values':[True, 1, 1.0, False, 0, '1', None, None],
+                  'rows':[{'id':1,'tags':['x', False]}, {'tags':['x', False],'id':1.0},
+                          {'id':1,'tags':['x', 0]}],
+                  'left':[{'id':True},{'id':1},{'id':None}],
+                  'right':[{'ref':1.0,'name':'one'},{'ref':None,'name':'none'}]}
+        expressions = {
+            'unique':'distinctValues(${input.rows})',
+            'groups':'group(${input.values})',
+            'offset':'indexOf(${input.values}, 1)',
+            'equalFlags':'deepEqual(${input.rows[1]}, ${input.rows[3]})',
+            'joined':'joinBy(${input.left}, ${input.right}, "id", "ref")',
+        }
+        expected = {'unique':[sample['rows'][0],sample['rows'][2]],
+                    'groups':[[True],[1,1.0],[False],[0],['1'],[None,None]],
+                    'offset':1, 'equalFlags':False, 'joined':[{'id':1,'ref':1.0,'name':'one'}]}
+        mappings = [dict(target=k,source=v) for k,v in expressions.items()]
+        preview = mapper_test({'input':sample, 'mappings':mappings})
+        self.assertEqual(json.dumps(preview['output'],sort_keys=True),json.dumps(expected,sort_keys=True))
+        project = self.project(mappings, {'result.composed':'${last}',
+            **{'result.fields.'+k:v for k,v in expressions.items()}})
+        result = {'composed':expected,'fields':expected}
+        self.assert_studio(project,sample,result)
+        self.assert_exports(project,sample,result,test_zip=True)
+
     @staticmethod
     def function_matrix():
         catalog = Path(__file__).parents[2] / 'frontend/src/mapper-function-examples.json'

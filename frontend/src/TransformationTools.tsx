@@ -24,11 +24,16 @@ export default function TransformationTools({config, sampleInputText, setConfig,
   const [templateName, setTemplateName] = useState(config.templateName || 'Transformation'), [version, setVersion] = useState(config.templateVersion || '1.0.0');
   const [report, setReport] = useState<any>(null), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const cases = config.testCases || [];
+  const [loadedCase, setLoadedCase] = useState<any>(null);
+  const caseNameAt = (index:number) => cases[index]?.name || `Case ${index + 1}`;
   const current = () => ({...config, customFunctions:[...new Map([...(config.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()]});
-  const runCases = (selected:any[]) => run(async()=>{
+  const runCases = (indices:number[]) => run(async()=>{
     setReport(null);
+    if (!indices.length || indices.some(index=>!cases[index])) throw new Error('The cases changed. Run the saved suite again.');
+    const selected = indices.map(index=>({...cases[index],name:caseNameAt(index)}));
     const {testCases, templateHistory, sampleInput, sampleInputText, lastTestOutput, lastTestOutputText, ...settings} = current();
-    setReport(await post('suite',{config:settings,cases:selected}));
+    const result = await post('suite',{config:settings,cases:selected});
+    setReport({...result,failedIndices:indices.filter((_,index)=>!result.results[index]?.passed)});
   });
   const schemaOf = (value:any) => value.targetSchema && Object.keys(value.targetSchema).length ? value.targetSchema : value.targetSchemaText;
   const run = async (operation: () => Promise<void>) => {
@@ -39,8 +44,10 @@ export default function TransformationTools({config, sampleInputText, setConfig,
     try {
       const caseName = studioObjectName(name);
       if (!caseName) throw new Error('Enter a case name');
-      const matches = (item: any) => studioObjectName(item.name) === caseName;
-      if (cases.length >= 200 && !cases.some(matches)) throw new Error('A suite supports up to 200 cases');
+      const matches = cases.filter((item:any,index:number)=>studioObjectName(caseNameAt(index)) === caseName);
+      if (matches.length > 1 && !matches.includes(loadedCase)) throw new Error('Several cases share this name. Load the case to update or choose a unique name.');
+      const replace = matches.includes(loadedCase) ? loadedCase : matches[0];
+      if (cases.length >= 200 && !replace) throw new Error('A suite supports up to 200 cases');
       const xmlSample = input.trimStart().startsWith('<');
       if (input.length > 65536 || (!expectFailure && expected.length > 65536)) throw new Error('Sample input and expected output can each hold up to 65,536 characters.');
       if (!xmlSample) JSON.parse(input.replace(/^\uFEFF/,''));
@@ -52,13 +59,15 @@ export default function TransformationTools({config, sampleInputText, setConfig,
         ...(xmlSample ? {input} : {inputJson:input}),
         ...(expectFailure ? {expectedError:expectedError.trim()} : xmlExpected ? {expectedXml:expected} : {expectedJson:expected}),
       };
-      setConfig({testCases:[...cases.filter((item:any) => !matches(item)), next]});
+      setConfig({testCases:replace ? cases.map((item:any)=>item===replace ? next : item) : [...cases,next]});
+      setLoadedCase(next);
       setReport(null);
       setMessage('Case saved. Expected output is kept separately from generated output.');
     } catch (error:any) {setMessage(error.message);}
   };
-  const loadCase = (item: any) => {
-    setName(item.name);
+  const loadCase = (item: any, index:number) => {
+    setLoadedCase(item);
+    setName(caseNameAt(index));
     setInput(item.inputJson ?? sampleText(item.input));
     setExpected(item.expectedXml ?? item.expectedJson ?? JSON.stringify(item.expected ?? null, null, 2));
     setExpectFailure(typeof item.expectedError === 'string');
@@ -107,9 +116,9 @@ export default function TransformationTools({config, sampleInputText, setConfig,
           : <label>Expected output JSON or XML<textarea aria-label="Regression expected JSON or XML" value={expected} onChange={event=>setExpected(event.target.value)}/></label>}
       </div>
       <button type="button" disabled={busy} onClick={capture}>Save case</button>
-      <button type="button" disabled={busy || !cases.length} onClick={()=>runCases(cases)}>Run saved suite</button>
-      {report?.results && !report.passed && <button type="button" disabled={busy} onClick={()=>runCases(cases.filter((item:any)=>report.results.some((row:any)=>!row.passed && row.name===item.name)))}>Rerun failed cases</button>}
-      {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{item.name}{item.expectedError ? ' · Expected error' : item.expectedXml ? ' · XML' : ''}</b><button type="button" disabled={busy} onClick={()=>runCases([item])}>Run case</button><button type="button" disabled={busy} onClick={()=>loadCase(item)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
+      <button type="button" disabled={busy || !cases.length} onClick={()=>runCases([...cases.keys()])}>Run saved suite</button>
+      {report?.failedIndices?.length > 0 && <button type="button" disabled={busy} onClick={()=>runCases(report.failedIndices)}>Rerun failed cases</button>}
+      {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{caseNameAt(index)}{item.expectedError ? ' · Expected error' : item.expectedXml ? ' · XML' : ''}</b><button type="button" disabled={busy} onClick={()=>runCases([index])}>Run case</button><button type="button" disabled={busy} onClick={()=>loadCase(item,index)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
     </details>
     <details><summary>Lookup tables and execution limits</summary>
       <LookupTableEditor tables={config.lookupTables || {}} disabled={tables !== savedTables}

@@ -31,7 +31,13 @@ and S3 notification queues set `router.queueUrl`. For PostgreSQL CDC set
 `router.cdcChannel` and the runtime CDC connection setting. The sample chooser
 closes after a successful import and keeps errors visible for retry.
 
-In an activity's **Input → Functions** tab, double-click a built-in, XPath, or project function to open its reference. You can also focus the function and press **F1**. Built-in and XPath references include a signature, sample inputs, and an example result. For a project function, enter a JSON array of sample arguments and select **Evaluate example** to see the result. Use **Close** or **Escape** to return to the Input editor.
+In **Input → Functions**, double-click a built-in, XPath or project function to open its reference. You can also focus the function and press **F1**. Use **Close** or **Escape** to return to your mapping. Drag a function onto a target to use it.
+
+- **Built-in functions** show the signature, named sample inputs with their data types, an example expression and its result. A question mark marks an optional argument. Time and UUID examples vary with each run.
+- **XPath functions** show the selected version and argument count. For example, `substring('MINA', 2)` returns `"INA"` and `substring('MINA', 2, 2)` returns `"IN"`. When the example needs XML or project properties, the reference includes them. In the XPath expression builder, select a function and choose **Function help** or double-click its description.
+- **Project functions** show the saved expression. Enter a JSON array of arguments in signature order and select **Evaluate example**. For example, a function defined as `upperCase(trim($value))` accepts `["  Ada  "]` and returns `"ADA"` in the result field.
+- In **AI-assisted DataCompose → Executable function library**, click once to append a function to the selected rule. Double-click or press **F1** to inspect it without changing the pipeline.
+- In an activity's **Documentation → Mapping function reference**, double-click a function description or select **View example**.
 
 In an activity's **Input** tab, drag a complex field from **Data** onto a complex
 target with a schema tree. Studio maps corresponding leaves throughout the subtree,

@@ -676,7 +676,15 @@ details:not([open])>summary>.tree-disclosure:after {
   border-radius: 9px;
   box-shadow: 0 16px 64px #0008;
 }
-.xpath-help-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.xpath-help-dialog[open] { display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0, 1fr); }
+.xpath-help-header > div { min-width: 0; max-height: 25dvh; overflow: auto; overflow-wrap: anywhere; }
+.xpath-help-dialog .xpath-help-content :is(pre, code, dd) { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
+.xpath-help-dialog .xpath-help-content { color: var(--text); line-height: 1.45; }
+.xpath-help-dialog .xpath-help-content pre { color: inherit; }
+.xpath-help-dialog .xpath-help-content button { min-height: 2em; }
+@media (max-width: 520px) {
+  .xpath-help-dialog .xpath-help-content dl > div { grid-template-columns: minmax(0,1fr); gap: 3px; }
+}
 .xpath-help-dialog::backdrop { background: #02060bb8; }
 .xpath-help-dialog > .xpath-help-header {
   display: flex;

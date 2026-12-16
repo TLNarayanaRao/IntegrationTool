@@ -15,7 +15,36 @@ test('every built-in mapping function has sample inputs and a documented result'
  const {mapperFunctionCatalog}=await import(`data:text/javascript;base64,${Buffer.from(builtins).toString('base64')}`);
  const examples=JSON.parse(await readFile(new URL('../src/mapper-function-examples.json',import.meta.url),'utf8'));
  assert.deepEqual(Object.keys(examples).sort(),mapperFunctionCatalog.map(entry=>entry.name).sort());
+ for (const entry of mapperFunctionCatalog) {
+  assert.ok(entry.description.trim().length>0,entry.name);
+  assert.ok(entry.signature.startsWith(entry.name+'('),entry.name);
+ }
  for (const example of Object.values(examples)) assert.ok(Array.isArray(example.args) && Object.hasOwn(example,'result'));
+});
+
+test('DataCompose library double-click and F1 open reference without appending a pipeline step', async()=>{
+ const source=await readFile(new URL('../src/MapperStudio.tsx',import.meta.url),'utf8');
+ const ast=ts.createSourceFile('MapperStudio.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const button=ast.statements.find(node=>node.name?.text==='LibraryFunction');
+ const jsx=ts.transpileModule(button.getText(ast),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText;
+ let open=false, timer, additions=0;
+ const state={current:undefined};
+ const context=vm.createContext({
+  React:{createElement:(type,props,...children)=>({type,props,children})},FunctionHelpDialog:'dialog',
+  useState:()=>[open,value=>{open=value;}],useRef:()=>state,useEffect:()=>{},
+  window:{setTimeout:fn=>{timer=fn;return 1;},clearTimeout:()=>{timer=undefined;}},
+ });
+ vm.runInContext(jsx,context);
+ const render=()=>context.LibraryFunction({definition:{name:'upperCase'},add:()=>additions++}).children;
+ const handlers=render()[0].props;
+ handlers.onClick({detail:1}); handlers.onClick({detail:2}); handlers.onDoubleClick();
+ assert.equal(render()[1].props.name,'upperCase');
+ assert.equal(timer,undefined);
+ render()[1].props.onClose();
+ handlers.onClick({detail:1});handlers.onKeyDown({key:'F1',preventDefault(){},stopPropagation(){}});
+ assert.equal(open,true);assert.equal(timer,undefined);assert.equal(additions,0);
+ render()[1].props.onClose();
+ handlers.onClick({detail:1});timer();assert.equal(additions,1);
 });
 
 test('the shared Functions pane opens built-in and project help without changing the dragged expression', () => {
@@ -152,7 +181,7 @@ test('prepared sidebar expressions preserve XPath version, quotes and XML paths'
 
 test('XPath catalog rows and the prepared expression button can be dragged to a target',async()=>{
  const source=await readFile(new URL('../src/XPathFunctionPalette.tsx',import.meta.url),'utf8');
- const component=ts.transpileModule(source.replace(/^import .*$/gm,'').replace('export default function','function'),{
+ const component=ts.transpileModule(source.replace(/^import .*$/gm,'').replace(/export (?:default )?function/g,'function'),{
   compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022},
  }).outputText;
  const all=node=>node&&typeof node==='object'?[node,...node.children.flatMap(all)]:[];

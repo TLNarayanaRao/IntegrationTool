@@ -4,15 +4,15 @@ import {bundledXPathFunctions,xpathFunctionExpression} from './xpathPalette';
 
 type FunctionEntry = ReturnType<typeof bundledXPathFunctions>[number];
 
-function XPathFunctionHelp({entry, version, onClose}: {entry:FunctionEntry; version:string; onClose:()=>void}) {
+export function XPathFunctionHelp({entry, version, onClose}: {entry:FunctionEntry; version:string; onClose:()=>void}) {
   const {example}=entry;
   return <FunctionHelpDialog name={entry.name} category={`XPath ${version} · ${entry.category}`}
-    description={entry.description} signature={entry.signature || `${entry.name}(${entry.args.join(', ')})`} onClose={onClose}>
+    description={entry.description} signature={`${entry.name}(${entry.args.join(', ')})` + (entry.signature ? '\n'+entry.signature : '')} onClose={onClose}>
         <h3>Sample inputs</h3>
         {entry.args.length ? <dl>{entry.args.map((arg,index)=><div key={index}>
           <dt>{arg}</dt><dd><code>{example.args[index]}</code></dd>
         </div>)}</dl> : <p>This overload takes no arguments.</p>}
-        {example.xml && <><h3>Sample XML</h3><pre>{example.xml.replace(/></g,'>\n<')}</pre></>}
+        {example.xml && <><h3>Sample XML</h3><pre>{example.xml}</pre></>}
         {example.properties && <><h3>Sample project properties</h3><pre>{JSON.stringify(example.properties,null,2)}</pre></>}
         <h3>Example expression</h3>
         <pre>{example.expression}</pre>
