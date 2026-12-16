@@ -1,3 +1,7 @@
 httpx==0.28.1
 kubernetes>=30,<35
+certifi>=2026.10.18
+urllib3>=2.8,<3
+oauthlib>=4.0.1
+pyasn1>=0.6.5,<0.7
 psutil>=6,<8

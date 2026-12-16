@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import zipfile
 
@@ -117,6 +118,16 @@ class PasswordPropertyTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:8787') as remote:
             self.assertEqual((await remote.post('/api/studio/passwords', json=payload)).status_code, 403)
         self.assertFalse((self.directory / PASSWORD_KEY_FILE).exists())
+
+    def test_concurrent_first_use_preserves_one_key(self):
+        def encrypt(index):
+            return PasswordCipher(self.directory).encrypt(str(index))
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            tokens = list(pool.map(encrypt, range(24)))
+        cipher = PasswordCipher(self.directory)
+        self.assertEqual([cipher.decrypt(token) for token in tokens], [str(index) for index in range(24)])
+        self.assertEqual(list(self.directory.iterdir()), [self.directory / PASSWORD_KEY_FILE])
 
     async def test_legacy_plain_value_is_rewritten_on_save(self):
         await self.save(self.password)

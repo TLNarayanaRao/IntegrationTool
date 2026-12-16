@@ -1,5 +1,29 @@
 # Web dependency security update
 
+## Product audit follow-up
+
+| Area | Finding | Remediation |
+| --- | --- | --- |
+| Control Plane placement | Moving or restoring a deployment could bypass its team's namespace assignment. Start, automatic restart and redeploy also needed to check assignments after they changed. | Placement checks use the deployment's owning team. Restore resolves the runtime capability for the selected target and validates the package environment, replica count, and machine capacity before saving. |
+| Control Plane backup and package input | Backup restore loaded the full upload and trusted unbounded state data. The TAR package reader counted entries after reading the archive index. | Restore reads the temporary upload directly, limits the upload and the deployment state, and rejects invalid metadata. The TAR reader checks its member limit as it reads. |
+| Deployment rollback | Reverting to another package version requested a rolling operation without requesting redeploy. | The revert now requests a rolling redeploy and uses the normal rollout checks. |
+| Studio password storage | First-time key creation depended on hard links, which can be unavailable on Windows workspace volumes. | A Windows rename publishes the complete key without replacing a concurrent writer's key. |
+| Python runtime and build | Dependency audits identified advisories in the installed cryptography, SSH, JWT, Snowflake, telemetry, trust-store, protocol and build-tool libraries. | The runtime, browser and Control Plane requirements use patched minimum versions for affected dependencies. The installer build requirements update pip and setuptools. New Python exports show the patched connector install commands for SFTP, Snowflake, JWT and AS2. |
+
+Rebuild and redeploy each runtime or installer with fresh Python dependencies.
+Existing Python archives are executed with the dependencies installed in their
+deployment environment. Update that environment or rebuild its image as well.
+
+Paramiko 5 uses RSA SHA-2 signatures. Configure the SFTP server to support
+RSA SHA-2 or a current algorithm such as Ed25519. Verify the upgraded Snowflake
+driver against your connection, authentication method, and workload in QA.
+[Paramiko release notes](https://www.paramiko.org/changelog.html)
+
+Use `pip-audit` on the installed environment for each runtime and build
+target. It reports package advisories from its selected database. Native
+libraries, licensed connector drivers, and deployment-specific access controls
+require their own checks.
+
 ## Frontend npm dependencies
 
 The frontend lockfile uses the patched `semver` 6.x and 7.x releases for

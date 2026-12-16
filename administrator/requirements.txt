@@ -3,5 +3,5 @@ starlette==1.6.0
 uvicorn[standard]==0.34.0
 python-multipart==0.0.32
 aiofiles==24.1.0
-cryptography>=42,<47
+cryptography>=50
 psutil>=6,<8

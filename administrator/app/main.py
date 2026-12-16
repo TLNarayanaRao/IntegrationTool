@@ -21,6 +21,7 @@ import tarfile
 import threading
 import time
 import zipfile
+import zlib
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -415,11 +416,10 @@ def inspect_archive(body: bytes) -> tuple[dict, list[tuple[str, bytes]]]:
                     raise ValueError("Expanded package exceeds the configured limit")
                 entries.append((name, archive.read(member)))
     else:
-        with tarfile.open(fileobj=memory, mode="r:*") as archive:
-            members = archive.getmembers()
-            if len(members) > MAX_MEMBERS:
-                raise ValueError("Package contains too many files")
-            for member in members:
+        with tarfile.open(fileobj=memory, mode="r|*") as archive:
+            for count, member in enumerate(archive, start=1):
+                if count > MAX_MEMBERS:
+                    raise ValueError("Package contains too many files")
                 if member.issym() or member.islnk() or member.isdev():
                     raise ValueError(f"Package contains a prohibited entry: {member.name}")
                 if member.isfile():
@@ -849,7 +849,9 @@ def agent_package(plane_id: str, deployment_id: str, request: Request):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in root.rglob("*"):
-            if path.is_file(): archive.write(path, path.relative_to(root).as_posix())
+            name = path.relative_to(root).as_posix()
+            if not path.is_symlink() and path.is_file() and name.casefold() != "deployment-state.json":
+                archive.write(path, name)
     body = buffer.getvalue()
     return Response(body, media_type="application/zip", headers={"Content-Disposition": f"attachment; filename={safe(item.get('id', deployment_id))}.zip", "x-mina-package-sha256": hashlib.sha256(body).hexdigest()})
 
@@ -1605,17 +1607,28 @@ def resolve_deployment_target(payload: DeploymentTarget, request: Request):
             raise HTTPException(409, "More than one machine has this name. Select its machine ID.")
         plane = next(iter(matches), None)
     if not plane: raise HTTPException(404, "Data plane not found")
-    data_plane_id = plane["id"]
     if package.get("target") == "cloud" and plane.get("type") != "kubernetes": raise HTTPException(400, "Cloud packages require a Kubernetes data plane")
-    if payload.namespace not in plane.get("namespaces", ["default"]): raise HTTPException(400, "Namespace is not registered on the selected data plane")
-    if not team_can_use_namespace(asset_team, data_plane_id, payload.namespace): raise HTTPException(403, "The selected namespace is not assigned to this delivery team")
-    capability = next((item for item in read_json(CAPABILITIES_FILE, [])
-                       if item.get("dataPlaneId") == data_plane_id and item.get("type") == "integration-runtime"
-                       and item.get("namespace") == payload.namespace
-                       and (not payload.capabilityId or item.get("id") == payload.capabilityId)), None)
-    if not capability: raise HTTPException(409, "Provision an Integration Runtime capability in this data plane and namespace first")
+    capability = runtime_placement(asset_team, plane, payload.namespace, payload.capabilityId)
     check_machine_capacity(plane, payload.environment, payload.instances)
     return asset_team, package, plane, capability
+
+
+def require_namespace(team_id: str, plane: dict, namespace: str) -> None:
+    if namespace not in plane.get("namespaces", ["default"]):
+        raise HTTPException(400, "Namespace is not registered on the selected data plane")
+    if not team_can_use_namespace(team_id, plane["id"], namespace):
+        raise HTTPException(403, "The selected namespace is not assigned to this delivery team")
+
+
+def runtime_placement(team_id: str, plane: dict, namespace: str, capability_id: str | None) -> dict:
+    require_namespace(team_id, plane, namespace)
+    capability = next((item for item in read_json(CAPABILITIES_FILE, [])
+                       if item.get("dataPlaneId") == plane["id"] and item.get("type") == "integration-runtime"
+                       and item.get("namespace") == namespace
+                       and (not capability_id or item.get("id") == capability_id)), None)
+    if not capability:
+        raise HTTPException(409, "Provision an Integration Runtime capability in this data plane and namespace first")
+    return capability
 
 
 def check_machine_capacity(plane: dict, environment: str, instances: int, *, reserved_by_deployment: int = 0) -> None:
@@ -1947,7 +1960,8 @@ def reconcile_local_workers() -> None:
                 changed = True
             if instance_running(instance):
                 continue
-            if item.get('restartOnFailure') and not item.get('configurationPending'):
+            if (item.get('restartOnFailure') and not item.get('configurationPending')
+                    and team_can_use_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, "localhost", item.get("namespace", "default"))):
                 if instance.get('state') == 'RUNNING':
                     started = instance.get('startedAt')
                     if started and datetime.now(timezone.utc) - token_expiry(started) >= timedelta(minutes=5):
@@ -2003,13 +2017,21 @@ def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request
         return apply_deployment_configuration(deployment_id, DeploymentConfigurationRequest(
             packageId=snapshot['packageId'], environment=snapshot.get('environment'),
             instances=snapshot.get('instances'), healthCheckEnabled=snapshot.get('healthCheckEnabled'),
-            restartOnFailure=snapshot.get('restartOnFailure'), rolling=True), request)
+            restartOnFailure=snapshot.get('restartOnFailure'), redeploy=True, rolling=True), request)
+    was_running_locally = item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
+    if was_running_locally:
+        plane = next((value for value in data_plane_inventory() if value["id"] == "localhost"), None)
+        if not plane: raise HTTPException(409, "The deployment machine is no longer registered")
+        require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
+        current_slots = int(item.get("desiredInstances") or 1)
+        check_machine_capacity(plane, snapshot.get("environment") or item["environment"],
+                               int(snapshot.get("instances") or current_slots), reserved_by_deployment=current_slots)
     if snapshot.get("environment"): item["environment"] = snapshot["environment"]
     if snapshot.get("instances") is not None: item["desiredInstances"] = int(snapshot["instances"])
     if snapshot.get("healthCheckEnabled") is not None: item["healthCheckEnabled"] = bool(snapshot["healthCheckEnabled"])
     if snapshot.get('restartOnFailure') is not None: item['restartOnFailure'] = bool(snapshot['restartOnFailure'])
     if isinstance(snapshot.get("starterStates"), dict): item["starterStates"] = snapshot["starterStates"]
-    if item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost": terminate_instances(item); start_instances(item)
+    if was_running_locally: terminate_instances(item); start_instances(item)
     item.update(updatedAt=now(), lastError=None, message=f"Reverted to deployment revision {revision.get('revision')}")
     write_json(DEPLOYMENTS_FILE, deployments)
     caller = identity(request)
@@ -2038,6 +2060,7 @@ def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request
         plane_id = item.get("dataPlaneId") or item.get("machine")
         plane = next((value for value in data_plane_inventory() if value["id"] == plane_id), None)
         if plane is None: raise HTTPException(409, "The deployment machine is no longer registered")
+        require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         slots = int(item.get("desiredInstances") or 1)
         check_machine_capacity(plane, item["environment"], slots, reserved_by_deployment=slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
         item.pop("forceStop", None)
@@ -2211,6 +2234,7 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
         machine = item.get("dataPlaneId") or item.get("machine")
         plane = next((value for value in data_plane_inventory() if value["id"] == machine), None)
         if plane is None: raise HTTPException(409, "The deployment machine is no longer registered")
+        require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         check_machine_capacity(plane, environment, payload.instances or current_slots,
                                reserved_by_deployment=current_slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
     previous = dict(item)
@@ -2576,33 +2600,95 @@ def backup_deployment(deployment_id: str, request: Request):
 
 
 @app.post("/api/deployments/{deployment_id}/restore")
-async def restore_deployment(deployment_id: str, request: Request, file: UploadFile = File(...)):
-    require_application_manager(request); deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
+def restore_deployment(deployment_id: str, request: Request, file: UploadFile = File(...)):
+    require_application_manager(request)
+    state = read_backup_state(file)
+    with STATE_LOCK:
+        return apply_deployment_restore(deployment_id, request, state, file.filename or "backup")
+
+
+def read_backup_state(file: UploadFile) -> dict:
+    state_limit = 1024 * 1024
+    file.file.seek(0, io.SEEK_END)
+    if file.file.tell() > MAX_PACKAGE_BYTES:
+        raise HTTPException(413, "Backup exceeds the configured upload limit")
+    file.file.seek(0)
+    try:
+        with zipfile.ZipFile(file.file) as archive:
+            matches = [member for member in archive.infolist() if member.filename == "deployment-state.json"]
+            if len(matches) != 1:
+                raise ValueError("Expected one deployment-state.json")
+            if matches[0].file_size > state_limit:
+                raise HTTPException(413, "Deployment backup state exceeds 1 MiB")
+            with archive.open(matches[0]) as source:
+                raw = source.read(state_limit + 1)
+            if len(raw) > state_limit:
+                raise HTTPException(413, "Deployment backup state exceeds 1 MiB")
+            state = json.loads(raw)
+            if not isinstance(state, dict):
+                raise ValueError("Expected a deployment state object")
+            return state
+    except (ValueError, RuntimeError, EOFError, OSError, zipfile.BadZipFile, NotImplementedError, RecursionError, zlib.error) as error:
+        raise HTTPException(400, "The backup archive is invalid or missing deployment-state.json") from error
+
+
+def apply_deployment_restore(deployment_id: str, request: Request, state: dict, filename: str):
+    deployments = read_json(DEPLOYMENTS_FILE, [])
+    item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
     require_application_write(request, item)
     if item.get("state") not in {"UNDEPLOYED", "STOPPED", "FAILED", "DEPLOYED"}: raise HTTPException(409, "Stop or undeploy the application before restoring it")
-    body = await file.read()
-    try:
-        with zipfile.ZipFile(io.BytesIO(body)) as archive: state = json.loads(archive.read("deployment-state.json"))
-    except (KeyError, zipfile.BadZipFile, json.JSONDecodeError) as error: raise HTTPException(400, "The backup archive is invalid or missing deployment-state.json") from error
     if state.get("packageId") and state.get("packageId") != item.get("packageId"): raise HTTPException(400, "Backup belongs to a different application package")
-    for key in ("environment", "dataPlaneId", "namespace", "desiredInstances", "healthCheckEnabled"):
-        if key in state: item[key] = state[key]
-    item["machine"] = item.get("dataPlaneId") or item.get("machine"); item.update(state="DEPLOYED", instances=[], updatedAt=now(), lastError=None, message="Deployment configuration restored from backup")
-    write_json(DEPLOYMENTS_FILE, deployments); caller = identity(request); audit("deployment.restore", deployment_id, detail=file.filename or "backup", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID)); record_revision("deployment", deployment_id, "deployment.restore", {"environment":item.get("environment"), "dataPlaneId":item.get("dataPlaneId"), "namespace":item.get("namespace"), "instances":item.get("desiredInstances")}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail="Restored deployment backup"); return item
+    old_plane = item.get("dataPlaneId") or item.get("machine")
+    plane_id = state.get("dataPlaneId", old_plane)
+    namespace = state.get("namespace", item.get("namespace", "default"))
+    environment = state.get("environment", item.get("environment"))
+    replicas = state.get("desiredInstances", item.get("desiredInstances", 1))
+    health = state.get("healthCheckEnabled", item.get("healthCheckEnabled", True))
+    if (not all(isinstance(value, str) and value for value in (plane_id, namespace, environment))
+            or type(replicas) is not int or not 1 <= replicas <= 100 or type(health) is not bool):
+        raise HTTPException(400, "The backup has invalid environment, placement, instance count, or health settings")
+    plane = next((value for value in data_plane_inventory() if value["id"] == plane_id), None)
+    if not plane: raise HTTPException(404, "Data plane not found")
+    if item.get("target") == "cloud" and plane.get("type") != "kubernetes":
+        raise HTTPException(400, "Cloud packages require a Kubernetes data plane")
+    team = item.get("teamId") or TECHNOLOGY_TEAM_ID
+    capability = runtime_placement(team, plane, namespace, None)
+    package = next((value for value in package_inventory()
+                    if value["packageId"] == item["packageId"] and (value.get("teamId") or TECHNOLOGY_TEAM_ID) == team), None)
+    if not package or environment not in package_environments(package):
+        raise HTTPException(400, "Environment is not available in this package")
+    reserved = int(item.get("desiredInstances") or 1) if old_plane == plane_id and item["state"] == "DEPLOYED" else 0
+    check_machine_capacity(plane, environment, replicas, reserved_by_deployment=reserved)
+    item.update(machine=plane_id, dataPlaneId=plane_id, namespace=namespace, capabilityId=capability["id"],
+                environment=environment, desiredInstances=replicas, healthCheckEnabled=health,
+                requiredSecrets=required_secrets(package, environment), state="DEPLOYED", instances=[],
+                updatedAt=now(), lastError=None, message="Deployment configuration restored from backup")
+    write_json(DEPLOYMENTS_FILE, deployments)
+    caller = identity(request)
+    audit("deployment.restore", deployment_id, detail=filename, actor=caller["name"], team_id=team)
+    record_revision("deployment", deployment_id, "deployment.restore",
+                    {"environment": environment, "dataPlaneId": plane_id, "namespace": namespace, "instances": replicas},
+                    actor=caller["name"], team_id=team, detail="Restored deployment backup")
+    return item
 
 
 @app.post("/api/deployments/{deployment_id}/move")
 def move_deployment(deployment_id: str, payload: dict[str, Any], request: Request):
+    with STATE_LOCK:
+        return apply_deployment_move(deployment_id, payload, request)
+
+
+def apply_deployment_move(deployment_id: str, payload: dict[str, Any], request: Request):
     require_application_manager(request); deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
     require_application_write(request, item)
     plane_id, namespace = str(payload.get("dataPlaneId") or ""), str(payload.get("namespace") or item.get("namespace", "default"))
     plane = next((value for value in data_plane_inventory() if value.get("id") == plane_id), None)
     if not plane: raise HTTPException(404, "Data plane not found")
-    if namespace not in plane.get("namespaces", []): raise HTTPException(400, "Namespace is not registered on the selected data plane")
-    capability = next((value for value in read_json(CAPABILITIES_FILE, []) if value.get("id") == payload.get("capabilityId") and value.get("dataPlaneId") == plane_id and value.get("namespace") == namespace and value.get("type") == "integration-runtime"), None)
-    if not capability: raise HTTPException(409, "Provision an Integration Runtime capability in the target data plane and namespace first")
+    if item.get("target") == "cloud" and plane.get("type") != "kubernetes":
+        raise HTTPException(400, "Cloud packages require a Kubernetes data plane")
+    capability = runtime_placement(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, namespace, payload.get("capabilityId"))
     if item.get("state") == "RUNNING": raise HTTPException(409, "Stop or undeploy the application before moving it")
     item.update(dataPlaneId=plane_id, machine=plane_id, namespace=namespace, capabilityId=capability["id"], updatedAt=now(), message="Deployment target updated; start to activate the new target")
     write_json(DEPLOYMENTS_FILE, deployments); caller = identity(request); audit("deployment.move", deployment_id, detail=f"{plane_id} / {namespace}", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID)); record_revision("deployment", deployment_id, "deployment.move", {"dataPlaneId":plane_id, "namespace":namespace, "capabilityId":capability["id"]}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"]); return item

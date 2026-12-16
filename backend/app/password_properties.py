@@ -61,7 +61,13 @@ class PasswordCipher:
         try:
             # Publish an entire key atomically without replacing a concurrent writer's key.
             try:
-                os.link(temporary, self.path)
+                if os.name == 'nt':
+                    # Windows rename is atomic within this directory and refuses
+                    # an existing destination. Hard links can be unavailable on
+                    # workspace volumes even when ordinary file writes succeed.
+                    os.rename(temporary, self.path)
+                else:
+                    os.link(temporary, self.path)
             except FileExistsError:
                 pass
         finally:

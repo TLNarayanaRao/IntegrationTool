@@ -835,7 +835,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
     if ('basic', 'asyncapi_validate') in activity_pairs:
         add('AsyncAPI event validation', ['yaml', 'jsonschema', 'regex'], 'python -m pip install PyYAML jsonschema regex')
     if any(kind == 'basic' and operation.startswith('as2_') and operation != 'as2_lookup' for kind, operation in activity_pairs):
-        add('AS2 CMS and transport', ['cryptography', 'asn1crypto', 'httpx'], 'python -m pip install "cryptography>=44" "asn1crypto>=1.5,<2" httpx')
+        add('AS2 CMS and transport', ['cryptography', 'asn1crypto', 'httpx'], 'python -m pip install "cryptography>=50" "asn1crypto>=1.5,<2" httpx')
     if any('postgresql' in setting_values(config.get('reconciliationBackend')) for config in resources.get('trading_partner', [])):
         add('AS2 shared reconciliation', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
     if any(kind == 'basic' and operation.startswith('cdc_') for kind, operation in activity_pairs) or any(
@@ -861,7 +861,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
         add('HTTP contracts', ['jsonschema','yaml','regex','lxml.etree'], 'python -m pip install jsonschema PyYAML regex lxml')
     if any(kind == 'http_listener' or kind == 'rest' and op == 'receiver' or kind == 'soap' and op == 'service' for kind,op in activity_pairs):
         add('HTTP server', ['uvicorn'], 'python -m pip install uvicorn')
-    if any(str(c.get('authentication','')).lower()=='jwt' or c.get('oauthClientAuthentication') == 'private_key_jwt' for c in http_configs):add('JWT authentication',['jwt','cryptography'],'python -m pip install PyJWT cryptography')
+    if any(str(c.get('authentication','')).lower()=='jwt' or c.get('oauthClientAuthentication') == 'private_key_jwt' for c in http_configs):add('JWT authentication',['jwt','cryptography'],'python -m pip install "PyJWT[crypto]>=2.15,<3" "cryptography>=50"')
     if any(str(c.get('authentication','')).lower()=='ldap' for c in http_configs):add('LDAP authentication',['ldap3'],'python -m pip install ldap3')
     if any(str(c.get('authentication','')).lower()=='ntlm' for c in http_configs):add('NTLM authentication',['httpx_ntlm'],'python -m pip install httpx-ntlm')
     http_versions = set().union(*(setting_values(config.get('httpVersion')) for config in http_configs))
@@ -880,7 +880,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
         add('Schema patterns', ['regex'], 'python -m pip install regex')
     if any(kind == 'kafka' for kind, _ in activity_pairs) and needs_external('kafka'): add_kafka()
     if any(kind == 'pubsub' for kind, _ in activity_pairs): add('Google Pub/Sub client', ['google.cloud.pubsub_v1', 'google.oauth2'], 'python -m pip install google-cloud-pubsub google-auth')
-    if any(kind == 'sftp' for kind, _ in activity_pairs): add('SFTP client', ['paramiko'], 'python -m pip install paramiko')
+    if any(kind == 'sftp' for kind, _ in activity_pairs): add('SFTP client', ['paramiko'], 'python -m pip install "paramiko>=5.1,<6" "PyNaCl>=1.6.2,<2" "cryptography>=50"')
     excel_configs = [activity.get('config') or {} for task in project.get('tasks', [])
                      for activity in task.get('activities', []) if activity.get('type') == 'excel']
     if excel_configs:
@@ -888,7 +888,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'direct') -> tuple[lis
             add('Legacy Excel reader', ['xlrd'], 'python -m pip install xlrd')
         if any(not str(config.get('filePath') or config.get('path') or '').lower().endswith('.xls') for config in excel_configs):
             add('Excel reader', ['openpyxl'], 'python -m pip install openpyxl')
-    if any(kind == 'snowflake' for kind, _ in activity_pairs): add('Snowflake client', ['snowflake.connector'], 'python -m pip install snowflake-connector-python')
+    if any(kind == 'snowflake' for kind, _ in activity_pairs): add('Snowflake client', ['snowflake.connector'], 'python -m pip install "snowflake-connector-python>=4.7.3,<5"')
     if any(kind == 'amqp' for kind, _ in activity_pairs):
         for config in resources.get('amqp') or [{}]:
             if config.get('mode') == 'memory':

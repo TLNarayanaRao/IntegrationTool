@@ -10,7 +10,11 @@ aiofiles==24.1.0
 lxml>=6,<7
 elementpath>=5.1.4,<6
 saxonche>=13.1.1,<14
-paramiko==3.5.1
-opentelemetry-api>=1.30,<2
-opentelemetry-sdk>=1.30,<2
-opentelemetry-exporter-otlp-proto-http>=1.30,<2
+paramiko>=5.1,<6
+PyNaCl>=1.6.2,<2
+cryptography>=50
+certifi>=2026.10.18
+urllib3>=2.8,<3
+opentelemetry-api>=1.45.2,<2
+opentelemetry-sdk>=1.45.2,<2
+opentelemetry-exporter-otlp-proto-http>=1.45.2,<2

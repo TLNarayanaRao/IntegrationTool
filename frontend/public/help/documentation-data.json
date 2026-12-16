@@ -1,6 +1,6 @@
 {
   "version": "1.0.3",
-  "fingerprint": "7b26fbb0b2a8b9abca5d9f33d24bd7ed59e9e1ef879838c8306a12a14c9a0c2f",
+  "fingerprint": "92c4512058e6819ccca12e5277840f9622dee74551d601c4405c23c6ad160a16",
   "counts": {
     "activities": 147,
     "groups": 15,
@@ -68085,6 +68085,57 @@
             },
             {
               "kind": "heading",
+              "text": "Product audit follow-up"
+            },
+            {
+              "kind": "table",
+              "columns": [
+                "Area",
+                "Finding",
+                "Remediation"
+              ],
+              "rows": [
+                [
+                  "Control Plane placement",
+                  "Moving or restoring a deployment could bypass its team's namespace assignment. Start, automatic restart and redeploy also needed to check assignments after they changed.",
+                  "Placement checks use the deployment's owning team. Restore resolves the runtime capability for the selected target and validates the package environment, replica count, and machine capacity before saving."
+                ],
+                [
+                  "Control Plane backup and package input",
+                  "Backup restore loaded the full upload and trusted unbounded state data. The TAR package reader counted entries after reading the archive index.",
+                  "Restore reads the temporary upload directly, limits the upload and the deployment state, and rejects invalid metadata. The TAR reader checks its member limit as it reads."
+                ],
+                [
+                  "Deployment rollback",
+                  "Reverting to another package version requested a rolling operation without requesting redeploy.",
+                  "The revert now requests a rolling redeploy and uses the normal rollout checks."
+                ],
+                [
+                  "Studio password storage",
+                  "First-time key creation depended on hard links, which can be unavailable on Windows workspace volumes.",
+                  "A Windows rename publishes the complete key without replacing a concurrent writer's key."
+                ],
+                [
+                  "Python runtime and build",
+                  "Dependency audits identified advisories in the installed cryptography, SSH, JWT, Snowflake, telemetry, trust-store, protocol and build-tool libraries.",
+                  "The runtime, browser and Control Plane requirements use patched minimum versions for affected dependencies. The installer build requirements update pip and setuptools. New Python exports show the patched connector install commands for SFTP, Snowflake, JWT and AS2."
+                ]
+              ]
+            },
+            {
+              "kind": "p",
+              "text": "Rebuild and redeploy each runtime or installer with fresh Python dependencies. Existing Python archives are executed with the dependencies installed in their deployment environment. Update that environment or rebuild its image as well."
+            },
+            {
+              "kind": "p",
+              "text": "Paramiko 5 uses RSA SHA-2 signatures. Configure the SFTP server to support RSA SHA-2 or a current algorithm such as Ed25519. Verify the upgraded Snowflake driver against your connection, authentication method, and workload in QA. [Paramiko release notes](https://www.paramiko.org/changelog.html)"
+            },
+            {
+              "kind": "p",
+              "text": "Use `pip-audit` on the installed environment for each runtime and build target. It reports package advisories from its selected database. Native libraries, licensed connector drivers, and deployment-specific access controls require their own checks."
+            },
+            {
+              "kind": "heading",
               "text": "Frontend npm dependencies"
             },
             {
@@ -124328,11 +124379,11 @@
               "rows": [
                 [
                   "Health sampling",
-                  "administrator/app/main.py:1518\ndef sample_deployment_health()"
+                  "administrator/app/main.py:1520\ndef sample_deployment_health()"
                 ],
                 [
                   "Rolling replacement and recovery",
-                  "administrator/app/main.py:1841\ndef roll_local_workers("
+                  "administrator/app/main.py:1854\ndef roll_local_workers("
                 ],
                 [
                   "Operator controls",
@@ -124360,13 +124411,13 @@
       "sourceRefs": [
         {
           "file": "administrator/app/main.py",
-          "line": 1518,
+          "line": 1520,
           "symbol": "def sample_deployment_health()",
           "role": "Health sampling"
         },
         {
           "file": "administrator/app/main.py",
-          "line": 1841,
+          "line": 1854,
           "symbol": "def roll_local_workers(",
           "role": "Rolling replacement and recovery"
         },
