@@ -1,5 +1,6 @@
 """Exercise selective engine exports in an isolated Python process."""
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,8 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / 'app' / 'raw_python.py'
 SPEC = importlib.util.spec_from_file_location('engine_export_compiler', SOURCE)
 compiler = importlib.util.module_from_spec(SPEC)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.raw_python import engine_python_files
 SPEC.loader.exec_module(compiler)
 
 
@@ -26,6 +29,88 @@ class EngineExportTests(unittest.TestCase):
         return {Path(name).stem for name in compiler.engine_python_files(project, {'local': []})
                 if name.startswith('application/engine/') and not name.endswith('__init__.py')}
 
+    def test_named_routes_preserve_task_semantics_and_isolate_configs(self):
+        project = self.project('start')
+        task = project['tasks'][0]
+        task['activities'] += [
+            dict(id='b', type='mapper', name='Map Order', config={
+                'mappings': [{'target': 'total', 'source': '${input.total}'}],
+                'lookup': {'K': 'letter', 'K': 'kelvin', '__debug__': 'special'}}),
+            dict(id='c', type='log', name='Map-Order', config={}),
+            dict(id='d', type='log', name='Map Order 2', config={}),
+            dict(id='e', type='end', name='End\nraise Exception()', config={})]
+        task['groups'] = [
+            dict(id='in', name='Rows', type='iterate', member_activity_ids=['b'],
+                 parent_group_id='out', config={'collection': '${input.rows}'}),
+            dict(id='out', name='Rows', type='scope', member_activity_ids=[])]
+        task['transitions'] = [
+            dict(id='ab', source='a', target='b'),
+            dict(id='bc', source='b', target='c', type='success_condition',
+                 condition='${last.total} > 0', label='Positive', color='#123456', bw_xpath={'v': 1}),
+            dict(id='be', source='b', target='e', type='success_no_match'),
+            dict(id='bd', source='b', target='d', type='error'),
+            dict(id='ce', source='c', target='e'), dict(id='de', source='d', target='e')]
+        files = compiler.engine_python_files(project, {'local': []})
+        source = files['application/tasks/task_0_main.py'].decode()
+        self.assertRegex(source, r'when\(\s*step_map_order,\s*step_map_order_2,')
+        for snippet in ('otherwise(step_map_order,',
+                        'on_error(step_map_order, step_map_order_2_2', 'parent_group_id=id_group_rows_2',
+                        'def make_step_map_order()', "target='total'"):
+            self.assertIn(snippet, source)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, data in files.items():
+                target = Path(directory, name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            script = """
+import json, sys
+from application.engine.models import TaskDefinition
+from application.project import build_project
+expected = TaskDefinition.model_validate(json.load(sys.stdin))
+actual = build_project().tasks[0]
+assert actual == expected, actual
+actual.activities[1].config['mappings'][0]['target'] = 'changed'
+assert build_project().tasks[0] == expected
+"""
+            result = subprocess.run([sys.executable, '-E', '-c', script], cwd=directory,
+                                    input=json.dumps(task), capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_imported_task_run_preserves_falsey_payload_and_packaged_context(self):
+        project = self.project('start')
+        task = project['tasks'][0]
+        task['activities'] += [
+            dict(id='call',name='Call',type='call_task',config={'taskId':'child','inputMappings':{'payload':'${input}'}}),
+            dict(id='end',name='End',type='end',config={})]
+        task['transitions'] = [dict(id='ac',source='a',target='call'),dict(id='ce',source='call',target='end')]
+        project['tasks'].append(dict(id='child',name='Child',kind='subtask',groups=[],
+            activities=[dict(id='s',name='Start',type='start',config={}),
+                        dict(id='e',name='End',type='end',config={'inputMappings':{'value':'${input}','site':'${properties.site}'}})],
+            transitions=[dict(id='se',source='s',target='e')]))
+        files = compiler.engine_python_files(project, {'qa':[dict(key='site',value='test',data_type='string')]})
+        self.assertIn(b'# Calls task_1_child.py', files['application/tasks/task_0_main.py'])
+        self.assertIn(b'build_task_child()', files['application/project.py'])
+        with tempfile.TemporaryDirectory() as directory:
+            for name, data in files.items():
+                target = Path(directory, name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            script = """
+import asyncio, os
+os.environ['MINA_ENVIRONMENT'] = 'qa'
+from application.tasks.task_0_main import run
+async def check():
+    for payload in (False, 0, '', []):
+        result = await run(payload)
+        assert result.status == 'completed', result.logs
+        assert result.output == {'value':payload,'site':'test'}, result.output
+        assert type(result.output['value']) is type(payload)
+    assert (await run(0,properties={'site':'override'})).output['site']=='override'
+asyncio.run(check())
+"""
+            result = subprocess.run([sys.executable,'-E','-c',script],cwd=directory,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr)
+
     def test_unused_resources_do_not_pull_in_connectors(self):
         project = self.project()
         project['resources'] = [dict(id='sap', type='sap', name='Unused SAP', config={})]
@@ -35,10 +120,10 @@ class EngineExportTests(unittest.TestCase):
         project = self.project('mapper')
         marker = 'designer-only-map-sample'
         project['tasks'][0]['activities'][0]['config'] = {'sampleInputText': f'{{"id":"{marker}"}}'}
-        for build in (compiler.engine_python_files, compiler.raw_python_files):
-            with self.subTest(build=build.__name__):
-                files = build(project, {'local': []})
-                self.assertFalse(any(marker.encode() in content for content in files.values()))
+        build = compiler.engine_python_files
+        with self.subTest(build=build.__name__):
+            files = build(project, {'local': []})
+            self.assertFalse(any(marker.encode() in content for content in files.values()))
 
     def test_connector_dependency_closure(self):
         base = self.BASE
@@ -69,11 +154,15 @@ class EngineExportTests(unittest.TestCase):
     def test_subtasks_and_nested_transaction_groups_are_included(self):
         project = self.project()
         child = self.project('pubsub')['tasks'][0]
-        child.update(id='child', kind='subtask', groups=[dict(
+        child.update(id='child', kind='subtask', groups=[
+            dict(id='outer', type='scope', name='Outer', member_activity_ids=['tx'], config={}), dict(
             id='tx', type='transaction_jdbc', name='Transaction', member_activity_ids=['a'],
             parent_group_id='outer', config={})])
         project['tasks'].append(child)
         self.assertTrue({'jdbc', 'java_bridge', 'google_pubsub'} <= self.modules(project))
+        child['groups'].pop(0)
+        with self.assertRaisesRegex(ValueError, 'invalid group parent'):
+            self.modules(project)
 
     def test_reduced_package_imports_and_executes_without_optional_modules(self):
         project = self.project('start')

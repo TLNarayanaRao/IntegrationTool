@@ -17,6 +17,8 @@ def project_payload(raw: bytes, filename: str = '') -> bytes:
 
 
 def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
+    if filename.lower().endswith('.ifpkg'):
+        raise ValueError('Unsupported deployment package. Export the project as .mpkg.')
     if len(raw) > MAX_IMPORT_BYTES: raise ValueError('Project upload exceeds the configured size limit')
     if raw[:2] != b'PK':
         if filename.lower().endswith(('.bwp', '.xsd', *BW_DATA_FORMAT_SUFFIXES)):
@@ -44,7 +46,7 @@ def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
         if not isinstance(manifest, dict): raise ValueError('Project manifest must be an object')
         package_format = manifest.get('format')
         if package_format in {'mina-project', 'integration-fabric-project'}: return read('project.json'), 'package'
-        if package_format in {'mina-deployment', 'integration-fabric-deployment'}: return read('application/project.json'), 'import'
+        if package_format == 'mina-deployment': return read('application/project.json'), 'import'
         raise ValueError('Unsupported project package')
 
 

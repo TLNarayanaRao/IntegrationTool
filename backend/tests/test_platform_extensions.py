@@ -78,7 +78,48 @@ class PlatformExtensionsTests(unittest.TestCase):
             sdk.delete_message.assert_called_once_with(QueueUrl='queue', ReceiptHandle='receipt')
 
     @unittest.skipUnless(importlib.util.find_spec('boto3'), 'AWS SDK is unavailable')
-    def test_sqs_sdk_run_debug_and_python_archives(self):
+    def test_engine_receipt_preserves_only_runtime_claim_references(self):
+        import zipfile
+        from fastapi import HTTPException
+        from app.main import build_deployment_archive
+        from app.models import Project
+        from tests.test_python_mapper_parity import PythonMapperParityTests
+
+        project = PythonMapperParityTests().project()
+        task = project['tasks'][0]
+        config = dict(operation='message_receipt', messageKey='order', claimToken='${last.claimToken}')
+        task['activities'].insert(1, dict(id='Receipt', name='Receipt', type='basic', config=config))
+        task['transitions'] = [dict(id='t0', source='Start', target='Receipt'),
+                               dict(id='t1', source='Receipt', target='End')]
+
+        def export():
+            return build_deployment_archive(Project.model_validate(project), 'on-prem', ['local'], None,
+                                            'python-engine', None)
+
+        for operation, key in [('message_receipt', 'claimToken'), ('as2_receipt', 'claimToken'),
+                               ('cdc_ack', 'leaseToken')]:
+            reference = '${last.' + key + '}'
+            config.clear()
+            config.update(operation=operation, **{key: reference})
+            with self.subTest(operation=operation):
+                body, _, _, manifest = export()
+                self.assertFalse(manifest['secretKeys'])
+                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                    self.assertTrue(any(reference.encode() in archive.read(path)
+                                        for path in archive.namelist() if path.startswith('application/tasks/')))
+            config[key] = '${Start.' + key + '}'
+            self.assertFalse(export()[3]['secretKeys'])
+            config['inputMappings'] = {key: config.pop(key)}
+            self.assertFalse(export()[3]['secretKeys'])
+            del config['inputMappings']
+            for token in ('literal', 'prefix-' + reference, reference + '-suffix', '${Unknown.' + key + '}'):
+                config[key] = token
+                with self.subTest(operation=operation, token=token), self.assertRaises(HTTPException) as error:
+                    export()
+                self.assertEqual(error.exception.status_code, 400)
+                self.assertIn('inline secrets', error.exception.detail)
+
+    def test_sqs_sdk_run_debug_and_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         received = []
 
@@ -121,8 +162,9 @@ class PlatformExtensionsTests(unittest.TestCase):
                     payload = {'orderId': 'test'}
                     expected = {'messageId': 'loopback-message'}
                     parity.assert_studio(project, payload, expected)
-                    parity.assert_exports(project, payload, expected)
-                self.assertEqual(len(received), 5)
+                    self.assertEqual(len(received), 2, 'Expected one send per Run and Debug execution')
+                    parity.assert_exports(project, payload, expected, test_zip=True)
+                self.assertEqual(len(received), 4, 'Expected one more send each from extracted Python and .pympkg')
                 self.assertTrue(all(json.loads(request['MessageBody']) == payload for request in received))
             finally:
                 server.shutdown()
@@ -211,7 +253,8 @@ class PlatformExtensionsTests(unittest.TestCase):
                 self.assertTrue(platform_connectors.execute('cdc_ack', {**received, 'channel': scope}, None)['acknowledged'])
                 self.assertFalse(platform_connectors.execute('cdc_receive', {'channel': scope}, None)['received'])
                 with psycopg.connect(dsn) as db:
-                    db.execute(sql.SQL('INSERT INTO {} SELECT * FROM generate_series(1,5)').format(table))
+                    # One change each for Run, Debug, extracted Engine and packed Engine.
+                    db.execute(sql.SQL('INSERT INTO {} SELECT * FROM generate_series(1,4)').format(table))
                 from tests.test_python_mapper_parity import PythonMapperParityTests
                 parity = PythonMapperParityTests()
                 project = parity.project()
@@ -224,7 +267,7 @@ class PlatformExtensionsTests(unittest.TestCase):
                 task['transitions'] = [dict(id=f't{i}', source=left['id'], target=right['id'])
                                        for i, (left, right) in enumerate(zip(task['activities'], task['activities'][1:]))]
                 parity.assert_studio(project, {}, {'acknowledged': True})
-                parity.assert_exports(project, {}, {'acknowledged': True})
+                parity.assert_exports(project, {}, {'acknowledged': True}, test_zip=True)
                 self.assertFalse(platform_connectors.execute('cdc_receive', {'channel': scope}, None)['received'])
             finally:
                 with psycopg.connect(dsn) as db:

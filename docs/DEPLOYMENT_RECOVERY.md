@@ -14,7 +14,7 @@ Control Plane reports missed heartbeats as unresponsive and leaves those process
 ## Run the sample
 
 1. Open **Samples → Deployment Recovery**. The starter logs a synthetic startup message and completes without binding a port or using a connector.
-2. Export **Direct Python** or **Engine Python** from the Studio package dialog and upload the archive to your local QA Control Plane. Deploy it to localhost, using two instances, and start it.
+2. Export **Engine Python** from the Studio package dialog and upload the archive to your local QA Control Plane. Deploy it to localhost, using two instances, and start it.
 3. Open **Configuration**, enable **Restart exited workers automatically**, then select **Save**. In an isolated QA environment, terminate one deployed worker at the OS level. Wait for the health sampling interval and confirm that one PID changed and the other PID stayed the same. Use **Stop** when you want to stop the deployment intentionally.
 4. Start the deployment, then select **Rolling redeploy**. Watch the worker list and Runtime Logs for the new processes. To practice a version upgrade, export a second version of the same sample, upload it and select it in the rolling deployment package list.
 

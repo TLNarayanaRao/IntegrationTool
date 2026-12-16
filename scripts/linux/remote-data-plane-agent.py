@@ -171,17 +171,17 @@ def stop(deployment_id, force=False):
                 worker.wait(timeout=5)
 
 def is_raw_python_package(package_dir):
-    """Return true for a direct-Python archive exported by Studio.
+    """Return true for an Engine Python archive exported by Studio.
 
     The original Control Plane archive has ``application/project.json`` and
     the first Python archive format has ``application/python/project.py``.
-    Direct Python archives intentionally contain neither: their executable
+    Engine Python archives use a bundled runtime. Their executable
     entry point is ``application/main.py``.
     """
     return (package_dir / "application" / "main.py").is_file()
 
 def raw_python_command(package_dir, environment):
-    """Build the command for a direct-Python archive.
+    """Build the command for an Engine Python archive.
 
     Prefer the runtime virtual environment beside the agent root so the
     generated application gets the same connector dependencies as a normal

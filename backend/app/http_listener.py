@@ -1,6 +1,7 @@
 """Protocol handling for dedicated listeners; shared by Studio and archives."""
 from __future__ import annotations
 import asyncio, base64, hashlib, ipaddress, json, os, re, stat, tempfile, urllib.parse
+from decimal import Decimal
 from pathlib import Path
 from http import HTTPStatus
 from xml.etree import ElementTree
@@ -14,6 +15,18 @@ from .rest_contract import authorize_contract, decode_multipart_form, multipart_
 
 class HashedBody:
     def __init__(self,digest):self.sha256=digest
+
+
+def _response_json(value):
+    def encode_decimal(item):
+        if not isinstance(item, Decimal):
+            raise TypeError(f'Unsupported JSON response type: {type(item).__name__}')
+        if not item.is_finite():
+            raise ValueError('Non-finite decimal in JSON response')
+        # Match Engine Python CLI output without rounding through a float.
+        return str(item)
+
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=encode_decimal).encode()
 
 
 def error_response(cfg, status, message):
@@ -340,8 +353,8 @@ async def _handle_request(app,scope,receive,send,state):
                 validation_value=body
             elif isinstance(value,(bytes,bytearray,memoryview)):body=bytes(value)
             elif media_family(response_media) == 'json' and boolean(response.get('jsonValue'), isinstance(schema, dict)):
-                body = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
-            elif isinstance(value,(dict,list,bool,int,float)):body=json.dumps(value,ensure_ascii=False,allow_nan=False).encode()
+                body = _response_json(value)
+            elif isinstance(value,(dict,list,bool,int,float)):body=_response_json(value)
             else:
                 try:body=('' if value is None else str(value)).encode(text_response_encoding(response_media))
                 except (LookupError, UnicodeError):

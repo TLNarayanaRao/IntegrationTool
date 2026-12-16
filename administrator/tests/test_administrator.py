@@ -296,8 +296,10 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(len(package["sha256"]), 64)
         self.assertEqual(package["starterTaskIds"], ["main"])
 
-        legacy = self.client.post("/api/packages", files={"file": ("orders.ifpkg", package_bytes(package_format="integration-fabric-deployment"), "application/zip")})
-        self.assertEqual(legacy.status_code, 200, legacy.text)
+        legacy = self.client.post("/api/packages", files={"file": ("orders.mpkg", package_bytes(package_format="integration-fabric-deployment"), "application/zip")})
+        self.assertEqual(legacy.status_code, 400, legacy.text)
+        retired = self.client.post("/api/packages", files={"file": ("orders.IFPKG", package_bytes(), "application/zip")})
+        self.assertEqual(retired.status_code, 400, retired.text)
 
         missing = self.client.post("/api/deployments", json={"packageId": "orders:1.2.3", "environment": "dev", "machine": "localhost", "instances": 1})
         self.assertEqual(missing.status_code, 422)
@@ -513,8 +515,8 @@ class AdministratorTests(unittest.TestCase):
         viewer = self.client.post(f"/api/teams/{team_a['id']}/tokens", json={"name":"Team A viewer", "roles":["Application Viewer"]}).json()["token"]
         headers_a, headers_b = {"x-control-plane-key":token_a}, {"x-control-plane-key":token_b}
 
-        uploaded_a = self.client.post("/api/packages", headers=headers_a, files={"file":("orders.ifpkg", package_bytes(), "application/zip")})
-        uploaded_b = self.client.post("/api/packages", headers=headers_b, files={"file":("orders.ifpkg", package_bytes(), "application/zip")})
+        uploaded_a = self.client.post("/api/packages", headers=headers_a, files={"file":("orders.mpkg", package_bytes(), "application/zip")})
+        uploaded_b = self.client.post("/api/packages", headers=headers_b, files={"file":("orders.mpkg", package_bytes(), "application/zip")})
         self.assertEqual(uploaded_a.json()["teamId"], team_a["id"])
         self.assertEqual(uploaded_b.json()["teamId"], team_b["id"])
         self.assertEqual(len(self.client.get("/api/packages", headers=headers_a).json()), 1)
@@ -546,7 +548,7 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual([item['namespace'] for item in targets['capabilities']], ['team-a'])
         self.assertEqual(self.client.get('/api/deployment-targets?teamId=delivery-b', headers=headers_a).status_code, 403)
         self.assertFalse(self.client.get('/api/deployment-targets', headers={'X-Control-Plane-Key':viewer}).json()['canDeploy'])
-        viewer_upload = self.client.post("/api/packages", headers={"x-control-plane-key":viewer}, files={"file":("orders.ifpkg", package_bytes(), "application/zip")})
+        viewer_upload = self.client.post("/api/packages", headers={"x-control-plane-key":viewer}, files={"file":("orders.mpkg", package_bytes(), "application/zip")})
         self.assertEqual(viewer_upload.status_code, 403)
 
         metrics = f'/api/deployments/{deployment_id}/activity-metrics'

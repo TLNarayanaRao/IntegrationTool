@@ -1229,19 +1229,21 @@ export function activityContract(n: any): Contract {
       topic_subscriber: [...receiver, f("durable", "Durable subscriber", "boolean"), f("subscriptionName", "Durable subscription name"), f("sharedSubscription", "Shared subscription", "boolean")],
       queue_sender: sender,
       topic_publisher: sender,
+      send: sender,
+      publish: sender,
       request_reply: [...sender, f("requestTimeout", "Request timeout (ms)", "number"), f("temporaryReplyDestination", "Use temporary reply destination", "boolean")],
-      reply: [resource, style, f("destination", "Reply destination"), messageType, f("correlationId", "Request correlation ID"), ...sender.slice(4)],
+      reply: [resource, style, f("destination", "Reply destination"), messageType, ...sender.slice(4).filter(field => field.key !== "replyTo")],
       get_queue_message: [resource, f("maxMessages", "Maximum messages (1-10000)", "number", "Defaults to one. Use bounded batches for bulk processing."), f("queue", "Queue name"), messageType, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
       receive_message: [resource, style, f("destination", "Destination"), messageType, f("messageSelector", "JMS message selector"), ack, f("maxSessions", "Maximum sessions", "number"), f("flowLimit", "Flow limit", "number"), f("receiveTimeout", "Receive timeout (ms)", "number"), f("durable", "Durable subscription", "boolean"), f("subscriptionName", "Durable subscription name"), f("sharedSubscription", "Shared subscription", "boolean")],
       send_message: [resource, style, f("destination", "Destination"), messageType, ...sender.slice(4)],
-      reply_message: [resource, style, f("destination", "Reply destination"), messageType, f("correlationId", "Request correlation ID"), ...sender.slice(4)],
+      reply_message: [resource, style, f("destination", "Reply destination"), messageType, ...sender.slice(4).filter(field => field.key !== "replyTo")],
       wait_request: [resource, style, f("destination", "Destination"), messageType, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
     };
     const receiving = ["queue_receiver", "topic_subscriber", "get_queue_message", "receive_message", "wait_request"].includes(op);
     return {
       configuration: configs[op] || [resource],
-      input: receiving ? [] : [d("message", "JMS message body", "object|string|binary", true), d("destination", "Dynamic destination override"), d("dynamicProperties", "Dynamic JMS properties", "object"), d("headers", "JMS headers", "object")],
-      output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("ackId", "Client acknowledgement handle")] : op === "request_reply" ? [d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
+      input: receiving ? [] : [d("message", "JMS message body", "object|string|binary", true), d("destination", "Dynamic destination override"), d("dynamicProperties", "Dynamic JMS properties", "object"), d("headers", "JMS headers", "object"), ...(["reply", "reply_message"].includes(op) ? [d("requestAckId", "Request acknowledgement handle")] : [])],
+      output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("ackId", "Client acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("received", "Message received", "boolean"), d("correlationId", "Correlation ID"), d("replyTo", "Reply destination")] : op === "request_reply" ? [d("received", "Reply received", "boolean"), d("requestMessageId", "Request message ID"), d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
       errors: [
         { type: "JMSInvalidInputException", description: "The JMS activity input is invalid." },
         { type: "JMSMessageCreateException", description: "The configured JMS message could not be created." },

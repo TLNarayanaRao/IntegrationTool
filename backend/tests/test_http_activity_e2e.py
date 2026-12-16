@@ -759,26 +759,26 @@ class ActivityBridgeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*jobs,return_exceptions=True)
 
 class ExportContractTests(unittest.TestCase):
-    def test_multiple_content_types_and_documentation_work_in_both_python_archives(self):
+    def test_multiple_content_types_and_documentation_work_in_engine_python(self):
         from app.api_blueprint import blueprint_plan
-        from app.raw_python import raw_python_files,engine_python_files
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
-                spec = copy.deepcopy(SPEC)
-                spec['paths']['/echo']['post']['responses']['200']['content']['application/xml'] = {
-                    'schema': {**SCHEMA, 'xml': {'name': 'record'}},
-                }
-                plan=blueprint_plan(spec,['echo'],{'type':'http','config':{'host':'127.0.0.1','port':port,'minimumQtpThreads':1,'maximumQtpThreads':4}})
-                types = ['text/plain', 'application/json']
-                responses = ['text/plain; charset=iso-8859-1', 'application/json', 'application/xml']
-                plan['tasks'][0]['activities'][0]['config'].update(requestContentTypes=types, responseContentTypes=responses)
-                plan['tasks'][0]['activities'][1]['config']={'statusCode':200,'inputMappings':{'body':'${input.body}'}}
-                project=Project.model_validate({'id':'export-contracts','name':'Export contracts','resources':[plan['resource']],'tasks':plan['tasks']})
-                for name,data in compiler(project.model_dump(),{'local':[]}).items():
-                    target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-                driver=Path(folder)/'check.py'
-                driver.write_text(f'''import asyncio,httpx
+        from app.raw_python import engine_python_files
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+            spec = copy.deepcopy(SPEC)
+            spec['paths']['/echo']['post']['responses']['200']['content']['application/xml'] = {
+                'schema': {**SCHEMA, 'xml': {'name': 'record'}},
+            }
+            plan=blueprint_plan(spec,['echo'],{'type':'http','config':{'host':'127.0.0.1','port':port,'minimumQtpThreads':1,'maximumQtpThreads':4}})
+            types = ['text/plain', 'application/json']
+            responses = ['text/plain; charset=iso-8859-1', 'application/json', 'application/xml']
+            plan['tasks'][0]['activities'][0]['config'].update(requestContentTypes=types, responseContentTypes=responses)
+            plan['tasks'][0]['activities'][1]['config']={'statusCode':200,'inputMappings':{'body':'${input.body}'}}
+            project=Project.model_validate({'id':'export-contracts','name':'Export contracts','resources':[plan['resource']],'tasks':plan['tasks']})
+            for name,data in compiler(project.model_dump(),{'local':[]}).items():
+                target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+            driver=Path(folder)/'check.py'
+            driver.write_text(f'''import asyncio,httpx
 from application.main import run_application
 async def check():
  job=asyncio.create_task(run_application('local'))
@@ -813,5 +813,5 @@ async def check():
   except asyncio.CancelledError:pass
 asyncio.run(check())
 ''',encoding='utf-8')
-                result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)

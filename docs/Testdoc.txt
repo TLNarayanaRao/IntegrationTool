@@ -77,7 +77,7 @@ Open **Packaging** in Project Explorer or select **Package** on the ribbon. Conf
 
 An on-premises package contains an Administrator deployment descriptor. A cloud package contains a Docker build input and Kubernetes deployment manifest. Password property values are removed from both outputs and replaced by deployment-time secret requirements.
 
-The `.mpackage` file remains the editable Studio project package. The `.mpkg` file is the immutable deployment artifact. Legacy `.ifproject`, `.ifpackage`, and `.ifpkg` files remain importable.
+The `.mpackage` file remains the editable Studio project package. The `.mpkg` file is the immutable deployment artifact. Editable `.ifproject` and `.ifpackage` files remain importable.
 # MINA build and distribution
 
 ## Product outputs
@@ -157,4 +157,4 @@ Open **Packaging** in Project Explorer or select **Package** on the ribbon. Conf
 
 An on-premises package contains an Administrator deployment descriptor. A cloud package contains a Docker build input and Kubernetes deployment manifest. Password property values are removed from both outputs and replaced by deployment-time secret requirements.
 
-The `.mpackage` file remains the editable Studio project package. The `.mpkg` file is the immutable deployment artifact. Legacy `.ifproject`, `.ifpackage`, and `.ifpkg` files remain importable.
+The `.mpackage` file remains the editable Studio project package. The `.mpkg` file is the immutable deployment artifact. Editable `.ifproject` and `.ifpackage` files remain importable.

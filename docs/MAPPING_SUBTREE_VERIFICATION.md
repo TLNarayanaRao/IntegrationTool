@@ -1,5 +1,7 @@
 # Root-level mapping deletion verification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 The shared Input editor and DataCompose editor enable **Delete mapping** when the
 selected target has either its own binding or descendant bindings. Deletion
 clears that target subtree in the selected occurrence, including nested

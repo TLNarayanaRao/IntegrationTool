@@ -187,8 +187,8 @@ class AIBuildStagesTests(unittest.TestCase):
                 self.assertEqual(listener.next_event.await_count, 2)
                 self.assertFalse(runtime.acknowledgements)
 
-    def test_generated_kafka_confirmation_runs_in_both_python_archives(self):
-        from app.raw_python import engine_python_files, raw_python_files
+    def test_generated_kafka_confirmation_runs_in_engine_python(self):
+        from app.raw_python import engine_python_files
 
         requirement = 'Receive from Kafka. Parse JSON. Publish to Kafka.\nSource topic: source\nTarget topic: target'
         design = {'id': 'generated-kafka-ack', **apply_stages(local_proposal(requirement, 'project'), requirement)['project']}
@@ -198,25 +198,17 @@ class AIBuildStagesTests(unittest.TestCase):
         task_id = router['id']
         receiver = router['activities'][0]['config']
         receiver.update(maxMessages=3, acknowledgeMode='Auto', enableAutoCommit=True)
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(format=compiler.__name__), TemporaryDirectory() as directory:
-                for name, contents in compiler(design, {'local': []}).items():
-                    path = Path(directory) / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(contents)
-                common = f"""
+        compiler = engine_python_files
+        with self.subTest(format=compiler.__name__), TemporaryDirectory() as directory:
+            for name, contents in compiler(design, {'local': []}).items():
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            common = f"""
 import asyncio
 from application.main import run_task
 """
-                seed = (f"""
-from application import connectors
-async def main():
-    await connectors.kafka('publish', {{'mode': 'memory'}}, {{'topic': 'source'}}, '{{"id":7}}')
-    await connectors.kafka('publish', {{'mode': 'memory'}}, {{'topic': 'source'}}, '{{"id":8}}')
-    await run_task({task_id!r})
-    assert connectors._MEMORY_KAFKA['source'].get_nowait() == '{{"id":8}}'
-    assert connectors._MEMORY_KAFKA['target'].get_nowait() == {{'id': 7}}
-""" if compiler is raw_python_files else f"""
+            seed = (f"""
 from application.main import RUNTIME, prepare
 async def main():
     project = prepare('local')
@@ -229,9 +221,9 @@ async def main():
     assert [message['data'] for key, messages in RUNTIME.messages.items() if key.endswith(':source') for message in messages] == ['{{"id":8}}']
     assert [message['data'] for key, messages in RUNTIME.messages.items() if key.endswith(':target') for message in messages] == [{{'id': 7}}]
 """)
-                check = subprocess.run([sys.executable, '-c', common + seed + '\nasyncio.run(main())'],
-                                       cwd=directory, capture_output=True, text=True, timeout=30)
-                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            check = subprocess.run([sys.executable, '-c', common + seed + '\nasyncio.run(main())'],
+                                   cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_kafka_json_with_xsd_reaches_every_start_and_pubsub_in_run_and_debug(self):
         from app.debugger import DebugManager
@@ -604,8 +596,8 @@ async def main():
         self.assertNotIn('delete', [item['config']['operation'] for item in local_proposal(
             'Use Read File without Delete File.', 'task')['project']['tasks'][0]['activities']])
 
-    def test_cloudevent_flow_in_run_debug_and_both_python_archives(self):
-        from app.raw_python import engine_python_files, raw_python_files
+    def test_cloudevent_flow_in_run_debug_and_engine_python(self):
+        from app.raw_python import engine_python_files
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
 
         requirement = ('Host POST /events using an HTTP Listener. Parse JSON. Create CloudEvent. '
@@ -621,13 +613,13 @@ async def main():
         }}
         parity = PythonMapperParityTests()
         parity.assert_studio(exported, fixture, expected)
-        for compiler in (engine_python_files, raw_python_files):
-            result = parity.exported_result(compiler, exported, fixture, test_zip=True)
-            self.assertEqual({key: result[key] for key in ('statusCode', 'headers', 'body')},
-                             {key: expected[key] for key in ('statusCode', 'headers', 'body')})
+        compiler = engine_python_files
+        result = parity.exported_result(compiler, exported, fixture, test_zip=True)
+        self.assertEqual({key: result[key] for key in ('statusCode', 'headers', 'body')},
+                         {key: expected[key] for key in ('statusCode', 'headers', 'body')})
 
     def test_plain_english_generates_three_rule_tests_and_executes_in_each_runtime(self):
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
 
         requirement = ('Host POST /orders using an HTTP Listener. Parse JSON. '
@@ -654,8 +646,8 @@ async def main():
             self.assertEqual(result.status, 'completed', result.logs)
             self.assertEqual(result.output['statusCode'], status)
             parity.assert_studio(exported, fixture, result.output)
-            for compiler in (engine_python_files, raw_python_files):
-                self.assertEqual(parity.exported_result(compiler, exported, fixture, test_zip=True)['statusCode'], status)
+            compiler = engine_python_files
+            self.assertEqual(parity.exported_result(compiler, exported, fixture, test_zip=True)['statusCode'], status)
 
     def test_generated_coverage_does_not_claim_a_shadowed_validation_case(self):
         from app.ai_rule_inference import generate_policy_samples
@@ -704,7 +696,7 @@ async def main():
         for draft in (proposal['project'], jira.json()['project']):
             asyncio.run(verify(Project.model_validate({'id': 'inline-gates', **draft})))
 
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
         exported = deepcopy(proposal['project'])
         exported.update(id='inline-gates', active_task_id='main')
@@ -712,8 +704,8 @@ async def main():
         parity = PythonMapperParityTests()
         fixture = {'body': {'status': 'OLD => CANCELLED', 'amount': 0}}
         parity.assert_studio(exported, fixture, {'__httpResponse': True, 'statusCode': 204, 'headers': {}, 'body': ''})
-        for compiler in (engine_python_files, raw_python_files):
-            self.assertEqual(parity.exported_result(compiler, exported, fixture, test_zip=True)['statusCode'], 204)
+        compiler = engine_python_files
+        self.assertEqual(parity.exported_result(compiler, exported, fixture, test_zip=True)['statusCode'], 204)
 
     def test_policy_sample_uses_fixture_instead_of_calling_enrichment(self):
         requirement = ('Parse JSON, then File write.\nEnrichment URL: "https://example.test/customers"\n'
@@ -893,7 +885,7 @@ async def main():
             apply_stages(checked, requirement, assets)
 
     def test_cross_stage_variables_survive_in_run_and_python_archives(self):
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
 
         requirement = 'Host POST /orders using an HTTP Listener. Parse JSON, then log.'
@@ -916,12 +908,12 @@ async def main():
         exported['tasks'][0]['id'] = exported['active_task_id'] = 'main'
         parity = PythonMapperParityTests()
         parity.assert_studio(exported, data, result.output)
-        for compiler in (engine_python_files, raw_python_files):
-            result = parity.exported_result(compiler, exported, data, test_zip=True)
-            self.assertEqual(result['body'], 'a7')
+        compiler = engine_python_files
+        result = parity.exported_result(compiler, exported, data, test_zip=True)
+        self.assertEqual(result['body'], 'a7')
 
     def test_bracket_indexed_references_survive_router_boundaries(self):
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
 
         requirement = 'Parse JSON, then log.'
@@ -943,8 +935,8 @@ async def main():
         self.assertTrue(any(item['message'] == 'first' for item in result.logs))
         parity = PythonMapperParityTests()
         parity.assert_studio(exported, data, expected)
-        for compiler in (engine_python_files, raw_python_files):
-            self.assertEqual(parity.exported_result(compiler, exported, data, test_zip=True), expected)
+        compiler = engine_python_files
+        self.assertEqual(parity.exported_result(compiler, exported, data, test_zip=True), expected)
 
     def test_model_retries_when_staging_rejects_a_connected_design(self):
         requirement = 'Parse JSON, then transform.'
@@ -1100,7 +1092,7 @@ async def main():
                     self.assertRegex(request_log['message'], r'transactionId=[a-f0-9-]{36}$')
                     self.assertEqual(request_log['payload'], {'orderId': 'ord-7'})
                     path.unlink()
-            from app.raw_python import engine_python_files, raw_python_files
+            from app.raw_python import engine_python_files
             from backend.tests.test_python_mapper_parity import PythonMapperParityTests
             exported = draft.model_dump()
             exported['tasks'][0]['id'] = exported['active_task_id'] = 'main'
@@ -1109,11 +1101,11 @@ async def main():
                     if activity['type'] == 'file':
                         activity['config']['overwrite'] = True  # The direct archive is exercised twice.
                         activity['config']['omitTimestamp'] = True
-            for compiler in (engine_python_files, raw_python_files):
-                parity = PythonMapperParityTests()
-                stopped = parity.exported_result(compiler, exported, data)
-                self.assertEqual(stopped['status'], 'filtered')
-                self.assertFalse(path.exists())
-                parity.exported_result(compiler, exported, {**data, 'status': 'OPEN'})
-                self.assertEqual(json.loads(path.read_text()), {'id': 'ORD-7'})
-                path.unlink()
+            compiler = engine_python_files
+            parity = PythonMapperParityTests()
+            stopped = parity.exported_result(compiler, exported, data)
+            self.assertEqual(stopped['status'], 'filtered')
+            self.assertFalse(path.exists())
+            parity.exported_result(compiler, exported, {**data, 'status': 'OPEN'})
+            self.assertEqual(json.loads(path.read_text()), {'id': 'ORD-7'})
+            path.unlink()

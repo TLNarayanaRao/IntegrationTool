@@ -13,12 +13,12 @@ from app import amqp, integration_libraries, main
 from app.debugger import DebugManager
 from app.flow_intake import CONTINUOUS_EVENT_OPERATIONS, HTTP_EVENT_OPERATIONS, event_available, timer_repeat
 from app.models import Project, effective_event_activities
-from app.raw_python import _starter_event, engine_python_files, raw_python_files
+from app.raw_python import _starter_event, engine_python_files
 from app.runtime import WorkflowRuntime
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVES = {'direct': raw_python_files, 'engine': engine_python_files}
+ARCHIVES = {'engine': engine_python_files}
 
 
 def task(identity, steps, kind='subtask'):
@@ -65,7 +65,7 @@ class FlowIntakeReuseTests(unittest.TestCase):
             self.assertIs(WorkflowRuntime().resolve(cfg, {'properties': properties})['sslEnabled'], expected)
         self.assertEqual(sample.tasks[0].activities[0].config['acknowledgeMode'], 'Client')
 
-    def test_environment_bound_false_timer_runs_once_in_studio_and_both_archives(self):
+    def test_environment_bound_false_timer_runs_once_in_studio_and_engine_python(self):
         timer = task('timer', [('schedule', 'timer', {'operation': 'schedule', 'scheduleMode': 'interval',
                       'runOnceOnLocalStart': True, 'repeatEnabled': '${properties.timer.repeat}', 'unit': 'seconds'}),
                      ('log', 'log', {'message': 'timer-reuse-marker'}), ('end', 'end', {})], 'starter')
@@ -141,7 +141,7 @@ class FlowIntakeReuseTests(unittest.TestCase):
         asyncio.run(studio())
         for mode, compiler in ARCHIVES.items():
             with self.subTest(mode=mode):
-                imported = 'native' if mode == 'direct' else 'engine'
+                imported = 'engine'
                 result = execute_archive(compiler, project, script=f'''
 import asyncio
 from application.main import run_task

@@ -1,0 +1,301 @@
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1746,8 +1746,16 @@
+                 child_path = f'{path}.{key}'.strip('.')
+                 location = str(key).lower().endswith(('url','file','path'))
+                 is_api_key_map = key == 'openApiApiKeySecrets' and isinstance(child, dict)
+-                receipt_reference = (key == 'claimToken' and value.get('operation') == 'message_receipt'
+-                                     and re.fullmatch(r'(?:tasks\[\d+\]|process)\.activities\[\d+\]\.config', path))
++                # Receipt handles are supplied by preceding activities. Only a complete
++                # runtime expression may cross this boundary, never a literal token.
++                receipt_reference = (
++                    (key, value.get('operation')) in (
++                        ('claimToken', 'message_receipt'),
++                        ('claimToken', 'as2_receipt'),
++                        ('leaseToken', 'cdc_ack'),
++                    )
++                    and re.fullmatch(r'(?:tasks\[\d+\]|process)\.activities\[\d+\]\.config', path)
++                )
+                 mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or receipt_reference or '.inputMappings.' in child_path)
+                                     and runtime_reference.fullmatch(child))
+                 # The function catalog can use its function name as an output
+--- a/backend/tests/test_platform_extensions.py
++++ b/backend/tests/test_platform_extensions.py
+@@ -96,17 +96,23 @@
+             return build_deployment_archive(Project.model_validate(project), 'on-prem', ['local'], None,
+                                             'python-engine', None)
+ 
+-        body, _, _, manifest = export()
+-        self.assertFalse(manifest['secretKeys'])
+-        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+-            self.assertTrue(any(b'${last.claimToken}' in archive.read(path)
+-                                for path in archive.namelist() if path.startswith('application/tasks/')))
+-        for token in ('literal', 'prefix-${last.claimToken}', '${last.claimToken}-suffix'):
+-            config['claimToken'] = token
+-            with self.subTest(token=token), self.assertRaises(HTTPException) as error:
+-                export()
+-            self.assertEqual(error.exception.status_code, 400)
+-            self.assertIn('inline secrets', error.exception.detail)
++        for operation, key in [('message_receipt', 'claimToken'), ('as2_receipt', 'claimToken'),
++                               ('cdc_ack', 'leaseToken')]:
++            reference = '${last.' + key + '}'
++            config.clear()
++            config.update(operation=operation, **{key: reference})
++            with self.subTest(operation=operation):
++                body, _, _, manifest = export()
++                self.assertFalse(manifest['secretKeys'])
++                with zipfile.ZipFile(io.BytesIO(body)) as archive:
++                    self.assertTrue(any(reference.encode() in archive.read(path)
++                                        for path in archive.namelist() if path.startswith('application/tasks/')))
++            for token in ('literal', 'prefix-' + reference, reference + '-suffix'):
++                config[key] = token
++                with self.subTest(operation=operation, token=token), self.assertRaises(HTTPException) as error:
++                    export()
++                self.assertEqual(error.exception.status_code, 400)
++                self.assertIn('inline secrets', error.exception.detail)
+ 
+     def test_sqs_sdk_run_debug_and_engine_python(self):
+         from tests.test_python_mapper_parity import PythonMapperParityTests
+--- a/backend/app/snowflake.py
++++ b/backend/app/snowflake.py
+@@ -348,15 +348,34 @@
+             return {"rowsAffected": affected}
+         if operation == "bulk_load":
+             stage_type = str(cfg.get("stageType") or "UserStage")
+-            stage = "@~" if stage_type == "UserStage" else f"@%{table}" if stage_type == "TableStage" else f'@{cfg.get("namedStage")}'
++            if stage_type == "TableStage":
++                # Snowflake places the % immediately before the table name.
++                namespace, separator, name = table.rpartition(".")
++                stage = f"@{namespace}{separator}%{name}"
++            elif stage_type == "UserStage":
++                stage = "@~"
++            else:
++                stage = f'@{cfg.get("namedStage")}'
+             file_path = cfg.get("filePath")
+             temporary = None
++            files_clause = ""
+             if stage_type != "AmazonS3":
++                # Never COPY or PURGE a sibling job's files from a shared stage.
++                stage = f"{stage.rstrip('/')}/mina_{uuid.uuid4().hex}/"
+                 if not file_path:
+                     temporary = tempfile.NamedTemporaryFile("w", suffix=".csv", newline="", delete=False, encoding="utf-8")
+                     columns = _columns(cfg.get("valueColumns")) or list(records[0] if records else {})
+                     writer = csv.DictWriter(temporary, fieldnames=columns); writer.writeheader(); writer.writerows(records); temporary.close(); file_path = temporary.name
+-                cursor.execute(f"PUT 'file://{Path(file_path).resolve().as_posix()}' {stage} AUTO_COMPRESS={'TRUE' if _bool(cfg.get('compressData', True)) else 'FALSE'} OVERWRITE=TRUE")
++                source_uri = Path(file_path).resolve().as_posix().replace("'", "''")
++                cursor.execute(f"PUT 'file://{source_uri}' {stage} AUTO_COMPRESS={'TRUE' if _bool(cfg.get('compressData', True)) else 'FALSE'} OVERWRITE=TRUE")
++                if cursor.description:
++                    names = [column[0].lower() for column in cursor.description]
++                    uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
++                    if not uploads or any(str(row.get("status", "")).upper() != "UPLOADED" for row in uploads):
++                        raise SnowflakeAdapterError("Bulk Load did not upload every file to its staging directory")
++                    if len(uploads) == 1 and uploads[0].get("target"):
++                        target = str(uploads[0]["target"]).replace("'", "''")
++                        files_clause = f" FILES=('{target}')"
+             format_name = str(cfg.get("fileFormat") or "DelimitedFiles")
+             format_sql = "TYPE=CSV SKIP_HEADER=1" if format_name == "DelimitedFiles" else f"TYPE={format_name}"
+             on_error = str(cfg.get("onError") or "ABORT_STATEMENT")
+@@ -373,7 +392,7 @@
+                 temporary_table = _identifier(f"IF_BULK_{uuid.uuid4().hex[:12]}")
+                 cursor.execute(f"CREATE TEMP TABLE {temporary_table} LIKE {table}")
+                 copy_target = temporary_table
+-            cursor.execute(f"COPY INTO {copy_target} FROM {stage} FILE_FORMAT=({format_sql}) ON_ERROR='{on_error}' PURGE={'TRUE' if _bool(cfg.get('purgeStageFiles')) else 'FALSE'}{validation}")
++            cursor.execute(f"COPY INTO {copy_target} FROM {stage}{files_clause} FILE_FORMAT=({format_sql}) ON_ERROR='{on_error}' PURGE={'TRUE' if _bool(cfg.get('purgeStageFiles')) else 'FALSE'}{validation}")
+             names = [item[0] for item in cursor.description or []]
+             rows = [dict(zip(names, row)) for row in cursor.fetchall()] if cursor.description else []
+             if temporary_table:
+--- a/backend/tests/test_snowflake.py
++++ b/backend/tests/test_snowflake.py
+@@ -11,6 +11,40 @@
+ 
+ 
+ class SnowflakeConnectorTests(unittest.TestCase):
++    def test_bulk_copy_and_purge_only_target_this_upload(self):
++        stages = set()
++        for _ in range(2):
++            connection = Mock()
++            cursor = connection.cursor.return_value
++            cursor.description = None
++            with patch('app.snowflake.connect', return_value=connection):
++                execute({}, {'operation': 'bulk_load', 'tableName': 'ORDERS',
++                             'purgeStageFiles': True}, [{'ID': 1}])
++            upload, copy = [call.args[0] for call in cursor.execute.call_args_list]
++            stage = upload.split(' AUTO_COMPRESS')[0].split()[-1]
++            self.assertRegex(stage, r'^@~/mina_[a-f0-9]{32}/$')
++            self.assertIn(f' FROM {stage} FILE_FORMAT=', copy)
++            self.assertIn('PURGE=TRUE', copy)
++            stages.add(stage)
++        self.assertEqual(len(stages), 2)
++
++    def test_bulk_load_checks_put_result_and_uses_qualified_table_stage(self):
++        connection = Mock()
++        cursor = connection.cursor.return_value
++        cursor.description = [('status',), ('target',)]
++        config = {'operation': 'bulk_load', 'stageType': 'TableStage', 'tableName': 'ORDERS'}
++        resource = {'database': 'QA', 'schema': 'PUBLIC'}
++        with patch('app.snowflake.connect', return_value=connection):
++            cursor.fetchall.return_value = [('ERROR', 'failed.csv')]
++            with self.assertRaisesRegex(SnowflakeAdapterError, 'did not upload'):
++                execute(resource, config, [{'ID': 1}])
++            self.assertEqual(cursor.execute.call_count, 1)
++            cursor.fetchall.side_effect = [[('UPLOADED', 'orders.csv.gz')], [('LOADED', 'orders.csv.gz')]]
++            execute(resource, config, [{'ID': 2}])
++            sql = cursor.execute.call_args.args[0]
++            self.assertIn(' FROM @"QA"."PUBLIC".%"ORDERS"/mina_', sql)
++            self.assertIn(" FILES=('orders.csv.gz')", sql)
++
+     def test_strict_insert_rolls_back_on_a_later_batch_failure(self):
+         from unittest.mock import call
+         resource = {'database': 'SALES', 'schema': 'PUBLIC'}
+--- a/backend/app/http_listener.py
++++ b/backend/app/http_listener.py
+@@ -1,6 +1,7 @@
+ """Protocol handling for dedicated listeners; shared by Studio and archives."""
+ from __future__ import annotations
+ import asyncio, base64, hashlib, ipaddress, json, os, re, stat, tempfile, urllib.parse
++from decimal import Decimal
+ from pathlib import Path
+ from http import HTTPStatus
+ from xml.etree import ElementTree
+@@ -14,6 +15,18 @@
+ 
+ class HashedBody:
+     def __init__(self,digest):self.sha256=digest
++
++
++def _response_json(value):
++    def encode_decimal(item):
++        if not isinstance(item, Decimal):
++            raise TypeError(f'Unsupported JSON response type: {type(item).__name__}')
++        if not item.is_finite():
++            raise ValueError('Non-finite decimal in JSON response')
++        # Match Engine Python CLI output without rounding through a float.
++        return str(item)
++
++    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=encode_decimal).encode()
+ 
+ 
+ def error_response(cfg, status, message):
+@@ -340,8 +353,8 @@
+                 validation_value=body
+             elif isinstance(value,(bytes,bytearray,memoryview)):body=bytes(value)
+             elif media_family(response_media) == 'json' and boolean(response.get('jsonValue'), isinstance(schema, dict)):
+-                body = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+-            elif isinstance(value,(dict,list,bool,int,float)):body=json.dumps(value,ensure_ascii=False,allow_nan=False).encode()
++                body = _response_json(value)
++            elif isinstance(value,(dict,list,bool,int,float)):body=_response_json(value)
+             else:
+                 try:body=('' if value is None else str(value)).encode(text_response_encoding(response_media))
+                 except (LookupError, UnicodeError):
+--- a/backend/tests/test_http_response_tree.py
++++ b/backend/tests/test_http_response_tree.py
+@@ -61,6 +61,17 @@
+ 
+ 
+ class ResponseTreeTests(unittest.TestCase):
++    def test_database_decimals_survive_nested_json_responses_without_rounding(self):
++        from decimal import Decimal
++        from app.http_listener import _response_json
++        amount = "12345678901234567890.123400"
++        encoded = _response_json({'rows': [Decimal(amount), 12, None]})
++        self.assertEqual(json.loads(encoded), {'rows': [amount, 12, None]})
++        with self.assertRaises(ValueError):
++            _response_json([Decimal('NaN')])
++        with self.assertRaises(TypeError):
++            _response_json([object()])
++
+     def test_xsd_reply_order_and_namespaces_in_preview_run_debug_and_archives(self):
+         from app import main
+         from xml.etree import ElementTree
+--- a/backend/app/runtime.py
++++ b/backend/app/runtime.py
+@@ -1569,6 +1569,31 @@
+             resource = ctx['resources'].get(cfg.get('resourceId'))
+             if not resource or resource.type != 'amqp': raise MinaFault('AMQP activity requires a valid AMQP shared connection', fault_type='AMQPConnectionException')
+             rcfg, operation = self.resolve(resource.config, ctx), str(cfg.get('operation') or 'get')
++            if operation == 'dead_letter':
++                token = str(cfg.get('settlementToken') or '')
++                pending = self.acknowledgements.get(token)
++                if not pending or pending.get('technology') != 'amqp' or pending.get('amqpResource') != resource.id:
++                    raise MinaFault('Settlement token was not found or expired for this AMQP connection', fault_type='AMQPPluginException')
++                # Only consume the handle after checking its owner and settlement method.
++                callback = pending.get('deadLetter')
++                if rcfg.get('mode') == 'memory':
++                    if not pending.get('destination'):
++                        raise MinaFault('Settlement token is not a memory delivery', fault_type='AMQPPluginException')
++                    self.take_acknowledgement(token)
++                    dead_key = pending['destination'] + ':$deadletter'
++                    self.messages.setdefault(dead_key, []).append({
++                        **pending['message'], 'deadLetterReason': cfg.get('deadLetterReason'),
++                        'deadLetterErrorDescription': cfg.get('deadLetterErrorDescription'),
++                    })
++                else:
++                    if not callable(callback):
++                        raise MinaFault('Delivery does not support AMQP rejection', fault_type='AMQPPluginException')
++                    self.take_acknowledgement(token)
++                    try:
++                        await asyncio.shield(asyncio.to_thread(callback, True))
++                    except Exception as exc:
++                        raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
++                return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
+             destination = str(cfg.get('queueName') or cfg.get('topicName') or cfg.get('entityName') or rcfg.get('entityName') or 'default')
+             if rcfg.get('mode') == 'memory':
+                 key = f'amqp:{destination}'
+@@ -1583,14 +1608,9 @@
+                         def release():
+                             items.insert(0, {name: value for name, value in message.items() if name not in ('ackId', 'settlementToken')})
+                         token = self.register_acknowledgement('amqp', message['messageId'], release=release)
+-                        self.acknowledgements[token].update(message=message, destination=key)
++                        self.acknowledgements[token].update(message=message, destination=key, amqpResource=resource.id)
+                         message['settlementToken'] = token; message['ackId'] = token
+                     return {'received': True, **message}
+-                if operation == 'dead_letter':
+-                    token = str(cfg.get('settlementToken') or ''); pending = self.take_acknowledgement(token)
+-                    if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
+-                    dead_key = f"{pending.get('destination', key)}:$deadletter"; self.messages.setdefault(dead_key, []).append({**pending.get('message', {}), 'deadLetterReason': cfg.get('deadLetterReason'), 'deadLetterErrorDescription': cfg.get('deadLetterErrorDescription')})
+-                    return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
+             try:
+                 if operation == 'send': return await asyncio.to_thread(amqp_adapter.send, rcfg, cfg)
+                 if operation in ('get', 'receive'):
+@@ -1603,17 +1623,11 @@
+                         token = self.register_acknowledgement('amqp', message.get('messageId', ''),
+                             lambda: settle(callback), (lambda: settle(release)) if release else None)
+                         # Dead Letter uses the provider's separate reject operation.
+-                        self.acknowledgements[token].update(deadLetter=callback, workflowManaged=getattr(callback, 'workflow_managed', False))
++                        self.acknowledgements[token].update(deadLetter=callback, amqpResource=resource.id, workflowManaged=getattr(callback, 'workflow_managed', False))
+                         message['settlementToken'] = token; message['ackId'] = token
+                         if (scope := ctx.get('_deliveryScope')) is not None:
+                             self.track_delivery(scope, message, managed=self.as_bool(cfg.get('confirmOnSuccess')))
+                     return {'received': True, **message}
+-                if operation == 'dead_letter':
+-                    token = str(cfg.get('settlementToken') or ''); pending = self.take_acknowledgement(token)
+-                    if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
+-                    if callback := pending.get('deadLetter'):
+-                        await asyncio.shield(asyncio.to_thread(callback, True))
+-                    return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
+             except MinaFault: raise
+             except Exception as exc: raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
+         if activity.type == 'excel':
+--- a/backend/tests/test_amqp_jdbc_excel_command.py
++++ b/backend/tests/test_amqp_jdbc_excel_command.py
+@@ -238,6 +238,20 @@
+         asyncio.run(runtime.execute(send, self.context(resources)))
+         message = asyncio.run(runtime.execute(received, self.context(resources)))
+         dead = Activity(id="dead", type="amqp", name="Dead", config={"operation": "dead_letter", "resourceId": "amqp", "settlementToken": message["settlementToken"], "deadLetterReason": "invalid"})
++        from app.faults import MinaFault
++        other = SharedResource(id="other", type="amqp", name="Other", config={"mode": "memory"})
++        resources[other.id] = other
++        dead.config["resourceId"] = other.id
++        with self.assertRaisesRegex(MinaFault, "AMQP connection"):
++            asyncio.run(runtime.execute(dead, self.context(resources)))
++        self.assertIn(message["settlementToken"], runtime.acknowledgements)
++        dead.config["resourceId"] = resource.id
++        unrelated = runtime.register_acknowledgement("jms", "other")
++        dead.config["settlementToken"] = unrelated
++        with self.assertRaisesRegex(MinaFault, "AMQP connection"):
++            asyncio.run(runtime.execute(dead, self.context(resources)))
++        self.assertIn(unrelated, runtime.acknowledgements)
++        dead.config["settlementToken"] = message["settlementToken"]
+         result = asyncio.run(runtime.execute(dead, self.context(resources)))
+         self.assertEqual(result["status"], "Success")
+         self.assertEqual(len(runtime.messages["amqp:orders:$deadletter"]), 1)

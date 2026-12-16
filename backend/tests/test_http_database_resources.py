@@ -123,14 +123,14 @@ class HttpDatabaseResourceTests(unittest.TestCase):
         requirements,_=raw_python_requirements(project)
         self.assertTrue(any(item['java'] for item in requirements))
 
-    def test_snowflake_jdbc_dependency_and_cleanup_in_both_archives(self):
-        from app.raw_python import raw_python_files,engine_python_files
+    def test_snowflake_jdbc_dependency_and_cleanup_in_engine_python(self):
+        from app.raw_python import engine_python_files
         project=self.jdbc_project('snowflake')
-        for compiler,package in ((raw_python_files,'application.native'),(engine_python_files,'application.engine')):
-            with self.subTest(format=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                for name,data in compiler(project,{'local':[]}).items():
-                    path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-                code=f'''
+        (compiler, package) = (engine_python_files, 'application.engine')
+        with self.subTest(format=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            for name,data in compiler(project,{'local':[]}).items():
+                path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+            code=f'''
 from {package} import jdbc,snowflake
 from unittest.mock import Mock,patch
 connection=Mock();cursor=connection.cursor.return_value
@@ -140,8 +140,8 @@ with patch.object(snowflake,'connect',return_value=connection):
 assert result['rows']==[{{'VALUE':1}}],result
 cursor.close.assert_called_once();connection.close.assert_called_once()
 '''
-                result=subprocess.run([sys.executable,'-c',code],cwd=folder,capture_output=True,text=True,timeout=20)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            result=subprocess.run([sys.executable,'-c',code],cwd=folder,capture_output=True,text=True,timeout=20)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_anonymous_http_avoids_the_authentication_executor(self):
         from app.http_server import ListenerApp, listener_config

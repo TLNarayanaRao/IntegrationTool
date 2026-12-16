@@ -13,7 +13,7 @@ import httpx
 from app.main import app
 from app.debugger import DebugManager
 from app.models import Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 
 
@@ -103,13 +103,13 @@ class SchedulePreviewTests(unittest.IsolatedAsyncioTestCase):
                    'from application.main import run_task;'
                    'print(json.dumps(asyncio.run(run_task("main",{}))))')
         with tempfile.TemporaryDirectory() as directory:
-            for build in (raw_python_files, engine_python_files):
-                with self.subTest(archive=build.__name__):
-                    archive = Path(directory) / f'{build.__name__}.pyifpkg'
-                    with zipfile.ZipFile(archive, 'w') as package:
-                        for name, body in build(project.model_dump(), {'local': []}).items():
-                            package.writestr(name, body)
-                    child = await asyncio.to_thread(subprocess.run, [sys.executable, '-c', command, str(archive)],
-                                                    cwd=directory, capture_output=True, text=True, timeout=30)
-                    self.assertEqual(child.returncode, 0, child.stderr)
-                    self.assertEqual(json.loads(child.stdout)['type'], 'SCHEDULER')
+            build = engine_python_files
+            with self.subTest(archive=build.__name__):
+                archive = Path(directory) / f'{build.__name__}.pyifpkg'
+                with zipfile.ZipFile(archive, 'w') as package:
+                    for name, body in build(project.model_dump(), {'local': []}).items():
+                        package.writestr(name, body)
+                child = await asyncio.to_thread(subprocess.run, [sys.executable, '-c', command, str(archive)],
+                                                cwd=directory, capture_output=True, text=True, timeout=30)
+                self.assertEqual(child.returncode, 0, child.stderr)
+                self.assertEqual(json.loads(child.stdout)['type'], 'SCHEDULER')

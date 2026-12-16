@@ -2,7 +2,7 @@
 
 Parse Data and Render Data support nested column paths, repeating JSON-valued
 columns, byte-bounded file batches and recoverable malformed quoting. The same
-implementation is packaged for Run, Debug, direct Python and engine Python.
+implementation is packaged for Run, Debug, Engine Python.
 Existing non-streaming activities keep their record/text outputs.
 
 ## Nested objects and repeating children

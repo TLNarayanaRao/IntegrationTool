@@ -26,7 +26,7 @@ async def verify(count,folder):
     spec=importlib.util.spec_from_file_location('assistant_flow',ROOT/'scripts/flow-throughput.py')
     flow=importlib.util.module_from_spec(spec);spec.loader.exec_module(flow)
     runs=[]
-    for mode in ('run','debug','python-direct','python-engine'):
+    for mode in ('run','debug','python-engine'):
         executor=flow.Executor(mode,project,str(folder/(mode+'.log')))
         start=time.perf_counter()
         try:

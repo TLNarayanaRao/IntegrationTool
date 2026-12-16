@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from app.file_operations import file_activity
 from app.jdbc import execute, metadata, test_connection, _coerce_parameter, JdbcAdapterError
-from app.raw_python import mapper_xml_dependencies, raw_python_files
+from app.raw_python import mapper_xml_dependencies
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 from app.transfer import transfer
 
@@ -41,7 +42,7 @@ class InputXPathAndConnectorTests(unittest.TestCase):
                         else:
                             self.assertEqual(evaluate(), json.loads(example['result']))
 
-    def test_xpath_in_generic_input_run_debug_and_both_archives(self):
+    def test_xpath_in_generic_input_run_debug_and_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         helper=PythonMapperParityTests()
         mappings={'result.total':'xpath2("sum(/orders/order/@amount)")',
@@ -54,7 +55,7 @@ class InputXPathAndConnectorTests(unittest.TestCase):
         helper.assert_studio(project,payload,expected)
         helper.assert_exports(project,payload,expected)
         self.assertIn('elementpath>=5.1.4,<6',mapper_xml_dependencies(project))
-        self.assertIn('application/native/mapper_xml.py',raw_python_files(project,{'local':[]}))
+        self.assertIn('application/engine/mapper_xml.py',engine_python_files(project,{'local':[]}))
 
     def test_xpath_runtime_nested_function_and_conditions(self):
         runtime=WorkflowRuntime();ctx={'last':'<root/>','input':{},'vars':{},'properties':{},'activities':{}}
@@ -106,7 +107,7 @@ class InputXPathAndConnectorTests(unittest.TestCase):
             file_activity('write',{'path':compressed,'textContent':'round trip','compression':'gzip'},None)
             self.assertEqual(file_activity('read',{'path':compressed,'compression':'gzip'},None)['textContent'],'round trip')
 
-    def test_file_operations_in_runtime_and_both_archives(self):
+    def test_file_operations_in_runtime_and_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         helper=PythonMapperParityTests()
         with tempfile.TemporaryDirectory() as folder:
@@ -130,12 +131,23 @@ class InputXPathAndConnectorTests(unittest.TestCase):
             transfer('ftp','get',{'host':'host','remotePath':'file','tls':'false'})
         client.close.assert_called_once()
 
+    def test_missing_transfer_host_fails_before_connecting(self):
+        with patch('app.transfer.ftplib.FTP') as ftp, patch('app.transfer.open_connection') as sftp:
+            for kind in ('ftp', 'sftp'):
+                for operation in ('dir', 'get', 'put', 'delete', 'change_dir'):
+                    for host in (None, '', '  '):
+                        with self.subTest(kind=kind, operation=operation, host=host):
+                            with self.assertRaisesRegex(ValueError, f'{kind.upper()} host is required'):
+                                transfer(kind, operation, {'host': host, 'remotePath': 'file'})
+            ftp.assert_not_called()
+            sftp.assert_not_called()
+
     def test_transfer_download_limits_unknown_operations_and_cleanup(self):
         for kind in ('ftp','sftp'):
             client=MagicMock();ssh=MagicMock();client.file.return_value=io.BytesIO(b'abcdef')
             client.retrbinary.side_effect=lambda _,callback:callback(b'abcdef')
             with patch('app.transfer.ftplib.FTP',return_value=client),patch('app.transfer.open_connection',return_value=(ssh,client)):
-                with self.assertRaisesRegex(ValueError,'maximum download'):transfer(kind,'get',{'remotePath':'file','maxDownloadBytes':3})
+                with self.assertRaisesRegex(ValueError,'maximum download'):transfer(kind,'get',{'host':'test-only','remotePath':'file','maxDownloadBytes':3})
             client.close.assert_called_once()
             if kind=='sftp':ssh.close.assert_called_once()
         with self.assertRaisesRegex(ValueError,'Unsupported'):transfer('ftp','unknown',{})

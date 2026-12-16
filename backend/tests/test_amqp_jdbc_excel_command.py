@@ -238,6 +238,20 @@ class AmqpJdbcExcelCommandTests(unittest.TestCase):
         asyncio.run(runtime.execute(send, self.context(resources)))
         message = asyncio.run(runtime.execute(received, self.context(resources)))
         dead = Activity(id="dead", type="amqp", name="Dead", config={"operation": "dead_letter", "resourceId": "amqp", "settlementToken": message["settlementToken"], "deadLetterReason": "invalid"})
+        from app.faults import MinaFault
+        other = SharedResource(id="other", type="amqp", name="Other", config={"mode": "memory"})
+        resources[other.id] = other
+        dead.config["resourceId"] = other.id
+        with self.assertRaisesRegex(MinaFault, "AMQP connection"):
+            asyncio.run(runtime.execute(dead, self.context(resources)))
+        self.assertIn(message["settlementToken"], runtime.acknowledgements)
+        dead.config["resourceId"] = resource.id
+        unrelated = runtime.register_acknowledgement("jms", "other")
+        dead.config["settlementToken"] = unrelated
+        with self.assertRaisesRegex(MinaFault, "AMQP connection"):
+            asyncio.run(runtime.execute(dead, self.context(resources)))
+        self.assertIn(unrelated, runtime.acknowledgements)
+        dead.config["settlementToken"] = message["settlementToken"]
         result = asyncio.run(runtime.execute(dead, self.context(resources)))
         self.assertEqual(result["status"], "Success")
         self.assertEqual(len(runtime.messages["amqp:orders:$deadletter"]), 1)

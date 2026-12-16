@@ -58,7 +58,7 @@ class TradingPartnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'required segments'):
             edi.parse(X12, rules={'850': {'requiredSegments': ['PO1']}})
 
-    def test_as2_documents_authentication_and_retry_in_run_debug_and_both_python_formats(self):
+    def test_as2_documents_authentication_and_retry_in_run_debug_and_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'MINA_AS2_LEDGER_FILE': str(Path(folder) / 'ledger.sqlite3')}):
             a_cert, a_key = identity(folder, 'sender')
@@ -151,14 +151,15 @@ class TradingPartnerTests(unittest.TestCase):
                     expected = {'accepted': True, 'status': 'processed', 'controlNumber': '000000001'}
                     try:
                         parity.assert_studio(project, {'edi': X12}, expected)
-                        parity.assert_exports(project, {'edi': X12}, expected)
+                        self.assertEqual(len(received), 2)
+                        parity.assert_exports(project, {'edi': X12}, expected, test_zip=True)
                     except AssertionError:
                         if failures:
                             raise failures[0]
                         raise
                     self.assertFalse(failures)
-                    self.assertEqual([item[1] for item in received], [X12] * 5)
-                    self.assertEqual(len(attempts), 6)
+                    self.assertEqual([item[1] for item in received], [X12] * 4)
+                    self.assertEqual(len(attempts), 5)
                     self.assertEqual(attempts[0], attempts[1])
                     message_id = received[0][0]
                     self.assertEqual(trading_partner.execute('as2_lookup', {'messageId': message_id, 'direction': 'outbound'},
@@ -171,8 +172,8 @@ class TradingPartnerTests(unittest.TestCase):
                     xml = '<?xml version="1.0" encoding="utf-8"?><order>café</order>'
                     expected['controlNumber'] = ''
                     parity.assert_studio(project, {'edi': xml}, expected)
-                    parity.assert_exports(project, {'edi': xml}, expected)
-                    self.assertEqual([item[1] for item in received[-5:]], [xml.encode('utf-8')] * 5)
+                    parity.assert_exports(project, {'edi': xml}, expected, test_zip=True)
+                    self.assertEqual([item[1] for item in received[-4:]], [xml.encode('utf-8')] * 4)
                     inbound['as2PayloadMediaType'] = outbound['as2PayloadMediaType'] = 'application/octet-stream'
                     binary = b'\xff\x00\r\n\x80'
                     result = trading_partner.execute('as2_send', {'contentBase64': base64.b64encode(binary).decode()}, None, 'partner', outbound)

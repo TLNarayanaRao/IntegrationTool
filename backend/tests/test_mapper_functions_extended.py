@@ -6,6 +6,70 @@ from app.mapper import apply_function, execute, transform_value, validate_mappin
 
 
 class ExtendedFunctionsTests(unittest.TestCase):
+    def test_exact_amounts_and_required_record_routing(self):
+        self.assertEqual(apply_function('decimalSubtract','9007199254740993.01',['9007199254740993.00']),0.01)
+        for args, expected in [
+            (['divide','8',2],'0.12'), (['divide','8',2,'half-up'],'0.13'),
+            (['multiply','-1.999',2,'truncate'],'-1.99'), (['add','9007199254740993.01',2],'9007199254740994.01')]:
+            self.assertEqual(apply_function('decimalMath','1',args),expected)
+        for args in [['divide',0,3], ['add','1',100], ['multiply','nan',2], ['add',1,True]]:
+            with self.assertRaises(ValueError): apply_function('decimalMath',1,args)
+        rows = [{'id':0,'items':[{'ok':False}]},{'id':'  ','items':[]},{'id':7,'items':[{'ok':None}]}]
+        self.assertEqual(apply_function('partitionRequired', rows, [['id','items[1].ok']]),
+            {'accepted':rows[:1], 'rejected':[{'position':2,'missing':['id','items[1].ok'],'record':rows[1]},
+                                             {'position':3,'missing':['items[1].ok'],'record':rows[2]}]})
+        with self.assertRaises(ValueError): apply_function('partitionRequired', rows, [['items[0]']])
+
+    def test_bounded_patterns_and_output_validation(self):
+        from unittest.mock import patch
+        from app.mapper import MappingExecutionLimit
+        for op, method in [('matches','search'), ('replace','sub'), ('tokenize','splititer')]:
+            with patch('regex.'+method,side_effect=TimeoutError), self.assertRaises(MappingExecutionLimit):
+                execute({},[{'target':'out','source':f'{op}("abc","a","x")'}],{'onMappingError':'skip-field'})
+        self.assertEqual(apply_function('replace','abc',['(a)',r'\1-']),'a-bc')
+        self.assertEqual(apply_function('base64Decode','TUlO\nQQ=='),'MINA')
+        with self.assertRaises(ValueError): apply_function('base64Decode','!@#')
+        with self.assertRaises(MappingExecutionLimit): apply_function('padLeft','x',[1000000000])
+        with self.assertRaisesRegex(ValueError,'non-finite'):
+            execute({},[{'target':'order','constant':{'amounts':[float('inf')]}}])
+        with self.assertRaisesRegex(ValueError,'prohibited'):
+            execute({},[{'target':'order','constant':'oops'}],{'targetSchema':False})
+
+    def test_optional_mapping_functions_never_receive_internal_missing_marker(self):
+        rules = [{'target':name,'source':expr,'omitMissing':True} for name,expr in [
+            ('omitted','${input.optional}'),('hasValue','exists(${input.optional})'),
+            ('text','concat("prefix",${input.optional})'),('fallback','coalesce(${input.optional},0)')]]
+        self.assertEqual(execute({'input':{}},rules),{'hasValue':False,'text':'prefix','fallback':0})
+
+    def test_group_member_sort_retains_original_child_paths(self):
+        rules = [{'target':'sets','source':'${input.items}','operator':'for-each-group','groupBy':'code'},
+                 {'target':'sets.members','source':'sortBy(current-group(), "rank")','operator':'for-each'},
+                 {'target':'sets.members.name','source':'${input.items.name}'}]
+        sample = {'items':[{'name':'B','code':2,'rank':2},{'name':'A','code':2,'rank':1}]}
+        self.assertEqual(execute({'input':sample},rules),{'sets':[{'members':[{'name':'A'},{'name':'B'}]}]})
+
+    def test_record_selection_keeps_order_types_and_missing_slots(self):
+        rows = [{'id':'A','qty':0}, {'id':'B','qty':2}, {'id':'C','qty':2},
+                {'id':'D'}, {'id':'E','qty':None}, {'id':'F','qty':5}]
+        for op, ids in [('gt','F'),('gte','BCF'),('lt','A'),('lte','ABC'),('eq','BC'),('ne','AF')]:
+            with self.subTest(op=op):
+                result = apply_function('filterBy',rows,['qty',op,2])
+                self.assertEqual(apply_function('pluck',result,['id']),list(ids))
+        self.assertEqual(apply_function('pluck',rows,['qty']), [0,2,2,None,None,5])
+        self.assertEqual(apply_function('partitionBy',rows,['qty','missing']),
+                         {'matched':rows[3:5],'unmatched':rows[:3]+rows[5:]})
+        self.assertEqual(apply_function('partitionBy',[],['qty','exists']),{'matched':[],'unmatched':[]})
+        self.assertEqual(apply_function('filterBy',[{'x':False},{'x':0}],['x','eq',False]),[{'x':False}])
+        self.assertEqual(apply_function('sortBy',rows,['qty','desc']), [rows[i] for i in [5,1,2,0,3,4]])
+        self.assertEqual(apply_function('sortBy',rows,['qty']), [rows[i] for i in [0,1,2,5,3,4]])
+        self.assertEqual([r['id'] for r in rows],list('ABCDEF'))
+        self.assertEqual(apply_function('pluck',[{'prices':[{'net':3}]}],['prices[1].net']),[3])
+        for name, args in [('filterBy',['qty','gt','0']),('filterBy',['qty','missing',1]),
+                           ('partitionBy',['qty','unknown',1]),('sortBy',['qty','bad']),('pluck',['prices[0].net'])]:
+            with self.assertRaises(ValueError): apply_function(name,rows,args)
+        with self.assertRaisesRegex(ValueError,'one-based'):
+            apply_function('pluck',[{'prices':[{'net':1}]}],['prices.net'])
+
     def test_json_identity_and_conditional_branches(self):
         from app.mapper import validate_output
         values = [False, 0, 0.0, '0', None, None, [True], [1], [1.0]]

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from app.file_operations import _read_bytes,file_activity,run_io
 from app.transfer import transfer
-from app.raw_python import raw_python_files,engine_python_files
+from app.raw_python import engine_python_files
 from app.sftp import open_connection
 
 
@@ -71,7 +71,7 @@ class FileTransferMemoryTests(unittest.TestCase):
             def close(self):self.closed=True
         client=FTP()
         with patch('app.transfer.ftplib.FTP',return_value=client),patch('app.transfer.io.BytesIO',side_effect=buffer):
-            try:transfer('ftp','get',{'remotePath':'file'})
+            try:transfer('ftp','get',{'host':'test-only','remotePath':'file'})
             except OSError as error:errors.append(error)
         self.assertTrue(all(item.closed for item in buffers));self.assertTrue(client.closed);self.assertTrue(errors[0].__traceback__)
 
@@ -89,7 +89,7 @@ class FileTransferMemoryTests(unittest.TestCase):
             path=Path(folder)/'download'
             tracemalloc.start()
             try:
-                result=transfer('ftp','get',{'remotePath':'file','localPath':str(path),'maxDownloadBytes':33554432})
+                result=transfer('ftp','get',{'host':'test-only','remotePath':'file','localPath':str(path),'maxDownloadBytes':33554432})
                 _,peak=tracemalloc.get_traced_memory()
             finally:tracemalloc.stop()
             self.assertEqual(result['size'],33554432);self.assertEqual(path.stat().st_size,33554432)
@@ -128,7 +128,7 @@ class FileTransferMemoryTests(unittest.TestCase):
             def quit(self):pass
             def close(self):self.closed=True
         client=FTP()
-        with patch('app.transfer.ftplib.FTP',return_value=client),self.assertRaisesRegex(ValueError,'maximum entries'):transfer('ftp','dir',{'maxEntries':2})
+        with patch('app.transfer.ftplib.FTP',return_value=client),self.assertRaisesRegex(ValueError,'maximum entries'):transfer('ftp','dir',{'host':'test-only','maxEntries':2})
         self.assertTrue(client.closed)
 
     def test_runtime_cancelled_copy_does_not_publish(self):
@@ -157,16 +157,16 @@ class FileTransferMemoryTests(unittest.TestCase):
                 self.assertEqual(unhandled, [])
             asyncio.run(test())
 
-    def test_cancelled_io_preserves_destination_and_closes_resources_in_both_archives(self):
+    def test_cancelled_io_preserves_destination_and_closes_resources_in_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         project=PythonMapperParityTests().project()
         project['tasks'][0]['activities'].insert(1,{'id':'Get','name':'Get','type':'ftp','config':{'operation':'get'}})
-        for compiler in (None,raw_python_files,engine_python_files):
+        for compiler in (None,engine_python_files,):
             with self.subTest(format=compiler.__name__ if compiler else 'studio'),tempfile.TemporaryDirectory() as folder:
                 if compiler:
                     for name,data in compiler(project,{'local':[]}).items():
                         path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-                package='app' if compiler is None else 'application.native' if compiler is raw_python_files else 'application.engine'
+                package='app' if compiler is None else 'application.engine'
                 code=f'''
 import asyncio,threading,time,sys
 from pathlib import Path
@@ -175,15 +175,9 @@ from {package}.file_operations import run_io
 from {package}.transfer import transfer
 folder=Path(sys.argv[1]);destination=folder/'destination';destination.write_text('original')
 config={{'host':'test-only','operation':'get','remotePath':'file','localPath':str(destination),'overwrite':True}}
-if {compiler is raw_python_files!r}:
- from application.core import Context,execute
- from types import SimpleNamespace
- context=Context({{}},{{}},{{'connection':SimpleNamespace(type='ftp',config={{'host':'test-only'}})}})
- async def work():return await execute('ftp',{{**config,'resourceId':'connection'}},context,'Get','Get')
-else:
- from {package}.runtime import WorkflowRuntime
- from {package}.models import Activity
- async def work():return await WorkflowRuntime().execute(Activity(id='Get',name='Get',type='ftp',config=config),{{'input':{{}},'last':{{}},'resources':{{}},'properties':{{}},'vars':{{}}}})
+from {package}.runtime import WorkflowRuntime
+from {package}.models import Activity
+async def work():return await WorkflowRuntime().execute(Activity(id='Get',name='Get',type='ftp',config=config),{{'input':{{}},'last':{{}},'resources':{{}},'properties':{{}},'vars':{{}}}})
 ready=threading.Event();closed=threading.Event()
 class FTP:
  def connect(self,*args,**kwargs):pass

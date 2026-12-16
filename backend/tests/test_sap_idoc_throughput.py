@@ -13,7 +13,7 @@ from app import main
 from app.execution_analytics import activity_timings
 from app.models import Project
 from app.project_logging import close_project_log_handlers
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 from app.sap import SapAdapter
 
@@ -191,7 +191,7 @@ class SapListenerThroughputTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_studio_and_both_archives_commit_every_parsed_idoc(self):
+    def test_studio_and_engine_python_commit_every_parsed_idoc(self):
         project = project_for_replay()
         count = int(os.environ.get('MINA_SAP_REPLAY_RECORDS', '48'))
 
@@ -250,31 +250,18 @@ class SapListenerThroughputTests(unittest.TestCase):
                 close_project_log_handlers(project.id)
                 main.runtime_states.pop(project.id, None)
 
-        for mode, export, sap_module in [('python-engine', engine_python_files, 'application.engine.sap'),
-                                         ('python-direct', raw_python_files, 'application.native.sap')]:
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules):
-                bridge = ReplayBridge(count)
-                for name, content in export(project.model_dump(mode='json'), {'local': []}).items():
-                    target = Path(folder) / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(content)
-                sys.path.insert(0, folder)
-                try:
-                    application = importlib.import_module('application.main')
-                    with patch(f'{sap_module}.start_sap_listener', return_value=bridge):
-                        if mode == 'python-engine':
-                            with validate_runtime(application.RUNTIME, bridge):
-                                asyncio.run(measure(mode, application.run_application('local'), bridge))
-                        else:
-                            task = application.TASKS['starter']
-
-                            async def checked(context, **kwargs):
-                                output = await task(context, **kwargs)
-                                bridge.check(output, context.transport['deliveryId'])
-                                return output
-
-                            with patch.dict(application.TASKS, {'starter': checked}):
-                                asyncio.run(measure(mode, application.managed_run(application.run_application('local')), bridge))
-                            application.connectors.close_sap()
-                finally:
-                    sys.path.remove(folder)
+        (mode, export, sap_module) = ('python-engine', engine_python_files, 'application.engine.sap')
+        with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules):
+            bridge = ReplayBridge(count)
+            for name, content in export(project.model_dump(mode='json'), {'local': []}).items():
+                target = Path(folder) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+            sys.path.insert(0, folder)
+            try:
+                application = importlib.import_module('application.main')
+                with patch(f'{sap_module}.start_sap_listener', return_value=bridge):
+                    with validate_runtime(application.RUNTIME, bridge):
+                        asyncio.run(measure(mode, application.run_application('local'), bridge))
+            finally:
+                sys.path.remove(folder)

@@ -43,12 +43,10 @@ prerequisites must be supplied on hosts whose applications use them.
 | Studio export | Use on Linux |
 | --- | --- |
 | **MINA deployment package (`.mpkg`)** | Default for Control Plane-managed applications. Deploy to the installed Integration Runtime and qualify against the same runtime release used in QA. Runtime fixes are delivered through the shared runtime. |
-| **Python compatibility archive (`.pympkg`)** | Use when the deployment needs to carry the MINA engine from export time, such as a pinned execution environment. Re-export to pick up fixes to that bundled engine. |
-| **Direct Python archive (`.pympkg`)** | Use for an independently runnable Python application or a flow that passes direct compilation and target qualification. Benchmark the deployed flow and its actual providers if throughput drives the choice. |
+| **Engine Python archive (`.pympkg`)** | Use when the deployment needs to carry the MINA engine from export time, such as a pinned execution environment. Re-export to pick up fixes to that bundled engine. |
 
-Both Python formats require a compatible Python environment and any external
-connector dependencies on the target. The Python manifest's `pythonSource.mode`
-distinguishes engine and direct exports. The setup ZIP installs the platform. Upload
+Engine Python requires a compatible Python environment and any external
+connector dependencies on the target. The Python manifest records `pythonSource.mode = engine`. The setup ZIP installs the platform. Upload
 the application archive separately through Studio or the Control Plane, select its
 environment, and provide its secrets and connection settings. For the single-host
 install, select Data Plane `localhost`, namespace `default`, and **Integration Runtime**.
@@ -285,7 +283,7 @@ ready. API update errors other than 404 stop setup instead of creating duplicate
 resources. A failure leaves logs and completed setup steps available for diagnosis;
 correct the INI/prerequisite and rerun after stopping any affected process.
 
-For deployment validation, upload both Python archive formats to a QA Data
+For deployment validation, upload the Engine Python archive to a QA Data
 Plane. Start each application, check its instance PID and healthy state, and
 send a representative request or business event. A remote restart or Starter
 Task change takes effect when the agent next polls. Verify the replacement
@@ -397,8 +395,8 @@ The runtime receives `MINA_APPLICATION_DIR`, `MINA_ENVIRONMENT`, `MINA_DEPLOYMEN
 
 ## Package and deployment workflow
 
-1. In Studio Packaging, select the starter tasks, environments, target, and archive format. Choose **Python compatibility archive** or **Direct Python archive** for `.pympkg`. Only selected starter tasks and their recursively called Sub Tasks are packaged. Legacy `.ifpkg` uploads remain supported during the compatibility period.
-2. Select **Export archive** for an offline bundle, or enter the Control Plane URL, credential, team, data plane, namespace, capability, deployment environment, and required secrets and select **Deploy to Control Plane**. Studio builds the archive once, uploads those exact bytes, creates the deployment, and reports the Control Plane deployment ID/state. Credentials and secret values are transient and are not saved in the project or package.
+1. In Studio Packaging, select the starter tasks, environments, target, and archive format. Choose **Engine Python archive** for `.pympkg`. Only selected starter tasks and their recursively called Sub Tasks are packaged.
+2. Select **Export** for an offline bundle, or enter the Control Plane URL, credential, team, data plane, namespace, capability, deployment environment, and required secrets and select **Deploy**. Studio builds the archive once, uploads those exact bytes, creates the deployment, and reports the Control Plane deployment ID/state. Credentials and secret values are transient and are not saved in the project or package.
 3. Alternatively, upload an exported archive in **Applications**. Administrator rejects traversal paths, links/devices, duplicate paths, oversized expansion, unsupported formats, missing project/task artifacts, and invalid manifests.
 4. Review checksum, target, profiles, selected task metadata, and secret requirements.
 5. For a local on-premises deployment, select **Start**. Standard deployment packages use `MINA_ADMIN_RUNTIME_COMMAND`. Both current Python formats run `python -m application.main --environment <profile>` with the configured `MINA_PYTHON_EXECUTABLE` or the non-frozen Control Plane's interpreter. On a frozen Control Plane, set `MINA_PYTHON_EXECUTABLE` to the installed runtime virtual environment's interpreter. A registered Linux agent starts assigned deployments and uses the installed runtime virtual environment. Run `python application.pympkg --check --environment <profile>` on the target with the same overrides before enabling live traffic. Then send a test request or event and check the response and activity logs.
@@ -413,7 +411,7 @@ Legal lifecycle transitions are enforced. Package deletion is blocked while any 
 
 Control Plane checks every delivery team's deployments in the background. Use **Applications → Needs attention** for problem deployments, or open **Manage → Overview** to inspect the last scheduled check, individual worker signals and the last 30 health status transitions. Use **Refresh health** to fetch the latest status. Delivery-team credentials see their own deployments. Technology Team operators can filter by team.
 
-The monitor uses existing process and agent signals. Current MINA workers and newly exported Direct and Engine Python archives also write a local event-loop heartbeat every five seconds. Once a worker publishes a heartbeat, it becomes `UNRESPONSIVE` if that heartbeat stops for 30 seconds while the process stays alive. Older archives and custom commands can report basic process health. Kubernetes uses replica readiness and reports `DEGRADED` when fewer replicas are ready than requested. An overdue data-plane health report is `STALE`. A stopped or failed worker, an unresponsive runtime, and an overdue agent report have separate lifecycle and health status fields.
+The monitor uses existing process and agent signals. Current MINA workers and newly exported Engine Python archives also write a local event-loop heartbeat every five seconds. Once a worker publishes a heartbeat, it becomes `UNRESPONSIVE` if that heartbeat stops for 30 seconds while the process stays alive. Older archives and custom commands can report basic process health. Kubernetes uses replica readiness and reports `DEGRADED` when fewer replicas are ready than requested. An overdue data-plane health report is `STALE`. A stopped or failed worker, an unresponsive runtime, and an overdue agent report have separate lifecycle and health status fields.
 
 No application HTTP endpoint is required. The checks cover runtime liveness and readiness. Verify external provider connectivity or business delivery separately with a functional test. You can disable health monitoring for an individual deployment in **Configuration**. Health monitoring records and reports issues while keeping restart decisions with the operator or the existing data-plane supervisor.
 
@@ -436,7 +434,7 @@ Starter Task start/stop changes the deployment's desired starter set. A running 
    **Export CSV** for all recorded invocations. The CSV includes task, activity,
    worker, timestamp, duration, outcome, and correlation ID when available.
    Collection starts when enabled. Pausing it preserves earlier timings and
-   excludes events that occur during the pause. Re-export a Direct Python archive
+   excludes events that occur during the pause. Re-export an older Python archive
    built with an earlier Studio version to include its activity timings.
 4. Control Plane retains timings in `activity-metrics.sqlite3` under
    `MINA_ADMIN_DATA_DIR` without a day limit or automatic purge. Provide enough

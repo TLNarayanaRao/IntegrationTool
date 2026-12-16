@@ -1,4 +1,10 @@
 {
+  "decimalMath": {"args":["19.90","multiply","1.05",2,"half-up"],"result":"20.90"},
+  "partitionRequired": {"args":[[{"id":0,"customer":{"name":"Ada"}},{"id":2}],["id","customer.name"]],"result":{"accepted":[{"id":0,"customer":{"name":"Ada"}}],"rejected":[{"position":2,"missing":["customer.name"],"record":{"id":2}}]}},
+  "filterBy": {"args":[[{"sku":"A","qty":0},{"sku":"B","qty":2}],"qty","gt",0],"result":[{"sku":"B","qty":2}]},
+  "partitionBy": {"args":[[{"status":"READY"},{"status":"HOLD"},{}],"status","eq","READY"],"result":{"matched":[{"status":"READY"}],"unmatched":[{"status":"HOLD"},{}]}},
+  "sortBy": {"args":[[{"priority":1},{},{"priority":3}],"priority","desc"],"result":[{"priority":3},{"priority":1},{}]},
+  "pluck": {"args":[[{"product":{"id":"A"}},{},{"product":{"id":"C"}}],"product.id"],"result":["A",null,"C"]},
   "pivotRecords": {"args": [[{"id": 1, "metric": "net", "amount": 20}, {"id": 1, "metric": "tax", "amount": 2}], ["/id"], "/metric", "/amount"], "result": [{"key": [1], "values": {"net": 20, "tax": 2}}]},
   "unpivotRecords": {"args": [[{"id": 1, "values": {"net": 20, "tax": 2}}], ["/id"], "/values", ["net", "tax"]], "result": [{"key": [1], "column": "net", "value": 20}, {"key": [1], "column": "tax", "value": 2}]},
   "reconcileRecords": {"args": [[{"id": 1, "amount": 20}], [{"id": 1, "amount": 22}, {"id": 2, "amount": 8}], ["/id"]], "result": {"inserted": [{"id": 2, "amount": 8}], "updated": [{"key": [1], "before": {"id": 1, "amount": 20}, "after": {"id": 1, "amount": 22}}], "deleted": [], "unchanged": []}},

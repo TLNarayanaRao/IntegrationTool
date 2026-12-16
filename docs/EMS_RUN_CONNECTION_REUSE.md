@@ -17,8 +17,7 @@ JMS session access, and the existing no-replay-on-uncertain-send behavior remain
 
 The fix applies to Windows and Linux execution through WorkflowRuntime, including
 new engine-based exports. Rebuild/reinstall Studio and regenerate/redeploy engine
-archives to replace older bundled code. Direct Python connector exports use a
-different connection path and are not modified by this fix.
+archives to replace older bundled code.
 
 Verification uses the actual Java bridge and a local test JMS provider: twelve
 separate Run jobs retain one sender, application Stop is isolated, restart works,

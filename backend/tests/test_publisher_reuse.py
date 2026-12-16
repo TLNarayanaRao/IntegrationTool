@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from app.models import SharedResource
 from app.runtime import WorkflowRuntime
-from app.raw_python_support import connectors as direct_connectors
 
 
 def context(resource):
@@ -166,6 +165,8 @@ class PublisherReuseTests(unittest.TestCase):
             second = asyncio.run(runtime.messaging('kafka', {'resourceId': 'k', 'topic': 'events', 'data': 'two', 'waitForDelivery': True}, context(resource)))
         self.assertEqual(len(producers), 1)
         self.assertEqual(first['offset'], 7)
+        self.assertFalse(first['producerReused'])
+        self.assertTrue(second['producerReused'])
         self.assertIn('publishLatencyMs', first)
         self.assertTrue(second['published'])
         self.assertEqual(producers[0].flush_calls, 0)
@@ -226,67 +227,6 @@ class PublisherReuseTests(unittest.TestCase):
         self.assertEqual(producers[0].init_calls, 1)
         self.assertEqual(producers[0].begin_calls, 2)
         self.assertEqual(producers[0].commit_calls, 2)
-
-    def test_direct_python_kafka_reuses_started_async_producer(self):
-        producers = []
-
-        class Metadata:
-            partition = 1
-            offset = 9
-
-        class Producer:
-            def __init__(self, **config): self.start_calls = self.stop_calls = 0; self.messages = []; producers.append(self)
-            async def start(self): self.start_calls += 1
-            async def stop(self): self.stop_calls += 1
-            async def send_and_wait(self, topic, data, **kwargs): self.messages.append(data); return Metadata()
-
-        aiokafka = types.ModuleType('aiokafka')
-        aiokafka.AIOKafkaProducer = Producer
-        aiokafka.AIOKafkaConsumer = object
-        direct_connectors._KAFKA_PRODUCERS.clear(); direct_connectors._KAFKA_PRODUCER_LOCKS.clear()
-        async def publish_twice():
-            connection = {'bootstrapServers': 'localhost:9092'}
-            first = await direct_connectors.kafka('publish', connection, {'topic': 'events', 'message': 'one', 'waitForDelivery': True}, None)
-            second = await direct_connectors.kafka('publish', connection, {'topic': 'events', 'message': 'two', 'waitForDelivery': True}, None)
-            await direct_connectors.close_kafka()
-            return first, second
-        try:
-            with patch.dict(sys.modules, {'aiokafka': aiokafka}): results = asyncio.run(publish_twice())
-            self.assertEqual(len(producers), 1)
-            self.assertEqual(producers[0].start_calls, 1)
-            self.assertEqual(producers[0].stop_calls, 1)
-            self.assertEqual(producers[0].messages, [b'one', b'two'])
-            self.assertTrue(all('publishLatencyMs' in result for result in results))
-            self.assertFalse(results[0]['producerReused'])
-            self.assertTrue(results[1]['producerReused'])
-            self.assertTrue(all('producerSetupMs' in result and 'sendAndWaitMs' in result for result in results))
-        finally:
-            direct_connectors._KAFKA_PRODUCERS.clear(); direct_connectors._KAFKA_PRODUCER_LOCKS.clear()
-
-    def test_direct_python_kafka_buffered_publish_uses_send_not_send_and_wait(self):
-        producers = []
-        class Producer:
-            def __init__(self, **config): self.sent = self.confirmed = self.stop_calls = 0; producers.append(self)
-            async def start(self): pass
-            async def stop(self): self.stop_calls += 1
-            async def send(self, topic, data, **kwargs): self.sent += 1; return object()
-            async def send_and_wait(self, topic, data, **kwargs): self.confirmed += 1; raise AssertionError('must not wait')
-        aiokafka = types.ModuleType('aiokafka')
-        aiokafka.AIOKafkaProducer = Producer; aiokafka.AIOKafkaConsumer = object
-        direct_connectors._KAFKA_PRODUCERS.clear(); direct_connectors._KAFKA_PRODUCER_LOCKS.clear()
-        try:
-            async def publish_and_close():
-                result = await direct_connectors.kafka('publish', {'bootstrapServers': 'localhost:9092'}, {'topic': 'events', 'message': 'one'}, None)
-                await direct_connectors.close_kafka()
-                return result
-            with patch.dict(sys.modules, {'aiokafka': aiokafka}):
-                result = asyncio.run(publish_and_close())
-            self.assertEqual(producers[0].sent, 1)
-            self.assertEqual(producers[0].confirmed, 0)
-            self.assertEqual(producers[0].stop_calls, 1)
-            self.assertFalse(result['deliveryConfirmed'])
-        finally:
-            direct_connectors._KAFKA_PRODUCERS.clear(); direct_connectors._KAFKA_PRODUCER_LOCKS.clear()
 
     def test_pubsub_reuses_client_and_preserves_message_ids(self):
         clients = []
@@ -357,40 +297,6 @@ class PublisherReuseTests(unittest.TestCase):
         self.assertTrue(first['queued']); self.assertFalse(first['deliveryConfirmed'])
         self.assertIsNone(first['providerMessageId'])
         self.assertIn('publishLatencyMs', second)
-
-    def test_direct_python_pubsub_reuses_batched_client_and_does_not_wait_by_default(self):
-        clients = []
-        class Future:
-            def result(self, timeout=None): raise AssertionError('buffered publish must not wait')
-            def add_done_callback(self, callback): self.callback = callback
-            def exception(self): return None
-        class Publisher:
-            def __init__(self, **kwargs): clients.append(self); self.transport = types.SimpleNamespace(close=lambda: None); self.stop_calls = 0
-            def topic_path(self, project, topic): return f'projects/{project}/topics/{topic}'
-            def publish(self, path, data, **kwargs): return Future()
-            def stop(self): self.stop_calls += 1
-        pubsub = types.ModuleType('google.cloud.pubsub_v1'); pubsub.PublisherClient = Publisher
-        pubsub.types = types.SimpleNamespace(BatchSettings=lambda **kwargs: kwargs, PublisherOptions=lambda **kwargs: kwargs)
-        cloud = types.ModuleType('google.cloud'); cloud.pubsub_v1 = pubsub
-        service_account = types.ModuleType('google.oauth2.service_account')
-        service_account.Credentials = types.SimpleNamespace(from_service_account_info=lambda info: object())
-        oauth2 = types.ModuleType('google.oauth2'); oauth2.service_account = service_account
-        google = types.ModuleType('google'); google.cloud = cloud; google.oauth2 = oauth2
-        modules = {'google':google, 'google.cloud':cloud, 'google.cloud.pubsub_v1':pubsub, 'google.oauth2':oauth2, 'google.oauth2.service_account':service_account}
-        direct_connectors._PUBSUB_PUBLISHERS.clear()
-        async def publish_twice():
-            connection = {'projectId':'demo'}
-            first = await direct_connectors.pubsub('publish', connection, {'topic':'events', 'message':'one'}, None)
-            second = await direct_connectors.pubsub('publish', connection, {'topic':'events', 'message':'two'}, None)
-            await direct_connectors.close_pubsub()
-            return first, second
-        try:
-            with patch.dict(sys.modules, modules): first, second = asyncio.run(publish_twice())
-            self.assertEqual(len(clients), 1)
-            self.assertFalse(first['deliveryConfirmed']); self.assertTrue(second['queued'])
-            self.assertEqual(clients[0].stop_calls, 1)
-        finally: direct_connectors._PUBSUB_PUBLISHERS.clear()
-
 
 if __name__ == '__main__':
     unittest.main()

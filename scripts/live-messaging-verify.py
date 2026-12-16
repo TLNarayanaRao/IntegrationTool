@@ -20,7 +20,7 @@ spec=importlib.util.spec_from_file_location('live_soak',Path(__file__).with_name
 soak=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(soak)
 from app.debugger import DebugManager
-from app.raw_python import raw_python_files,engine_python_files
+from app.raw_python import engine_python_files
 
 
 def verify(config, output, private_diagnostics=None):
@@ -28,7 +28,7 @@ def verify(config, output, private_diagnostics=None):
     results=[]
     for family in specification['families']:
         if len(family['destinations'])!=4:raise ValueError('Supply four fresh dedicated destinations per family')
-        for index,mode in enumerate(('run','debug','python-direct','python-engine')):
+        for index,mode in enumerate(('run','debug','python-engine')):
             token=uuid.uuid4().hex
             project=soak.project_for(family['type'],family['connection'],family['destinations'][index],'mina-verify-'+uuid.uuid4().hex)
             runtime=soak.WorkflowRuntime()
@@ -48,7 +48,7 @@ def verify(config, output, private_diagnostics=None):
             try:
                 if index<2:result=asyncio.run(execute())
                 else:
-                    build=raw_python_files if mode=='python-direct' else engine_python_files
+                    build=engine_python_files
                     files=build(project.model_dump(),{'local':[]})
                     with tempfile.TemporaryDirectory(prefix='mina-live-export-') as folder:
                         for name,body in files.items():

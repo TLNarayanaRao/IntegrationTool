@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 from app.models import Project
 from app.mypyunit import check_case, run_case, validate_suite
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.transform_stream import execute_file
 
 
@@ -128,7 +128,7 @@ class MypyUnitAndStreamingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'failed Start schema validation'):
             validate_suite(project, {'cases': [{**case, 'input': '<invoice><id>23</id></invoice>'}]})
 
-    def test_rejection_and_invocation_order_in_studio_and_both_archives(self):
+    def test_rejection_and_invocation_order_in_studio_and_engine_python(self):
         from fastapi.testclient import TestClient
         from app import main
 
@@ -158,8 +158,8 @@ class MypyUnitAndStreamingTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=90)
             self.assertEqual(run.returncode, 1, run.stderr)
             results = json.loads(report.read_text())['results']
-            self.assertEqual(len(results), 20, run.stdout)
-            self.assertEqual(ElementTree.parse(junit).getroot().attrib['failures'], '8')
+            self.assertEqual(len(results), 15, run.stdout)
+            self.assertEqual(ElementTree.parse(junit).getroot().attrib['failures'], '6')
         for row in results + response.json()['results']:
             case = row['case']
             self.assertEqual(row['passed'], case <= 3, row)
@@ -232,7 +232,7 @@ class MypyUnitAndStreamingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             checks = json.loads(report.read_text())['results']
             self.assertEqual({row['mode'] for row in checks if row['passed']},
-                             {'Run', 'Debug', 'Direct Python', 'Engine Python'})
+                             {'Run', 'Debug', 'Engine Python'})
             missing = subprocess.run([*command, str(folder), '--project-suite', 'missing', '--validate-only'],
                                      capture_output=True, text=True, timeout=20)
             self.assertEqual(missing.returncode, 1)
@@ -249,18 +249,18 @@ class MypyUnitAndStreamingTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'completed', result)
                 self.assertEqual(json.loads(Path(result['output']['outputFile']).read_text()),
                                  [{'order': 'SO-101', 'amount': 12}, {'order': 'SO-102', 'amount': 43}])
-            for format, compile_archive in (('direct', raw_python_files), ('engine', engine_python_files)):
-                root = Path(directory) / format
-                for entry, body in compile_archive(project.model_dump(), {'local': []}).items():
-                    path = root / entry
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(body)
-                process = subprocess.run([sys.executable, '-m', 'application.main', '--task', case['task'], '--input', '{}'],
-                                         timeout=20, cwd=root, capture_output=True, text=True)
-                self.assertEqual(process.returncode, 0, process.stderr)
-                output = json.loads(process.stdout)
-                self.assertEqual(json.loads(Path(output['outputFile']).read_text()),
-                                 [{'order': 'SO-101', 'amount': 12}, {'order': 'SO-102', 'amount': 43}])
+            (format, compile_archive) = ('engine', engine_python_files)
+            root = Path(directory) / format
+            for entry, body in compile_archive(project.model_dump(), {'local': []}).items():
+                path = root / entry
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+            process = subprocess.run([sys.executable, '-m', 'application.main', '--task', case['task'], '--input', '{}'],
+                                     timeout=20, cwd=root, capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            output = json.loads(process.stdout)
+            self.assertEqual(json.loads(Path(output['outputFile']).read_text()),
+                             [{'order': 'SO-101', 'amount': 12}, {'order': 'SO-102', 'amount': 43}])
 
     def test_xml_stream_replay_and_failed_output_is_atomic(self):
         with tempfile.TemporaryDirectory() as directory:

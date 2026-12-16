@@ -197,12 +197,15 @@ class SapJcoListener:
         except (BrokenPipeError, OSError) as exc:
             raise JavaBridgeError(f"SAP JCo listener acknowledgement failed: {exc}") from exc
 
-    def reply_jms(self, delivery_id: str, payload: Any) -> None:
+    def reply_jms(self, delivery_id: str, payload: Any, properties=None) -> None:
         """Reply on the live provider session so temporary JMS destinations remain valid."""
         if not delivery_id or not self.process.stdin or self.process.poll() is not None:
             raise JavaBridgeError("JMS listener is not available to reply to the request")
         body = payload if isinstance(payload, str) else json.dumps(payload, default=str)
         encoded = base64.b64encode(body.encode('utf-8')).decode('ascii')
+        for key, value in (properties or {}).items():
+            for part in (key, value):
+                encoded += '\t' + base64.b64encode(str(part).encode('utf-8')).decode('ascii')
         try:
             with self._command_lock:
                 self.process.stdin.write(f"reply\t{delivery_id}\t{encoded}\n")
@@ -683,7 +686,8 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
     values = {**jms_values(config), "destination": destination,
               "topic": str(bool(options.get("topic"))).lower(),
               "jndiDestination": str(bool(options.get("jndiDestination"))).lower(),
-              "reportSettlement": str(bool(options.get("confirmOnSuccess"))).lower(),
+              "reportSettlement": str(bool(options.get("confirmOnSuccess") or options.get("reportSettlement"))).lower(),
+              "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
               "selector": options.get("messageSelector")}
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
     with descriptor:
@@ -699,10 +703,16 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
         raise
 
 
-async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool) -> None:
+_NO_REPLY = object()
+
+
+async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool, *, reply=_NO_REPLY, properties=None) -> None:
     """Wait for the JMS provider to finish the acknowledgement or recovery."""
     try:
-        await asyncio.to_thread(listener.acknowledge, delivery_id, success)
+        if reply is _NO_REPLY:
+            await asyncio.to_thread(listener.acknowledge, delivery_id, success)
+        else:
+            await asyncio.to_thread(listener.reply_jms, delivery_id, reply, properties)
         result = await listener.next_event(timeout=30)
         if result.get('event') != 'settled' or result.get('deliveryId') != delivery_id:
             raise JavaBridgeError('JMS bridge did not confirm the expected delivery. Rebuild the Java bridge.')

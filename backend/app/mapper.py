@@ -7,7 +7,7 @@ import ipaddress
 import time as clock
 import asyncio
 import threading
-from decimal import Decimal, ROUND_HALF_EVEN, localcontext
+from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_DOWN, localcontext
 from difflib import SequenceMatcher
 from fractions import Fraction
 from functools import lru_cache
@@ -262,14 +262,19 @@ def _path_tokens(text: str) -> tuple[str, tuple[tuple[str, bool, int | None], ..
 _cached_path_tokens = lru_cache(maxsize=2048)(_path_tokens)
 
 
-def get_path(value: Any, path: str, missing=None):
+def get_path(value: Any, path: str, missing=None, *, single=False):
     text = str(path or '').strip().removeprefix('${').removesuffix('}')
     dotted, tokens = (_cached_path_tokens if len(text) <= 256 else _path_tokens)(text)
+    if not tokens: return value
+    if len(tokens) == 1 and isinstance(value, dict):
+        return value.get(tokens[0][0], missing)
     def walk(current, index):
         if index == len(tokens): return current
         part, bracket_index, literal_offset = tokens[index]
         if isinstance(current, list):
             if not part.isdigit():
+                if single:
+                    raise ValueError(f'{path}: select an array item with a one-based position such as [1]')
                 # XPath-style traversal through a sequence preserves the sequence.
                 values = [walk(item, index) for item in current]
                 return values if missing is None else [value for value in values if value is not missing]
@@ -300,15 +305,42 @@ def is_loop_focus_expression(text):
     return isinstance(text, str) and _FOCUS_PATH.fullmatch(text.strip()) is not None
 
 
-def mapping_collection_path(expression, enclosing='', *, group_source='', allow_bare=False):
+@lru_cache(maxsize=512)
+def _record_source(selection):
+    # These functions retain whole records, even when they reorder or discard rows.
+    # A projection (pluck, aggregate, join, etc.) has a different item shape.
+    for _ in range(32):
+        call = _function_call(selection)
+        if not call or not call[2] or call[1] not in (
+                'filterby', 'sortby', 'reverse', 'sort', 'subsequence', 'distinctvalues',
+                'deduplicaterecords', 'top'):
+            break
+        selection = call[2][0]
+    return selection
+
+
+def mapping_collection_path(expression, enclosing='', *, group_source='', allow_bare=False, ancestors=()):
     selection = str(expression or '').strip()
+    if selection.endswith(')'):
+        selection = (_record_source if len(selection) <= 512 else _record_source.__wrapped__)(selection)
     if selection == 'current-group()':
         return group_source
     match = _FOCUS_PATH.fullmatch(selection)
-    if match and enclosing and match['head'] in ('.', 'current()', 'current-element()'):
-        steps = match['tail'].split('/')
-        if not any(step in ('.', '..') for step in steps):
-            return enclosing + '.'.join(steps)
+    if match and match['head'] in ('.', 'current()', 'current-element()', '..', 'parent-item()'):
+        offset = 2 if match['head'] in ('..', 'parent-item()') else 1
+        tail = match['tail']
+        while tail == '/..' or tail.startswith('/../'):
+            offset += 1
+            tail = tail[3:]
+        if offset > 1:
+            if offset <= len(ancestors):
+                enclosing = ancestors[-offset]
+            elif ancestors and offset == len(ancestors) + 1 and match['head'] != 'parent-item()':
+                enclosing = _clean_path(mapping_source_parent(ancestors[0]))
+            else:
+                return ''
+        if enclosing:
+            return enclosing + tail.replace('/', '.')
     reference = re.fullmatch(r'\$\{([^}]+)\}', selection)
     if reference:
         return reference[1]
@@ -412,7 +444,7 @@ def resolve_loop_focus(text, frames):
     return True, get_path(value, tail.replace('/', '.'))
 
 
-def set_path(target: dict, path: str, value: Any):
+def set_path(target: dict, path: str, value: Any, *, owned=False):
     parts = path.strip('.').split('.')
     current = target
     for index, part in enumerate(parts[:-1]):
@@ -420,7 +452,7 @@ def set_path(target: dict, path: str, value: Any):
         if not isinstance(current, dict):
             parent = '.'.join(parts[:index + 1])
             raise ValueError(f'{path}: cannot map a child of non-object target {parent}')
-    current[parts[-1]] = deepcopy(value) if isinstance(value, (dict, list, tuple)) else value
+    current[parts[-1]] = deepcopy(value) if not owned and isinstance(value, (dict, list, tuple)) else value
 
 def _arithmetic_operand(value):
     if type(value) is int or isinstance(value, str) and re.fullmatch(r'[+-]?\d+', value.strip()):
@@ -517,13 +549,159 @@ def _render_xml(value: Any, root_name: str = 'root', pretty: bool = False) -> st
     return ElementTree.tostring(root, encoding='unicode')
 
 
+def _select_records(key, rows, args):
+    if not isinstance(rows, list) or not args or not isinstance(args[0], str):
+        raise ValueError(f'{key} requires an array of objects and a field path')
+    path = args[0].strip()
+    if not re.fullmatch(r'[^.\[\]]+(?:\[[1-9][0-9]*\]|\.[^.\[\]]+)*', path):
+        raise ValueError(f'{key}: invalid field path {path!r}. Use one-based array positions.')
+    mode = args[1] if len(args) > 1 else 'asc'
+    if key == 'pluck':
+        if len(args) != 1: raise ValueError('pluck requires one field path')
+    elif key == 'sortby':
+        if len(args) > 2 or mode not in ('asc', 'desc'):
+            raise ValueError('sortBy order must be asc or desc')
+    elif mode in ('exists', 'missing'):
+        if len(args) != 2: raise ValueError(f'{mode} does not take a comparison value')
+    elif len(args) != 3 or mode not in ('eq', 'ne', 'gt', 'gte', 'lt', 'lte') or args[2] is None:
+        raise ValueError('Use eq, ne, gt, gte, lt or lte with a non-null value, or exists or missing')
+
+    def scalar(value, label):
+        if type(value) in (int, float) and (type(value) is int or math.isfinite(value)): return 'number'
+        if isinstance(value, str): return 'text'
+        raise ValueError(f'{key} {label}: {path} requires a finite number or text')
+
+    compare = args[2] if len(args) == 3 else None
+    ordered = mode in ('gt', 'gte', 'lt', 'lte')
+    kind = scalar(compare, 'comparison') if ordered else None
+    wanted = mapping_group_identity(compare) if mode in ('eq', 'ne') else None
+    selected, rest = [], []
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict): raise ValueError(f'{key} record {i}: expected an object')
+        field = get_path(row, path, single=True)
+        if key == 'pluck':
+            selected.append(field)
+            continue
+        if key == 'sortby' or ordered:
+            if field is not None:
+                actual = scalar(field, f'record {i}')
+                if kind is not None and actual != kind:
+                    raise ValueError(f'{key} record {i}: {path} expected {kind}, received {actual}')
+                kind = actual
+            if key == 'sortby':
+                if field is None: rest.append(row)
+                else: selected.append((field, row))
+                continue
+        if field is None: match = mode == 'missing'
+        elif mode == 'exists': match = True
+        elif mode == 'missing': match = False
+        elif mode in ('eq', 'ne'): match = (mapping_group_identity(field) == wanted) == (mode == 'eq')
+        elif mode == 'gt': match = field > compare
+        elif mode == 'gte': match = field >= compare
+        elif mode == 'lt': match = field < compare
+        else: match = field <= compare
+        if match: selected.append(row)
+        elif key == 'partitionby': rest.append(row)
+    if key == 'partitionby': return {'matched': selected, 'unmatched': rest}
+    if key == 'sortby':
+        selected.sort(key=lambda pair: pair[0], reverse=mode == 'desc')
+        return [row for _, row in selected] + rest
+    return selected
+
+
+def _partition_required(rows, args):
+    if not isinstance(rows, list) or len(args) != 1 or not isinstance(args[0], list) or not args[0]:
+        raise ValueError('partitionRequired requires records and a nonempty array of field paths')
+    paths = args[0]
+    if len(paths) > 256 or len(rows) * len(paths) > 1_000_000:
+        raise MappingExecutionLimit('partitionRequired exceeds 256 paths or 1000000 checks')
+    for path in paths:
+        if not isinstance(path, str) or not re.fullmatch(r'[^.\[\]\s]+(?:\[[1-9][0-9]*\]|\.[^.\[\]\s]+)*', path):
+            raise ValueError('partitionRequired expects dotted fields with one-based array positions')
+    accepted, rejected = [], []
+    for position, row in enumerate(rows, 1):
+        missing = []
+        for path in paths:
+            field = get_path(row, path, single=True) if isinstance(row, dict) else None
+            if field is None or isinstance(field, str) and not field.strip() or isinstance(field, (list, dict)) and not field:
+                missing.append(path)
+        if missing:
+            rejected.append({'position':position, 'missing':missing, 'record':row})
+        else:
+            accepted.append(row)
+    return {'accepted':accepted, 'rejected':rejected}
+
+
+def _decimal_operand(value):
+    text = str(value).strip()
+    if len(text) > 512 or not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?', text):
+        raise ValueError('Expected a finite decimal number of at most 512 characters')
+    return Decimal(text)
+
+
+def _decimal_math(value, args):
+    if len(args) not in (3, 4) or args[0] not in ('add','subtract','multiply','divide'):
+        raise ValueError('decimalMath expects an operation, second operand, scale and optional rounding mode')
+    operation, other, scale = args[:3]
+    rounding = args[3] if len(args) == 4 else 'half-even'
+    modes = {'half-even':ROUND_HALF_EVEN, 'half-up':ROUND_HALF_UP, 'truncate':ROUND_DOWN}
+    if type(scale) is not int or not 0 <= scale <= 28 or not isinstance(rounding, str) or rounding not in modes:
+        raise ValueError('decimalMath requires scale 0–28 and half-even, half-up or truncate')
+    left, right = _decimal_operand(value), _decimal_operand(other)
+    with localcontext() as context:
+        # Keep all bounded input digits, including the exponent gap, until final rounding.
+        context.prec = 4096
+        if operation == 'add': result = left + right
+        elif operation == 'subtract': result = left - right
+        elif operation == 'multiply': result = left * right
+        else:
+            if right.is_zero(): raise ValueError('decimalMath cannot divide by zero')
+            result = left / right
+        rounded = result.quantize(Decimal(1).scaleb(-scale), rounding=modes[rounding])
+        return format(rounded if rounded else abs(rounded), 'f')
+
+
+def _pattern_function(key, text, args):
+    try: import regex
+    except ImportError as error: raise ValueError('Text pattern functions require the regex package') from error
+    pattern = str(args[0]) if args else ('' if key == 'matches' else ',')
+    if len(pattern) > 8192: raise MappingExecutionLimit('Mapping pattern exceeds 8192 characters')
+    try:
+        if key == 'matches':
+            return bool(regex.search(pattern, text, timeout=.1))
+        if key == 'replace':
+            if len(args) < 2: return text
+            replacement = str(args[1])
+            remaining = 16 * 1024 * 1024
+            def expand(match):
+                nonlocal remaining
+                part = match.expand(replacement)
+                remaining -= len(part)
+                if remaining < 0: raise MappingExecutionLimit('Replacement exceeds 16 Mi characters')
+                return part
+            return regex.sub(pattern, expand, text, timeout=.5)
+        parts = []
+        for part in regex.splititer(pattern, text, timeout=.5):
+            if len(parts) >= 1_000_000: raise MappingExecutionLimit('Tokenization exceeds 1000000 parts')
+            parts.append(part)
+        return parts
+    except TimeoutError as error:
+        raise MappingExecutionLimit(f'{key} pattern evaluation timed out') from error
+    except (regex.error, IndexError, RecursionError) as error:
+        raise ValueError(f'Invalid {key} pattern or replacement') from error
+
+
 def apply_function(name: str, value: Any = None, args: list[Any] | None = None, *, lookup_tables=None):
     """Execute the built-in integration-mapper function catalog."""
     args = list(args or []); key = str(name or '').lower().replace('-', '').replace('_', '')
+    if key == 'partitionrequired': return _partition_required(value, args)
+    if key == 'decimalmath': return _decimal_math(value, args)
     if key in ('jsonpointer', 'jsonpatch', 'jsonmergepatch', 'jsondiff', 'joinrecords', 'deduplicaterecords',
                'redactkeys', 'masktext', 'reconcilerecords', 'aggregaterecords', 'pivotrecords', 'unpivotrecords'):
         from .mapping_documents import FUNCTIONS
         return FUNCTIONS[key](value, *args)
+    if key in ('filterby', 'partitionby', 'sortby', 'pluck'):
+        return _select_records(key, value, args)
     if key in ('indexby', 'sumby'):
         if not isinstance(value, list) or not args or not isinstance(args[0], str) or not args[0].strip():
             raise ValueError(f'{name} requires an array and a nonempty field path')
@@ -621,8 +799,11 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         if key == 'multiply': return left * right
         return left / right
     if key in ('decimaladd', 'decimalsubtract'):
-        left, right = (Decimal(str(_arithmetic_operand(item))) for item in (value, args[0]))
-        return float(left + right if key == 'decimaladd' else left - right)
+        if not args: raise ValueError(f'{name} needs two numbers')
+        left, right = _decimal_operand(value), _decimal_operand(args[0])
+        with localcontext() as context:
+            context.prec = 4096
+            return _finite_number(left + right if key == 'decimaladd' else left - right)
     if key in ('group', 'groupby'):
         groups = {}
         for item in value or []:
@@ -696,10 +877,8 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         if not delimiter: return text if key == 'substringafter' else ''
         before, found, after = text.partition(delimiter)
         return (before if key == 'substringbefore' else after) if found else ''
-    if key == 'replace': return re.sub(str(args[0]), str(args[1]), text) if len(args) > 1 else text
-    if key in ('tokenize','split'): return re.split(str(args[0] if args else ','), text)
+    if key in ('replace','matches','tokenize','split'): return _pattern_function(key, text, args)
     if key == 'join': return str(args[0] if args else ',').join(map(str, value or []))
-    if key == 'matches': return bool(re.search(str(args[0] if args else ''), text))
     if key == 'startswith': return text.startswith(str(args[0] if args else ''))
     if key == 'endswith': return text.endswith(str(args[0] if args else ''))
     if key == 'contains': return str(args[0] if args else '') in text
@@ -710,8 +889,10 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         for index, char in enumerate(str(args[0])):
             table.setdefault(ord(char), replacements[index] if index < len(replacements) else None)
         return text.translate(table)
-    if key == 'padleft': return text.rjust(int(args[0]), str(args[1] if len(args) > 1 else ' ')[:1])
-    if key == 'padright': return text.ljust(int(args[0]), str(args[1] if len(args) > 1 else ' ')[:1])
+    if key in ('padleft','padright'):
+        width = int(args[0])
+        if width > 16 * 1024 * 1024: raise MappingExecutionLimit('Padding exceeds 16 Mi characters')
+        return (text.rjust if key == 'padleft' else text.ljust)(width, str(args[1] if len(args) > 1 else ' ')[:1])
     if key == 'capitalize': return text.capitalize()
     if key == 'prefix': return str(args[0] if args else '') + text
     if key == 'suffix': return text + str(args[0] if args else '')
@@ -764,7 +945,9 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
     if key == 'jsonparse': return json.loads(text, parse_float=_finite_number, parse_constant=_finite_number)
     if key in ('renderxml', 'xmlrender'): return _render_xml(value, str(args[0]) if args and args[0] not in (None, '') else 'root', bool(args[1]) if len(args) > 1 else False)
     if key == 'base64encode': return base64.b64encode(text.encode()).decode()
-    if key == 'base64decode': return base64.b64decode(text).decode()
+    if key == 'base64decode':
+        try: return base64.b64decode(re.sub(r'[ \t\r\n]', '', text), validate=True).decode()
+        except ValueError as error: raise ValueError('Expected valid Base64 containing UTF-8 text') from error
     if key == 'hexencode': return text.encode().hex()
     if key == 'hexdecode': return bytes.fromhex(text).decode()
     if key == 'urlencode': return urllib.parse.quote(text, safe='')
@@ -1346,8 +1529,6 @@ def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
     """
     text = str(expression or '').strip()
     if not text: return False
-    if text.startswith('any-item(') and text.endswith(')'):
-        return _any_item_condition(text[9:-1], resolve)
     tokens = []
     depth = 0
     quote = None
@@ -1371,6 +1552,11 @@ def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
             continue
         if depth == 0: tokens.append(index)
     if quote or reference or depth: raise ValueError('Unclosed condition literal, reference or parentheses')
+    # Only unwrap a single call. A second predicate or a parenthesized
+    # expression after the call must be combined by the outer logical operator.
+    if (text.startswith('any-item(') and text.endswith(')')
+            and tokens == list(range(len('any-item')))):
+        return _any_item_condition(text[len('any-item('):-1], resolve)
     # No top-level tokens means an enclosing pair of parentheses, provided it
     # spans the whole expression rather than a function call.
     if text.startswith('(') and text.endswith(')') and not tokens:
@@ -1738,7 +1924,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 for name, value in variables.items()}
 
     stylesheet = options.get('xmlStylesheet')
-    schema = options.get('targetSchema') or options.get('targetSchemaText')
+    schema = options.get('targetSchema')
+    if schema is not False and not schema:
+        schema = options.get('targetSchemaText')
+    if schema is False and options.get('validateOutput', True):
+        raise ValueError('Target schema validation failed: result is prohibited by schema')
     if options.get('nativeOnly') and (stylesheet or options.get('generatedXmlBinding')):
         raise ValueError('Visual-only mapping requires visual rules. Remove the stylesheet binding from this activity.')
     if options.get('generatedXmlBinding'):
@@ -1803,11 +1993,18 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         if options.get('inputMappingSemantics') and isinstance(existing, dict) and existing and all(str(key).isdigit() for key in existing):
             existing = [existing[key] for key in sorted(existing, key=int)]
         previous = existing if isinstance(existing, list) else [existing] if existing is not None else []
-        set_path(output, target, [*previous, *generated])
+        # render_loop owns its output. Avoid cloning the entire subtree at each ancestor.
+        set_path(output, target, [*previous, *generated] if previous else generated, owned=True)
 
     def resolve_value(rule: dict, scope: Any = _OMIT, scope_source: str = '', *, grouping_key=False):
         tick()
         if 'constant' in rule: return rule['constant']
+        selection = rule.get('select') or rule.get('source', '')
+        if (scope is not _OMIT and scope_source and isinstance(selection, str)
+                and selection.startswith('${' + scope_source + '.') and selection.find('}') == len(selection) - 1
+                and not scope_source.startswith('vars.')):
+            path = selection[2:-1]
+            return typed_source(path, get_path(scope, path[len(scope_source)+1:], _OMIT if rule.get('omitMissing') else None))
         def evaluate_source(expression: Any, bindings=None, depth=0):
             if not isinstance(expression, str): return expression
             text = expression.strip()
@@ -1873,10 +2070,15 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 for frame in reversed(loop_contexts):
                     if name in frame[6]:
                         return get_path(frame[6][name], path)
-            if rule.get('inputTemplate') and not re.fullmatch(r'\$\{[^}]+\}', text):
-                return re.sub(r'\$\{[^}]+\}', lambda match: str(evaluate_source(match[0], bindings, depth + 1)), text)
+            if (depth == 0 and '${' in text and (options.get('inputMappingSemantics') or rule.get('inputTemplate'))
+                    and not re.fullmatch(r'\$\{[^}]+\}', text)):
+                # Resolve each reference in the current loop frame. Single references
+                # retain their native types and quoted literals were handled above.
+                return re.sub(r'\$\{[^}]+\}', lambda match: str(evaluate_source(match[0], bindings)), expression)
             relative = _relative_path(source_path, scope_source) if scope is not _OMIT else None
-            missing = _OMIT if rule.get('omitMissing') and re.fullmatch(r'\$\{[^}]+\}', text) else None
+            # Only a direct field can be omitted. A nested function must see a
+            # normal null so default(), exists() and strings never see _OMIT.
+            missing = _OMIT if depth == 0 and rule.get('omitMissing') and re.fullmatch(r'\$\{[^}]+\}', text) else None
             if relative is not None:
                 return typed_source(source_path, get_path(scope, relative, missing))
             for outer_item, _, _, _, _, outer_source, _ in reversed(loop_contexts):
@@ -1891,9 +2093,18 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                     return local
             if options.get('_mapperSample'):
                 return typed_source(source_path, sample_path(source_path, missing))
+            # A sibling function can switch an activity input to this
+            # evaluator. Keep the same absent-field fallback as plain inputs.
+            if (options.get('inputMappingSemantics') and missing is None and depth == 0
+                    and not loop_contexts and re.fullmatch(r'\$\{[^}]+\}', text)
+                    and (source_path.partition('.')[0] in ('input', 'last', 'activities')
+                         or source_path.partition('.')[0] in document.get('activities', {}))):
+                absent = object()
+                value = xml_path(source_path, absent)
+                return typed_source(source_path, '' if value is absent else value)
             return typed_source(source_path, xml_path(source_path, missing) if options.get('inputMappingSemantics')
                                 else get_path(document, source_path, missing))
-        return evaluate_source(rule.get('select') or rule.get('source', ''))
+        return evaluate_source(selection)
 
     def condition_passes(rule: dict, scope: Any = _OMIT, scope_source: str = '') -> bool:
         return evaluate_condition(rule.get('condition'), lambda text: resolve_value({'source': text}, scope, scope_source))
@@ -1941,13 +2152,14 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             raise error
         return None if error_behavior == 'use-null' else _OMIT
 
-    def check_preview_numbers(value):
+    def check_output_numbers(value):
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
         if isinstance(value, (dict, list, tuple)):
-            for child in value.values() if isinstance(value, dict) else value:
-                tick()
-                check_preview_numbers(child)
+            for index, child in enumerate(value.values() if isinstance(value, dict) else value):
+                if collect_errors or index % 256 == 255:
+                    tick()
+                check_output_numbers(child)
 
     def mapped_value(rule: dict, value: Any, *, collection_item=False, target=None):
         try:
@@ -1968,8 +2180,8 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if collection_item:
                 target_type = target_type.removesuffix('[]')
             value = _coerce(value, target_type, str(options.get('typeCoercion') or 'safe').lower(), tick)
-            if collect_errors or isinstance(value, float):
-                check_preview_numbers(value)
+            if isinstance(value, (float, dict, list, tuple)):
+                check_output_numbers(value)
             return value
         except Exception as error:
             return recover_field(error, rule, target)
@@ -1993,8 +2205,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
 
     def render_loop(loop: dict, scope: Any = _OMIT, scope_source: str = '', diagnostic_path=None) -> list[Any]:
         selection = loop.get('select') or loop.get('source')
-        group_source = mapping_group_source(loop_contexts, (frame[5] for frame in loop_contexts)) if selection == 'current-group()' else ''
-        loop_source = mapping_collection_path(selection, scope_source, group_source=group_source, allow_bare=True)
+        group_source = mapping_group_source(loop_contexts, (frame[5] for frame in loop_contexts))
+        loop_source = mapping_collection_path(selection, scope_source, group_source=group_source, allow_bare=True,
+                                              ancestors=tuple(frame[5] for frame in loop_contexts))
         try:
             value = resolve_value(loop, scope, scope_source)
         except Exception as error:
@@ -2010,11 +2223,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 tick()
                 target = f'{diagnostic_path}[{index}]' if collect_errors else None
                 value = mapped_value(loop, item, collection_item=True, target=target)
-                if value is not _OMIT: copied.append(value)
+                if value is not _OMIT: copied.append(deepcopy(value))
             return copied
         parent_ref = mapping_source_parent(loop_source) if not loop_contexts else None
         source_parent = resolve_value({'source': parent_ref}, scope, scope_source) if parent_ref else None
-        iterations = [(item, None, _OMIT) for item in values]
+        iterations = ((item, None, _OMIT) for item in values)
         if operator == 'for-each-group':
             grouped = {}
             group_by = str(loop.get('groupBy') or '').strip()
@@ -2043,7 +2256,9 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             nested_loops = child_loops.get(id(loop), [])
             nested_targets = [str(candidate['target']).strip('.') for candidate in nested_loops if not candidate.get('duplicateOf')]
             direct = [rule for rule in descendants if id(rule) not in loop_ids and not any(under(str(rule['target']).strip('.'), nested) for nested in nested_targets)]
-            loop_plans[id(loop)] = (descendants, nested_loops, direct)
+            loop_plans[id(loop)] = (descendants,
+                [(nested, _relative_path(str(nested['target']), target)) for nested in nested_loops],
+                [(child, _relative_path(str(child['target']), target)) for child in direct])
         descendants, nested_loops, direct = loop_plans[id(loop)]
         output: list[Any] = []
         item_expression = loop.get('itemExpression')
@@ -2079,14 +2294,14 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             return []
         if options.get('inputMappingSemantics') and child_free and not item_expression and not bindings:
             if operator == 'for-each-group':
-                return [{'key': str(key), 'items': group} for _, group, key in iterations]
-            return [item for item, _, _ in iterations]
+                return [{'key': str(key), 'items': deepcopy(group)} for _, group, key in iterations]
+            return [deepcopy(item) for item, _, _ in iterations]
         for index, (current, current_group, key) in enumerate(iterations, start=1):
             tick()
             item_path = f'{diagnostic_path}[{index}]' if collect_errors else None
             if child_free and not item_expression and not bindings and (loop.get('duplicateOf') or operator == 'for-each' and scalar_array):
                 item = mapped_value(loop, current, collection_item=True, target=item_path)
-                if item is not _OMIT: output.append(item)
+                if item is not _OMIT: output.append(deepcopy(item))
                 continue
             frame = iteration_focus((current, current_group, key), index)
             loop_contexts.append(frame)
@@ -2103,7 +2318,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 loop_contexts.pop()
                 item = ({'key': str(key), 'items': current_group} if operator == 'for-each-group' and options.get('inputMappingSemantics')
                         else mapped_value(loop, current, collection_item=True, target=item_path))
-                if item is not _OMIT: output.append(item)
+                if item is not _OMIT: output.append(deepcopy(item))
                 continue
             if item_expression:
                 try:
@@ -2111,17 +2326,15 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                                      item_path, collection_item=True)
                 finally:
                     loop_contexts.pop()
-                if item is not _OMIT: output.append(item)
+                if item is not _OMIT: output.append(deepcopy(item))
                 continue
             item_result: dict[str, Any] = {}
-            for child in direct:
-                relative_target = _relative_path(str(child['target']), target)
+            for child, relative_target in direct:
                 if relative_target is None or not relative_target: continue
                 child_path = f'{item_path}.{relative_target}' if collect_errors else None
                 child_value = map_field(child, current, loop_source, child_path)
                 write_field(item_result, relative_target, child_value, child, child_path)
-            for nested in nested_loops:
-                relative_target = _relative_path(str(nested['target']), target)
+            for nested, relative_target in nested_loops:
                 if relative_target:
                     nested_scope = current_group if _clean_path(nested.get('source')) == 'current-group()' else current
                     nested_path = f'{item_path}.{relative_target}' if collect_errors else None
@@ -2129,11 +2342,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             loop_contexts.pop()
             try:
                 item = transform_value(item_result, loop.get('functions', []), lookup_tables)
-                if collect_errors and loop.get('functions'):
-                    check_preview_numbers(item)
+                if loop.get('functions'):
+                    check_output_numbers(item)
             except Exception as error:
                 item = recover_field(error, loop, item_path)
-            if item is not _OMIT: output.append(item)
+            if item is not _OMIT: output.append(item if item is item_result else deepcopy(item))
         return output
 
     def write_loop(output, target, loop, scope=_OMIT, scope_source='', diagnostic_path=None):
@@ -2164,7 +2377,6 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     if field_errors:
         diagnostics.update(mappingErrors=list(field_errors.values()), mappingErrorsTruncated=truncated)
     if options.get('removeEmptyStructures'): result = _clean_empty(result)
-    schema = options.get('targetSchema') or options.get('targetSchemaText')
     if options.get('nativeXmlOutput'):
         from .data_formats import DataFormats, render_xsd_value, xsd_shape
         from .mapper_xml import element_value, parse_xml, xml_result_shape

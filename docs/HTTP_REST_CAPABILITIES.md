@@ -125,7 +125,7 @@ Configuration holds the shared HTTP client connection and optional API contract 
 
 Legacy request configuration values appear as Input mappings when opened; editing saves them into the new structure. String constants require quotes; numbers and booleans use native literals, while expressions supply runtime values. Output exposes `RestOutputResponse` with statusLine (httpVersion, statusCode, reasonPhrase), body, asciiContent, binaryContent, Headers, repeating DynamicHeaders and parsed MIME parts. The runtime also retains the envelope's statusCode, headers, body, elapsedMs and httpVersion fields. Input and Output trees show optional and repeating cardinalities.
 
-The request input uses the `RestInputRequest` root. Studio, Direct Python and Engine Python exports use the same request and MIME implementation.
+The request input uses the `RestInputRequest` root. Studio, Engine Python exports use the same request and MIME implementation.
 
 For a request to `/orders/{id}`, map `Config.URIParameters` to an object such as `{"id":"A/B"}` and `Config.QueryParameters` to an object such as `{"tag":["open","priority"]}`. The slash in the ID is encoded as part of the path value, and both tags are sent. To send `X-Tenant: west`, open **CustomHeaders**, choose **Add header**, and map the name to `"X-Tenant"` and the value to `"west"`. A mapped query value overrides the same key from the connection or request URI.
 
@@ -244,7 +244,7 @@ Swagger UI assets and their Apache-2.0 license/notices are included in both Dire
 
 ## Python deployment details
 
-Studio, Direct Python archives and Engine Python archives use the same HTTP transport, authentication and listener implementation. Generated dependency checks include HTTPX, Uvicorn and the security libraries required by the configured connections. Provision external certificate/key/store files on the execution host, and supply exported secrets through the deployment environment/property bindings. Export retains endpoint URLs and key-file locations while removing secret values.
+Studio, Engine Python archives use the same HTTP transport, authentication and listener implementation. Generated dependency checks include HTTPX, Uvicorn and the security libraries required by the configured connections. Provision external certificate/key/store files on the execution host, and supply exported secrets through the deployment environment/property bindings. Export retains endpoint URLs and key-file locations while removing secret values.
 
 Property-bound listener connections resolve using the active environment. For deployed HTTP Listeners and REST Receivers, `MINA_HTTP_HOST` and `MINA_HTTP_PORT` override the address from the activity or shared connection. Re-export existing archives to include runtime updates.
 

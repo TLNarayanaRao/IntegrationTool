@@ -139,7 +139,7 @@ alignments are left unmapped rather than mixing unrelated collections.
 
 Verification covers nested/empty collections, repeated scalar copies, aliases,
 ambiguous choices, manual protection, required gaps, local references, XSDs,
-generated XSLT, Studio preview and schema-validated Run/Debug/both Python archives.
+generated XSLT, Studio preview and schema-validated Run/Debug/Engine Python archives.
 Editor tests cover metadata inference and bounded, escaped review rendering.
 
 On 2026-11-16 a synthetic 2,000-field plan took **0.070459 seconds**, examining

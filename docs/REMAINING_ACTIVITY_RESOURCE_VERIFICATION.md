@@ -1,5 +1,7 @@
 # Activity resource verification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 This review extends the File/FTP/SFTP and HTTP/database checks to the remaining activity families. It checks resource ownership, failure cleanup, bounded caches, concurrency and generated Python behavior. Passing local checks does not establish production readiness for every external provider or workload.
 
 ## Fixes

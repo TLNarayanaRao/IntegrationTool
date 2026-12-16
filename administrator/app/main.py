@@ -344,7 +344,7 @@ def checked_name(name: str) -> str:
 
 
 def validate_manifest(manifest: Any, names: set[str]) -> dict:
-    if not isinstance(manifest, dict) or manifest.get("format") not in {"mina-deployment", "integration-fabric-deployment"}:
+    if not isinstance(manifest, dict) or manifest.get("format") != "mina-deployment":
         raise ValueError("manifest.json is not a MINA deployment descriptor")
     # Studio 2.x deployment archives use manifest format version 2. The
     # archive layout and required descriptor files remain compatible with the
@@ -920,6 +920,8 @@ def delete_package(artifact: str, version: str, request: Request, teamId: str | 
 async def upload_package(request: Request, file: UploadFile = File(...), teamId: str | None = None):
     require_application_manager(request)
     asset_team = requested_asset_team(request, teamId)
+    if (file.filename or '').lower().endswith('.ifpkg'):
+        raise HTTPException(400, "Unsupported deployment package. Export the project as .mpkg.")
     body = await file.read(MAX_PACKAGE_BYTES + 1)
     if len(body) > MAX_PACKAGE_BYTES:
         raise HTTPException(413, f"Package exceeds {MAX_PACKAGE_BYTES // 1024 // 1024} MB")

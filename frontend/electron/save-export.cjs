@@ -8,7 +8,7 @@ function registerExportSave(ipcMain, dialog, getWindow) {
     if (!filePath) {
       const result = await dialog.showSaveDialog(getWindow(), {
         defaultPath: options.filename,
-        filters: options.filters || [{ name: 'MINA file', extensions: ['mpackage', 'mpkg', 'ifproject', 'ifpackage', 'ifpkg', 'zip', 'json'] }],
+        filters: options.filters || [{ name: 'MINA file', extensions: ['mpackage', 'mpkg', 'ifproject', 'ifpackage', 'zip', 'json'] }],
       });
       if (result.canceled || !result.filePath) return null;
       filePath = result.filePath;

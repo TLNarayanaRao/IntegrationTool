@@ -657,6 +657,7 @@ def request(cfg,connection=None):
                     if temporary:
                         try:
                             if boolean(cfg.get('overwriteResponseFile')):temporary.replace(target)
+                            elif os.name == 'nt':temporary.rename(target)
                             else:os.link(temporary,target)
                         except FileExistsError:
                             raise HTTPFault('Response file already exists','HTTP_CONFIGURATION',400) from None

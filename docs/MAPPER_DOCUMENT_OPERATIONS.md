@@ -3,8 +3,96 @@
 DataCompose includes document and record functions for API updates, record matching,
 snapshot reconciliation, grouped summaries
 and explicit output masking. They use the same implementation in preview, Run,
-Debug, generic activity Input mappings and both Python archives. Source values
+Debug, generic activity Input mappings and Engine Python archives. Source values
 are not modified by these functions.
+
+## Route incomplete orders and calculate charges
+
+In **Input → Functions → Collection**, drag **partitionRequired** to a
+target object. For example, map `checks` with this expression.
+
+```text
+partitionRequired(${input.orders}, ["id", "customer.name", "lines[1].sku"])
+```
+
+The result contains `accepted` records in source order and a `rejected`
+array. Each rejection includes its one-based `position`, the `missing` paths
+and the original `record`. Null, blank strings, empty arrays and empty
+objects are incomplete. Zero and false are valid. Use explicit positions
+to check individual array entries. A check of `lines[1]` applies only to
+the first line. The function allows up to 256 paths and one million
+record and path combinations.
+
+In the next activity, publish `${last.checks.accepted}` and route
+`${last.checks.rejected}` to a restricted error destination. Log only the
+positions and missing fields if the records contain sensitive data.
+Use target schema validation for data types and business constraints.
+
+Under **Number**, choose **decimalMath** for amounts that must preserve
+trailing zeros. For example, `decimalMath("19.90", "multiply", "1.05", 2, "half-up")`
+returns the string `"20.90"`. Supply precise inputs as decimal strings.
+Choose `add`, `subtract`, `multiply` or `divide` with a scale from 0 to 28.
+The default rounding mode is `half-even`. Use `half-up` for ties away from
+zero or `truncate` to discard excess places toward zero. Division by zero
+fails the mapping. Use a string target to preserve the exact result.
+Both functions support visual mappings, pipelines and generated XSLT 3.0.
+At the XML boundary, supply record arrays as JSON text in an element.
+
+## Mapping limits and compatibility
+
+The visual functions `matches`, `tokenize`, `split` and `replace` use the
+Python `regex` dependency. Run the exported application's `--check` before
+deployment. Patterns are limited to 8,192 characters. Matching has a
+100 ms timeout and tokenization and replacement each have a 500 ms
+timeout. Tokenization permits up to one million parts. Padding width
+and cumulative replacement text are limited to 16,777,216 characters.
+Mapping limits stop the transformation even when field errors are skipped.
+
+`base64Decode` ignores ASCII spaces, tabs and line breaks but rejects
+invalid Base64 and invalid UTF-8. Nested non-finite numbers now trigger
+the mapping error policy before JSON publication.
+
+## Activity Input mappings and task boundaries
+
+An empty **Input** tab on Start, Call Sub Task or End keeps the normal
+pass-through behavior. If you configure a projection and every field is
+skipped, the boundary sends an empty object (`{}`). For example, an End
+mapping guarded by a false **If** will no longer return the entire prior
+message. Map the original message explicitly if you need that fallback.
+
+Disabled and pending loops skip their children. **Choose** omits an unmatched
+field unless you supply an **Otherwise** value. An explicit `null` is a value.
+Mapping a child like `headers.region` retains configured sibling headers.
+Mapping `headers` itself replaces the object. Nested outputs are independent
+of the source and other mapped branches.
+
+A blank duplicate is a placeholder. Once you bind it to a collection, an
+empty collection contributes no rows. A plain top-level reference to an
+absent request field returns an empty string. Use **Omit missing** to leave
+the field out instead. An explicit JSON null stays distinct from missing.
+
+In an activity **Input** field, use `order-${input.id}-${input.region}`
+to combine text and references. Within a For Each mapping, references to
+the repeating source use the current row. A single reference such as
+`${input.lines}` preserves the original type. To send literal placeholder
+text, quote the full value, for example `"order-${input.id}"`.
+In DataCompose, use `concat("order-", ${input.id})` for the same result.
+
+### Nested collections and concurrent jobs
+
+Inside an order's line loop, select `../notes` or `parent-item()/notes`
+to iterate the enclosing order's notes for each line. A dragged field such
+as `${input.orders.notes.text}` then reads just the current note.
+`position()` starts at 1 for each new collection. An empty notes array
+produces no note rows. To emit notes once per order, place the notes loop
+beside the lines loop.
+
+Studio and the runtime reuse mapping definitions within a job. Row values,
+positions and result objects remain local to each execution. Repeating
+Input mappings run on worker threads so other jobs can continue. Cancelling
+a job discards unfinished results. Large in-memory arrays still require room
+for both the source and the output. Use bounded batches for larger files
+and keep the DataCompose execution limits in mind.
 
 ## Find and use the functions
 
@@ -98,6 +186,43 @@ map them to the request body and choose the provider's supported content type,
 such as `application/json-patch+json` or `application/merge-patch+json`. The remote
 API must implement the corresponding update behavior; DataCompose does not change it.
 These functions execute in native DataCompose rules and generated XSLT bindings.
+
+## Filter, split, sort and extract records
+
+In **DataCompose → Input → Functions → Collection**, select an upstream array and drag a function onto a target. Double-click its name for a working example. You can also append these functions to a rule in the executable function library.
+
+For example, suppose the previous activity returns this object.
+
+```json
+{"lines":[{"sku":"A","qty":0},{"sku":"B","qty":2},{"sku":"C","qty":5},{"sku":"D"}]}
+```
+
+| Mapping expression | Result |
+|---|---|
+| `filterBy(${last.lines}, "qty", "gt", 0)` | The original records for B and C |
+| `partitionBy(${last.lines}, "qty", "gt", 0)` | An object containing B and C in `matched`, A and D in `unmatched` |
+| `sortBy(${last.lines}, "qty", "desc")` | Records C, B, A, D |
+| `pluck(${last.lines}, "qty")` | `[0,2,5,null]` |
+
+To produce a priority list of SKUs for fulfillment, map this expression to an array field in **Map & Test**. The result is `["C","B"]`.
+
+```text
+pluck(sortBy(filterBy(${last.lines}, "qty", "gt", 0), "qty", "desc"), "sku")
+```
+
+Use `eq` or `ne` for typed equality or inequality. Use `gt`, `gte`, `lt` or `lte` for ordered comparisons between numbers or between strings. Numeric strings are not converted. Absent and null fields fail all six comparisons, including `ne`. Use `filterBy(${last.lines}, "qty", "missing")` to collect them. Use `exists` to keep present values including zero, false and empty text. These two operators take no comparison value.
+
+Sorting defaults to `asc`. Equal keys keep their original order and missing or null keys come last. Use explicit positions such as `prices[1].net` for nested arrays. These operations act on the supplied array, so streaming batches are processed independently. In generated XSLT 3.0 bindings the source XML field contains a JSON array and the output field contains JSON text.
+
+### Using selected records in nested loops
+
+When a **For Each** iterates over `sortBy(${input.orders}, "id", "desc")`, a child mapping dragged from `${input.orders.id}` reads the current order ID. For a nested loop over `filterBy(current()/lines, "qty", "gt", 0)`, map `${input.orders.lines.sku}` to read the current line, `parent-item()/id` to read the enclosing order and `position()` for the one-based position within the filtered lines. This also works in activity inputs such as End. A projection such as `pluck()` changes the item shape. Map `current()` to read the projected value.
+
+If an optional source field is missing, a direct mapping with omission enabled leaves it out. Inside a function, the absent field is null. For example, `exists(${input.label})` returns false and `coalesce(${input.label}, "Unknown")` returns `"Unknown"`.
+
+### Dynamic comparisons in generated XSLT
+
+For `filterBy(${input.lines}, "qty", "gt", ${input.minimum})`, the XML element `lines` holds the JSON records and the XML element `minimum` supplies the comparison value. Generated bindings read the comparison element as a number or boolean when all non-null field values have that type. Otherwise they use its text. An invalid numeric or boolean threshold produces an error. Quoted string literals retain their original type. Reopen and regenerate older editable bindings to include this behavior in their standalone stylesheet.
 
 ## Matching JSON values in collections
 
@@ -292,7 +417,7 @@ in the appropriate integration activities.
 
 Both functions are available in the shared Input-tab drag/drop and suggestion
 palette, Visual DataCompose pipelines/expressions, `mina::Records` script imports,
-preview, Run, Debug and both Python archives. Generated XSLT embeds standalone
+preview, Run, Debug and Engine Python archives. Generated XSLT embeds standalone
 XSLT 3.0 implementations; downloaded bindings need no MINA callbacks. XML fields
 carry JSON text at that boundary. Inputs and results are bounded to 8 MiB,
 100,000 rows per input array and the existing nesting/work limits. They

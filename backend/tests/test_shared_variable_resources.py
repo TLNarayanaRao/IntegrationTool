@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 from app.debugger import DebugManager
 from app.models import Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 
 
@@ -171,9 +171,9 @@ asyncio.run(main())
             return json.loads(launched.stdout)
 
     def test_standalone_archives_link_shared_schemas_and_preserve_scopes(self):
-        for compiler, suffix in ((raw_python_files, 'pympkg'), (engine_python_files, 'pyifpkg')):
-            with self.subTest(archive=suffix):
-                self.assert_results(self.standalone_results(compiler, suffix, resource_bound_project(), INPUTS))
+        (compiler, suffix) = (engine_python_files, 'pyifpkg')
+        with self.subTest(archive=suffix):
+            self.assert_results(self.standalone_results(compiler, suffix, resource_bound_project(), INPUTS))
 
     def test_variable_xsd_catalog_in_run_debug_and_standalone_archives(self):
         fixture = resource_bound_project()
@@ -221,14 +221,14 @@ asyncio.run(main())
         expected = asyncio.run(drive())
         self.assertEqual(expected['task'], '<order>1</order>')
         self.assertEqual(expected['order'], '<order>7</order>')
-        for compiler, suffix in ((raw_python_files, 'pympkg'), (engine_python_files, 'pyifpkg')):
-            with self.subTest(archive=suffix):
-                self.assertEqual(self.standalone_results(compiler, suffix, fixture, INPUTS[:1]), [expected])
+        (compiler, suffix) = (engine_python_files, 'pyifpkg')
+        with self.subTest(archive=suffix):
+            self.assertEqual(self.standalone_results(compiler, suffix, fixture, INPUTS[:1]), [expected])
         # With an explicit location the compiler must resolve the include
         # relative to the importing schema, even when another file shares the basename.
         root['content'] = root['content'].replace('namespace="urn:types"/>',
                                                    'namespace="urn:types" schemaLocation="../common/types.xsd"/>')
-        self.assertEqual(self.standalone_results(raw_python_files, 'pympkg', fixture, INPUTS[:1]), [expected])
+        self.assertEqual(self.standalone_results(engine_python_files, 'pympkg', fixture, INPUTS[:1]), [expected])
 
     def test_project_save_export_and_validation_endpoint(self):
         from fastapi.testclient import TestClient

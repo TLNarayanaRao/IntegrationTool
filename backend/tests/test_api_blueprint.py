@@ -190,15 +190,15 @@ class BlueprintHostingTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket() as probe:probe.bind(('127.0.0.1',port))
 
 class BlueprintExportTests(unittest.TestCase):
-    def test_both_python_archives_host_all_routes_from_the_yaml(self):
-        from app.raw_python import raw_python_files,engine_python_files
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
-                project,_=plan_project(port,secured=True,robust=True)
-                for name,data in compiler(project.model_dump(),{'local':[]}).items():
-                    target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-                script=f'''import asyncio, httpx, os
+    def test_engine_python_host_all_routes_from_the_yaml(self):
+        from app.raw_python import engine_python_files
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+            project,_=plan_project(port,secured=True,robust=True)
+            for name,data in compiler(project.model_dump(),{'local':[]}).items():
+                target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+            script=f'''import asyncio, httpx, os
 from application.main import run_application
 os.environ['resources.{project.resources[0].id}.config.bearerToken'] = 'audit-token'
 async def main():
@@ -238,6 +238,6 @@ async def main():
         except asyncio.CancelledError:pass
 asyncio.run(main())
 '''
-                driver=Path(folder)/'check_api.py';driver.write_text(script,encoding='utf-8')
-                result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            driver=Path(folder)/'check_api.py';driver.write_text(script,encoding='utf-8')
+            result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)

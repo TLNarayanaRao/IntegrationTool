@@ -24,7 +24,7 @@ from app.models import Project
 from app.runtime import WorkflowRuntime
 from app.debugger import DebugManager
 from app.java_bridge import terminate_execution_processes
-from app.raw_python import raw_python_files, engine_python_files
+from app.raw_python import engine_python_files
 
 spec = importlib.util.spec_from_file_location('live_soak', ROOT / 'scripts/live-messaging-soak.py')
 host = importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
@@ -85,7 +85,7 @@ def project_for(family, connection):
 
 
 CHILD = '''import asyncio,json,os,sys,traceback
-sys.path.insert(0, 'generated.pyifpkg')
+sys.path.insert(0, 'generated.pympkg')
 from application import main as app
 print(json.dumps({'ready':os.getpid()}),flush=True)
 async def execute():
@@ -126,8 +126,8 @@ class Executor:
         if not self.mode.startswith('python-'): return
         self.folder = tempfile.TemporaryDirectory(prefix='mina-flow-throughput-')
         self.log = open(self.log_path, 'w', encoding='utf-8')
-        build = raw_python_files if self.mode == 'python-direct' else engine_python_files
-        with zipfile.ZipFile(Path(self.folder.name) / 'generated.pyifpkg', 'w', zipfile.ZIP_DEFLATED) as archive:
+        build = engine_python_files
+        with zipfile.ZipFile(Path(self.folder.name) / 'generated.pympkg', 'w', zipfile.ZIP_DEFLATED) as archive:
             for name, body in build(self.project.model_dump(), {'local': []}).items(): archive.writestr(name, body)
         self.child = subprocess.Popen([sys.executable, '-u', '-c', CHILD], cwd=self.folder.name,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding='utf-8',
@@ -265,7 +265,7 @@ async def measure(args, profile):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--family', choices=['kafka', 'jms', 'ems', 'pubsub', 'mapper', 'transformer'], required=True)
-    p.add_argument('--mode', choices=['run', 'debug', 'python-direct', 'python-engine'], required=True)
+    p.add_argument('--mode', type=lambda value: 'python-engine' if value == 'python-direct' else value, choices=['run', 'debug', 'python-engine'], required=True)
     p.add_argument('--records', type=int, default=100000); p.add_argument('--deadline', type=float, default=600)
     p.add_argument('--workers', type=int, default=4); p.add_argument('--batch-size', type=int, default=1000)
     p.add_argument('--payload-bytes', type=int, default=1024)

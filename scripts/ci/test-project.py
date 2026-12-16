@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 from app.integration_libraries import studio_project_input
 from app.main import _environment_values
 from app.mypyunit import check_case, run_case, validate_suite
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from project_source import read_project
 
 
@@ -60,7 +60,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=30)
     parser.add_argument('--report', type=Path)
     parser.add_argument('--junit', type=Path)
-    parser.add_argument('--mode', action='append', choices=('run', 'debug', 'direct', 'engine'),
+    parser.add_argument('--mode', action='append', type=lambda mode: 'engine' if mode == 'direct' else mode, choices=('run', 'debug', 'engine'),
                         help='Select test modes. Repeat the option to run several.')
     parser.add_argument('--case', action='append', type=int, help='Run a numbered case. Repeat to select several.')
     parser.add_argument('--mock-only', action='store_true', help='Require mocks outside the isolated Studio activity set')
@@ -85,7 +85,7 @@ def main():
         selected = set(args.case or range(1, len(cases) + 1))
         if not all(1 <= index <= len(cases) for index in selected):
             raise ValueError('Case number is out of range')
-        modes = set(args.mode or ('run', 'debug', 'direct', 'engine'))
+        modes = set(args.mode or ('run', 'debug', 'engine'))
         if args.environment not in project.properties:
             raise ValueError('Test environment is missing from the project')
         if args.validate_only:
@@ -97,13 +97,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix='mina-tests-') as directory:
             runners = [(name, None, None) for key, name in [('run', 'Run'), ('debug', 'Debug')] if key in modes]
             unavailable = set()
-            for name, kind, compiler in (('Direct Python', 'direct', raw_python_files),
-                                         ('Engine Python', 'engine', engine_python_files)):
-                if kind not in modes:
-                    continue
+            if 'engine' in modes:
+                name, kind = 'Engine Python', 'engine'
                 root = Path(directory) / kind
                 try:
-                    for entry, body in compiler(project.model_dump(exclude={'test_suites'}), profiles).items():
+                    for entry, body in engine_python_files(project.model_dump(exclude={'test_suites'}), profiles).items():
                         path = root / entry
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(body)

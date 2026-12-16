@@ -57,7 +57,7 @@ class ConditionParityTests(unittest.TestCase):
     def test_transition_editor_operands_match_preview_run_debug_and_archives(self):
         from fastapi.testclient import TestClient
         from app.main import app
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from tests.test_python_mapper_parity import PythonMapperParityTests
 
         definitions = [dict(id='normalize', name='normalize', parameters=['value'], expression='upperCase(trim($value))')]
@@ -99,9 +99,9 @@ class ConditionParityTests(unittest.TestCase):
         parity = PythonMapperParityTests()
         expected = {'branch': 'accepted'}
         parity.assert_studio(project, payload, expected)
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__):
-                self.assertEqual(parity.exported_result(compiler, project, payload), expected)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            self.assertEqual(parity.exported_result(compiler, project, payload), expected)
 
     def test_mapper_preview_resolves_custom_function_activity_aliases(self):
         from app.main import mapper_test

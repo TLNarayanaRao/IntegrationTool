@@ -1,5 +1,7 @@
 # Actual EMS throughput qualification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 Status on 2026-11-16: **blocked before broker provisioning; no actual EMS test executed**.
 
 The requested acceptance test is 100,000 fully audited records within 600 seconds
@@ -32,7 +34,7 @@ No account access or downloadable server distribution was supplied for this test
 3. From the repository root, use the development Python environment with
    `backend` on `PYTHONPATH` and the compiled Java bridge configured. Run
    `scripts/flow-throughput.py --family ems` separately with `--mode run`,
-   `--mode debug`, `--mode python-direct` and `--mode python-engine`.
+   `--mode debug` and `--mode python-engine`.
    For each invocation pass `--config <private-profile.json> --records 100000
    --deadline 600 --workers 4 --output <mode-report.json>
    --diagnostics <private-mode-diagnostics.txt>`.

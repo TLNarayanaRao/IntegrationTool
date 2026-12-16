@@ -1,0 +1,831 @@
+--- a/scripts/kafka-local-qa.py
++++ b/scripts/kafka-local-qa.py
+@@ -16,6 +16,7 @@
+ import uuid
+ 
+ ROOT = Path(__file__).resolve().parents[1]
++MODES = ('run', 'debug', 'python-engine')
+ 
+ 
+ def main():
+@@ -89,7 +90,7 @@
+                 admin = AIOKafkaAdminClient(bootstrap_servers=address, request_timeout_ms=3000)
+                 try:
+                     await admin.start()
+-                    names = ['mina-qa-' + uuid.uuid4().hex for _ in range(args.workers * 4)]
++                    names = ['mina-qa-' + uuid.uuid4().hex for _ in range(args.workers * len(MODES))]
+                     await admin.create_topics([NewTopic(n, 1, 1) for n in names])
+                     return names
+                 except Exception:
+@@ -99,7 +100,7 @@
+                 finally:
+                     await admin.close()
+         topics = asyncio.run(provision())
+-        for index, mode in enumerate(('run', 'debug', 'python-engine')):
++        for index, mode in enumerate(MODES):
+             profile = instance / (mode + '-profile.json')
+             profile.write_text(json.dumps({'dedicatedTestResources': True,
+                 'connection': {'bootstrapServers': address, 'securityProtocol': 'PLAINTEXT'},
+@@ -117,7 +118,7 @@
+             results.append({'mode': mode, 'passed': passed, 'report': report.name,
+                             'elapsedSeconds': row.get('elapsedSeconds')})
+             print(json.dumps(results[-1]), flush=True)
+-        summary['passed'] = all(row['passed'] for row in results) and len(results) == 4
++        summary['passed'] = all(row['passed'] for row in results) and len(results) == len(MODES)
+     finally:
+         if broker is not None:
+             if broker.poll() is None:
+--- a/backend/app/runtime.py
++++ b/backend/app/runtime.py
+@@ -51,6 +51,9 @@
+         self._jms_executor = None
+         self._jms_receivers_used = False
+         self._jms_delivery_listeners = {}
++        self._jms_receive_locks = WeakValueDictionary()
++        self._jms_requests = {}
++        self._jms_waiters = {}
+         self._jms_scope_id = uuid.uuid4().hex
+         self._active_activity: dict[str, dict] = {}
+         self._active_execution: dict[str, dict] = {}
+@@ -1664,6 +1667,175 @@
+         if activity.type == 'python': return await self.python_worker(cfg, ctx['last'])
+         raise RuntimeError(f'Unsupported activity type {activity.type}')
+ 
++    def _jms_reply_handle(self, technology, resource, cfg, ctx):
++        # Only a delivery owned by this job (including synchronous child tasks)
++        # can be replied to. Never select another job's outstanding request.
++        token = cfg.get('ackId') or cfg.get('requestAckId')
++        candidates = []
++        for handle in ctx.get('_deliveryScope') or ():
++            pending = self.acknowledgements.get(handle)
++            if not pending or pending.get('replyResource') != (technology, resource):
++                continue
++            if token and handle != token:
++                continue
++            if cfg.get('correlationId') and pending['correlationId'] != cfg['correlationId']:
++                continue
++            candidates.append(handle)
++        if len(candidates) > 1:
++            raise RuntimeError('Multiple JMS requests are pending. Map the request ackId or correlationId.')
++        if not candidates:
++            if token:
++                raise RuntimeError('JMS request is no longer pending in this job')
++            return None
++        return self.take_acknowledgement(candidates[0])
++
++    async def _receive_jms(self, technology, resource_id, rcfg, destination, options, ctx, client_ack):
++        # The bridge session is single-flight. A second worker must not consume
++        # the first worker's settlement event.
++        self._jms_receivers_used = True
++        metadata = ctx.get('context', {})
++        one_shot = options.get('operation') in ('get_queue_message', 'get', 'receive')
++        batch_size = max(1, min(10000, int(options.get('maxMessages') or 1))) if client_ack and one_shot else 1
++        key = (getattr(ctx.get('project'), 'id', '') or 'standalone', metadata.get('debugSessionId'),
++               metadata.get('taskId'), metadata.get('activityId'),
++               self._publisher_key('jms-listener', [rcfg, destination, options.get('topic'),
++                   options.get('messageSelector'), options.get('jndiDestination'), batch_size, one_shot]))
++        gate = self._jms_receive_locks.setdefault(key, asyncio.Lock())
++        timeout = max(.001, float(options.get('receiveTimeout') or options.get('timeoutMs') or 30000) / 1000)
++        empty = {'received': False, 'body': None, 'count': 0, 'messages': [], 'ackId': None}
++        try:
++            await asyncio.wait_for(gate.acquire(), timeout)
++        except asyncio.TimeoutError:
++            return empty
++        transferred = False
++        listener = None
++        try:
++            listener = self._jms_delivery_listeners.get(key)
++            if listener is None or listener.process.poll() is not None:
++                if listener is not None:
++                    listener.close()
++                listener = start_jms_listener(rcfg, str(destination), {**options, 'reportSettlement': True,
++                                                                      'clientBatchSize': batch_size})
++                self._jms_delivery_listeners[key] = listener
++            try:
++                output = await asyncio.wait_for(listener.next_event(), timeout)
++                if output.get('event') == 'listening':
++                    if options.get('confirmOnSuccess'):
++                        return empty
++                    output = await asyncio.wait_for(listener.next_event(), timeout)
++            except asyncio.TimeoutError:
++                if one_shot:
++                    self._jms_delivery_listeners.pop(key, None)
++                    await asyncio.to_thread(listener.close)
++                return empty
++            delivery_id = output.pop('deliveryId', None)
++            if not delivery_id:
++                raise JavaBridgeError('JMS bridge did not return a delivery identifier')
++            body = output.get('body')
++            try: body = json.loads(body) if isinstance(body, str) else body
++            except ValueError: pass
++            headers = output.get('headers') or {}
++            reply_to = headers.get('JMSReplyTo')
++            correlation = headers.get('JMSCorrelationID') or headers.get('JMSMessageID')
++
++            async def settle(success, reply=None, *, replying=False, properties=None):
++                try:
++                    if replying:
++                        await settle_jms_delivery(listener, delivery_id, True, reply=reply, properties=properties)
++                    else:
++                        await settle_jms_delivery(listener, delivery_id, success)
++                finally:
++                    try:
++                        # Recovery can immediately prefetch the same message on
++                        # an idle consumer. Release it to the other workers.
++                        if one_shot or (not success and not options.get('topic')):
++                            if self._jms_delivery_listeners.get(key) is listener:
++                                self._jms_delivery_listeners.pop(key)
++                            await asyncio.to_thread(listener.close)
++                    finally:
++                        gate.release()
++
++            if client_ack and len(output.get('messages') or []) > 1:
++                # JMS CLIENT_ACKNOWLEDGE settles every consumed message on the session.
++                # Delay that single decision until every individual handle is confirmed.
++                handles, records = [], []
++                remaining = len(output['messages'])
++
++                async def confirm_one():
++                    nonlocal remaining
++                    remaining -= 1
++                    if not remaining:
++                        await settle(True)
++
++                async def release_batch():
++                    for handle in handles:
++                        self.take_acknowledgement(handle)
++                    await settle(False)
++
++                for item in output['messages']:
++                    data = item.get('body')
++                    if isinstance(data, str):
++                        try: data = json.loads(data)
++                        except ValueError: pass
++                    message_id = item.get('headers', {}).get('JMSMessageID') or delivery_id
++                    handle = self.register_acknowledgement(technology, message_id, confirm_one, release_batch)
++                    self.acknowledgements[handle]['workflowManaged'] = True
++                    handles.append(handle)
++                    records.append({'id': message_id, 'data': data, 'attributes': item.get('properties', {}), 'ackId': handle})
++                transferred = True
++                return {**output, 'body': records[0]['data'], 'ackId': handles[0], 'ackIds': handles,
++                        'messages': records, 'count': len(records)}
++            token = None
++            if client_ack or reply_to:
++                token = self.register_acknowledgement(technology, delivery_id,
++                    lambda: settle(True), lambda: settle(False))
++                pending = self.acknowledgements[token]
++                pending['workflowManaged'] = True
++                if reply_to:
++                    pending.update(replyResource=(technology, resource_id), replyTo=reply_to,
++                                   correlationId=correlation, reply=lambda value, props: settle(True, value, replying=True, properties=props))
++                transferred = True
++            else:
++                await settle_jms_delivery(listener, delivery_id, True)
++            return {**output, 'received': True, 'body': body, 'replyTo': reply_to,
++                    'correlationId': correlation, 'ackId': token, 'ackIds': [token] if token else [],
++                    'messages': [{'id': headers.get('JMSMessageID'), 'data': body,
++                                  'attributes': output.get('properties', {}), 'ackId': token}], 'count': 1}
++        except BaseException:
++            if listener is not None:
++                self._jms_delivery_listeners.pop(key, None)
++                listener.close()
++            raise
++        finally:
++            if not transferred:
++                gate.release()
++
++    def _enqueue_message(self, key, message, *, redelivery=False):
++        queue = self.messages.setdefault(key, [])
++        if redelivery:
++            queue.insert(0, message)
++        else:
++            queue.append(message)
++        for waiter in self._jms_waiters.get(key, ()):
++            waiter.set()
++
++    async def _wait_for_request(self, key, timeout):
++        waiter = asyncio.Event()
++        waiters = self._jms_waiters.setdefault(key, set())
++        waiters.add(waiter)
++        deadline = asyncio.get_running_loop().time() + timeout
++        try:
++            while not self.messages.get(key):
++                waiter.clear()
++                try:
++                    await asyncio.wait_for(waiter.wait(), deadline - asyncio.get_running_loop().time())
++                except asyncio.TimeoutError:
++                    return
++        finally:
++            waiters.discard(waiter)
++            if not waiters:
++                self._jms_waiters.pop(key, None)
++
+     async def messaging(self, technology: str, cfg: dict, ctx: dict):
+         if cfg.get('confirmOnSuccess'):
+             # Generated mappings consume only one record per workflow job.
+@@ -1677,6 +1849,11 @@
+             execution_scope = str(ctx.get('context', {}).get('debugSessionId') or ctx.get('context', {}).get('jmsSenderScope') or execution_scope)
+         if execution_scope: rcfg['_executionScope'] = execution_scope
+         operation = cfg.get('operation', 'publish')
++        if technology in ('jms', 'ems') and operation == 'request_reply':
++            timeout_ms = cfg.get('requestTimeout') or cfg.get('receiveTimeout') or cfg.get('timeoutMs') or 30000
++            cfg = {**cfg, 'receiveTimeout': max(1, int(timeout_ms))}
++            if self.as_bool(cfg.get('temporaryReplyDestination')):
++                cfg['replyTo'] = ''
+         destination = cfg.get('destination') or cfg.get('queue') or cfg.get('topic') or cfg.get('subscription') or 'default'
+         broker_key = f'{technology}:{resource.id}:{destination}'
+         payload = self.resolve(cfg.get('data', cfg.get('message', '${last}')), ctx)
+@@ -1693,6 +1870,58 @@
+         envelope = {'id': str(uuid.uuid4()), 'data': payload, 'attributes': attributes, 'destination': destination, 'technology': technology, 'timestamp': timestamp, 'key': cfg.get('key'), 'correlationId': cfg.get('correlationId'), 'replyTo': cfg.get('replyTo'), 'type': cfg.get('type'), 'priority': int(cfg.get('priority', 4) or 4), 'deliveryMode': cfg.get('deliveryMode', 'Persistent'), 'expiration': int(cfg.get('expiration', 0) or 0)}
+         receive_ops = {'receive', 'subscribe', 'pull', 'get', 'queue_receiver', 'topic_subscriber', 'get_queue_message', 'receive_message', 'wait_request'}
+         client_ack = str(cfg.get('acknowledgeMode', '')).strip().lower() in ('client', 'manual', 'explicit client', 'explicit client dups ok') or cfg.get('acknowledge') is False
++        jms = technology in ('jms', 'ems')
++        is_reply = jms and operation in ('reply', 'reply_message')
++        if is_reply:
++            pending = self._jms_reply_handle(technology, resource.id, cfg, ctx)
++            if pending:
++                destination = pending['replyTo']
++                envelope['correlationId'] = pending['correlationId']
++                if pending.get('reply'):
++                    await pending['reply'](payload, attributes)
++                    return {'destination': destination, 'correlationId': envelope['correlationId'],
++                            'replied': True, 'published': True}
++            elif not (cfg.get('destination') or cfg.get('queue') or cfg.get('topic')):
++                raise RuntimeError('JMS Reply needs a pending request with JMSReplyTo or an explicit destination')
++            broker_key = f'{technology}:{resource.id}:{destination}'
++        if jms and rcfg.get('mode') == 'memory':
++            timeout = max(.001, float(cfg.get('receiveTimeout') or cfg.get('timeoutMs') or 30000) / 1000)
++            if operation == 'request_reply':
++                correlation = str(cfg.get('correlationId') or uuid.uuid4())
++                reply_to = str(cfg.get('replyTo') or f'_mina.reply.{uuid.uuid4()}')
++                identity = (technology, resource.id, reply_to, correlation)
++                if identity in self._jms_requests:
++                    raise RuntimeError('A request with this reply destination and correlation ID is already pending')
++                future = asyncio.get_running_loop().create_future()
++                self._jms_requests[identity] = future
++                envelope.update(replyTo=reply_to, correlationId=correlation)
++                self._enqueue_message(broker_key, envelope)
++                try:
++                    reply = await asyncio.wait_for(future, timeout)
++                    return {'received': True, 'count': 1, 'destination': destination, 'body': reply['data'],
++                            'requestMessageId': envelope['id'], 'headers': {'JMSCorrelationID': correlation,
++                            'JMSMessageID': reply['id']}, 'properties': reply['attributes']}
++                except asyncio.TimeoutError:
++                    return {'received': False, 'count': 0, 'body': None, 'destination': destination,
++                            'requestMessageId': envelope['id']}
++                finally:
++                    self._jms_requests.pop(identity, None)
++                    queue = self.messages.get(broker_key, [])
++                    for index, queued in enumerate(queue):
++                        if queued['id'] == envelope['id']:
++                            queue.pop(index)
++                            break
++            if is_reply or operation in ('send', 'send_message', 'publish'):
++                identity = (technology, resource.id, str(destination), str(envelope['correlationId'] or ''))
++                future = self._jms_requests.get(identity)
++                if future is not None and not future.done():
++                    future.set_result(envelope)
++                    return {'destination': destination, 'published': True, 'replied': True,
++                            'correlationId': envelope['correlationId'], 'messageId': envelope['id']}
++                if is_reply and str(destination).startswith('_mina.reply.'):
++                    raise RuntimeError('The temporary JMS reply destination has expired')
++            if operation == 'wait_request' or (operation in receive_ops and cfg.get('receiveTimeout')):
++                await self._wait_for_request(broker_key, timeout)
+         # Existing projects that explicitly selected the local broker retain
+         # that behavior. New shared connections omit mode and use the real
+         # configured provider.
+@@ -1702,18 +1931,35 @@
+                 maximum = int(cfg.get('maxMessages', 1))
+                 received, queue[:] = queue[:maximum], queue[maximum:]
+                 for item in received:
+-                    if client_ack:
++                    if client_ack or (jms and item.get('replyTo')):
+                         def release(message=item):
+-                            queue.insert(0, {key: value for key, value in message.items() if key != 'ackId'})
++                            retry = {key: value for key, value in message.items() if key != 'ackId'}
++                            if jms:
++                                identity = (technology, resource.id, message.get('replyTo'), message.get('correlationId'))
++                                if str(message.get('replyTo')).startswith('_mina.reply.') and identity not in self._jms_requests:
++                                    return
++                                retry['redelivered'] = True
++                            self._enqueue_message(broker_key, retry, redelivery=True)
+                         item['ackId'] = self.register_acknowledgement(technology, item['id'], release=release)
++                        if jms:
++                            pending = self.acknowledgements[item['ackId']]
++                            pending['workflowManaged'] = True
++                            if item.get('replyTo'):
++                                pending.update(replyResource=(technology, resource.id), replyTo=item['replyTo'],
++                                               correlationId=item.get('correlationId') or item['id'])
+                 if technology in ('ems', 'jms'):
+                     first = received[0] if received else {}
+-                    return {'body': first.get('data'), 'headers': {'JMSMessageID': first.get('id'), 'JMSTimestamp': first.get('timestamp'), 'JMSCorrelationID': first.get('correlationId'), 'JMSReplyTo': first.get('replyTo'), 'JMSType': first.get('type'), 'JMSPriority': first.get('priority'), 'JMSDeliveryMode': first.get('deliveryMode'), 'JMSExpiration': first.get('expiration'), 'JMSRedelivered': False}, 'properties': first.get('attributes', {}), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
++                    output = {'received': bool(received), 'replyTo': first.get('replyTo'),
++                              'correlationId': first.get('correlationId'), 'ackIds': [m['ackId'] for m in received if m.get('ackId')],
++                              'body': first.get('data'), 'headers': {'JMSMessageID': first.get('id'), 'JMSTimestamp': first.get('timestamp'), 'JMSCorrelationID': first.get('correlationId'), 'JMSReplyTo': first.get('replyTo'), 'JMSType': first.get('type'), 'JMSPriority': first.get('priority'), 'JMSDeliveryMode': first.get('deliveryMode'), 'JMSExpiration': first.get('expiration'), 'JMSRedelivered': bool(first.get('redelivered'))}, 'properties': first.get('attributes', {}), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
++                    if (scope := ctx.get('_deliveryScope')) is not None:
++                        self.track_delivery(scope, output)
++                    return output
+                 if technology == 'pubsub':
+                     first = received[0] if received else {}
+                     return {'MessageID': first.get('id'), 'PublishTime': first.get('timestamp'), 'Data': first.get('data'), 'Attributes': first.get('attributes', {}), 'AckID': first.get('ackId'), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
+                 return {'messages': received, 'count': len(received), 'destination': destination, 'ackId': received[0].get('ackId') if received else None, 'ackIds': [item['ackId'] for item in received if item.get('ackId')]}
+-            queue.append(envelope)
++            self._enqueue_message(broker_key, envelope)
+             if technology == 'pubsub': return {'TopicName': destination, 'MessageID': envelope['id'], 'messageId': envelope['id'], 'published': True}
+             if technology in ('ems', 'jms'): return {'messageId': envelope['id'], 'destination': destination, 'timestamp': envelope['timestamp'], 'published': True}
+             envelope.update({'topic': destination, 'partition': int(cfg.get('partitionId', 0) or 0), 'offset': len(queue)-1})
+@@ -1741,44 +1987,25 @@
+                     return {**output, 'body': body, 'count': 1 if output.get('received') else 0, 'destination': destination}
+                 if operation in receive_ops:
+                     self._jms_receivers_used = True
+-                    if cfg.get('confirmOnSuccess'):
+-                        project_id = getattr(ctx.get('project'), 'id', '') or 'standalone'
+-                        key = (project_id, ctx.get('context', {}).get('debugSessionId'), ctx.get('context', {}).get('taskId'),
+-                               ctx.get('context', {}).get('activityId'),
+-                               self._publisher_key('jms-listener', [rcfg, destination, options]))
+-                        listener = self._jms_delivery_listeners.get(key)
+-                        if listener is None or listener.process.poll() is not None:
+-                            if listener is not None:
+-                                listener.close()
+-                            listener = start_jms_listener(rcfg, str(destination), options)
+-                            self._jms_delivery_listeners[key] = listener
+-                        output = await listener.next_event()
+-                        if output.get('event') == 'listening':
+-                            return {'received': False, 'messages': [], 'count': 0}
+-                        delivery_id = output.pop('deliveryId')
+-                        ack_id = self.register_acknowledgement(technology, delivery_id,
+-                            lambda: settle_jms_delivery(listener, delivery_id, True),
+-                            lambda: settle_jms_delivery(listener, delivery_id, False))
+-                        body = output.get('body')
+-                        try: body = json.loads(body) if isinstance(body, str) else body
+-                        except ValueError: pass
+-                        return {**output, 'body': body, 'ackId': ack_id, 'ackIds': [ack_id],
+-                                'messages': [{'data': body, 'ackId': ack_id}], 'count': 1}
++                    if client_ack or operation == 'wait_request' or (operation in ('queue_receiver', 'receive_message') and int(cfg.get('maxMessages') or 1) == 1):
++                        result = await self._receive_jms(technology, resource.id, rcfg, destination, options, ctx, client_ack)
++                        if (scope := ctx.get('_deliveryScope')) is not None:
++                            self.track_delivery(scope, result)
++                        return result
+                     output = await asyncio.to_thread(execute_jms, rcfg, 'receive', str(destination), None, options)
+                     if not output.get('received'):
+-                        return {'body': None, 'headers': {}, 'properties': {}, 'ackId': None, 'messages': [], 'count': 0}
+-                    records, ack_ids = [], []
++                        return {'received': False, 'body': None, 'headers': {}, 'properties': {}, 'ackId': None, 'messages': [], 'count': 0}
++                    records = []
+                     for native in output.get('messages') or [output]:
+                         body = native.get('body')
+                         try: body = json.loads(body) if isinstance(body, str) else body
+                         except ValueError: pass
+                         message_id = native.get('headers', {}).get('JMSMessageID') or str(uuid.uuid4())
+-                        # Preserve the existing native Get confirmation contract.
+-                        ack_id = self.register_acknowledgement(technology, message_id) if client_ack else None
+-                        if ack_id: ack_ids.append(ack_id)
+-                        records.append({'id':message_id, 'data':body, 'attributes':native.get('properties', {}), 'ackId':ack_id})
+-                    return {**output, 'body': records[0]['data'], 'ackId': ack_ids[0] if ack_ids else None,
+-                            'ackIds': ack_ids, 'messages': records, 'count': len(records)}
++                        records.append({'id':message_id, 'data':body, 'attributes':native.get('properties', {}), 'ackId':None})
++                    headers = output.get('headers') or {}
++                    return {**output, 'body': records[0]['data'], 'ackId': None,
++                            'replyTo': headers.get('JMSReplyTo'), 'correlationId': headers.get('JMSCorrelationID'),
++                            'ackIds': [], 'messages': records, 'count': len(records)}
+                 output = await self._publish_jms_isolated(rcfg, str(destination), payload, options)
+                 return {**output, 'destination':destination, 'timestamp':timestamp, 'published':True}
+             except JavaBridgeError as exc:
+--- a/backend/app/java_bridge.py
++++ b/backend/app/java_bridge.py
+@@ -197,12 +197,15 @@
+         except (BrokenPipeError, OSError) as exc:
+             raise JavaBridgeError(f"SAP JCo listener acknowledgement failed: {exc}") from exc
+ 
+-    def reply_jms(self, delivery_id: str, payload: Any) -> None:
++    def reply_jms(self, delivery_id: str, payload: Any, properties=None) -> None:
+         """Reply on the live provider session so temporary JMS destinations remain valid."""
+         if not delivery_id or not self.process.stdin or self.process.poll() is not None:
+             raise JavaBridgeError("JMS listener is not available to reply to the request")
+         body = payload if isinstance(payload, str) else json.dumps(payload, default=str)
+         encoded = base64.b64encode(body.encode('utf-8')).decode('ascii')
++        for key, value in (properties or {}).items():
++            for part in (key, value):
++                encoded += '\t' + base64.b64encode(str(part).encode('utf-8')).decode('ascii')
+         try:
+             with self._command_lock:
+                 self.process.stdin.write(f"reply\t{delivery_id}\t{encoded}\n")
+@@ -683,7 +686,8 @@
+     values = {**jms_values(config), "destination": destination,
+               "topic": str(bool(options.get("topic"))).lower(),
+               "jndiDestination": str(bool(options.get("jndiDestination"))).lower(),
+-              "reportSettlement": str(bool(options.get("confirmOnSuccess"))).lower(),
++              "reportSettlement": str(bool(options.get("confirmOnSuccess") or options.get("reportSettlement"))).lower(),
++              "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
+               "selector": options.get("messageSelector")}
+     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
+     with descriptor:
+@@ -699,10 +703,16 @@
+         raise
+ 
+ 
+-async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool) -> None:
++_NO_REPLY = object()
++
++
++async def settle_jms_delivery(listener: SapJcoListener, delivery_id: str, success: bool, *, reply=_NO_REPLY, properties=None) -> None:
+     """Wait for the JMS provider to finish the acknowledgement or recovery."""
+     try:
+-        await asyncio.to_thread(listener.acknowledge, delivery_id, success)
++        if reply is _NO_REPLY:
++            await asyncio.to_thread(listener.acknowledge, delivery_id, success)
++        else:
++            await asyncio.to_thread(listener.reply_jms, delivery_id, reply, properties)
+         result = await listener.next_event(timeout=30)
+         if result.get('event') != 'settled' or result.get('deliveryId') != delivery_id:
+             raise JavaBridgeError('JMS bridge did not confirm the expected delivery. Rebuild the Java bridge.')
+--- a/java-bridge/src/com/mina/bridge/MinaJavaBridge.java
++++ b/java-bridge/src/com/mina/bridge/MinaJavaBridge.java
+@@ -790,29 +790,42 @@
+                         Object message = invoke(consumer, "receive", 1000L);
+                         if (message == null) continue;
+                         String deliveryId = UUID.randomUUID().toString();
+-                        Object body;
+-                        try { body = invoke(message, "getText"); } catch (Exception ignored) { body = String.valueOf(message); }
+-                        Map<String, Object> headers = new LinkedHashMap<>();
+-                        copyHeader(headers, message, "JMSMessageID", "getJMSMessageID");
+-                        copyHeader(headers, message, "JMSCorrelationID", "getJMSCorrelationID");
+-                        copyHeader(headers, message, "JMSReplyTo", "getJMSReplyTo");
+-                        copyHeader(headers, message, "JMSType", "getJMSType");
+-                        Map<String, Object> properties = new LinkedHashMap<>();
+-                        Enumeration<?> names = (Enumeration<?>) invoke(message, "getPropertyNames");
+-                        while (names.hasMoreElements()) { String name = String.valueOf(names.nextElement()); properties.put(name, invoke(message, "getObjectProperty", name)); }
+-                        System.out.println(json(map("event", "message", "received", true, "deliveryId", deliveryId, "body", body, "headers", headers, "properties", properties, "destination", destinationName, "ok", true)));
++                        Map<String, Object> first = jmsReceived(message);
++                        Map<String, Object> event = new LinkedHashMap<>(first);
++                        event.putAll(map("event", "message", "deliveryId", deliveryId, "destination", destinationName, "ok", true));
++                        int limit = Math.max(1, Math.min(10000, integer(p, "maxMessages", 1)));
++                        if (limit > 1 && invoke(message, "getJMSReplyTo") == null) {
++                            List<Map<String, Object>> batch = new ArrayList<>();
++                            batch.add(first);
++                            while (batch.size() < limit) {
++                                Object next = invoke(consumer, "receiveNoWait");
++                                if (next == null) break;
++                                if (invoke(next, "getJMSReplyTo") != null)
++                                    throw new IllegalArgumentException("Use maximum messages 1 for JMS requests requiring replies");
++                                batch.add(jmsReceived(next));
++                            }
++                            event.put("messages", batch);
++                            event.put("count", batch.size());
++                        }
++                        System.out.println(json(event));
+                         System.out.flush();
+                         String decision;
+                         do { decision = commands.readLine(); if (decision == null) throw new EOFException("JMS acknowledgement channel closed"); }
+                         while (!decision.equals("commit\t" + deliveryId) && !decision.equals("rollback\t" + deliveryId) && !decision.startsWith("reply\t" + deliveryId + "\t"));
+                         if (decision.startsWith("reply\t")) {
+-                            String[] parts = decision.split("\t", 3);
++                            String[] parts = decision.split("\t", -1);
++                            if (parts.length % 2 != 1) throw new IllegalArgumentException("Invalid reply properties");
+                             Object replyDestination = invoke(message, "getJMSReplyTo");
+                             if (replyDestination == null) throw new IllegalStateException("JMS request does not contain JMSReplyTo");
+                             Object producer = invoke(session, "createProducer", replyDestination);
+                             try {
+                                 String replyBody = new String(Base64.getDecoder().decode(parts[2]), StandardCharsets.UTF_8);
+                                 Object reply = invoke(session, "createTextMessage", replyBody);
++                                for (int i = 3; i < parts.length; i += 2) {
++                                    String name = new String(Base64.getDecoder().decode(parts[i]), StandardCharsets.UTF_8);
++                                    String value = new String(Base64.getDecoder().decode(parts[i+1]), StandardCharsets.UTF_8);
++                                    invoke(reply, "setStringProperty", name, value);
++                                }
+                                 Object correlation = invoke(message, "getJMSCorrelationID");
+                                 if (correlation == null || String.valueOf(correlation).isBlank()) correlation = invoke(message, "getJMSMessageID");
+                                 invoke(reply, "setJMSCorrelationID", correlation);
+@@ -839,11 +852,17 @@
+                 Object replyDestination = p.getProperty("replyTo", "").isBlank()
+                     ? invoke(session, "createTemporaryQueue")
+                     : invoke(session, bool(p, "replyTopic", false) ? "createTopic" : "createQueue", p.getProperty("replyTo"));
+-                Object consumer = invoke(session, "createConsumer", replyDestination);
++                String correlation = p.getProperty("correlationId", "");
++                if (correlation.isBlank()) correlation = UUID.randomUUID().toString();
++                // A shared reply queue must never consume a different request's reply.
++                Object consumer = p.getProperty("replyTo", "").isBlank()
++                    ? invoke(session, "createConsumer", replyDestination)
++                    : invoke(session, "createConsumer", replyDestination,
++                             "JMSCorrelationID = '" + correlation.replace("'", "''") + "'");
+                 try {
+                     Object request = invoke(session, "createTextMessage", p.getProperty("body", ""));
+                     invoke(request, "setJMSReplyTo", replyDestination);
+-                    setIfPresent(request, "setJMSCorrelationID", p, "correlationId");
++                    invoke(request, "setJMSCorrelationID", correlation);
+                     setIfPresent(request, "setJMSType", p, "messageType");
+                     for (String name : p.stringPropertyNames()) if (name.startsWith("messageProperty.")) invoke(request, "setStringProperty", name.substring(16), p.getProperty(name));
+                     invoke(producer, "setDeliveryMode", bool(p, "persistent", true) ? 2 : 1);
+@@ -857,7 +876,14 @@
+                     Map<String, Object> headers = new LinkedHashMap<>();
+                     copyHeader(headers, response, "JMSMessageID", "getJMSMessageID");
+                     copyHeader(headers, response, "JMSCorrelationID", "getJMSCorrelationID");
+-                    return map("received", true, "body", body, "headers", headers, "requestMessageId", invoke(request, "getJMSMessageID"));
++                    Map<String, Object> properties = new LinkedHashMap<>();
++                    Enumeration<?> names = (Enumeration<?>) invoke(response, "getPropertyNames");
++                    while (names.hasMoreElements()) {
++                        String name = String.valueOf(names.nextElement());
++                        properties.put(name, invoke(response, "getObjectProperty", name));
++                    }
++                    return map("received", true, "body", body, "headers", headers, "properties", properties,
++                               "requestMessageId", invoke(request, "getJMSMessageID"));
+                 } finally { close(consumer); close(producer); }
+             }
+             if (operation.equals("receive")) return jmsReceive(session, context, p, destination);
+--- /dev/null
++++ b/backend/tests/test_engine_messaging.py
+@@ -0,0 +1,95 @@
++import asyncio
++import unittest
++from unittest.mock import AsyncMock, MagicMock, patch
++
++from app.models import SharedResource
++from app.runtime import WorkflowRuntime
++
++
++class EngineMessagingTests(unittest.IsolatedAsyncioTestCase):
++    def setUp(self):
++        self.runtime = WorkflowRuntime()
++        self.broker = SharedResource(id='b', name='broker', type='jms', config={'mode': 'memory'})
++        self.ctx = dict(resources={'b': self.broker}, last={}, context={}, properties={},
++                        input={}, vars={}, _deliveryScope=set())
++
++    async def send(self, operation, ctx=None, **options):
++        return await self.runtime.messaging(self.broker.type, dict(
++            resourceId='b', destination='orders', operation=operation, **options), ctx or self.ctx)
++
++    async def test_shared_queue_reverse_order_and_scope(self):
++        for self.broker.type in ('jms', 'ems'):
++            jobs = [asyncio.create_task(self.send('request_reply', message=i, correlationId=str(i),
++                    replyTo='answers', requestTimeout=2000)) for i in (1, 2)]
++            deliveries = [await self.send('wait_request', receiveTimeout=500) for _ in jobs]
++            with self.assertRaisesRegex(RuntimeError, 'Multiple'):
++                await self.send('reply')
++            with self.assertRaisesRegex(RuntimeError, 'no longer pending'):
++                await self.send('reply', dict(self.ctx, _deliveryScope=set()), requestAckId=deliveries[0]['ackId'])
++            for delivery in reversed(deliveries):
++                await self.send('reply_message', requestAckId=delivery['ackId'],
++                                message=delivery['body'] * 2, dynamicProperties={'status': 'ok'})
++            replies = await asyncio.gather(*jobs)
++            self.assertEqual([r['body'] for r in replies], [2, 4])
++            self.assertTrue(all(r['properties']['status'] == 'ok' for r in replies))
++            self.assertFalse(self.runtime.acknowledgements)
++            self.assertFalse(self.ctx['_deliveryScope'])
++            self.assertFalse(self.runtime._jms_requests)
++
++    async def test_timeout_and_cancel_cleanup(self):
++        result = await asyncio.wait_for(self.send('request_reply', requestTimeout=5, receiveTimeout=30000), 1)
++        self.assertFalse(result['received'])
++        request = asyncio.create_task(self.send('request_reply', temporaryReplyDestination=True, replyTo='shared'))
++        delivery = await self.send('wait_request', receiveTimeout=500)
++        self.assertTrue(delivery['replyTo'].startswith('_mina.reply.'))
++        request.cancel()
++        with self.assertRaises(asyncio.CancelledError):
++            await request
++        await self.runtime.release_delivery_scope(self.ctx['_deliveryScope'])
++        self.assertFalse(self.runtime._jms_requests)
++        self.assertFalse((await self.send('wait_request', receiveTimeout=5))['received'])
++        self.assertFalse(self.runtime._jms_waiters)
++
++    async def test_release_wakes_waiter_and_confirm_is_single_use(self):
++        await self.send('send_message', message={'order': 7})
++        original = await self.send('queue_receiver', acknowledgeMode='Client')
++        waiting = asyncio.create_task(self.send('wait_request', acknowledgeMode='Client', receiveTimeout=1000))
++        await asyncio.sleep(0)
++        await self.runtime.release_delivery_scope(self.ctx['_deliveryScope'])
++        retry = await asyncio.wait_for(waiting, .5)
++        self.assertEqual(retry['body'], original['body'])
++        self.assertTrue(retry['headers']['JMSRedelivered'])
++        self.assertNotEqual(original['ackId'], retry['ackId'])
++        await self.runtime.confirm_messages(retry['ackId'])
++        with self.assertRaisesRegex(RuntimeError, 'already confirmed'):
++            await self.runtime.confirm_messages(retry['ackId'])
++        self.assertFalse(self.runtime.acknowledgements)
++
++    async def test_request_options_passed_to_provider(self):
++        self.broker.config = dict(serverUrl='tcp://localhost:61616', driverDirectory='lib',
++                                  connectionFactoryClass='qa.Factory')
++        with patch('app.runtime.execute_jms', return_value={'received': True, 'body': '{"id":7}'}) as provider:
++            result = await self.send('request_reply', requestTimeout=350, receiveTimeout=30000,
++                                     temporaryReplyDestination=True, replyTo='named')
++        self.assertEqual(result['body'], {'id': 7})
++        self.assertEqual(provider.call_args.args[-1]['receiveTimeout'], 350)
++        self.assertFalse(provider.call_args.args[-1]['replyTo'])
++
++    async def test_partial_client_batch_rolls_back_once_and_releases_consumer(self):
++        self.broker.config = dict(serverUrl='tcp://localhost:61616', driverDirectory='lib',
++                                  connectionFactoryClass='qa.Factory')
++        listener = MagicMock()
++        listener.next_event = AsyncMock(side_effect=[
++            {'event': 'listening'},
++            {'deliveryId': 'batch', 'messages': [{'body': str(i)} for i in range(3)]},
++            {'event': 'settled', 'deliveryId': 'batch'},
++        ])
++        with patch('app.runtime.start_jms_listener', return_value=listener):
++            result = await self.send('get_queue_message', maxMessages=3, acknowledgeMode='Client')
++        await self.runtime.confirm_messages(result['ackIds'][0])
++        listener.acknowledge.assert_not_called()
++        await self.runtime.release_delivery_scope(self.ctx['_deliveryScope'])
++        listener.acknowledge.assert_called_once_with('batch', False)
++        listener.close.assert_called_once()
++        self.assertFalse(self.runtime._jms_delivery_listeners)
++        self.assertFalse(self.runtime.acknowledgements)
+--- a/docs/PYTHON_EXPORT.md
++++ b/docs/PYTHON_EXPORT.md
+@@ -9,6 +9,26 @@
+ The archive contains readable Python task modules, a Control Plane manifest and legal notices. It does not need a Studio checkout. The engine evaluates mappings, branches, loops and fault handlers at runtime. It does not generate independent per-task Python state machines.
+ 
+ The standard `.mpkg` and `.ear` exports remain available. Python archives require separately licensed vendor drivers where the underlying connection needs them (for example SAP JCo or JMS/EMS). A Python source package does not replace those vendor libraries.
++
++## JMS and EMS request and reply
++
++Rebuild the Java bridge with the runtime and install the matching bridge and provider client libraries on each worker. Run the archive preflight on that worker. A successful preflight does not check broker permissions. Allow the requester to consume from its reply destination and the responder to send there.
++
++1. In Request Reply, set the request destination and **Request timeout (ms)**. Select **Use temporary reply destination** for a private queue. Otherwise specify a shared reply queue or leave it blank for a private queue. Each concurrent request on a shared queue needs a unique correlation ID. MINA generates one if omitted.
++2. Branch on `received`. A timeout returns false and an empty body. The broker may still deliver the original request, so make retries idempotent.
++3. In the responder use Wait Request or a client-acknowledged receiver and then Reply in the same job. Reply uses the incoming destination and correlation ID. If handling multiple requests, map the receiver's `ackId` into `requestAckId`. Reply sends the response and acknowledges that request. Do not Confirm it again.
++4. For client-acknowledged deliveries without a reply, Confirm after downstream work succeeds. Unconfirmed work is released for redelivery at job exit, subject to broker policy. Sending a reply and acknowledging are separate operations. Handle duplicates if the connection fails between them.
++5. Client-mode Get waits for one message and drains immediately available records up to the requested maximum. Map the entire `ackIds` list to Confirm. The broker acknowledges the session only after every handle succeeds. Leaving one outstanding can redeliver the entire batch. Use a maximum of one for requests requiring replies.
++
++## Local Kafka performance check
++
++With a Kafka distribution and Java installed, run the following from the repository root using the development Python environment with the Kafka client and psutil installed.
++
++```sh
++python scripts/kafka-local-qa.py --kafka-home /path/to/kafka --records 100000 --workers 4 --output-dir output/kafka-local
++```
++
++This starts a local test broker and checks unique payloads after send and receive in Run, Debug and Engine Python. Use an empty output directory. Repeat on representative infrastructure before sizing a deployment.
+ 
+ ## Reading an Engine Python flow
+ 
+--- a/frontend/src/ActivityEditor.tsx
++++ b/frontend/src/ActivityEditor.tsx
+@@ -1229,19 +1229,21 @@
+       topic_subscriber: [...receiver, f("durable", "Durable subscriber", "boolean"), f("subscriptionName", "Durable subscription name"), f("sharedSubscription", "Shared subscription", "boolean")],
+       queue_sender: sender,
+       topic_publisher: sender,
++      send: sender,
++      publish: sender,
+       request_reply: [...sender, f("requestTimeout", "Request timeout (ms)", "number"), f("temporaryReplyDestination", "Use temporary reply destination", "boolean")],
+-      reply: [resource, style, f("destination", "Reply destination"), messageType, f("correlationId", "Request correlation ID"), ...sender.slice(4)],
++      reply: [resource, style, f("destination", "Reply destination"), messageType, ...sender.slice(4).filter(field => field.key !== "replyTo")],
+       get_queue_message: [resource, f("maxMessages", "Maximum messages (1-10000)", "number", "Defaults to one. Use bounded batches for bulk processing."), f("queue", "Queue name"), messageType, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
+       receive_message: [resource, style, f("destination", "Destination"), messageType, f("messageSelector", "JMS message selector"), ack, f("maxSessions", "Maximum sessions", "number"), f("flowLimit", "Flow limit", "number"), f("receiveTimeout", "Receive timeout (ms)", "number"), f("durable", "Durable subscription", "boolean"), f("subscriptionName", "Durable subscription name"), f("sharedSubscription", "Shared subscription", "boolean")],
+       send_message: [resource, style, f("destination", "Destination"), messageType, ...sender.slice(4)],
+-      reply_message: [resource, style, f("destination", "Reply destination"), messageType, f("correlationId", "Request correlation ID"), ...sender.slice(4)],
++      reply_message: [resource, style, f("destination", "Reply destination"), messageType, ...sender.slice(4).filter(field => field.key !== "replyTo")],
+       wait_request: [resource, style, f("destination", "Destination"), messageType, f("messageSelector", "JMS message selector"), ack, f("receiveTimeout", "Receive timeout (ms)", "number")],
+     };
+     const receiving = ["queue_receiver", "topic_subscriber", "get_queue_message", "receive_message", "wait_request"].includes(op);
+     return {
+       configuration: configs[op] || [resource],
+-      input: receiving ? [] : [d("message", "JMS message body", "object|string|binary", true), d("destination", "Dynamic destination override"), d("dynamicProperties", "Dynamic JMS properties", "object"), d("headers", "JMS headers", "object")],
+-      output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("ackId", "Client acknowledgement handle")] : op === "request_reply" ? [d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
++      input: receiving ? [] : [d("message", "JMS message body", "object|string|binary", true), d("destination", "Dynamic destination override"), d("dynamicProperties", "Dynamic JMS properties", "object"), d("headers", "JMS headers", "object"), ...(["reply", "reply_message"].includes(op) ? [d("requestAckId", "Request acknowledgement handle")] : [])],
++      output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("ackId", "Client acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("received", "Message received", "boolean"), d("correlationId", "Correlation ID"), d("replyTo", "Reply destination")] : op === "request_reply" ? [d("received", "Reply received", "boolean"), d("requestMessageId", "Request message ID"), d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
+       errors: [
+         { type: "JMSInvalidInputException", description: "The JMS activity input is invalid." },
+         { type: "JMSMessageCreateException", description: "The configured JMS message could not be created." },
+--- a/frontend/scripts/connector-documentation.mjs
++++ b/frontend/scripts/connector-documentation.mjs
+@@ -16,6 +16,7 @@
+  messageId:'Identifier returned by the provider, or a locally generated identifier for buffered publishing. It is not proof that a downstream application processed the message.',
+  count:'Number of records returned by this receive attempt. A zero count means no message was returned, not successful business processing.',
+  ackId:'Opaque, runtime-local confirmation token. Pass the original value to Confirm Message; it is not the business message ID and cannot be reconstructed after restart.',
++ ackIds:'Map all batch handles to Confirm Message. A client-acknowledged JMS Get settles the broker session after the final handle. Partial confirmation can redeliver the entire batch.',
+  body:'Received message body. The engine attempts JSON decoding for text that contains valid JSON; other text remains a string.',
+  properties:'Application-defined message properties returned by the broker. Standard JMS headers are returned separately.',
+  format:'Output representation selected by the parser/converter: JSON, XML or RAW. Map the accompanying content field appropriate for that format.',
+@@ -65,7 +66,7 @@
+  keySerializer:'Outgoing key conversion: String, Byte Array or JSON. Avro selection currently raises a registry-runtime error in the engine.', valueSerializer:'Outgoing value conversion. Select JSON for a structured object; String converts using string representation and is not a JSON encoder.', keyDeserializer:'Incoming key decoding; Byte Array exposes base64 text, JSON parses UTF-8 JSON, String decodes text.', valueDeserializer:'Incoming record-value decoding. Invalid JSON raises a decode error; Avro is not implemented by this engine path.', useRegistry:'Editor registry flag; setting this does not activate an Avro serializer in the current engine.', schemaRegistryUrl:'Registry endpoint metadata. This engine does not implement registry-backed Avro conversion merely by setting the URL.', keySchemaSubject:'Intended registry key subject/version; not resolved by the current engine serializer.', valueSchemaSubject:'Intended registry value subject/version; not resolved by the current engine serializer.',
+  waitForDelivery:'False normally returns after local enqueue into a reused producer. True waits for delivery confirmation. Transactions and one-shot producers also force waiting.', acks:'Broker acknowledgement policy: 0, 1 or all. This differs from the waitForDelivery switch; acks=0 cannot establish broker durability.', compressionType:'Client batch compression. Select a codec supported by the installed client and broker; compression trades CPU for network bandwidth.', retries:'Native producer retry setting. Separate from MINA Advanced retries; application retries can repeat a send after an ambiguous timeout.', bufferMemory:'Local producer queue budget in bytes, translated to queue.buffering.max.kbytes. A full queue applies backpressure/errors; it is not durable storage.', batchSize:'Target producer batch size in bytes, default 16384 in the engine. Larger batches may improve throughput at the expense of latency.', lingerMs:'Maximum batching delay requested from the producer, default 0 in the engine. Increasing it intentionally adds buffering delay.', maxRequestSize:'Maximum native message size setting, default 1048576 bytes. Broker/topic limits can be lower.', transactionalId:'Enables native transaction initialization/begin/commit for a send and forces confirmation. Must be unique for concurrently active producers; it is not a multi-activity transaction group.', enableIdempotence:'Requests native producer idempotence. Must be compatible with other native settings and does not deduplicate arbitrary repeated business calls.', additionalProperties:'JSON object of native client configuration values merged into the producer/consumer configuration. Native keys differ from Java client keys; invalid keys are rejected by the installed client.',
+  groupId:'Consumer group used for assignment and stored offsets. Separate applications requiring independent consumption need separate groups.', partitionIds:'Comma/semicolon-separated partition IDs or inclusive ranges used for explicit assignment.', consumerCount:'Exposed by the editor; the engine receive path creates one consumer per call and does not implement a consumer pool from this field.', acknowledgeMode:'Choose automatic completion or explicit acknowledgement. Guarantees differ by connector and execution path; read Advanced before relying on rollback/redelivery.', enableAutoCommit:'Native periodic offset commit toggle. For manual acknowledgement keep this disabled; otherwise offsets can advance before downstream work finishes.', autoOffsetReset:'Policy used when no valid committed offset exists, commonly earliest or latest. It does not rewind a group that already has committed offsets.', fetchMinBytes:'Minimum fetch bytes requested from the broker. Larger values can add latency at low traffic.', maxPollRecords:'Editor batch-size setting. The engine currently passes max.poll.records to its native consumer; this Java-style key may be rejected by the installed native client. Treat this as a known compatibility issue, not a guaranteed supported control.', sessionTimeoutMs:'Consumer failure-detection timeout in milliseconds; must satisfy broker limits.', heartbeatIntervalMs:'Consumer heartbeat interval in milliseconds; coordinate with session timeout.', seekPosition:'Explicit-assignment start offset. The engine maps beginning to -2 and custom to the supplied offset; other selections currently use -1 (end). This is not a reliable resume-current implementation.', customOffset:'Absolute offset used with custom seek and explicit partition assignment.', maxMessages:'Maximum poll attempts/records requested by one Get call. Each poll can wait for the configured timeout; total latency can grow with this count.', offset:'Kafka offset within one partition; it is not globally ordered across the topic.', partition:'Partition number on each returned message. The engine receive result nests it under messages[].', messages:'Array of received records with data, key, topic, partition, offset, timestamp, headers and optional ackId.', queued:'True indicates local producer acceptance, not broker durability or downstream consumption.', deliveryConfirmed:'True only when the delivery path has completed its confirmation before returning. Check this instead of inferring delivery from queued.', publishLatencyMs:'Publisher activity latency; buffered mode measures enqueue/overhead, not end-to-end broker or consumer latency.',
+- messagingStyle:'Queue/topic design hint. The current engine primarily chooses destination kind from the operation; do not use this to turn a queue sender into a topic publisher.', messageType:'Editor message-type choice. The native send implementation creates text messages and JSON-encodes non-string input; the full listed message-type matrix is not implemented.', messageSelector:'Provider-side JMS selector expression over supported headers/properties. It does not query inside the JSON message body.', maxSessions:'Passed as a session-count option by the wrapper; current engine bridge does not create a configurable receiver-session pool from it.', flowLimit:'Passed by the wrapper but not enforced as an engine bridge in-flight limit. Do not rely on it as the only backpressure mechanism.', receiveTimeout:'Receive wait in milliseconds, default 30000 on the engine bridge path. A timeout can return an empty result; it need not throw a fault.', deliveryMode:'Persistent or Non-Persistent producer setting. Persistence still depends on broker configuration and is not an exactly-once business guarantee.', priority:'JMS priority from 0 to 9; default 4. Ordering and fairness are provider-dependent.', expiration:'Message time-to-live in milliseconds; zero means no producer-specified expiry.', correlationId:'Correlation identifier attached to the outgoing message. For replies use the request correlation ID, or its message ID when the request protocol requires that fallback.', replyTo:'Destination attached as JMSReplyTo. Request Reply creates a temporary queue when this is blank.', disableMessageId:'Editor option not forwarded to the current native sender; do not assume identifiers are disabled.', disableTimestamp:'Editor option not forwarded to the current native sender; do not assume timestamps are disabled.', dynamicProperties:'Object/JSON object of application properties. Current messaging code stringifies outgoing property values.', requestTimeout:'Editor request timeout; current engine bridge reads receiveTimeout for its actual wait, not this field. Verify the effective wait in your deployed archive.', temporaryReplyDestination:'Editor flag; the current native request bridge chooses a temporary queue based on replyTo being blank, not this flag.', durable:'Editor option not wired to a durable subscriber constructor in the native engine bridge. Offline topic retention cannot be assumed.', subscriptionName:'Intended durable subscription identity; current native engine consumer does not use it to create a durable subscription.', sharedSubscription:'Editor option not wired to a shared-subscription constructor in the current native engine bridge.',
++ messagingStyle:'Queue/topic design hint. The current engine primarily chooses destination kind from the operation; do not use this to turn a queue sender into a topic publisher.', messageType:'Editor message-type choice. The native send implementation creates text messages and JSON-encodes non-string input; the full listed message-type matrix is not implemented.', messageSelector:'Provider-side JMS selector expression over supported headers/properties. It does not query inside the JSON message body.', maxSessions:'Passed as a session-count option by the wrapper; current engine bridge does not create a configurable receiver-session pool from it.', flowLimit:'Passed by the wrapper but not enforced as an engine bridge in-flight limit. Do not rely on it as the only backpressure mechanism.', receiveTimeout:'Receive wait in milliseconds, default 30000 on the engine bridge path. A timeout can return an empty result; it need not throw a fault.', deliveryMode:'Persistent or Non-Persistent producer setting. Persistence still depends on broker configuration and is not an exactly-once business guarantee.', priority:'JMS priority from 0 to 9; default 4. Ordering and fairness are provider-dependent.', expiration:'Message time-to-live in milliseconds; zero means no producer-specified expiry.', correlationId:'Correlation identifier attached to the outgoing message. For replies use the request correlation ID, or its message ID when the request protocol requires that fallback.', replyTo:'Destination attached as JMSReplyTo. Request Reply creates a temporary queue when this is blank.', disableMessageId:'Editor option not forwarded to the current native sender; do not assume identifiers are disabled.', disableTimestamp:'Editor option not forwarded to the current native sender; do not assume timestamps are disabled.', dynamicProperties:'Object/JSON object of application properties. Current messaging code stringifies outgoing property values.', requestTimeout:'Maximum wait for a reply in milliseconds. Defaults to receiveTimeout or 30000.', temporaryReplyDestination:'Use a private temporary queue even if replyTo names a queue.', requestAckId:'Select the pending request using its original ackId when several requests are open in this job.', requestMessageId:'Provider message ID assigned to the outgoing request.', durable:'Editor option not wired to a durable subscriber constructor in the native engine bridge. Offline topic retention cannot be assumed.', subscriptionName:'Intended durable subscription identity; current native engine consumer does not use it to create a durable subscription.', sharedSubscription:'Editor option not wired to a shared-subscription constructor in the current native engine bridge.',
+ };
+ 
+ const families = {
+@@ -110,37 +111,37 @@
+   'Select EMS resource, browse the destination property, and configure selector and receive wait. Client acknowledgement exposes a handle, but acknowledgement timing depends on the runtime path. Session count and flow limit can be mapped from properties; neither is a proven bridge concurrency control.',
+   'queue = ${properties.messaging.inboundQueue}\nreceiveTimeout = 30000\nDownstream message = ${EMS-Receive.body}\nConfirm Message ackId = ${EMS-Receive.ackId}',
+   '{"body":{"id":"A100"},"headers":{"JMSMessageID":"<provider-id>"},"properties":{},"ackId":"<handle>","count":1}',
+-  'Important engine limitation: the one-shot receive bridge acknowledges client-mode delivery before closing, then the engine returns a local confirmation token. Confirm Message cannot undo that early provider acknowledgement. The direct Python listener uses a different persistent transport; do not transfer its guarantees to Studio/engine mode.',
++  'Client mode holds one delivery per live session until Confirm Message or Reply. Job exit releases unconfirmed work for redelivery under the broker policy. Rebuild the Java bridge when upgrading. Use Auto for batch Get only when immediate acknowledgement is acceptable.',
+   'Acceptance: publish while Run is active, verify automatic flow start, stop during processing and check broker redelivery. Do not approve loss-sensitive processing until acknowledgement timing is verified.'],
+  'ems/topic_subscriber': ['Receive a topic event','Use as a starter for topic messages. Topic delivery differs from queue competing-consumer behavior.',
+   'Select the EMS resource and topic property. Set selector only when necessary. The UI offers durable/shared options, but the native engine uses a regular consumer and does not wire these subscription constructors.',
+   'topic = ${properties.messaging.eventsTopic}\nDownstream message = ${EMS-Topic.body}',
+   '{"body":"event text","headers":{"JMSMessageID":"<provider-id>"},"properties":{},"count":1}',
+-  'Do not assume messages published while the subscriber is offline are retained. durable, subscriptionName and sharedSubscription are editor-only on the current native engine path. Client acknowledgement has the same early-ack limitation as Queue Receiver.',
++  'Client mode keeps the session open until confirmation or recovery. The native subscriber is non-durable. Messages published while it is offline may be lost. The durable, subscriptionName and sharedSubscription options do not enable offline retention.',
+   'Acceptance: test online delivery and offline publication separately. Record observed retention and redelivery rather than assuming durable subscription behavior.'],
+  'ems/send': ['Send a queue message','Use inside a task to send its mapped body to a queue.',
+-  'Select the EMS connection and set queue/destination explicitly. Map message, optional correlationId and application properties. The palette uses operation send; its current base editor contract omits some sender controls, so the supplemental field guide below describes runtime keys as well as editor fields.',
++  'Select the EMS connection and queue. Map the message, optional correlation ID and application properties.',
+   'message = ${input.order}\ndestination = ${properties.messaging.outboundQueue}\ncorrelationId = ${input.order.id}\ndeliveryMode = Persistent\npriority = 4\nexpiration = 0',
+   '{"messageId":"<provider-id>","destination":"orders.out","published":true,"senderReused":true}',
+   'Native send creates a text message; object bodies are JSON-encoded. Message-type, disable-message-ID and disable-timestamp editor options are not fully implemented by the bridge. A warm persistent sender can be faster than the first send; senderReused is diagnostic, not a delivery guarantee.',
+   'Acceptance: browse the test queue independently and verify text body, correlation and properties; compare first-send and warm-send timing under the same delivery policy.'],
+  'ems/publish': ['Publish a topic message','Use inside a task to broadcast a mapped body to the configured topic.',
+-  'Select the EMS connection, topic/destination property and message mapping. Operation publish selects topic semantics. Its current base editor contract omits some sender controls; use the supplemental runtime-key guide below.',
++  'Select the EMS connection and topic, then map the message. Publish uses topic semantics.',
+   'message = ${input.event}\ndestination = ${properties.messaging.eventsTopic}\ndeliveryMode = Persistent',
+   '{"messageId":"<provider-id>","destination":"events","published":true}',
+   'A successful topic publish does not establish delivery to every intended subscriber. Offline retention depends on a genuinely durable provider subscription; the native engine subscriber options do not implement that guarantee. Native text-message restrictions match Queue Sender.',
+   'Acceptance: attach two independent online subscribers, publish a unique event and check each body. Test offline behavior separately.'],
+  'ems/request_reply': ['Send a request and await a reply','Use when the task needs a synchronous response from another JMS application.',
+-  'Set the request destination and mapped message. Leave replyTo blank for a temporary reply queue. A fixed reply queue requires external correlation isolation; the current bridge does not install a correlation selector on that queue.',
++  'Select a temporary queue or set replyTo to a named queue. Named queues use a correlation selector. Use a unique correlation ID per outstanding request or leave it blank for automatic generation.',
+   'message = ${input.request}\ndestination = ${properties.messaging.requestQueue}\nreplyTo = <leave blank for a temporary queue>\ncorrelationId = ${input.request.id}',
+   '{"received":true,"body":{"accepted":true},"headers":{},"properties":{},"count":1}',
+-  'The engine wrapper uses receiveTimeout (default 30000 ms), not the displayed requestTimeout, for the actual reply wait. The temporaryReplyDestination flag is not consumed; blank replyTo controls temporary queue creation. Concurrent callers sharing a fixed reply queue can receive the wrong reply. A timeout can return received=false/count=0 rather than throw.',
+-  'Acceptance: test a successful reply, no reply, and concurrent requests. Use temporary reply queues until shared-destination correlation is qualified.'],
++  'Request timeout takes precedence over receive timeout. On timeout, branch on received=false and count=0. A timed-out request may already have reached the responder.',
++  'Acceptance: test successful replies, timeouts and concurrent requests with distinct correlation IDs on one shared reply queue.'],
+  'ems/reply': ['Send a response to a JMS request','Use after receiving a request whose reply destination and correlation information are available.',
+-  'Map the response body and explicit reply destination. For the engine path this is an outgoing send; it does not automatically derive destination from a listener context. Map the request correlation ID, or request message ID if that is the agreed protocol.',
+-  'message = ${input.response}\ndestination = ${properties.messaging.replyQueue}\ncorrelationId = ${EMS-Receive.headers.JMSCorrelationID}',
+-  '{"messageId":"<provider-id>","destination":"replies","published":true}',
+-  'The request JMSReplyTo value must be usable as a destination name before mapping it. Do not assume the generic headers object sets native JMS correlation/reply headers; use the dedicated correlationId and destination fields. A reply does not prove the requester received it.',
++  'Use Reply in the receiving job. The active request supplies the reply destination and correlation ID. Map requestAckId to disambiguate multiple requests. Without a pending request provide an explicit destination and correlation ID.',
++  'message = ${input.response}\nrequestAckId = ${EMS-Receive.ackId}',
++  '{"destination":"replies","published":true,"replied":true}',
++  'Reply on the live session acknowledges that delivery after sending. Do not confirm it again. Sending and acknowledgement are separate operations and the requester may have timed out.',
+   'Acceptance: send a unique correlation ID through a requester/responder pair and verify it on the response.'],
+  'sap/dynamic_connection': ['Open or close a stateful SAP session','Use when multiple RFC/BAPI activities must share one JCo context and an explicit commit/rollback boundary.',
+   'Select the SAP resource, connection mode and transactional setting. Bind secrets through properties. On the success path call Dynamic Connection again with terminateConnection=true and commitOnTerminate=true; on the error path terminate without commit.',
+--- a/backend/tests/test_activity_packs.py
++++ b/backend/tests/test_activity_packs.py
+@@ -4,7 +4,7 @@
+ import unittest
+ import uuid
+ from pathlib import Path
+-from unittest.mock import patch
++from unittest.mock import AsyncMock, MagicMock, patch
+ 
+ from fastapi.testclient import TestClient
+ 
+@@ -339,11 +339,18 @@
+             'receiveTimeout':'${properties.connections.ems.receiveTimeoutMs}',
+             'acknowledgeMode':'Client',
+         })
+-        with patch('app.runtime.execute_jms', return_value=bridge_output) as bridge:
++        listener = MagicMock()
++        listener.next_event = AsyncMock(side_effect=[
++            dict(bridge_output, deliveryId='delivery-42'),
++            {'event': 'settled', 'deliveryId': 'delivery-42'},
++        ])
++        with patch('app.runtime.start_jms_listener', return_value=listener) as bridge:
+             received = asyncio.run(self.runtime.execute(receiver, context))
+         bridge.assert_called_once()
+-        _, operation, destination, _, options = bridge.call_args.args
+-        self.assertEqual((operation, destination), ('receive', 'orders.dev'))
++        _, destination, options = bridge.call_args.args
++        self.assertEqual(destination, 'orders.dev')
++        self.assertTrue(options['reportSettlement'])
++        listener.acknowledge.assert_not_called()
+         self.assertEqual((options['maxSessions'], options['flowLimit'], options['receiveTimeout']), (3, 25, 4500))
+         self.assertEqual(received['body'], {'orderId':42})
+         self.assertIn(received['ackId'], self.runtime.acknowledgements)
+@@ -354,6 +361,7 @@
+         ), context))
+         self.assertTrue(confirmed['confirmed'])
+         self.assertEqual(confirmed['technologies'], ['ems'])
++        listener.acknowledge.assert_called_once_with('delivery-42', True)
+ 
+     def test_confirm_reports_a_missing_acknowledgement_handle(self):
+         context = {'input': {}, 'last': {}, 'vars': {}, 'resources': {}, 'properties': {}}
+--- a/backend/tests/test_messaging_throughput.py
++++ b/backend/tests/test_messaging_throughput.py
+@@ -46,6 +46,11 @@
+         native = {'received': True, 'body': '1', 'messages': [
+             {'body': str(i), 'headers': {'JMSMessageID': str(i)}, 'properties': {'n': i}}
+             for i in range(3)], 'count': 3}
++        listener = MagicMock()
++        listener.next_event = AsyncMock(side_effect=[
++            dict(native, deliveryId='batch'),
++            {'event': 'settled', 'deliveryId': 'batch'},
++        ])
+         async def exercise():
+             runtime = WorkflowRuntime()
+             result = await runtime.messaging('jms', {'resourceId': 'c', 'operation': 'get_queue_message',
+@@ -55,10 +60,14 @@
+             self.assertEqual([x['data'] for x in result['messages']], [0, 1, 2])
+             self.assertEqual(result['count'], 3)
+             self.assertEqual(len(set(result['ackIds'])), 3)
+-        with patch('app.runtime.execute_jms', return_value=native) as invoke:
+-            asyncio.run(exercise())
+-        self.assertEqual(invoke.call_args.args[1], 'receive')
+-        self.assertEqual(invoke.call_args.args[-1]['maxMessages'], 3)
++            await runtime.confirm_messages(result['ackIds'][:2])
++            listener.acknowledge.assert_not_called()
++            await runtime.confirm_messages(result['ackIds'][2])
++            listener.acknowledge.assert_called_once_with('batch', True)
++        with patch('app.runtime.start_jms_listener', return_value=listener) as invoke:
++            asyncio.run(exercise())
++        self.assertEqual(invoke.call_args.args[1], 'qa')
++        self.assertEqual(invoke.call_args.args[-1]['clientBatchSize'], 3)
+ 
+     def test_jms_request_reply_and_empty_get_remain_distinct(self):
+         async def exercise():

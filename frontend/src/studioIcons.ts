@@ -28,7 +28,9 @@ export function builtInActivityLabel(activity: CatalogActivity, catalog: Readonl
 }
 
 const connectionIcons: Record<string, string> = {
-  http: "http.png", ftp: "ftp.png", sftp: "sftp.png", ems: "ems.png",
+  http: "http.png", http_client: "http-request.svg", http_server: "http-listener.svg",
+  ftp: "ftp.png", sftp: "sftp.png", ems: "ems-queue-receiver.svg",
+  trading_partner: "trading-partner.svg",
   jms: "jms-connection.svg", jdbc: "JDBC-Query.png", snowflake: "snowflake.svg",
 };
 const vendorIcons: Record<string, string> = {
@@ -36,10 +38,10 @@ const vendorIcons: Record<string, string> = {
   sap: "sap.svg", sap_tid: "sap.svg",
 };
 
-// Shared by the connection creation menu and Project Explorer. Bundled SVGs
+// Shared by the connection menu, editor and Project Explorer. Bundled SVGs
 // use content-based URLs, so an older public copy cannot mask a new drawing.
-export function connectionIconUrl(type: string): string | undefined {
-  const key = ["http_client", "http_server"].includes(type) ? "http" : type;
+export function connectionIconUrl(type: string, role?: string): string | undefined {
+  const key = type === "http" && (role === "client" || role === "server") ? `http_${role}` : type;
   if (vendorIcons[key]) return `/vendor-logos/${vendorIcons[key]}`;
   return connectionIcons[key] ? activityIconUrl(connectionIcons[key]) : undefined;
 }

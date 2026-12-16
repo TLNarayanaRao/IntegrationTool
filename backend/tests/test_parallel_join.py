@@ -10,6 +10,7 @@ from app.flow_graph import parallel_join, parallel_plan
 from app.models import ProcessDefinition, Project
 from app.runtime import WorkflowRuntime
 from tests.test_engine_export import compiler
+from app.raw_python import engine_python_files
 
 
 def graph(nested=False):
@@ -183,31 +184,22 @@ class ParallelJoinTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan['branches'], targets)
         self.assertLessEqual(edges.visits, len(edges) * 3)
 
-    def test_exported_direct_and_engine_join_once(self):
+    def test_exported_engine_join_once(self):
         project = {'id': 'join', 'name': 'Join', 'resources': [], 'schemas': [],
                    'tasks': [{**partial_graph().model_dump(), 'kind': 'starter'}]}
-        for export in (compiler.raw_python_files, compiler.engine_python_files):
-            with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as directory:
-                for name, body in export(project, {'local': []}).items():
-                    path = Path(directory) / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(body)
-                # Count execution of shared Join/End with the packaged runtime.
-                if export == compiler.raw_python_files:
-                    script = ('import asyncio, importlib; from application.core import Context; '
-                              'from application.main import TASKS; task=importlib.import_module(TASKS["main"].__module__); '
-                              'seen=[]; original=task.execute_with_policy; '
-                              'exec("async def execute(*args, **kwargs):\\n seen.append(args[3]); return await original(*args, **kwargs)"); '
-                              'task.execute_with_policy=execute; '
-                              'asyncio.run(task.run(Context({}, {}, {}))); '
-                              'assert all(seen.count(name)==1 for name in ("Inner", "Join", "End")), seen')
-                else:
-                    script = ('import asyncio; from application.engine.runtime import WorkflowRuntime; '
-                              'from application.engine.models import ProcessDefinition; '
-                              f'p=ProcessDefinition.model_validate({partial_graph().model_dump()!r}); '
-                              'r=WorkflowRuntime(); result=asyncio.run(r.run(p, {})); '
-                              'assert result.status=="completed", result.logs; '
-                              'starts=[x.get("runtimeActivityId") for x in result.logs if x.get("message", "").startswith("Activity started:")]; '
-                              'assert all(starts.count(name)==1 for name in ("Inner", "Join", "End")), starts')
-                result = subprocess.run([sys.executable, '-c', script], cwd=directory, capture_output=True, text=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        export = compiler.engine_python_files
+        with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as directory:
+            for name, body in export(project, {'local': []}).items():
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+            # Count execution of shared Join/End with the packaged runtime.
+            script = ('import asyncio; from application.engine.runtime import WorkflowRuntime; '
+                          'from application.engine.models import ProcessDefinition; '
+                          f'p=ProcessDefinition.model_validate({partial_graph().model_dump()!r}); '
+                          'r=WorkflowRuntime(); result=asyncio.run(r.run(p, {})); '
+                          'assert result.status=="completed", result.logs; '
+                          'starts=[x.get("runtimeActivityId") for x in result.logs if x.get("message", "").startswith("Activity started:")]; '
+                          'assert all(starts.count(name)==1 for name in ("Inner", "Join", "End")), starts')
+            result = subprocess.run([sys.executable, '-c', script], cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

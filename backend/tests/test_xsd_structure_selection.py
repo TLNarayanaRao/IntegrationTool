@@ -169,8 +169,8 @@ class XsdStructureSelectionTests(unittest.TestCase):
             if session:client.post(f'/api/debug/{session}/action',json={'action':'stop'})
             client.delete('/api/projects/xsd-selection-e2e')
 
-    def test_selected_source_view_links_validation_in_both_archives(self):
-        from app.raw_python import raw_python_files,engine_python_files
+    def test_selected_source_view_links_validation_in_engine_python(self):
+        from app.raw_python import engine_python_files
         contract=next(case['text'] for case in self.cases if case['name']=='itemEnterpriseViewModel')
         xml='<itemEnterpriseViewModel xmlns="'+NS+'"><itemEnterpriseViewModel/></itemEnterpriseViewModel>'
         project={'id':'selected-view','name':'Selected-View','resources':[],'tasks':[{
@@ -181,11 +181,11 @@ class XsdStructureSelectionTests(unittest.TestCase):
                     'mappings':[{'target':'value','source':'${coerced.selected}'}]}},
                 {'id':'e','name':'End','type':'end','config':{}}],
             'transitions':[{'id':'sm','source':'s','target':'m'},{'id':'me','source':'m','target':'e'}]}]}
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                for name,data in compiler(project,{'local':[]}).items():
-                    file=Path(folder)/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(data)
-                result=subprocess.run([sys.executable,'-m','application.main','--task','main','--input',json.dumps({'document':xml})],
-                    cwd=folder,text=True,capture_output=True,timeout=45)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                self.assertEqual(json.loads(result.stdout),{'value':{'itemEnterpriseViewModel':''}})
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            for name,data in compiler(project,{'local':[]}).items():
+                file=Path(folder)/name;file.parent.mkdir(parents=True,exist_ok=True);file.write_bytes(data)
+            result=subprocess.run([sys.executable,'-m','application.main','--task','main','--input',json.dumps({'document':xml})],
+                cwd=folder,text=True,capture_output=True,timeout=45)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertEqual(json.loads(result.stdout),{'value':{'itemEnterpriseViewModel':''}})

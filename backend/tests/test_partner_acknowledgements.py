@@ -182,7 +182,7 @@ class PartnerAcknowledgementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'syntax error code'):
             edi_ack.generate(EDIFACT, {**config, 'ackDecisions': [{'controlNumber': '1', 'accepted': False}]})
 
-    def test_async_wire_callbacks_in_run_debug_and_both_python_formats(self):
+    def test_async_wire_callbacks_in_run_debug_and_engine_python(self):
         parity = _parity()
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'MINA_AS2_LEDGER_FILE': str(Path(root) / 'ledger.sqlite3')}):
             local_cert, local_key = identity(root, 'sender')
@@ -277,12 +277,13 @@ class PartnerAcknowledgementTests(unittest.TestCase):
                     expected = {'status': 'processed', 'receiptMode': 'asynchronous'}
                     try:
                         parity.assert_studio(project, {'edi': X12}, expected)
-                        parity.assert_exports(project, {'edi': X12}, expected)
+                        self.assertEqual(len(received), 2, 'Expected one callback per Run and Debug execution')
+                        parity.assert_exports(project, {'edi': X12}, expected, test_zip=True)
                     except AssertionError:
                         if failed:
                             raise failed[0]
                         raise
-                    self.assertEqual(len(received), 5)
+                    self.assertEqual(len(received), 4, 'Expected one more callback each from extracted Python and .pympkg')
                     callback_flow = flow([('Callback', {'operation': 'as2_mdn_receive', 'resourceId': 'A'})],
                                          [partner('A', a)], {'status': '${last.status}', 'duplicate': '${last.duplicate}'})
                     parity.assert_studio(callback_flow, received[0], {'status': 'processed', 'duplicate': True})

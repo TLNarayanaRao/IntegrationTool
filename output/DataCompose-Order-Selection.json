@@ -1,0 +1,215 @@
+{
+  "id": "order-selection-demo",
+  "name": "DataCompose-Order-Selection",
+  "resources": [],
+  "tasks": [
+    {
+      "id": "main",
+      "name": "Prioritize-Orders",
+      "kind": "subtask",
+      "groups": [],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "config": {},
+          "position": {
+            "x": 100,
+            "y": 130
+          }
+        },
+        {
+          "id": "Select-Orders",
+          "name": "Select-Orders",
+          "type": "mapper",
+          "config": {
+            "mappings": [
+              {
+                "target": "dispatch",
+                "source": "pluck(sortBy(filterBy(default(${last.lines}, [{\"sku\":\"A\",\"qty\":0},{\"sku\":\"B\",\"qty\":2},{\"sku\":\"C\",\"qty\":5},{\"sku\":\"D\"}]), \"qty\", \"gt\", 0), \"qty\", \"desc\"), \"sku\")"
+              },
+              {
+                "target": "review",
+                "source": "partitionBy(default(${last.lines}, [{\"sku\":\"A\",\"qty\":0},{\"sku\":\"B\",\"qty\":2},{\"sku\":\"C\",\"qty\":5},{\"sku\":\"D\"}]), \"qty\", \"gt\", 0)"
+              }
+            ],
+            "sampleInput": {
+              "lines": [
+                {
+                  "sku": "A",
+                  "qty": 0
+                },
+                {
+                  "sku": "B",
+                  "qty": 2
+                },
+                {
+                  "sku": "C",
+                  "qty": 5
+                },
+                {
+                  "sku": "D"
+                }
+              ]
+            },
+            "sourceSchema": {
+              "type": "object",
+              "properties": {
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "sku": {
+                        "type": "string"
+                      },
+                      "qty": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "targetSchema": {
+              "type": "object",
+              "properties": {
+                "dispatch": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "review": {
+                  "type": "object",
+                  "properties": {
+                    "matched": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sku": {
+                            "type": "string"
+                          },
+                          "qty": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "unmatched": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sku": {
+                            "type": "string"
+                          },
+                          "qty": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "testCases": [
+              {
+                "name": "Order-priority",
+                "input": {
+                  "lines": [
+                    {
+                      "sku": "A",
+                      "qty": 0
+                    },
+                    {
+                      "sku": "B",
+                      "qty": 2
+                    },
+                    {
+                      "sku": "C",
+                      "qty": 5
+                    },
+                    {
+                      "sku": "D"
+                    }
+                  ]
+                },
+                "expected": {
+                  "dispatch": [
+                    "C",
+                    "B"
+                  ],
+                  "review": {
+                    "matched": [
+                      {
+                        "sku": "B",
+                        "qty": 2
+                      },
+                      {
+                        "sku": "C",
+                        "qty": 5
+                      }
+                    ],
+                    "unmatched": [
+                      {
+                        "sku": "A",
+                        "qty": 0
+                      },
+                      {
+                        "sku": "D"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "Bad-quantity",
+                "input": {
+                  "lines": [
+                    {
+                      "sku": "X",
+                      "qty": "bad"
+                    }
+                  ]
+                },
+                "expectedError": "expected number"
+              }
+            ]
+          },
+          "position": {
+            "x": 320,
+            "y": 130
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "config": {},
+          "position": {
+            "x": 540,
+            "y": 130
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "a",
+          "source": "Start",
+          "target": "Select-Orders"
+        },
+        {
+          "id": "b",
+          "source": "Select-Orders",
+          "target": "End"
+        }
+      ],
+      "package_path": "Default"
+    }
+  ],
+  "active_task_id": "main"
+}

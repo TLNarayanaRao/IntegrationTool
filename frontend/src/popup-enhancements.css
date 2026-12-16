@@ -35,6 +35,7 @@
 .connection-dialog { width: min(760px, 94vw); height: min(90vh, 820px); }
 .connection-dialog > header { min-height: 58px; padding-inline: 20px; }
 .connection-dialog-title { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.connection-dialog-title > img.resource-vendor-icon { width: 30px !important; height: 30px !important; object-fit: contain; flex: none; }
 .connection-dialog-title > svg { width: 24px; height: 24px; padding: 4px; color: var(--accent); border: 1px solid color-mix(in srgb,var(--accent) 50%,var(--line)); border-radius: 8px; background: color-mix(in srgb,var(--accent) 12%,transparent); }
 .connection-dialog-title > span { display: flex; flex-direction: column; gap: 3px; }
 .connection-dialog-title small { color: var(--muted); font-size: 9px; font-weight: 400; }

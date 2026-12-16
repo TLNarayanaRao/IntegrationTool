@@ -706,7 +706,7 @@ class DebugManager:
         mocked = '_mockOutput' in state
         try:
             if self.step_into_calls and activity.type == 'call_task' and not mocked:
-                config = self.runtime.resolve_activity_config(activity, ctx)
+                config = await self.runtime.resolve_execution_config(activity, ctx)
                 dynamic_id = self.runtime.resolve(config.get('dynamicTaskId', ''), ctx)
                 target_id = str(dynamic_id or config.get('taskId') or '').strip()
                 target = find_subtask(project.tasks, target_id, caller_id=task.id)

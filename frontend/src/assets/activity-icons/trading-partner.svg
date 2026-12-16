@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>Trading partner</title>
+  <rect x="2" y="3" width="44" height="42" rx="10" fill="#142c49" stroke="#73c9ef" stroke-width="2"/>
+  <path d="M8 15h22l-5-5m5 5-5 5" fill="none" stroke="#7be8ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M40 33H18l5-5m-5 5 5 5" fill="none" stroke="#72edb6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="38" cy="15" r="4" fill="#7be8ff"/>
+  <circle cx="10" cy="33" r="4" fill="#72edb6"/>
+</svg>

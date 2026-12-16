@@ -1,3 +1,4 @@
+import { archiveFormats, savedArchiveFormat, archiveName, changeArchivePath, destinationError } from "./archiveFormats";
 import ExecutionDock from "./ExecutionDock";
 import ExecutionHistory from "./ExecutionHistory";
 import { debugShortcut, debugShortcuts } from "./debugShortcuts";
@@ -430,8 +431,8 @@ function IntegrationApplicationIcon(props: React.SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
-const ResourceVendorIcon = ({ type }: { type: string }) => {
-  const src = connectionIconUrl(type);
+const ResourceVendorIcon = ({ type, role }: { type: string; role?: string }) => {
+  const src = connectionIconUrl(type, role);
   return src ? <img className={`resource-vendor-icon resource-${type}`} src={src} alt=""/> : <Database/>;
 };
 const packs: { name: string; icon: any; items: Def[] }[] = [
@@ -3269,11 +3270,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const exportProject = () => saveProjectFile("package");
   const saveJsonFile = () => saveProjectFile("json");
-  const regularPackageFormat = (requested: string) =>
-    [requested, project.packaging?.format].find(format => ["mpkg", "ifpkg", "zip", "tar.gz", "ear"].includes(format)) ?? "mpkg";
   const validatePackage = async (settings: Record<string, any>, action: "Package" | "Deployment") => {
     let scope: PackageValidationScope | undefined;
-    if (["python", "python-engine", "python-direct"].includes(settings.format)) {
+    if (savedArchiveFormat(settings.format).id === "python-engine") {
       const response = await fetch(`/api/projects/${project.id}/package/scope`, {
         method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({
           project, starterTaskIds: settings.starterTaskIds,
@@ -3296,20 +3295,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     try {
       await validatePackage(settings, "Package");
       const { credential, secretsText, controlPlaneUrl, caCertificatePath, outputPath, format: requestedFormat, ...persistedSettings } = settings;
-      // Python source export is an explicit one-off action. Never persist it
-      // as the project's default archive format, or normal Export would
-      // unexpectedly create another Python archive.
-      const regularFormat = regularPackageFormat(requestedFormat);
-      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
+      const selectedFormat = savedArchiveFormat(requestedFormat).id;
+      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: selectedFormat } };
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(detail.detail || `Unable to save packaging configuration (HTTP ${saved.status}).`); }
       setProject(normalizeProject(await saved.json()));
       const selectedEnvironments = settings.environments?.length ? settings.environments : [settings.environment || project.active_environment];
-      const query = new URLSearchParams({ target: settings.target, environments: selectedEnvironments.join(","), starters: (settings.starterTaskIds || []).join(","), archive: settings.format, artifacts: settings.artifacts.join(",") });
+      const query = new URLSearchParams({ target: settings.target, environments: selectedEnvironments.join(","), starters: (settings.starterTaskIds || []).join(","), archive: settings.format, artifacts: settings.format.startsWith("python") ? "" : settings.artifacts.join(",") });
       const response = await fetch(`/api/projects/${project.id}/package?${query}`);
       if (!response.ok) { const detail = await response.json().catch(() => ({})); throw new Error(detail.detail || `Package generation failed (HTTP ${response.status}). Check the project log for details.`); }
       const blob = await response.blob(), disposition = response.headers.get("content-disposition") || "";
-      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || `${settings.artifact_name}-${settings.version}-${settings.target}${settings.format === "python-direct" ? "-direct" : ""}.${settings.format.startsWith("python") ? "pympkg" : settings.format}`;
+      const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || archiveName(settings.artifact_name, settings.version, settings.target, settings.format);
       if (window.minaDesktop) {
         const filePath = await window.minaDesktop.saveFile({ path: outputPath?.trim() || undefined, filename, bytes: new Uint8Array(await blob.arrayBuffer()), filters: [{ name: "MINA Deployment Package", extensions: [filename.endsWith(".tar.gz") ? "tar.gz" : filename.split(".").pop() || "mpkg"] }] });
         if (!filePath) return;
@@ -3330,15 +3326,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       catch { throw new Error("Deployment secrets must be a JSON object of property names and values."); }
       if (!secrets || Array.isArray(secrets) || typeof secrets !== "object") throw new Error("Deployment secrets must be a JSON object.");
       const { credential, secretsText, controlPlaneUrl, caCertificatePath, format: requestedFormat, ...persistedSettings } = settings;
-      const regularFormat = regularPackageFormat(requestedFormat);
-      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: regularFormat } };
+      const selectedFormat = savedArchiveFormat(requestedFormat).id;
+      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: selectedFormat } };
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) throw new Error("Unable to save packaging configuration.");
       setProject(normalizeProject(await saved.json()));
       const response = await fetch(`/api/projects/${project.id}/package/deploy`, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
           target: settings.target, environments: settings.environments, starterTaskIds: settings.starterTaskIds,
-          archive: settings.format, artifacts: settings.artifacts, controlPlaneUrl, credential,
+          archive: settings.format, artifacts: settings.format.startsWith("python") ? [] : settings.artifacts, controlPlaneUrl, credential,
           verifyTls: settings.verifyTls, caCertificatePath, teamId: settings.teamId || null,
           deploymentEnvironment: settings.deploymentEnvironment, dataPlaneId: settings.dataPlaneId,
           capabilityId: settings.capabilityId || null, namespace: settings.namespace,
@@ -3705,7 +3701,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       return null;
     } finally { setWorkStatus(""); }
   };
-  const importFromFileSystem = async (fileType?: "mpackage" | "mpkg" | "legacy" | "ifproject" | "ifpackage" | "ifpkg" | "zip" | "json" | "bwp") => {
+  const importFromFileSystem = async (fileType?: "mpackage" | "mpkg" | "legacy" | "ifproject" | "ifpackage" | "zip" | "json" | "bwp") => {
     setWorkStatus("Opening project from filesystem…");
     try {
       if (window.minaDesktop) {
@@ -3730,7 +3726,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const picker = (window as any).showOpenFilePicker;
       if (!picker) { fileInput.current?.click(); return; }
       try {
-        const [handle] = await picker.call(window, { multiple: false, types: [{ description: "MINA Project", accept: { "application/zip": [".mpackage", ".mpkg", ".ifproject", ".ifpackage", ".ifpkg", ".zip"], "application/json": [".json"], "application/xml": [".bwp"] } }] });
+        const [handle] = await picker.call(window, { multiple: false, types: [{ description: "MINA Project", accept: { "application/zip": [".mpackage", ".mpkg", ".ifproject", ".ifpackage", ".zip"], "application/json": [".json"], "application/xml": [".bwp"] } }] });
         const file = await handle.getFile();
         await importProject(file, handle);
       } catch (error: any) {
@@ -3771,7 +3767,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (!type) { setExportSourceOpen(true); return; }
     if (type === "folder") { void exportProjectFolder(); return; }
     if (type === "json") { void saveJsonFile(); return; }
-    if (type === "mpkg" || type === "ifpkg") { setPackageOpen(true); return; }
+    if (type === "mpkg") { setPackageOpen(true); return; }
     void saveProjectFile("package", type);
   };
   const deleteCurrent = async () => {
@@ -4495,7 +4491,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "resource", id: r.id, path: packagePath(r.package_path), x: e.clientX, y: e.clientY }); }}
                     onClick={() => navigateTo({ kind: "resource", id: r.id })}
                   >
-                    <ResourceVendorIcon type={r.type}/>
+                    <ResourceVendorIcon type={r.type} role={r.config?.connectorMode}/>
                     <span className="explorer-item-name" title={r.name}>{r.name}</span>
                     <small>{r.type}</small>
                   </button>
@@ -5146,7 +5142,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         hidden
         ref={fileInput}
         type="file"
-        accept=".mpackage,.mpkg,.ifproject,.ifpackage,.ifpkg,.zip,.json,.bwp"
+        accept=".mpackage,.mpkg,.ifproject,.ifpackage,.zip,.json,.bwp"
         onChange={event => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
@@ -5410,7 +5406,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
         />
       )}
-      {packageOpen && <PackageDialog packaging={project.packaging} environments={Object.keys(project.properties)} properties={project.properties} tasks={project.tasks} onClose={() => setPackageOpen(false)} onPackage={buildDeploymentPackage} onDeploy={deployDeploymentPackage}/>}
+      {packageOpen && <PackageDialog key={project.id} packaging={project.packaging} environments={Object.keys(project.properties)} properties={project.properties} tasks={project.tasks} onClose={() => setPackageOpen(false)} onPackage={buildDeploymentPackage} onDeploy={deployDeploymentPackage}/>}
       {groupEditor && (groupEditor === "new" ? newGroup : task.groups?.some(item => item.id === groupEditor)) && <GroupEditor key={groupEditor === "new" ? newGroup?.draft.id : groupEditor}
         isNew={groupEditor === "new"} group={groupEditor === "new" ? newGroup?.draft : (task.groups || []).find(item => item.id === groupEditor)}
         groups={(task.groups || []).map(item => groupEditor === "new" && newGroup?.children.includes(item.id)
@@ -6649,14 +6645,16 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
   const initialChoices = deploymentArtifactChoices[initialTarget] || deploymentArtifactChoices["on-prem"];
   const savedArtifacts = Array.isArray(packaging?.artifacts) ? packaging.artifacts.filter((key: string) => initialChoices.some((choice) => choice.key === key)) : [];
   const secretValuesFor = (environment: string) => Object.fromEntries((properties?.[environment] || []).filter((property: any) => /password|passwd|secret|token|private.?key|credential|service.?account/i.test(String(property.key)) && property.value !== undefined && property.value !== null && String(property.value) !== "").map((property: any) => [property.key, String(property.value)]));
-  const initialDeploymentEnvironment = packaging?.environment || environments[0] || "local";
+  const savedProfiles = environments.filter((name: string) => packaging?.environments?.includes(name));
+  const profiles = savedProfiles.length ? savedProfiles : [packaging?.environment, "production", environments[0]].filter(name => environments.includes(name)).slice(0, 1);
+  const initialDeploymentEnvironment = [packaging?.deploymentEnvironment, packaging?.environment].find(name => profiles.includes(name)) || profiles[0] || "";
   const [draft, setDraft] = useState<any>({
     artifact_name: packaging?.artifact_name || "integration-application",
     version: packaging?.version || "1.0.0",
     target: initialTarget,
     starterTaskIds: Array.isArray(packaging?.starterTaskIds) && packaging.starterTaskIds.length ? packaging.starterTaskIds.filter((id: string) => starterTasks.some((task: Task) => task.id === id)) : starterTasks.map((task: Task) => task.id),
-    environments: Array.isArray(packaging?.environments) && packaging.environments.length ? packaging.environments.filter((name: string) => environments.includes(name)) : [packaging?.environment || "production"].filter((name: string) => environments.includes(name)),
-    format: ["mpkg", "ifpkg", "zip", "tar.gz", "ear"].includes(packaging?.format) ? packaging.format : "mpkg",
+    environments: profiles,
+    format: savedArchiveFormat(packaging?.format).id,
     outputPath: "",
     artifacts: savedArtifacts.length ? savedArtifacts : initialChoices.map((choice) => choice.key),
     image: packaging?.image || "",
@@ -6676,7 +6674,7 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
     verifyTls: true,
     caCertificatePath: "",
     teamId: "",
-    deploymentEnvironment: packaging?.environment || environments[0] || "local",
+    deploymentEnvironment: initialDeploymentEnvironment,
     dataPlaneId: initialTarget === "cloud" ? "" : "localhost",
     capabilityId: "",
     namespace: "default",
@@ -6686,14 +6684,29 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
   const [error, setError] = useState("");
   const [targetCatalog, setTargetCatalog] = useState<any>({ dataPlanes: [], capabilities: [] });
   const [discovering, setDiscovering] = useState(false);
-  const update = (key: string, value: any) => setDraft((current: any) => ({ ...current, [key]: value }));
+  const update = (key: string, value: any) => {
+    const reset = ["controlPlaneUrl", "credential", "teamId", "verifyTls", "caCertificatePath"].includes(key);
+    if (reset) setTargetCatalog({ dataPlanes: [], capabilities: [] });
+    setDraft((current: any) => ({ ...current, [key]: value, ...(reset ? { capabilityId: "" } : {}) }));
+  };
   const updateDeploymentEnvironment = (value: string) => setDraft((current: any) => ({ ...current, deploymentEnvironment: value, secretsText: JSON.stringify(secretValuesFor(value), null, 2) }));
-  const chooseTarget = (target: string) => setDraft((current: any) => ({ ...current, target, artifacts: deploymentArtifactChoices[target].map((choice) => choice.key) }));
+  const chooseTarget = (target: string) => setDraft((current: any) => current.target === target ? current : ({ ...current, target, dataPlaneId: target === "cloud" ? "" : "localhost", namespace: "default", capabilityId: "", artifacts: deploymentArtifactChoices[target].map((choice) => choice.key) }));
   const toggleArtifact = (key: string) => setDraft((current: any) => ({ ...current, artifacts: current.artifacts.includes(key) ? current.artifacts.filter((value: string) => value !== key) : [...current.artifacts, key] }));
-  const toggleEnvironment = (name: string) => setDraft((current: any) => ({ ...current, environments: current.environments.includes(name) ? current.environments.filter((value: string) => value !== name) : [...current.environments, name] }));
+  const changeProfiles = (names: string[]) => {
+    const deploymentEnvironment = names.includes(draft.deploymentEnvironment) ? draft.deploymentEnvironment : names[0] || "";
+    setDraft((current: any) => ({ ...current, environments: names, deploymentEnvironment,
+      ...(current.deploymentEnvironment === deploymentEnvironment ? {} : { secretsText: JSON.stringify(secretValuesFor(deploymentEnvironment), null, 2) }) }));
+  };
+  const toggleEnvironment = (name: string) => changeProfiles(draft.environments.includes(name) ? draft.environments.filter((value: string) => value !== name) : [...draft.environments, name]);
   const toggleStarter = (id: string) => setDraft((current: any) => ({ ...current, starterTaskIds: current.starterTaskIds.includes(id) ? current.starterTaskIds.filter((value: string) => value !== id) : [...current.starterTaskIds, id] }));
-  const extension = draft.format.startsWith("python") ? "pympkg" : draft.format;
-  const archiveFilename = `${draft.artifact_name || "integration-application"}-${draft.version || "1.0.0"}-${draft.target}.${extension}`;
+  const selectedFormat = savedArchiveFormat(draft.format);
+  const { extension } = selectedFormat;
+  const pythonArchive = extension === "pympkg";
+  const archiveFilename = archiveName(draft.artifact_name || "integration-application", draft.version || "1.0.0", draft.target, draft.format);
+  const changeFormat = (format: string) => {
+    setError("");
+    setDraft((current: any) => ({ ...current, format, outputPath: changeArchivePath(current.outputPath, current.format, format) }));
+  };
   const browseArchiveOutput = async () => {
     if (!window.minaDesktop?.selectArchiveOutput) return;
     setError("");
@@ -6701,7 +6714,7 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
       const selected = await window.minaDesktop.selectArchiveOutput({
         title: "Choose archive output file",
         filename: archiveFilename,
-        filters: [{ name: draft.format === "ear" ? "EAR archive" : "MINA archive", extensions: [extension] }],
+        filters: [{ name: selectedFormat.label, extensions: [extension] }],
       });
       if (selected) update("outputPath", selected);
     } catch (failure: any) {
@@ -6721,6 +6734,8 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
   const deployableNamespaces = namespacesFor(selectedPlane);
   const compatibleCapabilities = runtimeCapabilitiesFor(draft.dataPlaneId).filter((capability: any) => capability.namespace === draft.namespace);
   const discoverTargets = async () => {
+    const invalid = destinationError(draft.controlPlaneUrl);
+    if (invalid) { setError(invalid); return; }
     setError(""); setDiscovering(true);
     const controller = new AbortController(), timeout = window.setTimeout(() => controller.abort(), 20000);
     try {
@@ -6746,65 +6761,76 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
     } catch (failure: any) { setError(failure?.name === "AbortError" ? "Control Plane target discovery timed out after 20 seconds." : failure?.message || "Unable to load Control Plane targets."); }
     finally { window.clearTimeout(timeout); setDiscovering(false); }
   };
-  const build = async (deploy = false, pythonArchive = false) => {
+  const build = async (deploy: boolean) => {
+    if (busy || discovering) return;
     setError("");
     const artifactName = studioObjectName(draft.artifact_name);
     if (!artifactNamePattern.test(artifactName)) { setError("Artifact name may contain letters, numbers, dots, dashes, and underscores."); return; }
     if (!/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(draft.version.trim())) { setError("Use a semantic version such as 1.0.0 or 1.0.0-beta.1."); return; }
-    if (!pythonArchive && draft.format !== "python-engine" && !draft.artifacts.length) { setError("Select at least one deployment artifact."); return; }
+    if (selectedFormat.id !== draft.format) { setError("Choose a supported archive format."); return; }
+    if (!pythonArchive && !draft.artifacts.length) { setError("Select at least one deployment artifact."); return; }
     if (!draft.environments.length) { setError("Select at least one environment profile."); return; }
     if (!draft.starterTaskIds.length) { setError("Select at least one Starter Task to package."); return; }
     const requestedExtension = `.${extension}`;
-    if (!deploy && !pythonArchive && draft.outputPath.trim() && !draft.outputPath.trim().toLowerCase().endsWith(requestedExtension.toLowerCase())) { setError(`Archive output file must end with ${requestedExtension}.`); return; }
-    if (deploy && discovering) { setError("Wait for deployment target discovery to finish before deploying."); return; }
-    if (deploy && !/^https?:\/\//i.test(draft.controlPlaneUrl.trim())) { setError("Enter the Control Plane URL, including http:// or https://."); return; }
-    if (deploy && !draft.dataPlaneId.trim()) { setError("Enter the target data-plane ID."); return; }
+    if (!deploy && draft.outputPath.trim() && (!draft.outputPath.trim().toLowerCase().endsWith(requestedExtension) || draft.outputPath.trim().split(/[\\/]/).pop().length <= requestedExtension.length)) { setError(`Archive output file must end with ${requestedExtension}.`); return; }
+    if (deploy) {
+      const invalid = destinationError(draft.controlPlaneUrl);
+      if (invalid) { setError(invalid); return; }
+      if (!draft.dataPlaneId.trim() || (compatiblePlanes.length && !selectedPlane)) { setError("Choose a data plane for the selected target."); return; }
+      if (!draft.namespace.trim() || (deployableNamespaces.length && !deployableNamespaces.includes(draft.namespace))) { setError("Choose a valid destination namespace."); return; }
+      const count = draft.target === "cloud" ? draft.replicas : draft.instances;
+      if (!Number.isInteger(count) || count < 1) { setError("Enter a positive whole number of instances or replicas."); return; }
+    }
     if (deploy && !draft.environments.includes(draft.deploymentEnvironment)) { setError("Choose one of the packaged environment profiles for deployment."); return; }
     setBusy(true);
-    const request = { ...draft, artifact_name: artifactName, format: pythonArchive ? "python-direct" : draft.format };
-    // A workstation output path is relevant only to a standard local export.
-    // Never send it to Control Plane deployment or reuse it for direct Python.
-    if (deploy || pythonArchive) delete request.outputPath;
+    const request = { ...draft, artifact_name: artifactName, version: draft.version.trim(), format: selectedFormat.id,
+      dataPlaneId: draft.dataPlaneId.trim(), namespace: draft.namespace.trim() };
+    if (deploy) delete request.outputPath;
     try { await (deploy ? onDeploy(request) : onPackage(request)); }
     catch (failure: any) { setError(failure?.message || "Package generation failed."); }
     finally { setBusy(false); }
   };
   return <ModalLayer className="modal-backdrop"><div className="package-modal">
-    <header><div><Package/><b>Build deployment package</b><small>Choose how this integration will run</small></div><button onClick={onClose}>×</button></header>
+    <header><div><Package/><b>Build deployment package</b><small>Choose how this integration will run</small></div><button aria-label="Close" disabled={busy} onClick={onClose}>×</button></header>
     <main>
       <label>Artifact name<input value={draft.artifact_name} onChange={(event) => update("artifact_name", event.target.value)}/></label>
       <label>Version<input value={draft.version} onChange={(event) => update("version", event.target.value)}/></label>
+      <label className="package-format">Archive format
+        <select disabled={busy} value={draft.format} onChange={event => changeFormat(event.target.value)}>
+          {archiveFormats.map(item => <option key={item.id} value={item.id}>{item.label} (.{item.extension})</option>)}
+        </select>
+        <small aria-live="polite">{selectedFormat.description}</small>
+      </label>
       <div className="package-targets">
-        <button className={draft.target === "on-prem" ? "selected" : ""} onClick={() => chooseTarget("on-prem")}><HardDrive/><span><b>On-premises Windows / Linux</b><small>Administrator, PowerShell, systemd, and runtime deployment assets</small></span></button>
-        <button className={draft.target === "cloud" ? "selected" : ""} onClick={() => chooseTarget("cloud")}><Cloud/><span><b>Cloud / Kubernetes</b><small>OCI image inputs and Kubernetes deployment descriptors</small></span></button>
+        <button className={draft.target === "on-prem" ? "selected" : ""} onClick={() => chooseTarget("on-prem")}><HardDrive/><span><b>On-premises Windows / Linux</b><small>{pythonArchive ? "Run Python on a Windows or Linux host" : "Administrator, PowerShell, systemd, and runtime deployment assets"}</small></span></button>
+        <button className={draft.target === "cloud" ? "selected" : ""} onClick={() => chooseTarget("cloud")}><Cloud/><span><b>Cloud / Kubernetes</b><small>{pythonArchive ? "Run Python on a Kubernetes data plane" : "OCI image inputs and Kubernetes deployment descriptors"}</small></span></button>
       </div>
       <section className="package-starters"><header><span><b>TASK ENTRY POINTS</b><small>Select the deployable entry points. Called Sub Tasks are discovered recursively and included automatically; unrelated Sub Tasks are excluded.</small></span><button type="button" onClick={() => update("starterTaskIds", starterTasks.map((task: Task) => task.id))}>Select all</button></header><div>{starterTasks.map((task: Task) => <label key={task.id} className={draft.starterTaskIds.includes(task.id) ? "selected" : ""}><input type="checkbox" checked={draft.starterTaskIds.includes(task.id)} onChange={() => toggleStarter(task.id)}/><span><b>{task.name}</b><small>{task.description || taskEntryLabels[taskEntryMode(task)]}</small></span></label>)}</div>{!starterTasks.length && <p>No task entry points are available. Create a Starter Task before packaging.</p>}</section>
-      <section className="package-environments"><header><span><b>ENVIRONMENT PROFILES</b><small>The application is common; configuration and secret files are generated separately for every selected profile.</small></span><button type="button" onClick={() => update("environments", environments)}>Select all</button></header><div>{environments.map((name: string) => <label key={name} className={draft.environments.includes(name) ? "selected" : ""}><input type="checkbox" checked={draft.environments.includes(name)} onChange={() => toggleEnvironment(name)}/><span><b>{name}</b><small>{draft.environments.includes(name) ? "Included" : "Not packaged"}</small></span></label>)}</div></section>
-      <label>Archive format<select value={draft.format} onChange={(event) => setDraft((current: any) => ({ ...current, format: event.target.value, outputPath: "" }))}><option value="mpkg">MINA deployment package (.mpkg)</option><option value="ifpkg">Legacy deployment package (.ifpkg)</option><option value="zip">ZIP archive (.zip)</option><option value="tar.gz">Compressed TAR (.tar.gz)</option><option value="ear">EAR-compatible ZIP (.ear)</option><option value="python-engine">Python compatibility archive (.pympkg)</option></select></label>
-      <label className="package-output-path">Archive output file <small>Used only by Export archive; deployment ignores this workstation path.</small><span><input value={draft.outputPath} onChange={(event) => update("outputPath", event.target.value)} placeholder={window.minaDesktop ? `C:\\Exports\\${archiveFilename}` : "Your browser will save this archive in its configured Downloads folder."} disabled={!window.minaDesktop}/>{window.minaDesktop && <button type="button" onClick={browseArchiveOutput}><FolderOpen/>Browse</button>}</span></label>
-      <section className="package-artifacts">
+      <section className="package-environments"><header><span><b>ENVIRONMENT PROFILES</b><small>The application is common; configuration and secret files are generated separately for every selected profile.</small></span><button type="button" onClick={() => changeProfiles(environments)}>Select all</button></header><div>{environments.map((name: string) => <label key={name} className={draft.environments.includes(name) ? "selected" : ""}><input type="checkbox" checked={draft.environments.includes(name)} onChange={() => toggleEnvironment(name)}/><span><b>{name}</b><small>{draft.environments.includes(name) ? "Included" : "Not packaged"}</small></span></label>)}</div></section>
+      <label className="package-output-path">Archive output file <small>Export saves here. Deploy sends the archive directly to Control Plane.</small><span><input value={draft.outputPath} onChange={(event) => update("outputPath", event.target.value)} placeholder={window.minaDesktop ? `C:\\Exports\\${archiveFilename}` : "Your browser will save this archive in its configured Downloads folder."} disabled={!window.minaDesktop}/>{window.minaDesktop && <button type="button" onClick={browseArchiveOutput}><FolderOpen/>Browse</button>}</span></label>
+      {!pythonArchive && <section className="package-artifacts">
         <header><span><b>SELECT DEPLOYMENT FILES</b><small>Core application, tasks, resources, schemas, and secret requirements are always included.</small></span><button type="button" onClick={() => update("artifacts", deploymentArtifactChoices[draft.target].map((choice) => choice.key))}>Select all</button></header>
         <div>{deploymentArtifactChoices[draft.target].map((choice) => <label key={choice.key} className={draft.artifacts.includes(choice.key) ? "selected" : ""}><input type="checkbox" checked={draft.artifacts.includes(choice.key)} onChange={() => toggleArtifact(choice.key)}/><span><b>{choice.label}</b><small>{choice.detail}</small></span></label>)}</div>
-      </section>
+      </section>}
       {draft.target === "cloud" ? <section className="package-runtime-options">
         <h3>Cloud runtime configuration</h3>
-        <label>Container image<input value={draft.image} onChange={(event) => update("image", event.target.value)} placeholder={`mina/${draft.artifact_name}:${draft.version}`}/></label>
-        <label>Primary Service port<input type="number" min="1" max="65535" placeholder="Use listener port" value={draft.containerPort || ""} onChange={(event) => update("containerPort", Number(event.target.value))}/></label>
+        {!pythonArchive && <label>Container image<input value={draft.image} onChange={(event) => update("image", event.target.value)} placeholder={`mina/${draft.artifact_name}:${draft.version}`}/></label>}
+        {!pythonArchive && <label>Primary Service port<input type="number" min="1" max="65535" placeholder="Use listener port" value={draft.containerPort || ""} onChange={(event) => update("containerPort", Number(event.target.value))}/></label>}
         <label>Initial replicas<input type="number" min="1" value={draft.replicas} onChange={(event) => update("replicas", Number(event.target.value))}/></label>
-        <label>Minimum replicas<input type="number" min="1" value={draft.minimumReplicas} onChange={(event) => update("minimumReplicas", Number(event.target.value))}/></label>
-        <label>Maximum replicas<input type="number" min="1" value={draft.maximumReplicas} onChange={(event) => update("maximumReplicas", Number(event.target.value))}/></label>
-        <label>CPU target %<input type="number" min="1" max="100" value={draft.cpuTargetPercent} onChange={(event) => update("cpuTargetPercent", Number(event.target.value))}/></label>
-        <label>Service type<select value={draft.serviceType} onChange={(event) => update("serviceType", event.target.value)}><option>ClusterIP</option><option>NodePort</option><option>LoadBalancer</option></select></label>
+        {!pythonArchive && <label>Minimum replicas<input type="number" min="1" value={draft.minimumReplicas} onChange={(event) => update("minimumReplicas", Number(event.target.value))}/></label>}
+        {!pythonArchive && <label>Maximum replicas<input type="number" min="1" value={draft.maximumReplicas} onChange={(event) => update("maximumReplicas", Number(event.target.value))}/></label>}
+        {!pythonArchive && <label>CPU target %<input type="number" min="1" max="100" value={draft.cpuTargetPercent} onChange={(event) => update("cpuTargetPercent", Number(event.target.value))}/></label>}
+        {!pythonArchive && <label>Service type<select value={draft.serviceType} onChange={(event) => update("serviceType", event.target.value)}><option>ClusterIP</option><option>NodePort</option><option>LoadBalancer</option></select></label>}
       </section> : <section className="package-runtime-options">
         <h3>On-premises runtime configuration</h3>
         <label>Runtime instances<input type="number" min="1" value={draft.instances} onChange={(event) => update("instances", Number(event.target.value))}/></label>
-        <label>Graceful shutdown (seconds)<input type="number" min="1" value={draft.gracefulShutdownSeconds} onChange={(event) => update("gracefulShutdownSeconds", Number(event.target.value))}/></label>
-        <label>Install root<input value={draft.installRoot} onChange={(event) => update("installRoot", event.target.value)} placeholder={`/opt/mina/apps/${draft.artifact_name}`}/></label>
-        <label>Windows install root<input value={draft.windowsInstallRoot} onChange={(event) => update("windowsInstallRoot", event.target.value)} placeholder={`C:\\ProgramData\\MINA\\apps\\${draft.artifact_name}`}/></label>
+        {!pythonArchive && <label>Graceful shutdown (seconds)<input type="number" min="1" value={draft.gracefulShutdownSeconds} onChange={(event) => update("gracefulShutdownSeconds", Number(event.target.value))}/></label>}
+        {!pythonArchive && <label>Install root<input value={draft.installRoot} onChange={(event) => update("installRoot", event.target.value)} placeholder={`/opt/mina/apps/${draft.artifact_name}`}/></label>}
+        {!pythonArchive && <label>Windows install root<input value={draft.windowsInstallRoot} onChange={(event) => update("windowsInstallRoot", event.target.value)} placeholder={`C:\\ProgramData\\MINA\\apps\\${draft.artifact_name}`}/></label>}
         <label className="package-toggle"><input type="checkbox" checked={!!draft.startOnBoot} onChange={(event) => update("startOnBoot", event.target.checked)}/> Start application after Administrator deployment</label>
       </section>}
       <section className="package-runtime-options package-control-plane">
-        <h3>Direct Control Plane deployment <button type="button" onClick={discoverTargets} disabled={discovering}>{discovering ? "Loading…" : "Load deployment targets"}</button></h3>
+        <h3>Direct Control Plane deployment <button type="button" onClick={discoverTargets} disabled={discovering || busy}>{discovering ? "Loading…" : "Load deployment targets"}</button></h3>
         <label>Control Plane URL<input value={draft.controlPlaneUrl} onChange={(event) => update("controlPlaneUrl", event.target.value)} placeholder="https://control-plane.example.com"/></label>
         <label>Access key<input type="password" value={draft.credential} onChange={(event) => update("credential", event.target.value)} placeholder="Not saved in the project"/></label>
         <label>Delivery team ID (optional)<input value={draft.teamId} onChange={(event) => update("teamId", event.target.value)} placeholder="technology-team"/></label>
@@ -6816,12 +6842,15 @@ function PackageDialog({ packaging, environments, properties, tasks, onClose, on
         <label className="package-toggle"><input type="checkbox" checked={!!draft.verifyTls} onChange={(event) => update("verifyTls", event.target.checked)}/> Verify Control Plane TLS certificate</label>
         <label className="package-secrets">Deployment secrets (JSON)<textarea value={draft.secretsText} onChange={(event) => update("secretsText", event.target.value)} spellCheck={false} placeholder={'{"database.password":"value"}'}/><small>Sent securely to the Control Plane and never written to the project or archive.</small></label>
       </section>
-      <div className="package-preview"><Package/><span><b>{draft.artifact_name}-{draft.version}-{draft.target}.{extension}</b><small>{draft.starterTaskIds.length} starter{draft.starterTaskIds.length === 1 ? "" : "s"} · {draft.environments.length} environment profile{draft.environments.length === 1 ? "" : "s"} · related Sub Tasks resolved automatically</small></span></div>
+      <div className="package-preview"><Package/><span><b>{archiveFilename}</b><small>{draft.starterTaskIds.length} starter{draft.starterTaskIds.length === 1 ? "" : "s"} · {draft.environments.length} environment profile{draft.environments.length === 1 ? "" : "s"} · related Sub Tasks resolved automatically</small></span></div>
       <p className="package-security"><ShieldCheck/> Direct Control Plane deployment securely sends configured environment secrets. Downloaded archives remain sanitized and contain only the required secret-key manifest.</p>
-      <p className="package-security">Direct Python generates async task code and rejects activities or groups it cannot convert safely. Choose “Python compatibility archive (engine-backed)” above when full runtime compatibility is required.</p>
-      {error && <p className="package-error"><AlertTriangle/>{error}</p>}
     </main>
-    <footer><button disabled={busy} onClick={onClose}>Cancel</button><button disabled={busy || discovering || !draft.artifact_name.trim() || !draft.version.trim()} onClick={() => build(false)}>{busy ? "Working…" : "Export archive"}</button><button disabled={busy || discovering || !draft.artifact_name.trim() || !draft.version.trim()} onClick={() => build(false, true)}>{busy ? "Working…" : "Export direct Python"}</button><button disabled={busy || discovering || !draft.artifact_name.trim() || !draft.version.trim()} onClick={() => build(true, true)}>{busy ? "Working…" : "Deploy direct Python"}</button><button className="primary" disabled={busy || discovering || !draft.artifact_name.trim() || !draft.version.trim()} onClick={() => build(true)}>{busy ? "Working…" : "Deploy archive"}</button></footer>
+    {error && <div role="alert" className="package-error"><AlertTriangle/>{error}</div>}
+    <footer>
+      <button disabled={busy} onClick={onClose}>Cancel</button>
+      <button disabled={busy || discovering} onClick={() => build(false)}>Export</button>
+      <button className="primary" disabled={busy || discovering} onClick={() => build(true)}>Deploy</button>
+    </footer>
   </div></ModalLayer>;
 }
 function StudioRibbon(props: any) {
@@ -6888,7 +6917,7 @@ function OpenProjectSourceDialog({ onClose, onFile, onFolder, title = "Open MINA
     ["json", "JSON", "Project JSON descriptor"],
     ["folder", "Structured project folder", "Folder containing project.json and project content"],
   ];
-  if (!exportMode) choices.splice(2, 0, ["bwp", "Legacy process file", "Import compatible activity bindings as DataCompose tasks"], ["legacy", "Legacy MINA packages", ".ifproject, .ifpackage, and .ifpkg remain importable"]);
+  if (!exportMode) choices.splice(2, 0, ["bwp", "Legacy process file", "Import compatible activity bindings as DataCompose tasks"], ["legacy", "Legacy MINA packages", ".ifproject and .ifpackage remain importable"]);
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal" role="dialog" aria-modal="true" aria-labelledby="open-project-title">
     <header><b id="open-project-title">{title}</b><button onClick={onClose} aria-label="Close">×</button></header>
     <main><p>Select the project format, then browse for the matching file or folder.</p><div className="open-project-source-options">{choices.map(([value, label, detail]) => <label key={value}><input type="radio" name={exportMode ? "export-source" : "project-source"} checked={source === value} onChange={() => setSource(value)}/><span><b>{label}</b><small>{detail}</small></span></label>)}</div></main>
@@ -7551,7 +7580,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
         <div className="welcome-runtime-status"><RuntimeStatus work={runtimeWork}/></div>
       </div>
     </footer>
-    <input ref={input} hidden type="file" accept=".mpackage,.mpkg,.ifproject,.ifpackage,.ifpkg,.zip,.json,.bwp" onChange={(event) => void importFile(event.target.files?.[0])}/>
+    <input ref={input} hidden type="file" accept=".mpackage,.mpkg,.ifproject,.ifpackage,.zip,.json,.bwp" onChange={(event) => void importFile(event.target.files?.[0])}/>
     {samplesOpen && <SampleGallery
       onClose={() => setSamplesOpen(false)}
       onImport={importProject}
@@ -8382,7 +8411,7 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
   const resolvedConfig = runtimeResource().config;
   const nameError = validateName?.(draft.name || "");
   return <ModalLayer className="modal-backdrop"><div className="runtime-modal connection-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-connection-dialog-title">
-    <header><span className="connection-dialog-title"><Cable/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
+    <header><span className="connection-dialog-title"><ResourceVendorIcon type={type} role={draft.config?.connectorMode}/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type === "trading_partner" ? "Trading Partner" : type === "sap_tid" ? "SAP TID" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
     <main>
       <label>Name<input value={draft.name} aria-invalid={!!nameError} onChange={(event) => setDraft({ ...draft, name: event.target.value })}/>{nameError && <small className="endpoint-setup-error" role="alert">{nameError}</small>}</label>
       {target && <section className="connection-property-picker">

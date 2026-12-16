@@ -5,7 +5,6 @@ is not bundled with MINA. All listeners are loopback-only; every invocation owns
 fresh storage and topics. No existing broker is contacted or stopped.
 """
 import argparse
-import asyncio
 import base64
 import json
 from pathlib import Path
@@ -16,6 +15,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+MODES = ('run', 'debug', 'python-engine')
 
 
 def main():
@@ -80,26 +80,29 @@ def main():
             broker = subprocess.Popen(java + ['kafka.Kafka', str(config)], stdout=log,
                                       stderr=subprocess.STDOUT, creationflags=flags)
         address = f'127.0.0.1:{args.port}'
-        async def provision():
-            from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+        def provision():
+            from confluent_kafka.admin import AdminClient, NewTopic
             deadline = time.monotonic() + 60
+            admin = AdminClient({'bootstrap.servers': address, 'log_level': 0})
             while True:
                 if broker.poll() is not None:
                     raise RuntimeError('Temporary broker exited; inspect its local server log')
-                admin = AIOKafkaAdminClient(bootstrap_servers=address, request_timeout_ms=3000)
                 try:
-                    await admin.start()
-                    names = ['mina-qa-' + uuid.uuid4().hex for _ in range(args.workers * 4)]
-                    await admin.create_topics([NewTopic(n, 1, 1) for n in names])
-                    return names
+                    if admin.list_topics(timeout=3).brokers:
+                        break
                 except Exception:
                     if time.monotonic() >= deadline:
                         raise
-                    await asyncio.sleep(.5)
-                finally:
-                    await admin.close()
-        topics = asyncio.run(provision())
-        for index, mode in enumerate(('run', 'debug', 'python-direct', 'python-engine')):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('Temporary Kafka broker did not become ready')
+                time.sleep(.5)
+            names = ['mina-qa-' + uuid.uuid4().hex for _ in range(args.workers * len(MODES))]
+            futures = admin.create_topics([NewTopic(n, 1, 1) for n in names], request_timeout=30)
+            for future in futures.values():
+                future.result(timeout=35)
+            return names
+        topics = provision()
+        for index, mode in enumerate(MODES):
             profile = instance / (mode + '-profile.json')
             profile.write_text(json.dumps({'dedicatedTestResources': True,
                 'connection': {'bootstrapServers': address, 'securityProtocol': 'PLAINTEXT'},
@@ -117,7 +120,7 @@ def main():
             results.append({'mode': mode, 'passed': passed, 'report': report.name,
                             'elapsedSeconds': row.get('elapsedSeconds')})
             print(json.dumps(results[-1]), flush=True)
-        summary['passed'] = all(row['passed'] for row in results) and len(results) == 4
+        summary['passed'] = all(row['passed'] for row in results) and len(results) == len(MODES)
     finally:
         if broker is not None:
             if broker.poll() is None:

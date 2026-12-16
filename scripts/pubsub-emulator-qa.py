@@ -63,7 +63,7 @@ def main():
             return topics,subs
         connection={'projectId':'mina-qa','authenticationType':'Emulator','emulatorHost':host}
         with tempfile.TemporaryDirectory(prefix='mina-pubsub-qa-') as folder:
-            for mode in ('run','debug','python-direct','python-engine'):
+            for mode in ('run','debug','python-engine'):
                 topics,subs=provision(args.workers);profile=Path(folder)/'profile.json'
                 profile.write_text(json.dumps({'dedicatedTestResources':True,'connection':connection,'destinations':topics,'subscriptions':subs}))
                 report=out/(mode+'.json')

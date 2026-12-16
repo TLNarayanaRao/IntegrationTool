@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.file_operations import file_poll_events
 from app.main import app
 from app.models import Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 
 
 def starter(kind, config, receipt, expression, resources=()):
@@ -125,30 +125,30 @@ class ContinuousConnectorTests(unittest.TestCase):
                                    cwd=root, text=True, capture_output=True, timeout=20)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
-    def test_file_poller_in_both_archives(self):
-        for export in (raw_python_files, engine_python_files):
-            with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                inbox, receipt = root / 'inbox', root / 'receipt.txt'
-                inbox.mkdir()
-                (inbox / 'existing.txt').write_text('existing')
-                self.check_archive(root, export(file_starter(inbox, receipt), {'local': []}),
-                                   FILE_ARCHIVE_CHECK, inbox, receipt)
+    def test_file_poller_in_engine_python(self):
+        export = engine_python_files
+        with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inbox, receipt = root / 'inbox', root / 'receipt.txt'
+            inbox.mkdir()
+            (inbox / 'existing.txt').write_text('existing')
+            self.check_archive(root, export(file_starter(inbox, receipt), {'local': []}),
+                               FILE_ARCHIVE_CHECK, inbox, receipt)
 
-    def test_amqp_starter_waits_for_successive_messages_in_both_archives(self):
-        for export in (raw_python_files, engine_python_files):
-            with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                receipt = root / 'receipt.txt'
-                project = starter('amqp', {'operation': 'receive', 'resourceId': 'amqp',
-                                           'queueName': 'orders', 'receiveTimeout': 50},
-                                  receipt, '${last.body}',
-                                  [{'id': 'amqp', 'type': 'amqp', 'name': 'AMQP', 'config': {'mode': 'memory'}}])
-                project['tasks'].append({'id': 'publish', 'name': 'Publish', 'kind': 'subtask', 'groups': [],
-                    'activities': [{'id': 'send', 'type': 'amqp', 'name': 'Send', 'config': {
-                        'operation': 'send', 'resourceId': 'amqp', 'queueName': 'orders', 'body': '${input.body}',
-                    }}], 'transitions': []})
-                self.check_archive(root, export(project, {'local': []}), AMQP_ARCHIVE_CHECK, receipt)
+    def test_amqp_starter_waits_for_successive_messages_in_engine_python(self):
+        export = engine_python_files
+        with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            receipt = root / 'receipt.txt'
+            project = starter('amqp', {'operation': 'receive', 'resourceId': 'amqp',
+                                       'queueName': 'orders', 'receiveTimeout': 50},
+                              receipt, '${last.body}',
+                              [{'id': 'amqp', 'type': 'amqp', 'name': 'AMQP', 'config': {'mode': 'memory'}}])
+            project['tasks'].append({'id': 'publish', 'name': 'Publish', 'kind': 'subtask', 'groups': [],
+                'activities': [{'id': 'send', 'type': 'amqp', 'name': 'Send', 'config': {
+                    'operation': 'send', 'resourceId': 'amqp', 'queueName': 'orders', 'body': '${input.body}',
+                }}], 'transitions': []})
+            self.check_archive(root, export(project, {'local': []}), AMQP_ARCHIVE_CHECK, receipt)
 
     def test_file_poller_in_studio_run_and_debug(self):
         for mode in ('run', 'debug'):

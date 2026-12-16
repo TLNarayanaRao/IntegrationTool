@@ -58,7 +58,7 @@ class MySQLLiveTests(unittest.TestCase):
             except subprocess.TimeoutExpired:cls.process.kill();cls.process.wait(5)
         cls.workspace.cleanup()
 
-    def test_live_crud_run_debug_and_both_archives(self):
+    def test_live_crud_run_debug_and_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         helper=PythonMapperParityTests();table='crud_'+uuid.uuid4().hex
         execute(self.config,{'operation':'dynamic','sql':f'CREATE TABLE {table}(id INT PRIMARY KEY,name VARCHAR(40))'})
@@ -130,21 +130,21 @@ class MySQLLiveTests(unittest.TestCase):
                     helper.assert_studio(project, {'items': []}, expected)
                     helper.assert_exports(project, {'items': []}, expected, test_zip=True)
                     rows = execute(self.config, {'sql': f'SELECT COUNT(*) AS count FROM {table}'})['rows']
-                    # Run and Debug execute once each. Each archive runs extracted and zipped.
-                    self.assertEqual(rows, [{'count': 6}])
-                    self.assertEqual(visits, ['/audit'] * 6)
+                    # One write and one HTTP call per Run, Debug, extracted and packed Engine execution.
+                    self.assertEqual(rows, [{'count': 4}])
+                    self.assertEqual(visits, ['/audit'] * 4)
                 finally:
                     server.shutdown()
                     thread.join()
         finally:
             execute(self.config, {'operation': 'dynamic', 'sql': f'DROP TABLE {table}'})
 
-    def test_live_transaction_group_rolls_back_in_run_debug_and_both_archives(self):
+    def test_live_transaction_group_rolls_back_in_run_debug_and_engine_python(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
         from app.models import Project
         from app.runtime import WorkflowRuntime
         from app.debugger import DebugManager
-        from app.raw_python import raw_python_files,engine_python_files
+        from app.raw_python import engine_python_files
         table='tx_'+uuid.uuid4().hex
         execute(self.config,{'operation':'dynamic','sql':f'CREATE TABLE {table}(id INT)'})
         try:
@@ -159,13 +159,13 @@ class MySQLLiveTests(unittest.TestCase):
                 debug=DebugManager(runtime);session=debug.start(model,'main',{},resources,{},[])['sessionId']
                 result=await debug.action(session,'continue');self.assertEqual(result['status'],'failed')
             asyncio.run(run())
-            for compiler in (raw_python_files,engine_python_files):
-                with tempfile.TemporaryDirectory() as folder:
-                    for name,data in compiler(project,{'local':[]}).items():
-                        path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-                    command=['run.py'] if compiler is raw_python_files else ['-m','application.main']
-                    result=subprocess.run([sys.executable,*command,'--task','main'],cwd=folder,capture_output=True,text=True,timeout=30)
-                    self.assertNotEqual(result.returncode,0,result.stdout)
+            compiler = engine_python_files
+            with tempfile.TemporaryDirectory() as folder:
+                for name,data in compiler(project,{'local':[]}).items():
+                    path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+                command=['-m','application.main']
+                result=subprocess.run([sys.executable,*command,'--task','main'],cwd=folder,capture_output=True,text=True,timeout=30)
+                self.assertNotEqual(result.returncode,0,result.stdout)
             self.assertEqual(execute(self.config,{'sql':f'SELECT * FROM {table}'})['rows'],[])
         finally:execute(self.config,{'operation':'dynamic','sql':f'DROP TABLE {table}'})
 

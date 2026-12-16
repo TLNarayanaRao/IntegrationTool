@@ -289,15 +289,15 @@ paths:
         self.assertTrue(schema_errors('anything',False));self.assertFalse(schema_errors(b'\xff',{'type':'string','format':'binary'}))
         self.assertTrue(schema_errors({'a':'x'},{'type':'object','patternProperties':{'^a$':{'type':'integer'}},'additionalProperties':False}))
 
-    def test_both_archives_include_policies_http2_and_secret_bindings(self):
+    def test_engine_python_include_policies_http2_and_secret_bindings(self):
         from app.models import Project
-        from app.raw_python import raw_python_files,engine_python_files,raw_python_requirements
+        from app.raw_python import engine_python_files, raw_python_requirements
         from app.main import deployment_package_files
         value={'id':'http-policy-export','name':'HTTP policies','properties':{'local':[]},'resources':[{'id':'http','name':'HTTP','type':'http','config':{'connectorMode':'server','httpVersion':'2','scheme':'https','policyStore':'redis','policyRedisUrl':'rediss://user:private-password@redis.test:6379/0'}}],'tasks':[{'id':'main','name':'Main','kind':'starter','groups':[],'activities':[{'id':'Receive','name':'Receive','type':'rest','config':{'operation':'receiver','resourceId':'http','path':'/'}},{'id':'Reply','name':'Reply','type':'http_response','config':{'operation':'response','body':'ok'}}],'transitions':[{'id':'next','source':'Receive','target':'Reply'}]}]}
         project=Project.model_validate(value)
-        for compiler,prefix in [(raw_python_files,'application/native/'),(engine_python_files,'application/engine/')]:
-            files=compiler(value,{'local':[]})
-            for name in ('http_policy.py','http_contracts.py','http_streams.py','http_listener.py','http2_server.py'):self.assertIn(prefix+name,files)
+        (compiler, prefix) = (engine_python_files, 'application/engine/')
+        files=compiler(value,{'local':[]})
+        for name in ('http_policy.py','http_contracts.py','http_streams.py','http_listener.py','http2_server.py'):self.assertIn(prefix+name,files)
         names={item['name'] for item in raw_python_requirements(value)[0]}
         self.assertTrue({'HTTP/2 server','Distributed HTTP policies','HTTP contracts'}.issubset(names))
         exported=deployment_package_files(project,'on-prem','local',set())

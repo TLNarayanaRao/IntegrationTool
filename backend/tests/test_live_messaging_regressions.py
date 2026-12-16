@@ -7,7 +7,7 @@ import subprocess
 from unittest.mock import MagicMock, patch
 
 from app import amqp, google_pubsub, java_bridge
-from app.raw_python import raw_python_files
+from app.raw_python import engine_python_files
 from backend.tests.connector_fixtures import generated_connectors
 
 
@@ -15,7 +15,7 @@ def exported_adapter(kind, operation):
     project={'id':'alias-regression','name':'Alias-regression','resources':[], 'tasks': [{
         'id':'main','name':'Main','kind':'subtask','groups':[],'transitions':[],
         'activities':[{'id':'test','name':'Test','type':kind,'config':{'operation':operation}}]}]}
-    return generated_connectors(raw_python_files(project,{'local':[]}))
+    return generated_connectors(engine_python_files(project,{'local':[]}))
 
 
 class MessagingExportRegressions(unittest.TestCase):
@@ -68,49 +68,44 @@ class MessagingExportRegressions(unittest.TestCase):
         self.assertLessEqual(google_pubsub._ca_credentials_type.cache_info().currsize,32)
 
     def test_get_alias_retains_consumer_and_applies_partition_offset(self):
-        class Consumer:
-            instance=None
-            def __init__(self,*topics,**options):
-                Consumer.instance=self;self.options=options;self.stopped=False
-            async def start(self):pass
-            def assign(self,partitions):self.partitions=partitions
-            def seek(self,partition,offset):self.offset=offset
-            async def getmany(self,**kwargs):
-                self.poll_options = kwargs
-                return {'partition':[types.SimpleNamespace(topic='events', partition=0, offset=7,
-                    timestamp=12345, headers=[('source', b'mina')], key=b'\x00\xff', value=b'{"id":7}')]}
-            async def commit(self, offsets): self.committed = offsets
-            async def stop(self):self.stopped=True
-        sdk=types.ModuleType('aiokafka')
-        sdk.AIOKafkaProducer=object;sdk.AIOKafkaConsumer=Consumer;sdk.TopicPartition=lambda topic,index:(topic,index)
-        import sys
-        with exported_adapter('kafka','get') as module, patch.dict(sys.modules,{'aiokafka':sdk}):
+        consumer=MagicMock()
+        item=MagicMock()
+        item.error.return_value=None
+        item.topic.return_value='events'
+        item.partition.return_value=0
+        item.offset.return_value=7
+        item.timestamp.return_value=(0,12345)
+        item.headers.return_value=[('source', b'mina')]
+        item.key.return_value=bytes([0,255])
+        item.value.return_value=b'{"id":7}'
+        consumer.poll.return_value=item
+        with exported_adapter('kafka','get') as module, patch('confluent_kafka.Consumer',return_value=consumer) as create:
             async def exercise():
-                ctx = types.SimpleNamespace(transport={})
-                result = await module.kafka('get', {}, {'topic':'events', 'assignCustomPartition':True,
-                    'partitionIds':'0', 'seekPosition':'custom', 'customOffset':7, 'timeout':0.125,
-                    'keyDeserializer':'Byte Array', 'valueDeserializer':'JSON', 'acknowledgeMode':'Client'}, None, ctx)
-                token = result['ackId']
-                self.assertFalse(Consumer.instance.stopped)
-                self.assertEqual(result['ackIds'], [token])
+                result=await module.call('kafka','get',{'bootstrapServers':'qa'},
+                    {'topic':'events','assignCustomPartition':True,'partitionIds':'0',
+                     'seekPosition':'custom','customOffset':7,'timeout':.125,
+                     'keyDeserializer':'Byte Array','valueDeserializer':'JSON','acknowledgeMode':'Client'})
+                token=result['ackId']
+                consumer.close.assert_not_called()
+                self.assertEqual(result['ackIds'],[token])
                 self.assertEqual(result['messages'], [{'id':'events:0:7', 'topic':'events', 'partition':0,
                     'offset':7, 'timestamp':12345, 'headers':{'source':b'mina'}, 'key':'AP8=',
                     'data':{'id':7}, 'ackId':token}])
-                await ctx.transport['brokerDeliveries'][token](True)
+                await module.runtime.confirm_messages(token)
             asyncio.run(exercise())
-        self.assertEqual(Consumer.instance.offset,7)
-        self.assertEqual(Consumer.instance.poll_options['timeout_ms'],125)
-        self.assertEqual(Consumer.instance.options['auto_offset_reset'],'earliest')
-        self.assertFalse(Consumer.instance.options['enable_auto_commit'])
-        self.assertEqual(Consumer.instance.committed,{('events',0):8})
-        self.assertTrue(Consumer.instance.stopped)
+        self.assertEqual(consumer.assign.call_args.args[0][0].offset,7)
+        self.assertAlmostEqual(consumer.poll.call_args.args[0],.125,delta=.01)
+        self.assertEqual(create.call_args.args[0]['auto.offset.reset'],'earliest')
+        self.assertFalse(create.call_args.args[0]['enable.auto.commit'])
+        consumer.commit.assert_called_once_with(message=item, asynchronous=False)
+        consumer.close.assert_called_once()
 
     def test_subscribe_alias_retains_pull_and_releases_transport(self):
         client=MagicMock();client.pull.return_value=types.SimpleNamespace(received_messages=[])
-        with exported_adapter('pubsub','subscribe') as module, patch('google.cloud.pubsub_v1.SubscriberClient',return_value=client):
-            result=asyncio.run(module.pubsub('subscribe',{'projectId':'demo'},{'subscription':'test'},None))
+        with exported_adapter('pubsub','subscribe') as module, patch('google.cloud.pubsub_v1.SubscriberClient', __name__='SubscriberClient',return_value=client):
+            result=asyncio.run(module.call('pubsub', 'subscribe',{'projectId':'demo'},{'subscription':'test'},None))
         self.assertEqual(result['count'],0)
-        client.pull.assert_called_once();client.transport.close.assert_called_once()
+        client.pull.assert_called_once();client.close.assert_called_once()
 
 
 @unittest.skipUnless(importlib.util.find_spec('proton'),'Optional Proton SDK required')

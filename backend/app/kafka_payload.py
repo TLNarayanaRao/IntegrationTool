@@ -1,4 +1,4 @@
-"""Kafka key and value conversions shared by Studio and direct Python exports."""
+"""Kafka key and value conversions shared by Studio and Engine Python."""
 
 import base64
 import json

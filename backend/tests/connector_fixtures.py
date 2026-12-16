@@ -12,7 +12,7 @@ from uuid import uuid4
 @contextmanager
 def generated_connectors(files):
     """Import the generated adapter with the relative imports of an actual archive."""
-    package = f'_mina_generated_{uuid4().hex}'
+    package = 'application'
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / package
         for name, content in files.items():
@@ -21,14 +21,43 @@ def generated_connectors(files):
             path = target / name.removeprefix('application/')
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
+        saved = {key:sys.modules.pop(key) for key in tuple(sys.modules) if key == package or key.startswith(package + ".")}
         sys.path.insert(0, directory)
         try:
-            yield importlib.import_module(f'{package}.connectors')
+            runtime = importlib.import_module(f'{package}.engine.runtime').WorkflowRuntime()
+            try:
+                yield EngineMessaging(runtime)
+            finally:
+                runtime.close_publishers()
         finally:
             sys.path.remove(directory)
             for name in tuple(sys.modules):
                 if name == package or name.startswith(f'{package}.'):
                     sys.modules.pop(name, None)
+            sys.modules.update(saved)
+
+
+class EngineMessaging:
+    """Exercise the shared runtime with a minimal resource and delivery scope."""
+    def __init__(self, runtime=None):
+        if runtime is None:
+            from app.runtime import WorkflowRuntime
+            runtime = WorkflowRuntime()
+        self.runtime = runtime
+        self.scope = set()
+
+    async def call(self, kind, operation, config, options, payload=None):
+        from types import SimpleNamespace
+        if kind=='pubsub' and not config.get('serviceAccountJson'):
+            config = {'authenticationType':'adc',**config}
+        resource = SimpleNamespace(id='connection', type=kind, config=config)
+        ctx = {'resources': {resource.id: resource}, 'last': payload, 'properties': {},
+               'vars': {}, 'input': {}, 'context': {}, '_deliveryScope': self.scope}
+        return await self.runtime.messaging(kind, {**options, 'operation': operation, 'resourceId': resource.id}, ctx)
+
+    async def close(self):
+        await self.runtime.release_delivery_scope(self.scope)
+        self.runtime.close_publishers()
 
 
 def certificates(root):

@@ -1,0 +1,201 @@
+--- a/backend/app/transfer.py
++++ b/backend/app/transfer.py
+@@ -40,6 +40,8 @@
+     remote = str(config.get('remotePath') or '')
+     if operation != 'dir' and not remote.strip(): raise ValueError('Remote path is required')
+     if any(char in str(value) for value in (remote,config.get('workingDirectory') or '') for char in '\r\n\x00'): raise ValueError('Remote path cannot contain control characters')
++    if not str(config.get('host') or '').strip():
++        raise ValueError(f'{kind.upper()} host is required')
+     limit = byte_limit(config.get('maxDownloadBytes'))
+     local=Path(str(config['localPath'])).expanduser() if str(config.get('localPath') or '').strip() else None
+     if operation=='get' and local is not None and (local.exists() or local.is_symlink()) and not _boolean(config.get('overwrite')):raise FileExistsError(str(local))
+--- a/backend/tests/test_input_xpath_and_connectors.py
++++ b/backend/tests/test_input_xpath_and_connectors.py
+@@ -131,12 +131,23 @@
+             transfer('ftp','get',{'host':'host','remotePath':'file','tls':'false'})
+         client.close.assert_called_once()
+ 
++    def test_missing_transfer_host_fails_before_connecting(self):
++        with patch('app.transfer.ftplib.FTP') as ftp, patch('app.transfer.open_connection') as sftp:
++            for kind in ('ftp', 'sftp'):
++                for operation in ('dir', 'get', 'put', 'delete', 'change_dir'):
++                    for host in (None, '', '  '):
++                        with self.subTest(kind=kind, operation=operation, host=host):
++                            with self.assertRaisesRegex(ValueError, f'{kind.upper()} host is required'):
++                                transfer(kind, operation, {'host': host, 'remotePath': 'file'})
++            ftp.assert_not_called()
++            sftp.assert_not_called()
++
+     def test_transfer_download_limits_unknown_operations_and_cleanup(self):
+         for kind in ('ftp','sftp'):
+             client=MagicMock();ssh=MagicMock();client.file.return_value=io.BytesIO(b'abcdef')
+             client.retrbinary.side_effect=lambda _,callback:callback(b'abcdef')
+             with patch('app.transfer.ftplib.FTP',return_value=client),patch('app.transfer.open_connection',return_value=(ssh,client)):
+-                with self.assertRaisesRegex(ValueError,'maximum download'):transfer(kind,'get',{'remotePath':'file','maxDownloadBytes':3})
++                with self.assertRaisesRegex(ValueError,'maximum download'):transfer(kind,'get',{'host':'test-only','remotePath':'file','maxDownloadBytes':3})
+             client.close.assert_called_once()
+             if kind=='sftp':ssh.close.assert_called_once()
+         with self.assertRaisesRegex(ValueError,'Unsupported'):transfer('ftp','unknown',{})
+--- a/backend/tests/test_file_transfer_memory.py
++++ b/backend/tests/test_file_transfer_memory.py
+@@ -71,7 +71,7 @@
+             def close(self):self.closed=True
+         client=FTP()
+         with patch('app.transfer.ftplib.FTP',return_value=client),patch('app.transfer.io.BytesIO',side_effect=buffer):
+-            try:transfer('ftp','get',{'remotePath':'file'})
++            try:transfer('ftp','get',{'host':'test-only','remotePath':'file'})
+             except OSError as error:errors.append(error)
+         self.assertTrue(all(item.closed for item in buffers));self.assertTrue(client.closed);self.assertTrue(errors[0].__traceback__)
+ 
+@@ -89,7 +89,7 @@
+             path=Path(folder)/'download'
+             tracemalloc.start()
+             try:
+-                result=transfer('ftp','get',{'remotePath':'file','localPath':str(path),'maxDownloadBytes':33554432})
++                result=transfer('ftp','get',{'host':'test-only','remotePath':'file','localPath':str(path),'maxDownloadBytes':33554432})
+                 _,peak=tracemalloc.get_traced_memory()
+             finally:tracemalloc.stop()
+             self.assertEqual(result['size'],33554432);self.assertEqual(path.stat().st_size,33554432)
+@@ -128,7 +128,7 @@
+             def quit(self):pass
+             def close(self):self.closed=True
+         client=FTP()
+-        with patch('app.transfer.ftplib.FTP',return_value=client),self.assertRaisesRegex(ValueError,'maximum entries'):transfer('ftp','dir',{'maxEntries':2})
++        with patch('app.transfer.ftplib.FTP',return_value=client),self.assertRaisesRegex(ValueError,'maximum entries'):transfer('ftp','dir',{'host':'test-only','maxEntries':2})
+         self.assertTrue(client.closed)
+ 
+     def test_runtime_cancelled_copy_does_not_publish(self):
+--- a/backend/tests/test_partner_acknowledgements.py
++++ b/backend/tests/test_partner_acknowledgements.py
+@@ -182,7 +182,7 @@
+         with self.assertRaisesRegex(ValueError, 'syntax error code'):
+             edi_ack.generate(EDIFACT, {**config, 'ackDecisions': [{'controlNumber': '1', 'accepted': False}]})
+ 
+-    def test_async_wire_callbacks_in_run_debug_and_both_python_formats(self):
++    def test_async_wire_callbacks_in_run_debug_and_engine_python(self):
+         parity = _parity()
+         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'MINA_AS2_LEDGER_FILE': str(Path(root) / 'ledger.sqlite3')}):
+             local_cert, local_key = identity(root, 'sender')
+@@ -277,12 +277,13 @@
+                     expected = {'status': 'processed', 'receiptMode': 'asynchronous'}
+                     try:
+                         parity.assert_studio(project, {'edi': X12}, expected)
+-                        parity.assert_exports(project, {'edi': X12}, expected)
++                        self.assertEqual(len(received), 2, 'Expected one callback per Run and Debug execution')
++                        parity.assert_exports(project, {'edi': X12}, expected, test_zip=True)
+                     except AssertionError:
+                         if failed:
+                             raise failed[0]
+                         raise
+-                    self.assertEqual(len(received), 5)
++                    self.assertEqual(len(received), 4, 'Expected one more callback each from extracted Python and .pympkg')
+                     callback_flow = flow([('Callback', {'operation': 'as2_mdn_receive', 'resourceId': 'A'})],
+                                          [partner('A', a)], {'status': '${last.status}', 'duplicate': '${last.duplicate}'})
+                     parity.assert_studio(callback_flow, received[0], {'status': 'processed', 'duplicate': True})
+--- a/backend/tests/test_platform_extensions.py
++++ b/backend/tests/test_platform_extensions.py
+@@ -78,7 +78,37 @@
+             sdk.delete_message.assert_called_once_with(QueueUrl='queue', ReceiptHandle='receipt')
+ 
+     @unittest.skipUnless(importlib.util.find_spec('boto3'), 'AWS SDK is unavailable')
+-    def test_sqs_sdk_run_debug_and_python_archives(self):
++    def test_engine_receipt_preserves_only_runtime_claim_references(self):
++        import zipfile
++        from fastapi import HTTPException
++        from app.main import build_deployment_archive
++        from app.models import Project
++        from tests.test_python_mapper_parity import PythonMapperParityTests
++
++        project = PythonMapperParityTests().project()
++        task = project['tasks'][0]
++        config = dict(operation='message_receipt', messageKey='order', claimToken='${last.claimToken}')
++        task['activities'].insert(1, dict(id='Receipt', name='Receipt', type='basic', config=config))
++        task['transitions'] = [dict(id='t0', source='Start', target='Receipt'),
++                               dict(id='t1', source='Receipt', target='End')]
++
++        def export():
++            return build_deployment_archive(Project.model_validate(project), 'on-prem', ['local'], None,
++                                            'python-engine', None)
++
++        body, _, _, manifest = export()
++        self.assertFalse(manifest['secretKeys'])
++        with zipfile.ZipFile(io.BytesIO(body)) as archive:
++            self.assertTrue(any(b'${last.claimToken}' in archive.read(path)
++                                for path in archive.namelist() if path.startswith('application/tasks/')))
++        for token in ('literal', 'prefix-${last.claimToken}', '${last.claimToken}-suffix'):
++            config['claimToken'] = token
++            with self.subTest(token=token), self.assertRaises(HTTPException) as error:
++                export()
++            self.assertEqual(error.exception.status_code, 400)
++            self.assertIn('inline secrets', error.exception.detail)
++
++    def test_sqs_sdk_run_debug_and_engine_python(self):
+         from tests.test_python_mapper_parity import PythonMapperParityTests
+         received = []
+ 
+@@ -121,8 +151,9 @@
+                     payload = {'orderId': 'test'}
+                     expected = {'messageId': 'loopback-message'}
+                     parity.assert_studio(project, payload, expected)
+-                    parity.assert_exports(project, payload, expected)
+-                self.assertEqual(len(received), 5)
++                    self.assertEqual(len(received), 2, 'Expected one send per Run and Debug execution')
++                    parity.assert_exports(project, payload, expected, test_zip=True)
++                self.assertEqual(len(received), 4, 'Expected one more send each from extracted Python and .pympkg')
+                 self.assertTrue(all(json.loads(request['MessageBody']) == payload for request in received))
+             finally:
+                 server.shutdown()
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1746,7 +1746,9 @@
+                 child_path = f'{path}.{key}'.strip('.')
+                 location = str(key).lower().endswith(('url','file','path'))
+                 is_api_key_map = key == 'openApiApiKeySecrets' and isinstance(child, dict)
+-                mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or '.inputMappings.' in child_path)
++                receipt_reference = (key == 'claimToken' and value.get('operation') == 'message_receipt'
++                                     and re.fullmatch(r'(?:tasks\[\d+\]|process)\.activities\[\d+\]\.config', path))
++                mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or receipt_reference or '.inputMappings.' in child_path)
+                                     and runtime_reference.fullmatch(child))
+                 # The function catalog can use its function name as an output
+                 # field. Only exempt reference-only calls, never inline values.
+--- a/backend/tests/test_trading_partner.py
++++ b/backend/tests/test_trading_partner.py
+@@ -58,7 +58,7 @@
+         with self.assertRaisesRegex(ValueError, 'required segments'):
+             edi.parse(X12, rules={'850': {'requiredSegments': ['PO1']}})
+ 
+-    def test_as2_documents_authentication_and_retry_in_run_debug_and_both_python_formats(self):
++    def test_as2_documents_authentication_and_retry_in_run_debug_and_engine_python(self):
+         from tests.test_python_mapper_parity import PythonMapperParityTests
+         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'MINA_AS2_LEDGER_FILE': str(Path(folder) / 'ledger.sqlite3')}):
+             a_cert, a_key = identity(folder, 'sender')
+@@ -151,14 +151,15 @@
+                     expected = {'accepted': True, 'status': 'processed', 'controlNumber': '000000001'}
+                     try:
+                         parity.assert_studio(project, {'edi': X12}, expected)
+-                        parity.assert_exports(project, {'edi': X12}, expected)
++                        self.assertEqual(len(received), 2)
++                        parity.assert_exports(project, {'edi': X12}, expected, test_zip=True)
+                     except AssertionError:
+                         if failures:
+                             raise failures[0]
+                         raise
+                     self.assertFalse(failures)
+-                    self.assertEqual([item[1] for item in received], [X12] * 5)
+-                    self.assertEqual(len(attempts), 6)
++                    self.assertEqual([item[1] for item in received], [X12] * 4)
++                    self.assertEqual(len(attempts), 5)
+                     self.assertEqual(attempts[0], attempts[1])
+                     message_id = received[0][0]
+                     self.assertEqual(trading_partner.execute('as2_lookup', {'messageId': message_id, 'direction': 'outbound'},
+@@ -171,8 +172,8 @@
+                     xml = '<?xml version="1.0" encoding="utf-8"?><order>café</order>'
+                     expected['controlNumber'] = ''
+                     parity.assert_studio(project, {'edi': xml}, expected)
+-                    parity.assert_exports(project, {'edi': xml}, expected)
+-                    self.assertEqual([item[1] for item in received[-5:]], [xml.encode('utf-8')] * 5)
++                    parity.assert_exports(project, {'edi': xml}, expected, test_zip=True)
++                    self.assertEqual([item[1] for item in received[-4:]], [xml.encode('utf-8')] * 4)
+                     inbound['as2PayloadMediaType'] = outbound['as2PayloadMediaType'] = 'application/octet-stream'
+                     binary = b'\xff\x00\r\n\x80'
+                     result = trading_partner.execute('as2_send', {'contentBase64': base64.b64encode(binary).decode()}, None, 'partner', outbound)

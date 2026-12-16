@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 spec=importlib.util.spec_from_file_location('live_soak',Path(__file__).with_name('live-messaging-soak.py'))
 soak=importlib.util.module_from_spec(spec);spec.loader.exec_module(soak)
-from app.raw_python import raw_python_files,engine_python_files
+from app.raw_python import engine_python_files
 
 CHILD='''import asyncio,json,sys,traceback,os
-sys.path.insert(0,'generated.pyifpkg')
+sys.path.insert(0,'generated.pympkg')
 from application import main as app
 print('LIVE_PID='+str(os.getpid()),flush=True)
 async def run():
@@ -39,7 +39,7 @@ asyncio.run(run())
 
 class ArchiveRuntime:
     instances=[]
-    mode='python-direct'
+    mode='python-engine'
     warmup=60
     private_diagnostics=None
     def __init__(self):
@@ -50,8 +50,8 @@ class ArchiveRuntime:
         if self.child is None:
             self.folder=tempfile.TemporaryDirectory(prefix='mina-live-archive-soak-')
             root=Path(self.folder.name)
-            build=raw_python_files if self.mode=='python-direct' else engine_python_files
-            with zipfile.ZipFile(root/'generated.pyifpkg','w',zipfile.ZIP_DEFLATED) as archive:
+            build=engine_python_files
+            with zipfile.ZipFile(root/'generated.pympkg','w',zipfile.ZIP_DEFLATED) as archive:
                 for name,body in build(project.model_dump(),{'local':[]}).items():archive.writestr(name,body)
             self.logpath=root/'private-stderr.log';self.log=self.logpath.open('w',encoding='utf-8')
             self.child=subprocess.Popen([sys.executable,'-u','-c',CHILD],cwd=root,stdin=subprocess.PIPE,
@@ -108,7 +108,7 @@ class ArchiveRuntime:
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',required=True);parser.add_argument('--output',required=True)
-    parser.add_argument('--mode',choices=('python-direct','python-engine'),required=True)
+    parser.add_argument('--mode',type=lambda value: 'python-engine' if value == 'python-direct' else value, choices=('python-engine',),required=True)
     parser.add_argument('--private-diagnostics')
     args=parser.parse_args();configuration=json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     ArchiveRuntime.mode=args.mode;ArchiveRuntime.warmup=float(configuration.get('warmupSeconds',60))

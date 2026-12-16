@@ -8,7 +8,7 @@ from app.http_messages import request_config,mime_body
 from app.http_transport import request,HTTPFault,close_clients
 from app.models import Project
 from app.runtime import WorkflowRuntime
-from app.raw_python import raw_python_files,engine_python_files
+from app.raw_python import engine_python_files
 
 class Echo(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
@@ -33,7 +33,7 @@ class RequestTreeTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):close_clients();cls.server.shutdown();cls.server.server_close();cls.worker.join()
 
-    def test_http_request_and_rest_invoke_share_fresh_responses_in_both_archives(self):
+    def test_http_request_and_rest_invoke_share_fresh_responses_in_engine_python(self):
         project = Project.model_validate({
             'id': 'cache-flow', 'name': 'Cache Flow', 'active_task_id': 'main',
             'resources': [{'id': 'client', 'name': 'Client', 'type': 'http', 'config': {
@@ -55,17 +55,17 @@ class RequestTreeTests(unittest.TestCase):
         result = asyncio.run(WorkflowRuntime().run(project.tasks[0], {}, {'client': project.resources[0]}, {}, project=project))
         self.assertEqual(result.status, 'completed', result.logs)
         self.assertIn('age', result.output['headers'])
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(compiler=compiler.__name__), tempfile.TemporaryDirectory() as folder:
-                for name, data in compiler(project.model_dump(), {'local': []}).items():
-                    path = Path(folder) / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                command = [sys.executable, 'run.py'] if compiler is raw_python_files else [sys.executable, '-m', 'application.main']
-                run = subprocess.run([*command, '--task', 'main', '--input', '{}'], cwd=folder,
-                                     capture_output=True, text=True, timeout=30)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertIn('age', json.loads(run.stdout)['headers'])
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__), tempfile.TemporaryDirectory() as folder:
+            for name, data in compiler(project.model_dump(), {'local': []}).items():
+                path = Path(folder) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            command = [sys.executable, '-m', 'application.main']
+            run = subprocess.run([*command, '--task', 'main', '--input', '{}'], cwd=folder,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn('age', json.loads(run.stdout)['headers'])
     def test_config_headers_query_and_response_tree(self):
         root={'Config':{'host':'127.0.0.1','port':self.server.server_port,'Method':'POST','requestURI':'/echo?first=one','QueryString':'second=two%20words','RequestBody':False},'Headers':{'accept':'application/json','content-type':'application/json','Accept-Charset':'utf-8','Cookie':'a=1','DynamicHeaders':[{'name':'X-Custom','value':'one'},{'name':'X-Custom','value':'two'},{'name':'Accept','value':'text/plain'}]}}
         result=request({'RestInputRequest':root},{'baseUrl':'http://old.example:1234','headers':{'X-Shared':'default'},'timeout':2})
@@ -156,7 +156,7 @@ class RequestTreeTests(unittest.TestCase):
             request({'url': self.base, 'method':'POST', 'bodyType':'text', 'body':'é', 'encoding':'ascii'})
         self.assertEqual(faulty.exception.fault_type, 'HTTP_CONFIGURATION')
 
-    def test_studio_and_both_archives_execute_tree_mappings(self):
+    def test_studio_and_engine_python_execute_tree_mappings(self):
         for kind in ('http','rest'):
             mappings={'RestInputRequest.Config.host':'${properties.http.host}','RestInputRequest.Config.port':'${properties.http.port}','RestInputRequest.Config.Method':'"POST"','RestInputRequest.Config.requestURI':'"/echo/{id}"','RestInputRequest.Config.RequestBody':'${input.body}',
                       'RestInputRequest.Config.URIParameters.id':'${input.id}', 'RestInputRequest.Config.QueryParameters':'${input.query}'}
@@ -180,10 +180,10 @@ class RequestTreeTests(unittest.TestCase):
                 self.assertEqual(body['headers']['x-a'], ['one'])
                 self.assertEqual(body['headers']['x-b'], ['two', 'three', 'four'])
             assert_wire_request(result.output)
-            for compiler in (raw_python_files,engine_python_files):
-                with self.subTest(kind=kind,compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                    for name,data in compiler(project,project['properties']).items():
-                        path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-                    command=[sys.executable,'run.py'] if compiler is raw_python_files else [sys.executable,'-m','application.main']
-                    run=subprocess.run([*command,'--task','main','--input',json.dumps(payload)],cwd=folder,capture_output=True,text=True,timeout=30)
-                    self.assertEqual(run.returncode,0,run.stderr);assert_wire_request(json.loads(run.stdout))
+            compiler = engine_python_files
+            with self.subTest(kind=kind,compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+                for name,data in compiler(project,project['properties']).items():
+                    path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+                command=[sys.executable,'-m','application.main']
+                run=subprocess.run([*command,'--task','main','--input',json.dumps(payload)],cwd=folder,capture_output=True,text=True,timeout=30)
+                self.assertEqual(run.returncode,0,run.stderr);assert_wire_request(json.loads(run.stdout))

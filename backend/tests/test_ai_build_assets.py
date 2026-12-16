@@ -178,13 +178,13 @@ class AIBuildAssetsTests(unittest.TestCase):
         expected = {'__httpResponse': True, 'statusCode': 200, 'headers': {'content-type': 'application/xml'}, 'body': result_xml}
         parity = PythonMapperParityTests()
         parity.assert_studio(project, payload, expected)
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
 
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__):
-                result = parity.exported_result(compiler, project, payload, test_zip=True)
-                self.assertEqual((result['statusCode'], result['headers'], result['body']),
-                                 (200, {'content-type': 'application/xml'}, result_xml))
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            result = parity.exported_result(compiler, project, payload, test_zip=True)
+            self.assertEqual((result['statusCode'], result['headers'], result['body']),
+                             (200, {'content-type': 'application/xml'}, result_xml))
 
     def test_generated_mapping_preserves_required_nillable_xsd_fields(self):
         source = schema('Article', 'label').replace(b'type="xs:string"', b'type="xs:string" nillable="true"')
@@ -314,7 +314,7 @@ class AIBuildAssetsTests(unittest.TestCase):
             self.assertEqual(invalid.status_code, 400, invalid.text)
             self.assertIn('source JSON Schema', invalid.json()['detail'])
             self.assertIn('0.id', invalid.json()['detail'])
-            from app.raw_python import engine_python_files, raw_python_files
+            from app.raw_python import engine_python_files
             from backend.tests.test_python_mapper_parity import PythonMapperParityTests
 
             project = {'id': 'composed-json-mapping-parity', **generated.json()['project'], 'active_task_id': 'main'}
@@ -322,9 +322,8 @@ class AIBuildAssetsTests(unittest.TestCase):
             parity = PythonMapperParityTests()
             expected = {'result': value}
             parity.assert_studio(project, json.dumps(value), expected, debug_output=value)
-            # The runtime archive emits the task return envelope, and the generated
-            # Python archive emits the document. The mapped array must match in both.
-            self.assertEqual(parity.exported_result(raw_python_files, project, json.dumps(value), test_zip=True), value)
+            # Check the CLI envelope and the raw document independently.
+            self.assertEqual(parity.exported_result(engine_python_files, project, json.dumps(value), test_zip=True, raw_output=True), value)
             self.assertEqual(parity.exported_result(engine_python_files, project, json.dumps(value), test_zip=True), expected)
 
     def test_map_and_test_normalizes_json_samples_for_an_xsd_generated_flow(self):
@@ -463,7 +462,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         })
 
     def test_root_array_samples_keep_array_body_in_run_debug_and_archives(self):
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from tests.test_python_mapper_parity import PythonMapperParityTests
 
         source = [{'code': 'A'}, {'code': 'B'}]
@@ -494,10 +493,10 @@ class AIBuildAssetsTests(unittest.TestCase):
         sample = {'body': source}
         parity = PythonMapperParityTests()
         parity.assert_studio(exported, sample, expected)
-        for compiler in (raw_python_files, engine_python_files):
-            result = parity.exported_result(compiler, exported, sample, test_zip=True)
-            self.assertEqual({key: result[key] for key in ('statusCode', 'headers', 'body')},
-                             {key: expected[key] for key in ('statusCode', 'headers', 'body')})
+        compiler = engine_python_files
+        result = parity.exported_result(compiler, exported, sample, test_zip=True)
+        self.assertEqual({key: result[key] for key in ('statusCode', 'headers', 'body')},
+                         {key: expected[key] for key in ('statusCode', 'headers', 'body')})
 
     def test_ai_inspects_xsd_roots_and_applies_independent_workbook_sheets(self):
         def xsd(filename, root, fields):
@@ -606,7 +605,7 @@ class AIBuildAssetsTests(unittest.TestCase):
     def test_merges_workbooks_eliminates_duplicate_parser_and_checks_each_sample(self):
         from app.debugger import DebugManager
         from app.models import Project
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from app.runtime import WorkflowRuntime
         from tests.test_python_mapper_parity import PythonMapperParityTests
 
@@ -697,10 +696,10 @@ class AIBuildAssetsTests(unittest.TestCase):
         exported = project.model_dump()
         exported['tasks'] = [{**child, 'id': 'main'}]
         exported['active_task_id'] = 'main'
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__):
-                result = PythonMapperParityTests().exported_result(compiler, exported, {'request': json.loads(event['body'])})
-                self.assertEqual(result['value']['document'], expected)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            result = PythonMapperParityTests().exported_result(compiler, exported, {'request': json.loads(event['body'])})
+            self.assertEqual(result['value']['document'], expected)
 
     def test_optimizer_preserves_parsers_with_explicit_settings_and_rejects_generated_cycles(self):
         from app.ai_build_assets import attach_mapping
@@ -740,7 +739,7 @@ class AIBuildAssetsTests(unittest.TestCase):
     def test_order_sample_generates_and_publishes_30_verified_fields(self):
         from app.debugger import DebugManager
         from app.models import Project
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from app.runtime import WorkflowRuntime
         from tests.test_python_mapper_parity import PythonMapperParityTests
 
@@ -854,9 +853,12 @@ class AIBuildAssetsTests(unittest.TestCase):
                     with patch.object(runtime, 'messaging', side_effect=fail_publish):
                         executed = await runtime.run(starter, {}, resources, properties, project=project)
                     self.assertEqual(executed.status, 'failed')
-                    self.assertEqual(len(runtime.acknowledgements), 1)
+                    self.assertFalse(runtime.acknowledgements)
                     self.assertNotIn('Confirm-EMS-Message', executed.activity_outputs)
-                    return
+                    # The failed job must release the original order for retry.
+                    queued = [m for key, queue in runtime.messages.items() if key.startswith('ems:') for m in queue]
+                    self.assertEqual([m['data'] for m in queued], [payload])
+                    self.assertTrue(queued[0]['redelivered'])
                 executed = await runtime.run(starter, {}, resources, properties, project=project)
                 self.assertEqual(executed.status, 'completed', executed.logs)
                 self.assertTrue(executed.output['confirmed'])
@@ -873,9 +875,9 @@ class AIBuildAssetsTests(unittest.TestCase):
         exported = project.model_dump()
         exported['tasks'] = [{**mapper_task.model_dump(), 'id': 'main'}]
         exported['active_task_id'] = 'main'
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__):
-                check_document(PythonMapperParityTests().exported_result(compiler, exported, json.loads(payload))['document'])
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            check_document(PythonMapperParityTests().exported_result(compiler, exported, json.loads(payload))['document'])
 
     def test_confirmed_delivery_handles_multiple_publishers_and_rejects_unsafe_paths(self):
         from app.ai_builder import apply_confirmed_delivery, confirmed_delivery_requested, local_proposal
@@ -1005,7 +1007,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         self.assertEqual([name for name, _ in paths], ['schema.json', 'result.schema.json'])
 
     def test_generates_an_executable_project_from_xsds_and_workbook(self):
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from tests.test_python_mapper_parity import PythonMapperParityTests
 
         assets = [asset('order.xsd', schema('Order', 'item')), asset('delivery.xsd', schema('Delivery', 'product')),
@@ -1061,8 +1063,8 @@ class AIBuildAssetsTests(unittest.TestCase):
 
         asyncio.run(check_task_boundaries())
         parity.assert_studio(project, payload, expected)
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__):
-                result = parity.exported_result(compiler, project, payload)
-                self.assertEqual(result['statusCode'], 200)
-                self.assertEqual(etree.fromstring(result['body'].encode()).findtext('product'), 'bolts')
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            result = parity.exported_result(compiler, project, payload)
+            self.assertEqual(result['statusCode'], 200)
+            self.assertEqual(etree.fromstring(result['body'].encode()).findtext('product'), 'bolts')

@@ -790,29 +790,42 @@ public final class MinaJavaBridge {
                         Object message = invoke(consumer, "receive", 1000L);
                         if (message == null) continue;
                         String deliveryId = UUID.randomUUID().toString();
-                        Object body;
-                        try { body = invoke(message, "getText"); } catch (Exception ignored) { body = String.valueOf(message); }
-                        Map<String, Object> headers = new LinkedHashMap<>();
-                        copyHeader(headers, message, "JMSMessageID", "getJMSMessageID");
-                        copyHeader(headers, message, "JMSCorrelationID", "getJMSCorrelationID");
-                        copyHeader(headers, message, "JMSReplyTo", "getJMSReplyTo");
-                        copyHeader(headers, message, "JMSType", "getJMSType");
-                        Map<String, Object> properties = new LinkedHashMap<>();
-                        Enumeration<?> names = (Enumeration<?>) invoke(message, "getPropertyNames");
-                        while (names.hasMoreElements()) { String name = String.valueOf(names.nextElement()); properties.put(name, invoke(message, "getObjectProperty", name)); }
-                        System.out.println(json(map("event", "message", "received", true, "deliveryId", deliveryId, "body", body, "headers", headers, "properties", properties, "destination", destinationName, "ok", true)));
+                        Map<String, Object> first = jmsReceived(message);
+                        Map<String, Object> event = new LinkedHashMap<>(first);
+                        event.putAll(map("event", "message", "deliveryId", deliveryId, "destination", destinationName, "ok", true));
+                        int limit = Math.max(1, Math.min(10000, integer(p, "maxMessages", 1)));
+                        if (limit > 1 && invoke(message, "getJMSReplyTo") == null) {
+                            List<Map<String, Object>> batch = new ArrayList<>();
+                            batch.add(first);
+                            while (batch.size() < limit) {
+                                Object next = invoke(consumer, "receiveNoWait");
+                                if (next == null) break;
+                                if (invoke(next, "getJMSReplyTo") != null)
+                                    throw new IllegalArgumentException("Use maximum messages 1 for JMS requests requiring replies");
+                                batch.add(jmsReceived(next));
+                            }
+                            event.put("messages", batch);
+                            event.put("count", batch.size());
+                        }
+                        System.out.println(json(event));
                         System.out.flush();
                         String decision;
                         do { decision = commands.readLine(); if (decision == null) throw new EOFException("JMS acknowledgement channel closed"); }
                         while (!decision.equals("commit\t" + deliveryId) && !decision.equals("rollback\t" + deliveryId) && !decision.startsWith("reply\t" + deliveryId + "\t"));
                         if (decision.startsWith("reply\t")) {
-                            String[] parts = decision.split("\t", 3);
+                            String[] parts = decision.split("\t", -1);
+                            if (parts.length % 2 != 1) throw new IllegalArgumentException("Invalid reply properties");
                             Object replyDestination = invoke(message, "getJMSReplyTo");
                             if (replyDestination == null) throw new IllegalStateException("JMS request does not contain JMSReplyTo");
                             Object producer = invoke(session, "createProducer", replyDestination);
                             try {
                                 String replyBody = new String(Base64.getDecoder().decode(parts[2]), StandardCharsets.UTF_8);
                                 Object reply = invoke(session, "createTextMessage", replyBody);
+                                for (int i = 3; i < parts.length; i += 2) {
+                                    String name = new String(Base64.getDecoder().decode(parts[i]), StandardCharsets.UTF_8);
+                                    String value = new String(Base64.getDecoder().decode(parts[i+1]), StandardCharsets.UTF_8);
+                                    invoke(reply, "setStringProperty", name, value);
+                                }
                                 Object correlation = invoke(message, "getJMSCorrelationID");
                                 if (correlation == null || String.valueOf(correlation).isBlank()) correlation = invoke(message, "getJMSMessageID");
                                 invoke(reply, "setJMSCorrelationID", correlation);
@@ -839,11 +852,17 @@ public final class MinaJavaBridge {
                 Object replyDestination = p.getProperty("replyTo", "").isBlank()
                     ? invoke(session, "createTemporaryQueue")
                     : invoke(session, bool(p, "replyTopic", false) ? "createTopic" : "createQueue", p.getProperty("replyTo"));
-                Object consumer = invoke(session, "createConsumer", replyDestination);
+                String correlation = p.getProperty("correlationId", "");
+                if (correlation.isBlank()) correlation = UUID.randomUUID().toString();
+                // A shared reply queue must never consume a different request's reply.
+                Object consumer = p.getProperty("replyTo", "").isBlank()
+                    ? invoke(session, "createConsumer", replyDestination)
+                    : invoke(session, "createConsumer", replyDestination,
+                             "JMSCorrelationID = '" + correlation.replace("'", "''") + "'");
                 try {
                     Object request = invoke(session, "createTextMessage", p.getProperty("body", ""));
                     invoke(request, "setJMSReplyTo", replyDestination);
-                    setIfPresent(request, "setJMSCorrelationID", p, "correlationId");
+                    invoke(request, "setJMSCorrelationID", correlation);
                     setIfPresent(request, "setJMSType", p, "messageType");
                     for (String name : p.stringPropertyNames()) if (name.startsWith("messageProperty.")) invoke(request, "setStringProperty", name.substring(16), p.getProperty(name));
                     invoke(producer, "setDeliveryMode", bool(p, "persistent", true) ? 2 : 1);
@@ -857,7 +876,14 @@ public final class MinaJavaBridge {
                     Map<String, Object> headers = new LinkedHashMap<>();
                     copyHeader(headers, response, "JMSMessageID", "getJMSMessageID");
                     copyHeader(headers, response, "JMSCorrelationID", "getJMSCorrelationID");
-                    return map("received", true, "body", body, "headers", headers, "requestMessageId", invoke(request, "getJMSMessageID"));
+                    Map<String, Object> properties = new LinkedHashMap<>();
+                    Enumeration<?> names = (Enumeration<?>) invoke(response, "getPropertyNames");
+                    while (names.hasMoreElements()) {
+                        String name = String.valueOf(names.nextElement());
+                        properties.put(name, invoke(response, "getObjectProperty", name));
+                    }
+                    return map("received", true, "body", body, "headers", headers, "properties", properties,
+                               "requestMessageId", invoke(request, "getJMSMessageID"));
                 } finally { close(consumer); close(producer); }
             }
             if (operation.equals("receive")) return jmsReceive(session, context, p, destination);

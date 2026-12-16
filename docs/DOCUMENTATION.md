@@ -173,11 +173,11 @@ document root. Enter the initial value as JSON, or as XML text for XML and XSD
 assets. **Use sample value** fills the initial value from a sample asset.
 Scroll through the declarations while keeping **Cancel** and **Save variables**
 in the footer.
-Keep any XSD imports and includes in the workspace. Both Python archives
+Keep any XSD imports and includes in the workspace. Engine Python archives
 carry the offline schema dependencies used by Task and Shared Variables.
 JSON Schema references can use a relative project path or an ID declared
 by another schema in the project. Validation resolves these references
-locally in Studio, Run, Debug, and both Python archives.
+locally in Studio, Run, Debug, and Engine Python archives.
 Choose the declaration in the **Shared variable resource** dropdown on Set
 and Get Shared Variable. The declaration determines the scope for all linked
 activities. Edit the scope in Resources to change those activities together.
@@ -430,8 +430,7 @@ specific item, for example `${Parse-Orders.orders.order[1].id}`.
 
 These examples are subtasks so each can be tested independently. To deploy
 one, call it from a Starter Task in your project. Use the engine-backed Python
-archive for the routing examples. Direct Python supports sequential groups
-with supported wiring.
+archive for routing examples and sequential groups.
 
 ## JDBC query and writes
 

@@ -1,5 +1,7 @@
 # Actual Kafka complete-flow qualification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 This qualification uses actual Apache Kafka 3.9.1 in a fresh, single-node KRaft
 environment on this Windows development machine. It uses Kafka's real Java broker
 and the actual Python client, not a mock, emulator or substituted messaging service.

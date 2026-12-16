@@ -1,0 +1,201 @@
+--- a/backend/app/raw_python.py
++++ b/backend/app/raw_python.py
+@@ -630,7 +630,7 @@
+                      for name, values in profiles.items()}
+     typed_overrides = {
+         name: {item['key']: item['data_type'] for item in values
+-               if item.get('data_type') in ('integer', 'long', 'number', 'json')}
++               if item.get('data_type') in ('integer', 'long', 'number', 'boolean', 'json')}
+         for name, values in profiles.items()
+     }
+     return ('"""Generated deployment requirements for this application."""\n'
+--- a/backend/app/raw_python_support/engine_main.py
++++ b/backend/app/raw_python_support/engine_main.py
+@@ -18,7 +18,7 @@
+ from .engine.flow_intake import event_available as _event_available, timer_repeat
+ from .engine.runtime import WorkflowRuntime
+ from .engine.sap import sap_adapter
+-from .diagnostics import deployment_overrides
++from .diagnostics import deployment_overrides, typed_override
+ from .project import DEFAULT_ENVIRONMENT, EVENT_IDS, PACKAGED_ENVIRONMENTS, build_project
+ 
+ 
+@@ -59,8 +59,8 @@
+         if prop.key in secrets or prop.key in os.environ:
+             value = secrets.get(prop.key, os.environ.get(prop.key))
+             try:
+-                prop.value = type(prop)(key=prop.key, data_type=prop.data_type, value=value).value
+-            except (TypeError, ValueError):
++                prop.value = typed_override(prop.data_type, value)
++            except (TypeError, ValueError, RecursionError):
+                 raise ValueError(f'Invalid {prop.data_type} override for property {prop.key}') from None
+     for resource in project.resources:
+         for field, value in resource.config.items():
+--- a/backend/app/raw_python_support/diagnostics.py
++++ b/backend/app/raw_python_support/diagnostics.py
+@@ -4,6 +4,7 @@
+ import argparse
+ import importlib.util
+ import json
++import math
+ import os
+ import re
+ import shutil
+@@ -49,6 +50,41 @@
+     return overrides
+ 
+ 
++def typed_override(kind: str, value: Any) -> Any:
++    """Validate explicit profile overrides without loading optional engine dependencies."""
++    if kind in ('integer', 'long'):
++        if type(value) is int:
++            return value
++        if isinstance(value, str):
++            return int(value)
++        raise ValueError('Expected an integer')
++    if kind == 'number':
++        if type(value) is int:
++            return value
++        if isinstance(value, str):
++            value = float(value)
++        if type(value) is float and math.isfinite(value):
++            return value
++        raise ValueError('Expected a finite number')
++    if kind == 'boolean':
++        if isinstance(value, bool):
++            return value
++        if type(value) is int and value in (0, 1):
++            return bool(value)
++        if isinstance(value, str):
++            token = value.strip().lower()
++            if token in ('true', 'yes', 'on', '1'):
++                return True
++            if token in ('false', 'no', 'off', '0'):
++                return False
++        raise ValueError('Expected a Boolean')
++    if kind == 'json':
++        value = json.loads(value) if isinstance(value, str) else value
++        # Reject non-finite floats, including nested values and overflowed exponents.
++        json.dumps(value, allow_nan=False)
++    return value
++
++
+ def _path_values(environment: str, overrides: dict[str, Any]) -> dict[str, Any]:
+     values = {**PATH_PROPERTIES[environment]}
+     for key in PATH_PROPERTY_KEYS[environment]:
+@@ -86,14 +122,12 @@
+         overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+         values = _path_values(environment, overrides)
+         # Preflight runs without importing the engine or optional packages.
+-        converters = {'integer': int, 'long': int, 'number': float, 'json': json.loads}
+         for key, kind in TYPED_OVERRIDES[environment].items():
+-            value = overrides.get(key, os.environ.get(key))
+-            if not isinstance(value, str) or not value.strip():
++            if key not in overrides and key not in os.environ:
+                 continue
+             try:
+-                converters[kind](value)
+-            except ValueError:
++                typed_override(kind, overrides.get(key, os.environ.get(key)))
++            except (TypeError, ValueError, RecursionError):
+                 checks.append({'name': key, 'kind': 'environment', 'ok': False,
+                                'required': [kind], 'found': None,
+                                'install': f'Supply a valid {kind} override for property {key!r}.'})
+--- a/backend/tests/test_unified_python_export.py
++++ b/backend/tests/test_unified_python_export.py
+@@ -56,6 +56,7 @@
+                 transitions=[dict(id='se', source='s', target='e')])])
+         profiles = {'qa': [dict(key='QA_NUMBER', value=2, data_type='integer'),
+                            dict(key='QA_BOOL', value=False, data_type='boolean'),
++                           dict(key='rate', value=1.5, data_type='number'),
+                            dict(key='QA_JSON', value={}, data_type='json')]}
+         profiles['dev'] = [dict(key='OTHER', value='second')]
+         for name, body in raw_python_files(project, profiles).items():
+@@ -115,6 +116,39 @@
+ assert not report['ready'] and 'QA_NUMBER' in str(report)
+ assert 'bad-private-input' not in str(report)
+ assert check_runtime('dev')['ready']
++""")
++
++    def test_native_and_text_override_validation_matches_preflight(self):
++        self.invoke('-c', """
++import json, os
++from application.config import environment
++from application.diagnostics import check_runtime
++
++for key, invalid in [
++    ('QA_NUMBER', [False, 1.5, {}, [], None, '', 'bad-private-input']),
++    ('rate', [True, {}, 'NaN', '1e999', None]),
++    ('QA_BOOL', ['offf', 2, [], None]),
++    ('QA_JSON', ['{"bad":NaN}', [float('inf')]]),
++]:
++    for value in invalid:
++        os.environ['MINA_SECRET_VALUES'] = json.dumps({key: value})
++        report = check_runtime('qa')
++        assert not report['ready'] and key in str(report), (key, report)
++        assert 'bad-private-input' not in str(report)
++        assert check_runtime('dev')['ready']
++        try:
++            environment('qa')
++        except ValueError as error:
++            assert key in str(error) and 'bad-private-input' not in str(error)
++        else:
++            raise AssertionError(key)
++
++for flag, expected in [(' Yes ', True), (1, True), (0, False), ('off', False), (False, False)]:
++    os.environ['MINA_SECRET_VALUES'] = json.dumps({'QA_NUMBER': 0, 'rate': '1.25', 'QA_BOOL': flag, 'QA_JSON': [None, False]})
++    assert check_runtime('qa')['ready']
++    values, _ = environment()
++    assert type(values['QA_NUMBER']) is int and values['QA_NUMBER'] == 0
++    assert values['rate'] == 1.25 and values['QA_BOOL'] is expected and values['QA_JSON'] == [None, False]
+ """)
+ 
+     def test_public_entrypoints_and_typed_overrides(self):
+--- a/backend/app/mapper.py
++++ b/backend/app/mapper.py
+@@ -1529,8 +1529,6 @@
+     """
+     text = str(expression or '').strip()
+     if not text: return False
+-    if text.startswith('any-item(') and text.endswith(')'):
+-        return _any_item_condition(text[9:-1], resolve)
+     tokens = []
+     depth = 0
+     quote = None
+@@ -1554,6 +1552,11 @@
+             continue
+         if depth == 0: tokens.append(index)
+     if quote or reference or depth: raise ValueError('Unclosed condition literal, reference or parentheses')
++    # Only unwrap a single call. A second predicate or a parenthesized
++    # expression after the call must be combined by the outer logical operator.
++    if (text.startswith('any-item(') and text.endswith(')')
++            and tokens == list(range(len('any-item')))):
++        return _any_item_condition(text[len('any-item('):-1], resolve)
+     # No top-level tokens means an enclosing pair of parentheses, provided it
+     # spans the whole expression rather than a function call.
+     if text.startswith('(') and text.endswith(')') and not tokens:
+--- a/backend/tests/test_transition_retry_parity.py
++++ b/backend/tests/test_transition_retry_parity.py
+@@ -85,6 +85,22 @@
+                 self.assertEqual(json.loads(completed.stdout), expected)
+                 observe()
+ 
++    def test_any_item_composes_across_nested_collections(self):
++        qty = '${input.request.orders.lines.qty}'
++        predicate = f'any-item({qty} = 2) and (any-item({qty} = 4) or ${{input.allow}})'
++        project = project_for([
++            node('Start', 'start'), node('Yes', 'end', inputMappings={'matched': 'true'}),
++            node('No', 'end', inputMappings={'matched': 'false'})], [
++            edge('Start', 'Yes', 'success_condition', predicate), edge('Start', 'No', 'success_no_match')])
++        for groups, allow, expected in [
++            ([['2'], [], [4]], False, True), ([[2]], False, False),
++            ([[2]], True, True), ([], True, False), ([[4]], True, False),
++        ]:
++            with self.subTest(groups=groups, allow=allow):
++                orders = [{'lines': [{'qty': n} for n in row]} for row in groups]
++                self.assert_runtime_modes(project, {'request': {'orders': orders}, 'allow': allow},
++                                          {'matched': expected})
++
+     def test_otherwise_and_plain_success_both_run_when_conditions_fail(self):
+         with TemporaryDirectory() as folder:
+             paths = {name: Path(folder) / f'{name}.txt' for name in ('Match', 'Otherwise', 'Audit')}

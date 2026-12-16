@@ -119,18 +119,18 @@ class BlueprintUpdateTests(unittest.TestCase):
 
 
 class UpdatedRamlArchiveTests(unittest.TestCase):
-    def test_both_archives_run_updated_contract_and_preserved_mapping(self):
-        from app.raw_python import raw_python_files,engine_python_files
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(archive=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                item,target=project()
-                with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
-                item.resources[0].config.update(port=port,trustedCertificateFolder='')
-                changed=RAML.replace('minimum: 2','minimum: 3')+'\n/health:\n  get:\n    (operationId): health\n    responses: {204: {description: Healthy}}\n'
-                candidate,_=update_plan(item,target,changed,['books','book','health'],reference_documents=REFERENCES,document_path='api.raml',response_mode='example')
-                for name,data in compiler(candidate.model_dump(),{'local':[]}).items():
-                    path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-                script=f'''import asyncio,httpx
+    def test_engine_python_run_updated_contract_and_preserved_mapping(self):
+        from app.raw_python import engine_python_files
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            item,target=project()
+            with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+            item.resources[0].config.update(port=port,trustedCertificateFolder='')
+            changed=RAML.replace('minimum: 2','minimum: 3')+'\n/health:\n  get:\n    (operationId): health\n    responses: {204: {description: Healthy}}\n'
+            candidate,_=update_plan(item,target,changed,['books','book','health'],reference_documents=REFERENCES,document_path='api.raml',response_mode='example')
+            for name,data in compiler(candidate.model_dump(),{'local':[]}).items():
+                path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+            script=f'''import asyncio,httpx
 from application.main import run_application
 async def main():
     job=asyncio.create_task(run_application('local'))
@@ -159,9 +159,9 @@ async def main():
         except asyncio.CancelledError:pass
 asyncio.run(main())
 '''
-                driver=Path(folder)/'verify_updated.py';driver.write_text(script,encoding='utf-8')
-                result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            driver=Path(folder)/'verify_updated.py';driver.write_text(script,encoding='utf-8')
+            result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 
 if __name__=='__main__':unittest.main()

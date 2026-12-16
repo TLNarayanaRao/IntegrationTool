@@ -66,7 +66,12 @@ test('connection menu and explorer share existing icons, including bundled JMS a
     assert(url,type);
     assert(fs.existsSync(new URL(url.startsWith('/bundled/')?'src/assets/activity-icons/'+url.slice(9):'public'+url,root)),`${type}: ${url}`);
   }
-  assert.equal(icons.connectionIconUrl('http_server'),icons.connectionIconUrl('http'));
-  assert.equal(icons.connectionIconUrl('http_client'),icons.connectionIconUrl('http'));
-  for(const type of ['jms','snowflake']) assert(icons.connectionIconUrl(type).startsWith('/bundled/'));
+  for (const role of ['server','client']) {
+    assert.equal(icons.connectionIconUrl('http',role),icons.connectionIconUrl('http_'+role));
+    assert.notEqual(icons.connectionIconUrl('http',role),icons.connectionIconUrl('http'));
+  }
+  assert.equal(icons.connectionIconUrl('http','both'),icons.connectionIconUrl('http'));
+  assert.equal(icons.connectionIconUrl('ems'),'/bundled/ems-queue-receiver.svg');
+  for(const type of ['jms','snowflake','trading_partner']) assert(icons.connectionIconUrl(type).startsWith('/bundled/'));
+  assert.match(read('src/main.tsx'),/connection-dialog-title"><ResourceVendorIcon type=\{type\} role=\{draft.config\?\.connectorMode\}/);
 });

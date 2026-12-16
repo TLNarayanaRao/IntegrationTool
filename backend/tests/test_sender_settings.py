@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 from app import google_pubsub
 from app.models import SharedResource
 from app.runtime import WorkflowRuntime
-from app.raw_python import raw_python_files
+from app.raw_python import engine_python_files
 from backend.tests.connector_fixtures import generated_connectors
 
 
@@ -40,21 +40,21 @@ class SenderSettingsTests(unittest.TestCase):
             finally: runtime.close_publishers()
         asyncio.run(exercise())
 
-    def test_direct_adapter_preserves_zero_override_in_sdk_settings(self):
-        files=raw_python_files({'id':'qa','name':'QA','resources':[], 'tasks':[{'id':'main','name':'Main',
+    def test_engine_adapter_preserves_zero_override_in_sdk_settings(self):
+        files=engine_python_files({'id':'qa','name':'QA','resources':[], 'tasks':[{'id':'main','name':'Main',
             'kind':'subtask','activities':[{'id':'p','name':'Publish','type':'pubsub','config':{'operation':'publish'}}],
             'transitions':[],'groups':[]}]},{'local':[]})
         clients=[]
         def factory(**kwargs):
             client=FakePublisher(**kwargs);clients.append(client);return client
         async def exercise(generated):
-            await generated.close_pubsub()
+            await generated.close()
             try:
-                await generated.pubsub('publish', {'projectId':'qa','batchDelayThresholdMilliseconds':30},
+                await generated.call('pubsub', 'publish', {'projectId':'qa','batchDelayThresholdMilliseconds':30},
                     {'topic':'qa','batchDelayThresholdMilliseconds':0,'waitForDelivery':True},{})
                 self.assertEqual(clients[0].kwargs['batch_settings'].max_latency,.001)
-            finally: await generated.close_pubsub()
-        with generated_connectors(files) as generated, patch('google.cloud.pubsub_v1.PublisherClient', side_effect=factory):
+            finally: await generated.close()
+        with generated_connectors(files) as generated, patch('google.cloud.pubsub_v1.PublisherClient', __name__='PublisherClient', side_effect=factory):
             asyncio.run(exercise(generated))
 
 

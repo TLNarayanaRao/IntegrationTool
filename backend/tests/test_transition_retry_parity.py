@@ -15,7 +15,7 @@ from zipfile import ZipFile
 from app.debugger import DebugManager
 from app.http_transport import HTTPFault
 from app.models import Activity, Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.retry_policy import RetryConfigurationError, RetryPlan, resolve_advanced_settings
 from app.runtime import WorkflowRuntime
 
@@ -44,7 +44,7 @@ class TransitionRetryParity(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         files = export(project, {'local': list(properties)})
-        if export is raw_python_files:
+        if export is engine_python_files:
             path = Path(folder.name) / 'workflow.pympkg'
             with ZipFile(path, 'w') as archive:
                 for name, data in files.items():
@@ -61,7 +61,7 @@ class TransitionRetryParity(unittest.TestCase):
         return result
 
     def assert_runtime_modes(self, project, payload, expected, observe=lambda: None, properties=(),
-                             exports=(engine_python_files, raw_python_files)):
+                             exports=(engine_python_files,)):
         values = {item['key']: item['value'] for item in properties}
         async def exercise():
             model = Project.model_validate(project)
@@ -84,6 +84,22 @@ class TransitionRetryParity(unittest.TestCase):
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 self.assertEqual(json.loads(completed.stdout), expected)
                 observe()
+
+    def test_any_item_composes_across_nested_collections(self):
+        qty = '${input.request.orders.lines.qty}'
+        predicate = f'any-item({qty} = 2) and (any-item({qty} = 4) or ${{input.allow}})'
+        project = project_for([
+            node('Start', 'start'), node('Yes', 'end', inputMappings={'matched': 'true'}),
+            node('No', 'end', inputMappings={'matched': 'false'})], [
+            edge('Start', 'Yes', 'success_condition', predicate), edge('Start', 'No', 'success_no_match')])
+        for groups, allow, expected in [
+            ([['2'], [], [4]], False, True), ([[2]], False, False),
+            ([[2]], True, True), ([], True, False), ([[4]], True, False),
+        ]:
+            with self.subTest(groups=groups, allow=allow):
+                orders = [{'lines': [{'qty': n} for n in row]} for row in groups]
+                self.assert_runtime_modes(project, {'request': {'orders': orders}, 'allow': allow},
+                                          {'matched': expected})
 
     def test_otherwise_and_plain_success_both_run_when_conditions_fail(self):
         with TemporaryDirectory() as folder:

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from app import java_bridge
 from app.models import SharedResource
 from app.runtime import WorkflowRuntime
-from app.raw_python_support import connectors
+from tests.connector_fixtures import EngineMessaging
 
 
 def context(kind, config=None):
@@ -23,29 +23,35 @@ def context(kind, config=None):
 class MessagingThroughput(unittest.TestCase):
     def test_generated_kafka_routes_both_publish_modes_to_requested_partition(self):
         producer = MagicMock()
-        producer.start = AsyncMock(); producer.stop = AsyncMock(); producer.send = AsyncMock()
-        producer.send_and_wait = AsyncMock(return_value=types.SimpleNamespace(partition=3, offset=0))
+        reply = MagicMock()
+        reply.timestamp.return_value = (1, 123)
+        producer.produce.side_effect = lambda *a, **kw: kw['callback'](None,reply)
         async def exercise():
-            await connectors.close_kafka()
+            adapter = EngineMessaging()
             try:
-                for confirmed in (True, False):
-                    await connectors.kafka('publish', {'bootstrapServers': 'qa'},
-                        {'topic': 'test', 'assignCustomPartition': True, 'partitionId': 3,
-                         'waitForDelivery': confirmed, 'key': 'AAE=', 'keySerializer': 'Byte Array',
-                         'valueSerializer': 'JSON'}, {'sku': 'A'})
-            finally: await connectors.close_kafka()
-        with patch.dict('sys.modules', {'aiokafka': types.SimpleNamespace(AIOKafkaProducer=lambda **_: producer, AIOKafkaConsumer=MagicMock())}):
+                for confirmed in (True,False):
+                    await adapter.call('kafka','publish',{'bootstrapServers':'qa'},
+                        {'topic':'test','assignCustomPartition':True,'partitionId':3,
+                         'waitForDelivery':confirmed,'key':'AAE=','keySerializer':'Byte Array',
+                         'valueSerializer':'JSON'}, {'sku':'A'})
+            finally: await adapter.close()
+        with patch('confluent_kafka.Producer',return_value=producer):
             asyncio.run(exercise())
-        self.assertEqual(producer.send.call_args.kwargs['partition'], 3)
-        self.assertEqual(producer.send_and_wait.call_args.kwargs['partition'], 3)
-        for delivery in (producer.send, producer.send_and_wait):
-            self.assertEqual(delivery.call_args.args[1], b'{"sku":"A"}')
-            self.assertEqual(delivery.call_args.kwargs['key'], b'\x00\x01')
+        self.assertEqual(producer.produce.call_count,2)
+        for delivery in producer.produce.call_args_list:
+            self.assertEqual(delivery.kwargs['partition'],3)
+            self.assertEqual(delivery.args[1],b'{"sku":"A"}')
+            self.assertEqual(delivery.kwargs['key'],bytes([0,1]))
 
     def test_jms_batch_keeps_every_body_and_legacy_first_body(self):
         native = {'received': True, 'body': '1', 'messages': [
             {'body': str(i), 'headers': {'JMSMessageID': str(i)}, 'properties': {'n': i}}
             for i in range(3)], 'count': 3}
+        listener = MagicMock()
+        listener.next_event = AsyncMock(side_effect=[
+            dict(native, deliveryId='batch'),
+            {'event': 'settled', 'deliveryId': 'batch'},
+        ])
         async def exercise():
             runtime = WorkflowRuntime()
             result = await runtime.messaging('jms', {'resourceId': 'c', 'operation': 'get_queue_message',
@@ -55,10 +61,14 @@ class MessagingThroughput(unittest.TestCase):
             self.assertEqual([x['data'] for x in result['messages']], [0, 1, 2])
             self.assertEqual(result['count'], 3)
             self.assertEqual(len(set(result['ackIds'])), 3)
-        with patch('app.runtime.execute_jms', return_value=native) as invoke:
+            await runtime.confirm_messages(result['ackIds'][:2])
+            listener.acknowledge.assert_not_called()
+            await runtime.confirm_messages(result['ackIds'][2])
+            listener.acknowledge.assert_called_once_with('batch', True)
+        with patch('app.runtime.start_jms_listener', return_value=listener) as invoke:
             asyncio.run(exercise())
-        self.assertEqual(invoke.call_args.args[1], 'receive')
-        self.assertEqual(invoke.call_args.args[-1]['maxMessages'], 3)
+        self.assertEqual(invoke.call_args.args[1], 'qa')
+        self.assertEqual(invoke.call_args.args[-1]['clientBatchSize'], 3)
 
     def test_jms_request_reply_and_empty_get_remain_distinct(self):
         async def exercise():
@@ -128,18 +138,18 @@ class MessagingThroughput(unittest.TestCase):
             asyncio.run(exercise())
         create.assert_called_once(); self.assertEqual(client.publish.call_count, 10)
 
-    def test_direct_pubsub_loads_credentials_on_cache_miss_only(self):
+    def test_engine_pubsub_loads_credentials_on_cache_miss_only(self):
         client = MagicMock(); client.publish.return_value.result.return_value = 'confirmed'
         credentials = {'type': 'service_account', 'project_id': 'qa', 'client_email': 'test@example.invalid',
                        'private_key': 'test-only', 'token_uri': 'https://example.invalid/token'}
         async def exercise():
-            await connectors.close_pubsub()
+            adapter = EngineMessaging()
             try:
                 for _ in range(10):
-                    await connectors.pubsub('publish', {'serviceAccountJson': json.dumps(credentials)},
+                    await adapter.call('pubsub', 'publish', {'serviceAccountJson': json.dumps(credentials)},
                         {'topic': 'test', 'waitForDelivery': True}, {})
-            finally: await connectors.close_pubsub()
-        with patch('google.cloud.pubsub_v1.PublisherClient', return_value=client), \
+            finally: await adapter.close()
+        with patch('google.cloud.pubsub_v1.PublisherClient', __name__='PublisherClient', return_value=client), \
                 patch('google.oauth2.service_account.Credentials.from_service_account_info', return_value=object()) as load:
             asyncio.run(exercise())
         load.assert_called_once()

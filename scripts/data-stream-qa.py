@@ -84,7 +84,7 @@ if __name__=='__main__':
     parser.add_argument('--output-dir',type=Path,required=True)
     parser.add_argument('--records',type=int,default=35000)
     parser.add_argument('--payload-chars',type=int,default=2048)
-    parser.add_argument('--modes',nargs='+',choices=['run','debug','python-direct','python-engine'],default=['run','debug','python-direct','python-engine'])
+    parser.add_argument('--modes',type=lambda value: 'python-engine' if value == 'python-direct' else value, nargs='+',choices=['run','debug','python-engine'],default=['run','debug','python-engine'])
     args=parser.parse_args()
     if not 1<=args.records<=100000 or not 1<=args.payload_chars<=32000:parser.error('Use 1–100000 records and 1–32000 payload characters')
     if (args.output_dir/'summary.json').exists():parser.error('Choose a fresh output directory')

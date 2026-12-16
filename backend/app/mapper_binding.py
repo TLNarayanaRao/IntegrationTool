@@ -139,7 +139,7 @@ def _binding_xpath_namespaces(mappings):
 
 def generate_binding(mappings, schema='', source_schema='', *, preferences=None, _legacy=False,
                      _legacy_group_keys=False, _legacy_active_rules=False, _xpath_namespaces=None,
-                     _allow_record_tools=True):
+                     _allow_record_tools=True, _allow_selection=True, _legacy_selection=False):
     if not isinstance(mappings, list) or not mappings or len(mappings) > 5000:
         raise ValueError('A generated binding needs 1 to 5000 mapping rules')
     if any(not isinstance(rule, dict) for rule in mappings):
@@ -171,8 +171,12 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
     source_fields, source_namespace, source_qualified = _contract(source_schema, 'source')
     nsmap = {'xsl': XSL[1:-1], 'mina': META}
     serialized_rules = json.dumps(binding_rules).replace('-', '')
-    record_tools = _allow_record_tools and bool(re.search(r'\b(?:indexby|sumby)\(|"name": "(?:indexby|sumby)"', serialized_rules, re.I))
+    selection = _allow_selection and bool(re.search(r'\b(?:filterby|partitionby|sortby|pluck)\(|"name": "(?:filterby|partitionby|sortby|pluck)"', serialized_rules, re.I))
+    mediation = bool(re.search(r'\b(?:partitionrequired|decimalmath)\(|"name": "(?:partitionrequired|decimalmath)"', serialized_rules, re.I))
+    record_tools = mediation or selection or _allow_record_tools and bool(re.search(r'\b(?:indexby|sumby)\(|"name": "(?:indexby|sumby)"', serialized_rules, re.I))
     document_names = DOCUMENT_FUNCTIONS | {'indexby', 'sumby'} if record_tools else DOCUMENT_FUNCTIONS
+    if selection: document_names = document_names | {'filterby', 'partitionby', 'sortby', 'pluck'}
+    if mediation: document_names = document_names | {'partitionrequired', 'decimalmath'}
     document_functions = record_tools or any(re.search(r'\b' + name + r'\b', serialized_rules, re.I) for name in DOCUMENT_FUNCTIONS)
     if document_functions: nsmap.update(DOCUMENT_NAMESPACES)
     if preferences is not None:
@@ -189,7 +193,9 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
     metadata.text = json.dumps({'mappings': mappings, 'schema': schema, 'sourceSchema': source_schema,
                                **({'preferences': preferences} if preferences is not None else {})},
                                ensure_ascii=True, allow_nan=False)
-    if document_functions: install_document_functions(binding, record_tools=record_tools)
+    if document_functions:
+        install_document_functions(binding, record_tools=record_tools, selection=selection, legacy_selection=_legacy_selection,
+                                   mediation=mediation)
     template = etree.SubElement(binding, XSL + 'template', match='/')
     def source_path(path):
         if isinstance(path, str) and path.startswith('${') and path.endswith('}'):
@@ -353,6 +359,8 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
                 return _quoted_literal(source)
             if isinstance(source, str) and re.fullmatch(r'[+-]?\d+(?:\.\d+)?', source):
                 return source
+            if document_functions and isinstance(source, str) and re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', source):
+                return 'md:number(' + _literal(source.lstrip('+')) + ')'
             call = re.fullmatch(r'([A-Za-z][\w-]*)\((.*)\)', str(source), re.S)
             if call and call[1].lower().replace('-', '') in document_names:
                 args = _function_arguments(call[2])
@@ -508,7 +516,9 @@ def reopen_binding(stylesheet):
                                                    preferences=data.get('preferences'), _legacy=legacy,
                                                    _legacy_group_keys=legacy_group_keys, _legacy_active_rules=legacy_active_rules,
                                                    _xpath_namespaces=namespaces,
-                                                   _allow_record_tools=binding.find(XSL + "function[@name='md:record-tool']") is not None))
+                                                   _allow_record_tools=binding.find(XSL + "function[@name='md:record-tool']") is not None,
+                                                   _allow_selection=binding.find(XSL + "function[@name='md:select-rows']") is not None,
+                                                   _legacy_selection=binding.find(XSL + "function[@name='md:selection-target']") is None))
         except ValueError:
             continue
         if canonical == etree.tostring(generated, method='c14n'):

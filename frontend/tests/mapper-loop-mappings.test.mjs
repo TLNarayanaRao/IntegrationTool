@@ -7,6 +7,28 @@ const {activityMappingRules,activityMappingsFromRules,autoMapLoopChildren,emptyR
 const fields=[{path:'Record',type:'object[]',repeating:true},{path:'Record.Name',type:'string'},{path:'Record.Address',type:'object'},{path:'Record.Address.City',type:'string'},{path:'Record.Marks',type:'number'}];
 const sources=[{activity:{id:'s',type:'start',name:'Read'},reference:'Read',distance:1,fields:[{key:'rows.name'},{key:'rows.address.city'},{key:'rows.MARKS'}]}];
 
+test('reconstructed input rules retain grouping, conditions, drafts and explicit fallbacks', () => {
+  const rules = [
+    {target:'groups',operator:'for-each-group',groupBy:'sku',source:'${input.rows}',enabled:false},
+    {target:'optional',operator:'if',source:'"x"',condition:'false',pending:true},
+    {target:'choice',operator:'choose',whens:[{condition:'false',source:'0'}],otherwise:null},
+  ];
+  const saved = activityMappingsFromRules(rules);
+  for (const {target,operator,...settings} of rules) {
+    assert.equal(saved[target].$rule,operator);
+    for (const [key,value] of Object.entries(settings)) assert.deepEqual(saved[target][key],value);
+  }
+  assert.deepEqual(activityMappingsFromRules(activityMappingRules(saved)),saved);
+});
+
+test('constant fields keep their type when rebuilding and saving activity mappings', () => {
+  for (const constant of [false, 0, null, '', '${input.id}', {items:[]}]) {
+    const saved = JSON.parse(JSON.stringify(activityMappingsFromRules([{target:'value', constant}])));
+    assert.deepEqual(saved.value, {$rule:'direct',constant});
+    assert.deepEqual(activityMappingsFromRules(activityMappingRules(saved)), saved);
+  }
+});
+
 test('retargeting a loop preserves sort and local variables in activity inputs', () => {
   const loopVariables = [{name:'normalized', expression:'upper-case(./name)'}];
   const settings = {sortBy:'./name', sortOrder:'descending', loopVariables};

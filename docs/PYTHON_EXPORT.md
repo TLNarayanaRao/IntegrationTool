@@ -1,31 +1,127 @@
-# Python archive modes
+# Engine Python export
 
-Studio exposes two distinct Python exports. Both contain Python application files and `manifest.json` for Control Plane package metadata; neither includes project, task, or resource JSON descriptors.
+In **Package → Archive format**, select **Engine Python archive (.pympkg)**. Choose **Export** to save a file or **Deploy** to send it to Control Plane. Save the project to carry the selection to another workstation. MINA, ZIP, compressed TAR and EAR packaging are unchanged.
 
-- **Export direct Python / Deploy direct Python** compiles supported task transitions into async Python state machines. The generated task source contains direct `if`/`elif` flow decisions, inline group conditions/loops, `asyncio.gather` for success fan-out, and typed Python references for property and activity bindings. It does not bundle the MINA workflow engine. The exporter rejects unsupported semantics with activity names instead of silently substituting an engine-backed implementation. Supported paths include Start, End, Scheduler, Log, DataCompose (including functions, conditions, and repeating targets), Call Sub Task, global and transition Catch, Throw, Rethrow, General activities (Empty, Assign, Sleep, Checkpoint, shared variables, and External Command), File, FTP/SFTP, hosted and outbound HTTP/REST/SOAP, HTTP Response, XML/JSON/flat-data parse and render, Excel Read, Transform, Python/Java Invoke, JDBC, Snowflake, AMQP, Kafka, Pub/Sub, EMS/JMS send, receive, request/reply and reply, and supported SAP operations and IDoc parsing. Scheduler, Kafka, Pub/Sub, EMS, JMS, SAP, HTTP, REST, and SOAP starters remain active until stopped. SAP IDoc listeners support direct JCo and EMS/JMS/Kafka messaging sources. Single-entry/single-exit If, For Each, Iterate, While, Repeat, Repeat-on-Error, JDBC transaction, and critical-section groups compile to explicit Python control flow and may be nested with mixed group types. Client-acknowledge JMS receivers use a persistent bridge session and Confirm Message can acknowledge an active delivery.
-- **Python compatibility archive (engine-backed)** retains the full Python runtime engine and the existing wider activity/group behavior. It remains deployable but is not a full direct-code conversion. The package manifest records `pythonSource.mode: engine` so consumers can tell which implementation they received.
+Studio uses one Python engine for new builds. Saved selections and API requests using `python` or `python-direct` resolve to `python-engine`. All return `pythonSource.mode = engine` with the standard `.pympkg` filename. Update CI file patterns that expect a `-direct` suffix.
 
-The standard `.mpkg` and `.ear` exports remain available. Python archives require separately licensed vendor drivers where the underlying connection needs them (for example SAP JCo or JMS/EMS). A Python source package does not replace those vendor libraries. Legacy `.ifpkg` packages remain importable.
+Rebuild from the Studio project and run `python orders.pympkg --check` on the destination. Engine Python bundles the workflow engine and requires dependencies such as Pydantic, HTTPX and lxml. Kafka uses `confluent-kafka`. Install the packages reported by preflight, including any vendor drivers. Existing archives are unchanged.
 
-Excel Read returns the same workbook and worksheet fields in Run, Debug, and both Python archives. Use `openpyxl` for `.xlsx` files and `xlrd` for `.xls` files. If the mapping selects the workbook path at runtime, install the reader for each format the flow can receive.
+The archive contains readable Python task modules, a Control Plane manifest and legal notices. It does not need a Studio checkout. The engine evaluates mappings, branches, loops and fault handlers at runtime. It does not generate independent per-task Python state machines.
+
+The standard `.mpkg` and `.ear` exports remain available. Python archives require separately licensed vendor drivers where the underlying connection needs them (for example SAP JCo or JMS/EMS). A Python source package does not replace those vendor libraries.
+
+## Migrating an existing deployment
+
+Engine Python is the only Python export. The old generator and its separate connector runtime have been removed. Compatibility names are input aliases only. An existing archive keeps the code it shipped with. Rebuild from the saved Studio project to upgrade.
+
+1. Select **Engine Python archive (.pympkg)**, confirm the entry tasks and environment profiles, and export to a new file. Keep your previous artifact until the deployment is verified.
+2. Run `python orders.pympkg --check` using the same account and Python environment as the service. Install the reported dependencies. For Kafka use `confluent-kafka`. Rebuild the Java bridge for client-acknowledged JMS flows.
+3. Run a representative task with `python orders.pympkg --task main --input '{}'`. Use `--raw-output` to preserve a scalar or list instead of the normal result envelope. From Python use `application.main.run_task` or `application.registry.TASKS`. Imports from old private runtime modules must be migrated.
+4. Check successful replies and failure redelivery before switching traffic. For client acknowledgement, use Confirm Message after downstream processing succeeds or Reply for a pending JMS request.
+5. Upload the new file to Control Plane, select the environment, start the deployment and verify the listener and execution logs. Older benchmark tables describe the builds measured at the time.
+
+## Deployment overrides and shutdown
+
+Use a UTF-8 JSON object in `MINA_SECRET_FILE` or `MINA_SECRET_VALUES`. Inline values take precedence over the file, followed by individual environment variables and packaged defaults. Run `python orders.pympkg --check` before activation. Preflight validates the override object even when the application has no file references. The generated `application.config.deployment_overrides(file, inline)` helper uses the same rules.
+
+Engine Python releases unsettled deliveries before retrying a failed listener job. Consecutive failed message jobs wait 1, 2, 4, 8, 16 and then 30 seconds between attempts. Successful processing resets that delay. Activity retry settings still govern retries within each job. Native IDoc listeners support multiple workers. Broker-backed IDoc and RFC listeners use one receive loop per starter.
+
+Successful finite command-line runs wait for spawned work to finish. Failure or cancellation of the application cancels and joins pending background jobs before the event loop exits.
+
+## JMS and EMS request and reply
+
+Rebuild the Java bridge with the runtime and install the matching bridge and provider client libraries on each worker. Run the archive preflight on that worker. A successful preflight does not check broker permissions. Allow the requester to consume from its reply destination and the responder to send there.
+
+1. In Request Reply, set the request destination and **Request timeout (ms)**. Select **Use temporary reply destination** for a private queue. Otherwise specify a shared reply queue or leave it blank for a private queue. Each concurrent request on a shared queue needs a unique correlation ID. MINA generates one if omitted.
+2. Branch on `received`. A timeout returns false and an empty body. The broker may still deliver the original request, so make retries idempotent.
+3. In the responder use Wait Request or a client-acknowledged receiver and then Reply in the same job. Reply uses the incoming destination and correlation ID. If handling multiple requests, map the receiver's `ackId` into `requestAckId`. Reply sends the response and acknowledges that request. Do not Confirm it again.
+4. For client-acknowledged deliveries without a reply, Confirm after downstream work succeeds. Unconfirmed work is released for redelivery at job exit, subject to broker policy. Sending a reply and acknowledging are separate operations. Handle duplicates if the connection fails between them.
+5. Client-mode Get waits for one message and drains immediately available records up to the requested maximum. Map the entire `ackIds` list to Confirm. The broker acknowledges the session only after every handle succeeds. Leaving one outstanding can redeliver the entire batch. Use a maximum of one for requests requiring replies.
+
+## Local Kafka performance check
+
+With a Kafka distribution and Java installed, run the following from the repository root using the development Python environment with the Kafka client and psutil installed.
+
+```sh
+python scripts/kafka-local-qa.py --kafka-home /path/to/kafka --records 100000 --workers 4 --output-dir output/kafka-local
+```
+
+This starts a local test broker and checks unique payloads after send and receive in Run, Debug and Engine Python. Use an empty output directory. Repeat on representative infrastructure before sizing a deployment.
+
+## Reading an Engine Python flow
+
+Extract the archive and open `application/project.py`. Each named task builder links to a module in `application/tasks/`. In that module, read `build_task()` first. It creates named steps, connects them in the original transition order and assigns steps to groups. For example, a task might define these routes.
+
+```python
+routes = [
+    success(step_receive, step_validate, id='t1'),
+    when(step_validate, step_publish, condition='${last.valid}', id='t2'),
+    otherwise(step_validate, step_reject, id='t3'),
+    on_error(step_publish, step_report_failure, id='t4'),
+]
+```
+
+Follow `make_step_publish()` to inspect the activity type, input mappings and connector settings. Static calls identify the child module beside the step. A suffix such as `_2` distinguishes steps whose names produce the same Python identifier. Original activity IDs and display names are preserved.
+
+These functions construct the live workflow. The engine evaluates conditions and executes groups, retries and handlers when the task runs. For a breakpoint on a mapping at execution time, use Studio Debug. A breakpoint inside a step factory fires during task construction. Re-export an existing project to get this layout.
+
+Excel Read returns the same workbook and worksheet fields in Run, Debug, and Engine Python. Use `openpyxl` for `.xlsx` files and `xlrd` for `.xls` files. If the mapping selects the workbook path at runtime, install the reader for each format the flow can receive.
 
 **Pack ZIP Archive** combines a repeating `entries` input into a Base64 ZIP. Map a relative `entryPath` and either `textContent` (UTF-8) or `binaryContent` (Base64) for each file. Use the resulting `binaryContent` with Write File, a transfer activity, or an HTTP binary body with `application/zip`. **Unpack ZIP Archive** accepts Base64 ZIP bytes and returns each file's path, size, and Base64 content. Use For Each for downstream processing. The activities work entirely on mapped payloads. They support single-volume ZIP with Store or Deflate, default to 256 entries and 16 MiB per input/output side, and cap those configurable limits at 4,096 entries and 64 MiB. Unpack validates archive structure and CRC and rejects unsafe entry names, duplicate paths, encrypted entries, and non-regular files.
 
-Pub/Sub uses the same authentication, custom CA, and endpoint settings in both Python archives and Studio. Set the connection to Emulator mode for local testing. A configured hosted connection keeps its authenticated transport even if `PUBSUB_EMULATOR_HOST` is present in the runtime environment. For client acknowledgement, map the receive activity's `ackId` to Confirm Message, or map individual `messages[].ackId` values when processing a batch. When the execution exits, unconfirmed deliveries are released for redelivery.
+Pub/Sub uses the same authentication, custom CA, and endpoint settings in Engine Python and Studio. Set the connection to Emulator mode for local testing. A configured hosted connection keeps its authenticated transport even if `PUBSUB_EMULATOR_HOST` is present in the runtime environment. For client acknowledgement, map the receive activity's `ackId` to Confirm Message, or map individual `messages[].ackId` values when processing a batch. When the execution exits, unconfirmed deliveries are released for redelivery.
 
-Connect multiple unconditional Success transitions from the same group exit activity to branch after the group. Each path runs once when the loop finishes, including when the collection is empty. Run, Debug, and both Python archive modes support this layout. The loop body stays skipped for an empty collection, and downstream mappings can use the outputs from each branch after they rejoin.
+Connect multiple unconditional Success transitions from the same group exit activity to branch after the group. Each path runs once when the loop finishes, including when the collection is empty. Run, Debug, and Engine Python support this layout. The loop body stays skipped for an empty collection, and downstream mappings can use the outputs from each branch after they rejoin.
 
-In a structured group, Direct Python supports a **Success with Condition** transition paired with one **Otherwise** transition when both paths rejoin before the group's unconditional exit. This also works in nested loops. Use the compatibility archive for parallel branches inside groups, internal error transitions, scope fault handlers, or the Parallel For Each, Pick First, First Successful, Scatter Gather, and Background Scope group types.
+Use **Success with Condition**, **Otherwise** and **Error** transitions in groups as in Studio. The engine applies group scope, retries and fault handlers.
 
-Direct Python also supports a parallel split outside groups when its branches join before entering a group. Nested JDBC transaction groups need distinct shared connections. A second local transaction on the same shared connection is rejected during Direct Python export, matching the runtime's transaction rule.
+Nested JDBC transactions need distinct shared connections. A second local transaction on the same connection fails at runtime.
 
-**Call Sub Task** exposes an array or scalar return in its `result` field in both Python archive modes, matching Studio Run. Object results keep their own fields.
+**Call Sub Task** exposes an array or scalar return in its `result` field in Engine Python, matching Studio Run. Object results keep their own fields.
 
-For Docker or Kubernetes, follow the [Container deployment guide](CONTAINER_DEPLOYMENT.md). Both current Python archive formats start from an extracted directory with `python -m application.main`. Re-export a direct Python archive to use `MINA_SECRET_FILE` and the HTTP bind overrides with existing projects.
+For Docker or Kubernetes, follow the [Container deployment guide](CONTAINER_DEPLOYMENT.md). Start an extracted archive with `python -m application.main`.
+
+## Verify an export on Linux
+
+Transfer the complete archive to a clean directory. Use a virtual environment
+with the dependencies reported by the package. Check the selected profile
+before starting any listeners. Replace the example filename, profile, task ID
+and small synthetic input with your own values.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python orders.pympkg --environment local --check
+python -m zipfile -e orders.pympkg extracted
+cd extracted
+python -m compileall -q application run.py
+python run.py --environment local --check
+python run.py --environment local --task main --input '{"orders":[]}'
+```
+
+Install missing packages listed by preflight and repeat the check. A successful
+check verifies dependencies. To verify routing, run accepted, unmatched and
+error inputs and compare the actual outputs. Test external connectors only
+against an authorized test environment. File paths, driver paths and service
+endpoints must be valid on the Linux host.
+
+Keep the generated package together. Individual task modules import other
+Python modules from the export. Use
+`await application.main.run_task(task_id, payload, environment_name)` after
+importing `application.main`. Arrays and scalars use the Studio `result` envelope by default.
+Pass `raw_output=True` or use `--task TASK_ID --raw-output` for the original array or scalar.
+An object containing a field named `result` stays intact. Call Sub Task retains Studio semantics.
+
+For Engine Python, an imported `application.tasks.task_…` module's
+`await run(payload)` returns a RunResult with status, output and logs.
+It uses the packaged project, connections and properties unless overridden.
+Set `MINA_ENVIRONMENT` to select the packaged profile. Empty arrays, empty
+strings, zero and false remain distinct. Omitted input defaults to an empty
+object. Use the application entry point for normal deployments.
 
 ## File and AMQP starters
 
-Both Python archive modes keep File Poller and AMQP Receive Message starter tasks
+Engine Python keeps File Poller and AMQP Receive Message starter tasks
 active until stopped. A File Poller takes an initial snapshot of matching paths.
 Enable **Include existing files** to send those matches into the flow on the
 first scan. Later scans emit the configured Created, Modified, Deleted, or All
@@ -35,16 +131,16 @@ the directory. To map the name of the first matching file from a preceding
 poll, use `${last.files.0.fileName}`. Numeric segments in these paths use
 zero-based indexes.
 
-Studio Run, Debug and both Python archives share the trigger rules for root
+Studio Run, Debug and Engine Python share the trigger rules for root
 activities. Pub/Sub **Pull** and JMS **Wait Request** are explicit one-shot
 operations. Use **Subscribe** or **Receive Message** for a continuously listening
-starter. Put the event directly at the root in new tasks. Direct Python retains
+starter. Put the event directly at the root in new tasks. The engine retains
 support for existing Starter Tasks that use a Start wrapper in front of a true
 listener.
 
 The listener honors explicit `received` and `count` values and can process an
 event identified only by a message ID. A scheduler with `repeatEnabled` bound to
-the text `false` is a one-shot schedule in both archive modes. A cron schedule
+the text `false` is a one-shot schedule in Engine Python. A cron schedule
 continues to calculate its next trigger. In a managed deployment, the application
 can remain idle after its one-shot starter completes.
 
@@ -71,17 +167,17 @@ connector's settings: Kafka `waitForDelivery=true` waits for broker acknowledgem
 `false` completes after local enqueue. Regenerate deployed Python archives after
 upgrading Studio's execution behavior.
 
-Kafka receives from a broker expose the same message fields in both archive
-formats, including `messages[].data`, key, partition, offset and headers.
+Kafka receives from a broker expose message fields
+including `messages[].data`, key, partition, offset and headers.
 Set the key or value deserializer to JSON to map the decoded object, or Byte
 Array to map its Base64 representation. A client-acknowledged receive exposes
 the delivery handles for Confirm Message.
 
 Engine-backed Python archives select connector modules from the packaged activities and groups instead of copying every engine file. All included Sub Tasks participate in selection, and JDBC transaction groups include the JDBC adapter. The exporter follows adapter imports transitively (including Java bridge dependencies and the JDBC adapter's Snowflake support). Shared scheduling, model, mapping/expression, and timestamp modules remain in every engine-backed archive. Optional connectors load only when executed; unused shared connection definitions do not cause their connector modules to be bundled. Standard JSON-based EAR archives do not contain this Python engine.
 
-Direct archives are capability-linked from the persisted project model and selected task closure. The linker never checks project names, sample identifiers, known canvas layouts, or a catalog of previously exported applications. It records the exact activity operations and group types in `application/capabilities.py`, removes unreachable execution branches, specializes connector functions to the operations used by the project, and omits unreferenced activity modules, connector modules, native adapters, inbound servers, shared resources, schemas, and properties. Referenced shared resources are followed transitively, as are XSD `schemaLocation` and JSON Schema `$ref` dependencies, so dependency pruning does not produce an incomplete package. Its registry is required to cover every activity operation advertised by the direct exporter; adding a future supported Studio activity without linker metadata fails the exporter and its coverage test instead of silently generating an incomplete application. A property-driven resource, schema, or SAP messaging-provider selection conservatively retains compatible candidates because the selected object can change between packaged environments. Packaging never removes something required by a selected environment merely to make the archive smaller.
+Inspect `application/capabilities.py` for the activity and group inventory, `application/config.py` for profile and resource access, and `application/registry.py` for task IDs and starters. In a notebook, `await TASKS[task_id](payload)` returns the raw task output. Use this entry point instead of importing internal helpers from a previous package.
 
-For a successfully compiled direct archive, run `python exported.pympkg --task TASK_ID --input '{"key":"value"}'` on a standard Python host. No extraction or source edit is needed. Alternatively, extract the archive and use `python run.py` as a Python-script job entry point (including a Databricks Python script task); pass `--environment PROFILE` when multiple profiles are packaged, and `--task TASK_ID` for a single task. Without `--task`, the generated application runs the selected starters; receiver starters keep polling until stopped. If no environment is specified, the first packaged profile is used.
+For an Engine Python archive, run `python exported.pympkg --task TASK_ID --input '{"key":"value"}'` on a standard Python host. No extraction or source edit is needed. Alternatively, extract the archive and use `python run.py` as a Python-script job entry point (including a Databricks Python script task); pass `--environment PROFILE` when multiple profiles are packaged, and `--task TASK_ID` for a single task. Without `--task`, the generated application runs the selected starters; receiver starters keep polling until stopped. If no environment is specified, the first packaged profile is used.
 
 Run `python run.py --check` (or `python exported.pympkg --check`) in the target data plane before deployment. The generated preflight checks only the dependencies used by that application, returns machine-readable JSON, and exits with code `2` when a required package, Java runtime, or external project artifact is missing. The Control Plane manifest also exposes the preflight command and dependency inventory.
 
@@ -89,23 +185,24 @@ Use `--environment` with preflight to check the selected profile's SFTP known-ho
 
 If an FTP or FTPS download stops at its configured byte limit, the client explicitly aborts the transfer so the server can release the remote file.
 
-If an individually launched Compatibility task fails, its command-line exception includes the activity fault message.
+If an individually launched Engine Python task fails, its command-line exception includes the activity fault message.
 
 AMQP preflight lists the client for every linked broker and selected profile. RabbitMQ AMQP 0.9.1 uses `pika`, Azure Service Bus uses `azure-servicebus` and `azure-identity`, and other AMQP 1.0 connections use `python-qpid-proton`.
 
 RabbitMQ Send reports success after the broker confirms the publish. An unroutable message fails the activity. A blank or zero expiration leaves the per-message TTL unset. RabbitMQ Get and Receive with Client acknowledgement keep the delivery in the execution until Confirm Message or Dead Letter. Exiting the execution with an unsettled delivery releases it for redelivery. A mapped settlement-token reference is carried in the archive so the workflow can use it at runtime.
 
-Direct HTTP, REST and SOAP starters release unsettled broker deliveries when a request completes or fails. For an uncaught outbound HTTP fault, Direct hosting can return the underlying HTTP status. Compatibility hosting reports the generic workflow failure as HTTP 500. Use an error transition and an explicit response to define a common error contract for both exports.
+For HTTP, REST and SOAP starters, an unhandled failure returns HTTP 500 by default. Set `MINA_FORWARD_HTTP_STATUS=1` to propagate an uncaught upstream HTTP client or server status without exposing its body. Explicit error transitions and response activities take precedence.
 
-For qualification against real providers, run `python run.py --qualify-task TASK_ID --input '{"test":true}' --iterations 1000 --concurrency 10`. Optional thresholds include `--max-error-rate`, `--max-p95-ms`, and `--max-memory-growth-mb`; `--duration-seconds` turns the same command into a bounded soak test. The command exercises the actual exported task and produces JSON evidence containing throughput, success/failure counts, latency percentiles, bounded error samples, and Python memory growth. It exits with code `3` when a threshold fails. Provider failover is tested by running this command while performing an approved broker/database/SAP failover in the test environment.
+For qualification, run `python run.py --qualify-task TASK_ID --iterations 1000 --concurrency 10`. This invokes the actual task, including its external writes. Use dedicated QA connections. The run continues until both the iteration count and optional `--duration-seconds` minimum are reached. Optional gates are `--max-error-rate` (fraction from 0 through 1), `--max-p95-ms` and `--max-memory-growth-mb`. The JSON report includes throughput, errors, latency percentiles and traced Python memory. A failed gate exits with code 3.
 
-Real connectors require runtime provisioning, not source edits. Set `MINA_JAVA_BRIDGE_HOME` to the installed Java bridge directory containing `classes`, and `MINA_DRIVER_HOME` to a directory containing `sap/` and/or `jms/` licensed vendor JARs. Rebuild the bridge from this source before deploying client-acknowledge JMS flows. Place the SAP JCo native library in the SAP driver directory or on the platform native library path. A Java runtime must be available via `MINA_JAVA` or `PATH`. Depending on the generated preflight inventory, install `aiokafka`, `google-cloud-pubsub` and `google-auth`, `openpyxl`, `paramiko`, `snowflake-connector-python`, `pika`, or `azure-servicebus`. Provide connection URLs, credentials, and target-network access through the selected environment profile or environment variables. Missing packages and artifacts are reported before application startup.
+Real connectors require runtime provisioning, not source edits. Set `MINA_JAVA_BRIDGE_HOME` to the installed Java bridge directory containing `classes`, and `MINA_DRIVER_HOME` to a directory containing `sap/` and/or `jms/` licensed vendor JARs. Rebuild the bridge from this source before deploying client-acknowledge JMS flows. Place the SAP JCo native library in the SAP driver directory or on the platform native library path. A Java runtime must be available via `MINA_JAVA` or `PATH`. Depending on the generated preflight inventory, install `confluent-kafka`, `google-cloud-pubsub` and `google-auth`, `openpyxl`, `paramiko`, `snowflake-connector-python`, `pika`, or `azure-servicebus`. Provide connection URLs, credentials, and target-network access through the selected environment profile or environment variables. Missing packages and artifacts are reported before application startup.
 
-Direct Python Pub/Sub Pull exposes each message's ID, publish time, data,
+Engine Python Pub/Sub Pull exposes each message's ID, publish time, data,
 attributes, and acknowledgement ID. The first message also populates the
 activity's named output fields.
 
-Use the compatibility archive for fan-out within a group. For Direct Python, branch after leaving the group and join the branches before entering another group. Run the generated qualification command against each live provider in the target test environment and retain the results for production approval. The automated suite covers hosted REST, JMS request/reply correlation, SAP-over-Kafka, mixed nested groups, mock/in-memory providers, SQLite transactions, and bridge compilation. The saved `order-integration` project passes direct compiler static validation. Export reports unsupported graph behavior.
+Test with representative payloads, concurrent jobs and the intended connectors before deployment.
+
 ## Native and Java database prerequisites
 
 Generated archive checks identify the selected JDBC adapter and connection mode.
@@ -119,9 +216,9 @@ separate provisioning.
 Oracle and SQL Server in Java/JDBC mode declare Java/driver prerequisites rather
 than requiring their native Python adapter. Native-only flows do not acquire a
 Java prerequisite. Declared environment-property driver choices are considered
-when generating checks. Both formats use the same requirement logic.
+when generating checks.
 
-Direct archives containing JDBC retain the Snowflake adapter helper so a native
+Archives containing JDBC retain the Snowflake adapter helper so a native
 Snowflake JDBC selection has its implementation even without a separate Snowflake
 activity. This does not bundle the vendor connector or credentials. See the
 HTTP/database resource verification guide for the archive regression checks.

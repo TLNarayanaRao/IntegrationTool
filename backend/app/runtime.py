@@ -4,7 +4,6 @@ from datetime import datetime, timezone, timedelta
 from contextlib import nullcontext
 from pathlib import Path
 from weakref import WeakValueDictionary
-import httpx
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, find_subtask, transport_placeholder_message
@@ -18,7 +17,8 @@ from .snowflake import snowflake_adapter
 from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter, receive_message as receive_amqp_message
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery
-from .mapping_literals import mapped_boundary, parse_literal
+from .mapping_literals import mapped_boundary, merge_mapped_input, parse_literal
+from .mapper import active_mapping_rules
 from .xml_names import translate_xml_order
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, payload_text, resolve_advanced_settings
 from .http_transport import request as http_request, merged as merge_http_config
@@ -51,6 +51,9 @@ class WorkflowRuntime(DataFormats):
         self._jms_executor = None
         self._jms_receivers_used = False
         self._jms_delivery_listeners = {}
+        self._jms_receive_locks = WeakValueDictionary()
+        self._jms_requests = {}
+        self._jms_waiters = {}
         self._jms_scope_id = uuid.uuid4().hex
         self._active_activity: dict[str, dict] = {}
         self._active_execution: dict[str, dict] = {}
@@ -936,6 +939,10 @@ class WorkflowRuntime(DataFormats):
                 try: await self._finish_group(state, group_plans[state['id']], context, False)
                 except Exception: pass
             self.log(logs, 'ERROR', str(exc), current.id)
+            if execution_capture is not None and getattr(exc, 'fault_type', '') in ('HTTP_CLIENT_ERROR', 'HTTP_SERVER_ERROR'):
+                status = getattr(exc, 'status', None)
+                if isinstance(status, int) and 400 <= status <= 599:
+                    execution_capture['httpStatus'] = status
             task_state['error'] = {'message': str(exc), 'activityId': current.id}
             return finish('failed', {})
         finally:
@@ -1161,6 +1168,15 @@ class WorkflowRuntime(DataFormats):
     def is_outbound(activity: Activity) -> bool:
         return outbound_activity(activity.type, activity.config.get('operation', ''))
 
+    def resolve_sap_connection(self, settings: dict, ctx: dict) -> dict:
+        connection_type = str(self.resolve(settings.get('connectionType', 'dedicated'), ctx)).strip().lower()
+        mode = str(self.resolve(settings.get('sncMode', ''), ctx)).strip().lower()
+        enabled = connection_type in {'snc', 'sncwithlogongroup'} or mode not in {'', '0', 'false', 'none', 'off'}
+        optional = {'sncPartnerName', 'sncLibraryPath', 'sncMyName', 'sncQop',
+                    'snc_partnername', 'snc_lib', 'snc_myname', 'snc_qop'}
+        active = {k: v for k, v in settings.items() if enabled or k not in optional}
+        return self._resolve_sap_settings(active, ctx)
+
     def _resolve_sap_settings(self, settings: dict, ctx: dict) -> dict:
         # Fetched SAP metadata is literal and read-only. Resolve a binding to
         # a catalog, but do not walk every field in an embedded catalog.
@@ -1175,6 +1191,25 @@ class WorkflowRuntime(DataFormats):
         local = {**ctx, '_lookupTables': activity.config['lookupTables']} if activity.config.get('lookupTables') else ctx
         cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, local)
         cfg.update({key: value for key, value in activity.config.items() if key in literal_keys})
+        if activity.type == 'http' and cfg.get('operation') == 'write_precondition':
+            # HTTP entity tags include their quotes. The expression resolver
+            # otherwise treats a strong tag as a quoted string literal.
+            from .http_policy import _entity_tags
+
+            def restore_tags(raw, resolved):
+                if isinstance(raw, list) and isinstance(resolved, list) and len(raw) == len(resolved):
+                    return [restore_tags(a, b) for a, b in zip(raw, resolved)]
+                if isinstance(raw, str) and '${' not in raw and _entity_tags(raw):
+                    return raw
+                return resolved
+
+            if 'currentETag' in cfg:
+                cfg['currentETag'] = restore_tags(activity.config['currentETag'], cfg['currentETag'])
+            headers = activity.config.get('headers')
+            if isinstance(headers, dict) and isinstance(cfg.get('headers'), dict):
+                for name, raw in headers.items():
+                    if name.lower() in ('if-match', 'if-none-match'):
+                        cfg['headers'][name] = restore_tags(raw, cfg['headers'].get(name))
         if activity.type in ('mapper', 'transform', 'ai_transform') and (cfg.get('targetSchemaId') or cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId')):
             from .xsd_catalog import inherit_schema_selection
             schemas = getattr(ctx.get('project'), 'schemas', ())
@@ -1192,17 +1227,7 @@ class WorkflowRuntime(DataFormats):
         execution_scope = str(ctx.get('context', {}).get('executionId') or ctx.get('context', {}).get('debugSessionId') or '')
         if execution_scope: cfg['_executionScope'] = execution_scope
         mapped_input = self.map_input_values(activity.config.get('inputMappings', {}), local)
-        mapped_paths = set(activity.config.get('inputMappings', {}))
-        def merge_input(target, values, parent=''):
-            for key, value in values.items():
-                path = f'{parent}.{key}' if parent else key
-                # A mapped object replaces that field, including a ${last}
-                # default. Only intermediate tree nodes preserve unmapped defaults.
-                if path not in mapped_paths and isinstance(value, dict) and isinstance(target.get(key), dict):
-                    target[key] = dict(target[key])
-                    merge_input(target[key], value, path)
-                else: target[key] = copy.deepcopy(value)
-        merge_input(cfg, mapped_input)
+        merge_mapped_input(cfg, mapped_input, activity.config.get('inputMappings') or {})
         if activity.type in ('start', 'end', 'json'): cfg['_mappedInput'] = mapped_input
         for key, value in ctx.get('_debugInputOverrides', {}).get(activity.id, {}).items():
             self.assign_path(cfg, key, value)
@@ -1212,14 +1237,31 @@ class WorkflowRuntime(DataFormats):
         if activity.type in ('ftp','sftp','http','http_listener','http_response','rest','soap','sap') and cfg.get('resourceId'):
             shared = ctx['resources'].get(cfg['resourceId'])
             if not shared: raise RuntimeError(f'{activity.name} requires a valid shared connection')
-            shared_settings = resolve_settings(shared.config, ctx)
+            shared_settings = (self.resolve_sap_connection(shared.config, ctx) if activity.type == 'sap'
+                               else resolve_settings(shared.config, ctx))
             cfg = merge_http_config(shared_settings, cfg) if activity.type in ('http','rest','soap','http_listener') else {**shared_settings, **cfg}
+        return cfg
+
+    async def resolve_execution_config(self, activity: Activity, ctx: dict):
+        mappings = activity.config.get('inputMappings') or {}
+        if not (mappings.get(INPUT_OCCURRENCES) or any(isinstance(rule, dict) and
+                rule.get('$rule') in ('for-each', 'for-each-group', 'copy-of') for rule in mappings.values())):
+            return self.resolve_activity_config(activity, ctx)
+        # Never publish a late worker result into a cancelled job or debugger frame.
+        stop = threading.Event()
+        local = {**ctx, '_mappingCancelled':stop.is_set, '_resolvedActivityInputs':{}}
+        try:
+            cfg = await asyncio.to_thread(self.resolve_activity_config, activity, local)
+        except asyncio.CancelledError:
+            stop.set()
+            raise
+        ctx.setdefault('_resolvedActivityInputs', {}).update(local['_resolvedActivityInputs'])
         return cfg
 
     async def execute(self, activity: Activity, ctx: dict):
         if message := transport_placeholder_message(activity.config):
             raise ValueError(message)
-        cfg = self.resolve_activity_config(activity, ctx)
+        cfg = await self.resolve_execution_config(activity, ctx)
         if activity.type == 'start':
             mapped = cfg['_mappedInput']
             return mapped_boundary(mapped, 'payload', ctx['input'], cfg.get('inputMappings'))
@@ -1546,6 +1588,31 @@ class WorkflowRuntime(DataFormats):
             resource = ctx['resources'].get(cfg.get('resourceId'))
             if not resource or resource.type != 'amqp': raise MinaFault('AMQP activity requires a valid AMQP shared connection', fault_type='AMQPConnectionException')
             rcfg, operation = self.resolve(resource.config, ctx), str(cfg.get('operation') or 'get')
+            if operation == 'dead_letter':
+                token = str(cfg.get('settlementToken') or '')
+                pending = self.acknowledgements.get(token)
+                if not pending or pending.get('technology') != 'amqp' or pending.get('amqpResource') != resource.id:
+                    raise MinaFault('Settlement token was not found or expired for this AMQP connection', fault_type='AMQPPluginException')
+                # Only consume the handle after checking its owner and settlement method.
+                callback = pending.get('deadLetter')
+                if rcfg.get('mode') == 'memory':
+                    if not pending.get('destination'):
+                        raise MinaFault('Settlement token is not a memory delivery', fault_type='AMQPPluginException')
+                    self.take_acknowledgement(token)
+                    dead_key = pending['destination'] + ':$deadletter'
+                    self.messages.setdefault(dead_key, []).append({
+                        **pending['message'], 'deadLetterReason': cfg.get('deadLetterReason'),
+                        'deadLetterErrorDescription': cfg.get('deadLetterErrorDescription'),
+                    })
+                else:
+                    if not callable(callback):
+                        raise MinaFault('Delivery does not support AMQP rejection', fault_type='AMQPPluginException')
+                    self.take_acknowledgement(token)
+                    try:
+                        await asyncio.shield(asyncio.to_thread(callback, True))
+                    except Exception as exc:
+                        raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
+                return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
             destination = str(cfg.get('queueName') or cfg.get('topicName') or cfg.get('entityName') or rcfg.get('entityName') or 'default')
             if rcfg.get('mode') == 'memory':
                 key = f'amqp:{destination}'
@@ -1560,14 +1627,9 @@ class WorkflowRuntime(DataFormats):
                         def release():
                             items.insert(0, {name: value for name, value in message.items() if name not in ('ackId', 'settlementToken')})
                         token = self.register_acknowledgement('amqp', message['messageId'], release=release)
-                        self.acknowledgements[token].update(message=message, destination=key)
+                        self.acknowledgements[token].update(message=message, destination=key, amqpResource=resource.id)
                         message['settlementToken'] = token; message['ackId'] = token
                     return {'received': True, **message}
-                if operation == 'dead_letter':
-                    token = str(cfg.get('settlementToken') or ''); pending = self.take_acknowledgement(token)
-                    if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
-                    dead_key = f"{pending.get('destination', key)}:$deadletter"; self.messages.setdefault(dead_key, []).append({**pending.get('message', {}), 'deadLetterReason': cfg.get('deadLetterReason'), 'deadLetterErrorDescription': cfg.get('deadLetterErrorDescription')})
-                    return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
             try:
                 if operation == 'send': return await asyncio.to_thread(amqp_adapter.send, rcfg, cfg)
                 if operation in ('get', 'receive'):
@@ -1580,17 +1642,11 @@ class WorkflowRuntime(DataFormats):
                         token = self.register_acknowledgement('amqp', message.get('messageId', ''),
                             lambda: settle(callback), (lambda: settle(release)) if release else None)
                         # Dead Letter uses the provider's separate reject operation.
-                        self.acknowledgements[token].update(deadLetter=callback, workflowManaged=getattr(callback, 'workflow_managed', False))
+                        self.acknowledgements[token].update(deadLetter=callback, amqpResource=resource.id, workflowManaged=getattr(callback, 'workflow_managed', False))
                         message['settlementToken'] = token; message['ackId'] = token
                         if (scope := ctx.get('_deliveryScope')) is not None:
                             self.track_delivery(scope, message, managed=self.as_bool(cfg.get('confirmOnSuccess')))
                     return {'received': True, **message}
-                if operation == 'dead_letter':
-                    token = str(cfg.get('settlementToken') or ''); pending = self.take_acknowledgement(token)
-                    if not pending: raise MinaFault('Settlement token was not found or expired', fault_type='AMQPPluginException')
-                    if callback := pending.get('deadLetter'):
-                        await asyncio.shield(asyncio.to_thread(callback, True))
-                    return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
             except MinaFault: raise
             except Exception as exc: raise MinaFault(str(exc), fault_type=getattr(exc, 'fault_type', 'AMQPPluginException')) from exc
         if activity.type == 'excel':
@@ -1654,6 +1710,175 @@ class WorkflowRuntime(DataFormats):
         if activity.type == 'python': return await self.python_worker(cfg, ctx['last'])
         raise RuntimeError(f'Unsupported activity type {activity.type}')
 
+    def _jms_reply_handle(self, technology, resource, cfg, ctx):
+        # Only a delivery owned by this job (including synchronous child tasks)
+        # can be replied to. Never select another job's outstanding request.
+        token = cfg.get('ackId') or cfg.get('requestAckId')
+        candidates = []
+        for handle in ctx.get('_deliveryScope') or ():
+            pending = self.acknowledgements.get(handle)
+            if not pending or pending.get('replyResource') != (technology, resource):
+                continue
+            if token and handle != token:
+                continue
+            if cfg.get('correlationId') and pending['correlationId'] != cfg['correlationId']:
+                continue
+            candidates.append(handle)
+        if len(candidates) > 1:
+            raise RuntimeError('Multiple JMS requests are pending. Map the request ackId or correlationId.')
+        if not candidates:
+            if token:
+                raise RuntimeError('JMS request is no longer pending in this job')
+            return None
+        return self.take_acknowledgement(candidates[0])
+
+    async def _receive_jms(self, technology, resource_id, rcfg, destination, options, ctx, client_ack):
+        # The bridge session is single-flight. A second worker must not consume
+        # the first worker's settlement event.
+        self._jms_receivers_used = True
+        metadata = ctx.get('context', {})
+        one_shot = options.get('operation') in ('get_queue_message', 'get', 'receive')
+        batch_size = max(1, min(10000, int(options.get('maxMessages') or 1))) if client_ack and one_shot else 1
+        key = (getattr(ctx.get('project'), 'id', '') or 'standalone', metadata.get('debugSessionId'),
+               metadata.get('taskId'), metadata.get('activityId'),
+               self._publisher_key('jms-listener', [rcfg, destination, options.get('topic'),
+                   options.get('messageSelector'), options.get('jndiDestination'), batch_size, one_shot]))
+        gate = self._jms_receive_locks.setdefault(key, asyncio.Lock())
+        timeout = max(.001, float(options.get('receiveTimeout') or options.get('timeoutMs') or 30000) / 1000)
+        empty = {'received': False, 'body': None, 'count': 0, 'messages': [], 'ackId': None}
+        try:
+            await asyncio.wait_for(gate.acquire(), timeout)
+        except asyncio.TimeoutError:
+            return empty
+        transferred = False
+        listener = None
+        try:
+            listener = self._jms_delivery_listeners.get(key)
+            if listener is None or listener.process.poll() is not None:
+                if listener is not None:
+                    listener.close()
+                listener = start_jms_listener(rcfg, str(destination), {**options, 'reportSettlement': True,
+                                                                      'clientBatchSize': batch_size})
+                self._jms_delivery_listeners[key] = listener
+            try:
+                output = await asyncio.wait_for(listener.next_event(), timeout)
+                if output.get('event') == 'listening':
+                    if options.get('confirmOnSuccess'):
+                        return empty
+                    output = await asyncio.wait_for(listener.next_event(), timeout)
+            except asyncio.TimeoutError:
+                if one_shot:
+                    self._jms_delivery_listeners.pop(key, None)
+                    await asyncio.to_thread(listener.close)
+                return empty
+            delivery_id = output.pop('deliveryId', None)
+            if not delivery_id:
+                raise JavaBridgeError('JMS bridge did not return a delivery identifier')
+            body = output.get('body')
+            try: body = json.loads(body) if isinstance(body, str) else body
+            except ValueError: pass
+            headers = output.get('headers') or {}
+            reply_to = headers.get('JMSReplyTo')
+            correlation = headers.get('JMSCorrelationID') or headers.get('JMSMessageID')
+
+            async def settle(success, reply=None, *, replying=False, properties=None):
+                try:
+                    if replying:
+                        await settle_jms_delivery(listener, delivery_id, True, reply=reply, properties=properties)
+                    else:
+                        await settle_jms_delivery(listener, delivery_id, success)
+                finally:
+                    try:
+                        # Recovery can immediately prefetch the same message on
+                        # an idle consumer. Release it to the other workers.
+                        if one_shot or (not success and not options.get('topic')):
+                            if self._jms_delivery_listeners.get(key) is listener:
+                                self._jms_delivery_listeners.pop(key)
+                            await asyncio.to_thread(listener.close)
+                    finally:
+                        gate.release()
+
+            if client_ack and len(output.get('messages') or []) > 1:
+                # JMS CLIENT_ACKNOWLEDGE settles every consumed message on the session.
+                # Delay that single decision until every individual handle is confirmed.
+                handles, records = [], []
+                remaining = len(output['messages'])
+
+                async def confirm_one():
+                    nonlocal remaining
+                    remaining -= 1
+                    if not remaining:
+                        await settle(True)
+
+                async def release_batch():
+                    for handle in handles:
+                        self.take_acknowledgement(handle)
+                    await settle(False)
+
+                for item in output['messages']:
+                    data = item.get('body')
+                    if isinstance(data, str):
+                        try: data = json.loads(data)
+                        except ValueError: pass
+                    message_id = item.get('headers', {}).get('JMSMessageID') or delivery_id
+                    handle = self.register_acknowledgement(technology, message_id, confirm_one, release_batch)
+                    self.acknowledgements[handle]['workflowManaged'] = True
+                    handles.append(handle)
+                    records.append({'id': message_id, 'data': data, 'attributes': item.get('properties', {}), 'ackId': handle})
+                transferred = True
+                return {**output, 'body': records[0]['data'], 'ackId': handles[0], 'ackIds': handles,
+                        'messages': records, 'count': len(records)}
+            token = None
+            if client_ack or reply_to:
+                token = self.register_acknowledgement(technology, delivery_id,
+                    lambda: settle(True), lambda: settle(False))
+                pending = self.acknowledgements[token]
+                pending['workflowManaged'] = True
+                if reply_to:
+                    pending.update(replyResource=(technology, resource_id), replyTo=reply_to,
+                                   correlationId=correlation, reply=lambda value, props: settle(True, value, replying=True, properties=props))
+                transferred = True
+            else:
+                await settle_jms_delivery(listener, delivery_id, True)
+            return {**output, 'received': True, 'body': body, 'replyTo': reply_to,
+                    'correlationId': correlation, 'ackId': token, 'ackIds': [token] if token else [],
+                    'messages': [{'id': headers.get('JMSMessageID'), 'data': body,
+                                  'attributes': output.get('properties', {}), 'ackId': token}], 'count': 1}
+        except BaseException:
+            if listener is not None:
+                self._jms_delivery_listeners.pop(key, None)
+                listener.close()
+            raise
+        finally:
+            if not transferred:
+                gate.release()
+
+    def _enqueue_message(self, key, message, *, redelivery=False):
+        queue = self.messages.setdefault(key, [])
+        if redelivery:
+            queue.insert(0, message)
+        else:
+            queue.append(message)
+        for waiter in self._jms_waiters.get(key, ()):
+            waiter.set()
+
+    async def _wait_for_request(self, key, timeout):
+        waiter = asyncio.Event()
+        waiters = self._jms_waiters.setdefault(key, set())
+        waiters.add(waiter)
+        deadline = asyncio.get_running_loop().time() + timeout
+        try:
+            while not self.messages.get(key):
+                waiter.clear()
+                try:
+                    await asyncio.wait_for(waiter.wait(), deadline - asyncio.get_running_loop().time())
+                except asyncio.TimeoutError:
+                    return
+        finally:
+            waiters.discard(waiter)
+            if not waiters:
+                self._jms_waiters.pop(key, None)
+
     async def messaging(self, technology: str, cfg: dict, ctx: dict):
         if cfg.get('confirmOnSuccess'):
             # Generated mappings consume only one record per workflow job.
@@ -1667,6 +1892,11 @@ class WorkflowRuntime(DataFormats):
             execution_scope = str(ctx.get('context', {}).get('debugSessionId') or ctx.get('context', {}).get('jmsSenderScope') or execution_scope)
         if execution_scope: rcfg['_executionScope'] = execution_scope
         operation = cfg.get('operation', 'publish')
+        if technology in ('jms', 'ems') and operation == 'request_reply':
+            timeout_ms = cfg.get('requestTimeout') or cfg.get('receiveTimeout') or cfg.get('timeoutMs') or 30000
+            cfg = {**cfg, 'receiveTimeout': max(1, int(timeout_ms))}
+            if self.as_bool(cfg.get('temporaryReplyDestination')):
+                cfg['replyTo'] = ''
         destination = cfg.get('destination') or cfg.get('queue') or cfg.get('topic') or cfg.get('subscription') or 'default'
         broker_key = f'{technology}:{resource.id}:{destination}'
         payload = self.resolve(cfg.get('data', cfg.get('message', '${last}')), ctx)
@@ -1683,6 +1913,58 @@ class WorkflowRuntime(DataFormats):
         envelope = {'id': str(uuid.uuid4()), 'data': payload, 'attributes': attributes, 'destination': destination, 'technology': technology, 'timestamp': timestamp, 'key': cfg.get('key'), 'correlationId': cfg.get('correlationId'), 'replyTo': cfg.get('replyTo'), 'type': cfg.get('type'), 'priority': int(cfg.get('priority', 4) or 4), 'deliveryMode': cfg.get('deliveryMode', 'Persistent'), 'expiration': int(cfg.get('expiration', 0) or 0)}
         receive_ops = {'receive', 'subscribe', 'pull', 'get', 'queue_receiver', 'topic_subscriber', 'get_queue_message', 'receive_message', 'wait_request'}
         client_ack = str(cfg.get('acknowledgeMode', '')).strip().lower() in ('client', 'manual', 'explicit client', 'explicit client dups ok') or cfg.get('acknowledge') is False
+        jms = technology in ('jms', 'ems')
+        is_reply = jms and operation in ('reply', 'reply_message')
+        if is_reply:
+            pending = self._jms_reply_handle(technology, resource.id, cfg, ctx)
+            if pending:
+                destination = pending['replyTo']
+                envelope['correlationId'] = pending['correlationId']
+                if pending.get('reply'):
+                    await pending['reply'](payload, attributes)
+                    return {'destination': destination, 'correlationId': envelope['correlationId'],
+                            'replied': True, 'published': True}
+            elif not (cfg.get('destination') or cfg.get('queue') or cfg.get('topic')):
+                raise RuntimeError('JMS Reply needs a pending request with JMSReplyTo or an explicit destination')
+            broker_key = f'{technology}:{resource.id}:{destination}'
+        if jms and rcfg.get('mode') == 'memory':
+            timeout = max(.001, float(cfg.get('receiveTimeout') or cfg.get('timeoutMs') or 30000) / 1000)
+            if operation == 'request_reply':
+                correlation = str(cfg.get('correlationId') or uuid.uuid4())
+                reply_to = str(cfg.get('replyTo') or f'_mina.reply.{uuid.uuid4()}')
+                identity = (technology, resource.id, reply_to, correlation)
+                if identity in self._jms_requests:
+                    raise RuntimeError('A request with this reply destination and correlation ID is already pending')
+                future = asyncio.get_running_loop().create_future()
+                self._jms_requests[identity] = future
+                envelope.update(replyTo=reply_to, correlationId=correlation)
+                self._enqueue_message(broker_key, envelope)
+                try:
+                    reply = await asyncio.wait_for(future, timeout)
+                    return {'received': True, 'count': 1, 'destination': destination, 'body': reply['data'],
+                            'requestMessageId': envelope['id'], 'headers': {'JMSCorrelationID': correlation,
+                            'JMSMessageID': reply['id']}, 'properties': reply['attributes']}
+                except asyncio.TimeoutError:
+                    return {'received': False, 'count': 0, 'body': None, 'destination': destination,
+                            'requestMessageId': envelope['id']}
+                finally:
+                    self._jms_requests.pop(identity, None)
+                    queue = self.messages.get(broker_key, [])
+                    for index, queued in enumerate(queue):
+                        if queued['id'] == envelope['id']:
+                            queue.pop(index)
+                            break
+            if is_reply or operation in ('send', 'send_message', 'publish'):
+                identity = (technology, resource.id, str(destination), str(envelope['correlationId'] or ''))
+                future = self._jms_requests.get(identity)
+                if future is not None and not future.done():
+                    future.set_result(envelope)
+                    return {'destination': destination, 'published': True, 'replied': True,
+                            'correlationId': envelope['correlationId'], 'messageId': envelope['id']}
+                if is_reply and str(destination).startswith('_mina.reply.'):
+                    raise RuntimeError('The temporary JMS reply destination has expired')
+            if operation == 'wait_request' or (operation in receive_ops and cfg.get('receiveTimeout')):
+                await self._wait_for_request(broker_key, timeout)
         # Existing projects that explicitly selected the local broker retain
         # that behavior. New shared connections omit mode and use the real
         # configured provider.
@@ -1692,18 +1974,35 @@ class WorkflowRuntime(DataFormats):
                 maximum = int(cfg.get('maxMessages', 1))
                 received, queue[:] = queue[:maximum], queue[maximum:]
                 for item in received:
-                    if client_ack:
+                    if client_ack or (jms and item.get('replyTo')):
                         def release(message=item):
-                            queue.insert(0, {key: value for key, value in message.items() if key != 'ackId'})
+                            retry = {key: value for key, value in message.items() if key != 'ackId'}
+                            if jms:
+                                identity = (technology, resource.id, message.get('replyTo'), message.get('correlationId'))
+                                if str(message.get('replyTo')).startswith('_mina.reply.') and identity not in self._jms_requests:
+                                    return
+                                retry['redelivered'] = True
+                            self._enqueue_message(broker_key, retry, redelivery=True)
                         item['ackId'] = self.register_acknowledgement(technology, item['id'], release=release)
+                        if jms:
+                            pending = self.acknowledgements[item['ackId']]
+                            pending['workflowManaged'] = True
+                            if item.get('replyTo'):
+                                pending.update(replyResource=(technology, resource.id), replyTo=item['replyTo'],
+                                               correlationId=item.get('correlationId') or item['id'])
                 if technology in ('ems', 'jms'):
                     first = received[0] if received else {}
-                    return {'body': first.get('data'), 'headers': {'JMSMessageID': first.get('id'), 'JMSTimestamp': first.get('timestamp'), 'JMSCorrelationID': first.get('correlationId'), 'JMSReplyTo': first.get('replyTo'), 'JMSType': first.get('type'), 'JMSPriority': first.get('priority'), 'JMSDeliveryMode': first.get('deliveryMode'), 'JMSExpiration': first.get('expiration'), 'JMSRedelivered': False}, 'properties': first.get('attributes', {}), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
+                    output = {'received': bool(received), 'replyTo': first.get('replyTo'),
+                              'correlationId': first.get('correlationId'), 'ackIds': [m['ackId'] for m in received if m.get('ackId')],
+                              'body': first.get('data'), 'headers': {'JMSMessageID': first.get('id'), 'JMSTimestamp': first.get('timestamp'), 'JMSCorrelationID': first.get('correlationId'), 'JMSReplyTo': first.get('replyTo'), 'JMSType': first.get('type'), 'JMSPriority': first.get('priority'), 'JMSDeliveryMode': first.get('deliveryMode'), 'JMSExpiration': first.get('expiration'), 'JMSRedelivered': bool(first.get('redelivered'))}, 'properties': first.get('attributes', {}), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
+                    if (scope := ctx.get('_deliveryScope')) is not None:
+                        self.track_delivery(scope, output)
+                    return output
                 if technology == 'pubsub':
                     first = received[0] if received else {}
                     return {'MessageID': first.get('id'), 'PublishTime': first.get('timestamp'), 'Data': first.get('data'), 'Attributes': first.get('attributes', {}), 'AckID': first.get('ackId'), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
                 return {'messages': received, 'count': len(received), 'destination': destination, 'ackId': received[0].get('ackId') if received else None, 'ackIds': [item['ackId'] for item in received if item.get('ackId')]}
-            queue.append(envelope)
+            self._enqueue_message(broker_key, envelope)
             if technology == 'pubsub': return {'TopicName': destination, 'MessageID': envelope['id'], 'messageId': envelope['id'], 'published': True}
             if technology in ('ems', 'jms'): return {'messageId': envelope['id'], 'destination': destination, 'timestamp': envelope['timestamp'], 'published': True}
             envelope.update({'topic': destination, 'partition': int(cfg.get('partitionId', 0) or 0), 'offset': len(queue)-1})
@@ -1731,44 +2030,25 @@ class WorkflowRuntime(DataFormats):
                     return {**output, 'body': body, 'count': 1 if output.get('received') else 0, 'destination': destination}
                 if operation in receive_ops:
                     self._jms_receivers_used = True
-                    if cfg.get('confirmOnSuccess'):
-                        project_id = getattr(ctx.get('project'), 'id', '') or 'standalone'
-                        key = (project_id, ctx.get('context', {}).get('debugSessionId'), ctx.get('context', {}).get('taskId'),
-                               ctx.get('context', {}).get('activityId'),
-                               self._publisher_key('jms-listener', [rcfg, destination, options]))
-                        listener = self._jms_delivery_listeners.get(key)
-                        if listener is None or listener.process.poll() is not None:
-                            if listener is not None:
-                                listener.close()
-                            listener = start_jms_listener(rcfg, str(destination), options)
-                            self._jms_delivery_listeners[key] = listener
-                        output = await listener.next_event()
-                        if output.get('event') == 'listening':
-                            return {'received': False, 'messages': [], 'count': 0}
-                        delivery_id = output.pop('deliveryId')
-                        ack_id = self.register_acknowledgement(technology, delivery_id,
-                            lambda: settle_jms_delivery(listener, delivery_id, True),
-                            lambda: settle_jms_delivery(listener, delivery_id, False))
-                        body = output.get('body')
-                        try: body = json.loads(body) if isinstance(body, str) else body
-                        except ValueError: pass
-                        return {**output, 'body': body, 'ackId': ack_id, 'ackIds': [ack_id],
-                                'messages': [{'data': body, 'ackId': ack_id}], 'count': 1}
+                    if client_ack or operation == 'wait_request' or (operation in ('queue_receiver', 'receive_message') and int(cfg.get('maxMessages') or 1) == 1):
+                        result = await self._receive_jms(technology, resource.id, rcfg, destination, options, ctx, client_ack)
+                        if (scope := ctx.get('_deliveryScope')) is not None:
+                            self.track_delivery(scope, result)
+                        return result
                     output = await asyncio.to_thread(execute_jms, rcfg, 'receive', str(destination), None, options)
                     if not output.get('received'):
-                        return {'body': None, 'headers': {}, 'properties': {}, 'ackId': None, 'messages': [], 'count': 0}
-                    records, ack_ids = [], []
+                        return {'received': False, 'body': None, 'headers': {}, 'properties': {}, 'ackId': None, 'messages': [], 'count': 0}
+                    records = []
                     for native in output.get('messages') or [output]:
                         body = native.get('body')
                         try: body = json.loads(body) if isinstance(body, str) else body
                         except ValueError: pass
                         message_id = native.get('headers', {}).get('JMSMessageID') or str(uuid.uuid4())
-                        # Preserve the existing native Get confirmation contract.
-                        ack_id = self.register_acknowledgement(technology, message_id) if client_ack else None
-                        if ack_id: ack_ids.append(ack_id)
-                        records.append({'id':message_id, 'data':body, 'attributes':native.get('properties', {}), 'ackId':ack_id})
-                    return {**output, 'body': records[0]['data'], 'ackId': ack_ids[0] if ack_ids else None,
-                            'ackIds': ack_ids, 'messages': records, 'count': len(records)}
+                        records.append({'id':message_id, 'data':body, 'attributes':native.get('properties', {}), 'ackId':None})
+                    headers = output.get('headers') or {}
+                    return {**output, 'body': records[0]['data'], 'ackId': None,
+                            'replyTo': headers.get('JMSReplyTo'), 'correlationId': headers.get('JMSCorrelationID'),
+                            'ackIds': [], 'messages': records, 'count': len(records)}
                 output = await self._publish_jms_isolated(rcfg, str(destination), payload, options)
                 return {**output, 'destination':destination, 'timestamp':timestamp, 'published':True}
             except JavaBridgeError as exc:
@@ -1842,7 +2122,7 @@ class WorkflowRuntime(DataFormats):
                                     lambda m=native_message: asyncio.to_thread(kafka_settle, m, True),
                                     lambda m=native_message: asyncio.to_thread(kafka_settle, m, False))
                             handed_off = bool(native_messages)
-                        return {'messages': messages, 'count': len(messages), 'ackId': messages[0].get('ackId') if messages else None, 'ackIds':[item['ackId'] for item in messages if item.get('ackId')]}
+                        return {'topic': destination, 'messages': messages, 'count': len(messages), 'ackId': messages[0].get('ackId') if messages else None, 'ackIds':[item['ackId'] for item in messages if item.get('ackId')]}
                     finally:
                         if not handed_off: consumer.close()
                 return await asyncio.to_thread(receive_kafka)
@@ -1865,7 +2145,12 @@ class WorkflowRuntime(DataFormats):
                 worker_started = perf_counter()
                 transactional = bool(cfg.get('transactionalId'))
                 wait_for_delivery = transactional or self.as_bool(cfg.get('waitForDelivery', False))
-                producer, one_shot = self._publisher('kafka', producer_cfg, lambda: Producer(producer_cfg))
+                reused = True
+                def create_producer():
+                    nonlocal reused
+                    reused = False
+                    return Producer(producer_cfg)
+                producer, one_shot = self._publisher('kafka', producer_cfg, create_producer)
                 producer_ready = perf_counter()
                 delivered = {}; completed = threading.Event()
                 # Cached, non-transactional confirmations must not occupy a send
@@ -1913,7 +2198,7 @@ class WorkflowRuntime(DataFormats):
                     if one_shot: producer.flush(3)
                 if delivered.get('error'): raise RuntimeError(delivered['error'])
                 result = {**delivered, 'queued': True, 'deliveryConfirmed': completed.is_set() and not delivered.get('error'),
-                        'publisherQueueMs': round((worker_started - publish_started) * 1000, 3),
+                        'producerReused': reused, 'publisherQueueMs': round((worker_started - publish_started) * 1000, 3),
                         'producerSetupMs': round((producer_ready - worker_started) * 1000, 3),
                         'sendAndWaitMs': round((perf_counter() - producer_ready) * 1000, 3)}
                 pending = (producer, completed, delivered, producer_ready) if async_confirmation else None
@@ -1980,7 +2265,7 @@ class WorkflowRuntime(DataFormats):
                         else:
                             if response.received_messages: subscriber.acknowledge(request={'subscription':path,'ack_ids':[item.ack_id for item in response.received_messages]})
                         first = messages[0] if messages else {}
-                        return {'MessageID':first.get('messageId'),'PublishTime':first.get('publishTime'),'Data':first.get('data'),'Attributes':first.get('attributes',{}),'AckID':first.get('ackId'),'ackId':first.get('ackId'),'messages':messages,'count':len(messages)}
+                        return {'subscription':path,'MessageID':first.get('messageId'),'PublishTime':first.get('publishTime'),'Data':first.get('data'),'Attributes':first.get('attributes',{}),'AckID':first.get('ackId'),'ackId':first.get('ackId'),'messages':messages,'count':len(messages)}
                     finally:
                         if not handed_off: subscriber.close()
                 return await asyncio.to_thread(receive_pubsub)
@@ -2046,7 +2331,7 @@ class WorkflowRuntime(DataFormats):
             message_id = provider_message_id or envelope['id']
             completed = perf_counter()
             latency = round((completed - publish_started) * 1000, 3)
-            return {**envelope, 'TopicName': path, 'MessageID': message_id, 'messageId': message_id,
+            return {**envelope, 'topic': path, 'TopicName': path, 'MessageID': message_id, 'messageId': message_id,
                     'providerMessageId': provider_message_id, 'published': True, 'queued': True,
                     'deliveryConfirmed': delivery_confirmed,
                     'publishLatencyMs': latency, 'publishTiming': {
@@ -2069,8 +2354,16 @@ class WorkflowRuntime(DataFormats):
         current[parts[-1]] = value
 
     def map_input_values(self, mappings: dict, ctx: dict) -> dict:
-        mappings = mappings or {}
+        if not mappings: return {}
+        cancelled = ctx.get('_mappingCancelled')
         copies = activity_occurrence_rules(mappings)
+        if copies or any(isinstance(value, dict) and '$rule' in value and
+                         (value.get('enabled') is False or value.get('pending')) for value in mappings.values()):
+            primary = [{**(value if isinstance(value, dict) and '$rule' in value else {}), 'target':path}
+                       for path,value in mappings.items() if path != INPUT_OCCURRENCES]
+            active = active_mapping_rules(primary + copies)
+            mappings = {rule['target']:mappings[rule['target']] for rule in active if not rule.get('occurrenceId')}
+            copies = [rule for rule in active if rule.get('occurrenceId')]
         children_by_id = {}
         roots_by_parent = {}
         for rule in copies:
@@ -2084,7 +2377,7 @@ class WorkflowRuntime(DataFormats):
         def structure(expression):
             return loop(expression) or isinstance(expression, dict) and expression.get('$rule') == 'copy-of'
 
-        def scope_context(context, source, item, group, key, position, source_parent):
+        def scope_context(context, source_path, item, group, key, position, source_parent):
             frames = context.get('_mappingFocus', ())
             inherited_group, inherited_key = frames[-1][1:3] if frames else (None, None)
             focus = (item, group if group is not None else inherited_group, key if group is not None else inherited_key, position, source_parent)
@@ -2093,8 +2386,6 @@ class WorkflowRuntime(DataFormats):
                 variables['groupKey'] = focus[2]
             scoped = {**context, '_mappingFocus': (*frames, focus), 'vars': variables}
             source_paths = context.get('_mappingSourcePaths', ())
-            group_source = mapping_group_source(frames, (path for path, _ in source_paths)) if source == 'current-group()' else ''
-            source_path = mapping_collection_path(source, source_paths[-1][0] if source_paths else '', group_source=group_source)
             scoped['_mappingSourcePaths'] = (*source_paths, (source_path, item))
             if not source_path or '[' in source_path: return scoped
             parts = source_path.split('.')
@@ -2109,10 +2400,25 @@ class WorkflowRuntime(DataFormats):
             current[parts[-1]] = item
             return scoped
 
-        def evaluate(entries, context, prefix='', owner=None):
-            result = {}
+        # Plans contain mapping definitions only. Scope values belong to the
+        # current row and must never survive a job or a duplicate occurrence.
+        plans = {}
+        def plan(entries, prefix, owner):
             parents = [path for path, expression in entries.items() if structure(expression)]
             roots = [path for path in parents if not any(path.startswith(parent + '.') for parent in parents if parent != path)]
+            fields = []
+            for path, expression in entries.items():
+                if any(path.startswith(parent + '.') for parent in roots): continue
+                children = {key[len(path) + 1:]: value for key, value in entries.items() if key.startswith(path + '.')} if loop(expression) else {}
+                fields.append((path, expression, children))
+            return roots, fields
+
+        def evaluate(entries, context, prefix='', owner=None):
+            result = {}
+            key = (prefix, owner)
+            if key not in plans:
+                plans[key] = plan(entries, prefix, owner)
+            roots, fields = plans[key]
             def render(path, expression, children, scope):
                 full = prefix + path + '.'
                 if loop(expression):
@@ -2129,48 +2435,55 @@ class WorkflowRuntime(DataFormats):
                     grouped_loop = expression['$rule'] == 'for-each-group'
                     bindings = tuple(mapping_loop_bindings(expression))
                     if not grouped_loop and not map_children and not expression.get('sortBy') and not bindings:
-                        return True, values
-                    parent_ref = mapping_source_parent(mapping_collection_path(source)) if not context.get('_mappingFocus') else None
+                        return True, copy.deepcopy(values)
+                    frames = context.get('_mappingFocus', ())
+                    paths = tuple(path for path, _ in context.get('_mappingSourcePaths', ()))
+                    source_path = mapping_collection_path(source, paths[-1] if paths else '',
+                        group_source=mapping_group_source(frames, paths), ancestors=paths)
+                    parent_ref = mapping_source_parent(source_path) if not frames else None
                     _, source_parent = self.input_mapping_source(parent_ref, context, omit_missing=True) if parent_ref else (False, None)
-                    iterations = [(item, None, None) for item in values]
+                    iterations = ((item, None, None) for item in values)
                     if grouped_loop:
                         grouped = {}
                         by = str(expression.get('groupBy') or '').strip()
                         for position, item in enumerate(values, 1):
+                            if cancelled and cancelled(): raise asyncio.CancelledError
                             if not by:
                                 key = item
                             elif re.fullmatch(r'[\w@#-]+(?:\.[\w@#-]+)*', by):
                                 key = get_path(item, by)
                             else:
-                                key = self.mapping_value(by, scope_context(context, source, item, None, None, position, source_parent))
+                                key = self.mapping_value(by, scope_context(context, source_path, item, None, None, position, source_parent))
                             grouped.setdefault(mapping_group_identity(key), (key, []))[1].append(item)
                         iterations = [(items[0], items, key) for key, items in grouped.values()]
                     def sort_key(key_expression, iteration, position):
-                        scoped = scope_context(context, source, *iteration, position, source_parent)
+                        if cancelled and cancelled(): raise asyncio.CancelledError
                         if re.fullmatch(r'[\w@#-]+(?:\.[\w@#-]+)*', key_expression):
                             return get_path(iteration[0], key_expression)
+                        scoped = scope_context(context, source_path, *iteration, position, source_parent)
                         return self.mapping_value(key_expression, scoped)
 
                     iterations = order_mapping_iterations(iterations, {**expression, 'target': full[:-1]}, sort_key)
                     result_items = []
                     for position, (item, group, key) in enumerate(iterations, 1):
-                        scoped = scope_context(context, source, item, group, key, position, source_parent)
+                        if cancelled and cancelled(): raise asyncio.CancelledError
+                        scoped = scope_context(context, source_path, item, group, key, position, source_parent)
                         for name, binding in bindings:
                             scoped['vars'][name] = self.mapping_value(binding, scoped)
                         if item_expression:
-                            result_items.append(self.mapping_value(item_expression, scoped))
+                            result_items.append(copy.deepcopy(self.mapping_value(item_expression, scoped)))
                         elif map_children:
                             result_items.append(evaluate(children, scoped, full, scope))
                         else:
-                            result_items.append({'key': str(key), 'items': group} if grouped_loop else item)
+                            result_items.append(copy.deepcopy({'key': str(key), 'items': group} if grouped_loop else item))
                     return True, result_items
-                return self.evaluate_mapping(expression, context)
+                # Detach source values once. Parent loops assemble already isolated results.
+                include, value = self.evaluate_mapping(expression, context)
+                return include, copy.deepcopy(value) if isinstance(value, (dict, list, tuple)) else value
 
-            for path, expression in entries.items():
-                if any(path.startswith(parent + '.') for parent in roots): continue
-                children = {key[len(path) + 1:]: value for key, value in entries.items() if key.startswith(path + '.')} if loop(expression) else {}
+            for path, expression, children in fields:
                 include, value = render(path, expression, children, owner)
-                if include: self.assign_path(result, path, copy.deepcopy(value))
+                if include: self.assign_path(result, path, value)
             for rule in roots_by_parent.get(owner, ()):
                 if not rule.get('enabled', True) or not rule['target'].startswith(prefix) or not (rule.get('select') or rule.get('source')): continue
                 path = rule['target'][len(prefix):]
@@ -2184,13 +2497,25 @@ class WorkflowRuntime(DataFormats):
                 if isinstance(previous, dict) and previous and all(str(key).isdigit() for key in previous):
                     previous = [previous[key] for key in sorted(previous, key=int)]
                 if not isinstance(previous, list): previous = [] if previous is None else [previous]
-                self.assign_path(result, path, [*previous, *copy.deepcopy(values if isinstance(values, list) else [values])])
+                previous.extend(values if isinstance(values, list) else [values])
+                self.assign_path(result, path, previous)
             return result
         return evaluate({path: value for path, value in mappings.items() if path != INPUT_OCCURRENCES}, ctx)
 
     def mapping_value(self, expression, ctx):
+        # A single field is the common case in large loops. Keep its type and
+        # bypass literal parsing and interpolation.
+        if isinstance(expression, str) and expression.startswith('${') and expression.find('}') == len(expression) - 1:
+            return self.resolve(expression, ctx)
         literal, parsed = parse_literal(expression)
-        return literal if parsed else self.resolve(expression, ctx)
+        if parsed: return literal
+        if isinstance(expression, str) and '${' in expression and not expression.startswith('__mina_constant__:'):
+            text = expression.strip()
+            if re.fullmatch(r'\$\{[^}]+\}', text):
+                return self.resolve(text, ctx)
+            if not re.fullmatch(r'[\w:-]+\(.*\)', text, re.S):
+                return re.sub(r'\$\{[^}]+\}', lambda m: str(self.resolve(m[0], ctx)), expression)
+        return self.resolve(expression, ctx)
 
     @staticmethod
     def scoped_mapping_reference(path, ctx, missing=None):
@@ -2218,8 +2543,6 @@ class WorkflowRuntime(DataFormats):
     def evaluate_mapping(self, expression, ctx) -> tuple[bool, Any]:
         """Evaluate the structured mapping statements used by every activity Input tab."""
         if not isinstance(expression, dict) or '$rule' not in expression:
-            literal, parsed = parse_literal(expression)
-            if parsed: return True, literal
             return True, self.mapping_value(expression, ctx)
         rule = str(expression.get('$rule', '')).lower()
         source_expression = expression.get('select') or expression.get('source')
@@ -2236,8 +2559,12 @@ class WorkflowRuntime(DataFormats):
                 except (TypeError, ValueError, json.JSONDecodeError): branches = []
             for branch in branches:
                 if self.condition(branch.get('condition', ''), ctx): return True, self.mapping_value(branch.get('source'), ctx)
-            return True, self.mapping_value(expression.get('otherwise'), ctx)
-        present, source = self.input_mapping_source(source_expression, ctx, omit_missing=expression.get('omitMissing'))
+            if 'otherwise' not in expression: return False, None
+            return True, self.mapping_value(expression['otherwise'], ctx)
+        if 'constant' in expression:
+            present, source = True, expression['constant']
+        else:
+            present, source = self.input_mapping_source(source_expression, ctx, omit_missing=expression.get('omitMissing'))
         if not present: return False, None
         if 'xmlOrderAliases' in expression:
             source = translate_xml_order(source, expression['xmlOrderAliases'])
@@ -2338,6 +2665,10 @@ class WorkflowRuntime(DataFormats):
         if value == '${input}': return ctx['input']
         if value == '${properties}': return ctx['properties']
         if value == '${vars}': return ctx['vars']
+        if isinstance(value, str) and value.startswith('${connections.') and value.endswith('}'):
+            key = value[2:-1]
+            if key in ctx.get('properties', {}):
+                return ctx['properties'][key]
         if isinstance(value, str) and value.startswith('${properties.') and value.endswith('}'):
             return ctx['properties'].get(value[13:-1], '')
         if isinstance(value, str) and value.startswith('${') and value.endswith('}'):

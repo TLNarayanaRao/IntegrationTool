@@ -12,7 +12,7 @@ import httpx
 
 from app.debugger import DebugManager
 from app.models import Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 
 
@@ -240,16 +240,16 @@ async def main():
 
 asyncio.run(main())
 '''
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
-                archive = Path(directory) / 'application.pympkg'
-                with zipfile.ZipFile(archive, 'w') as bundle:
-                    for name, body in compiler(project, {'local': []}).items():
-                        bundle.writestr(name, body)
-                result = subprocess.run([sys.executable, '-c', program, str(archive), json.dumps(inputs)],
-                                        cwd=directory, text=True, capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), expected)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'application.pympkg'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                for name, body in compiler(project, {'local': []}).items():
+                    bundle.writestr(name, body)
+            result = subprocess.run([sys.executable, '-c', program, str(archive), json.dumps(inputs)],
+                                    cwd=directory, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), expected)
 
     def test_concurrent_jobs_in_both_standalone_python_archives(self):
         self.assert_archive_jobs(concurrent_project(), job_inputs(), expected_jobs())
@@ -270,14 +270,14 @@ asyncio.run(main())
                                  {'id': 'end', 'source': 'Launch', 'target': 'End'}]
         child['activities'][-2] = activity('Publish', 'file', operation='write',
                                            path='spawned-result.txt', textContent='finished')
-        for compiler, suffix in ((raw_python_files, 'pympkg'), (engine_python_files, 'pyifpkg')):
-            with self.subTest(archive=suffix), tempfile.TemporaryDirectory() as directory:
-                archive = Path(directory) / f'application.{suffix}'
-                with zipfile.ZipFile(archive, 'w') as bundle:
-                    for name, body in compiler(project, {'local': []}).items():
-                        bundle.writestr(name, body)
-                result = subprocess.run([sys.executable, str(archive), '--task', 'Spawner'],
-                                        cwd=directory, text=True, capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), {'launch': SPAWN_EXPECTED['launch']})
-                self.assertEqual((Path(directory) / 'spawned-result.txt').read_text(encoding='utf-8'), 'finished')
+        (compiler, suffix) = (engine_python_files, 'pyifpkg')
+        with self.subTest(archive=suffix), tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / f'application.{suffix}'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                for name, body in compiler(project, {'local': []}).items():
+                    bundle.writestr(name, body)
+            result = subprocess.run([sys.executable, str(archive), '--task', 'Spawner'],
+                                    cwd=directory, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {'launch': SPAWN_EXPECTED['launch']})
+            self.assertEqual((Path(directory) / 'spawned-result.txt').read_text(encoding='utf-8'), 'finished')

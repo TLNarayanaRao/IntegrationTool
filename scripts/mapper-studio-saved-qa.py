@@ -34,7 +34,7 @@ async def verify(project_file, folder):
              ('existing', source, authored)]
     if any(task.id == 'ui-run' for task in project.tasks): cases.append(('ui-run', {}, expected))
     results = []
-    for mode in ('run', 'debug', 'python-direct', 'python-engine'):
+    for mode in ('run', 'debug', 'python-engine'):
         executor = flow.Executor(mode, project, str(folder / (mode + '.log')))
         started = time.perf_counter()
         try:

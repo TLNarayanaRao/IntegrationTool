@@ -1739,6 +1739,25 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
         if value.get('data_type') == 'password': value['value'] = ''
     sensitive = re.compile(r'(password|passwd|secret|token|private.?key|credential|service.?account)', re.I)
     runtime_reference = re.compile(r'\$\{(?:input|last|activities|vars|context|attributes)(?:[./][\w:-]+|\[\d+\])*\}')
+
+    def named_receipt(path, key, expression):
+        """Allow an exact handle reference to an activity in the same task."""
+        if key not in ('claimToken', 'leaseToken', 'settlementToken'):
+            return False
+        ref = re.fullmatch(r'\$\{([\w:-]+)\.' + key + r'\}', expression)
+        scope = re.fullmatch(r'(?:tasks\[(\d+)\]|process)\.activities\[(\d+)\]\.config(?:\.inputMappings)?', path)
+        if not ref or not scope:
+            return False
+        task = (sanitized_project['process'] if scope[1] is None
+                else sanitized_project['tasks'][int(scope[1])])
+        target = task['activities'][int(scope[2])]
+        if (key, target['config'].get('operation')) not in (
+            ('claimToken', 'message_receipt'), ('claimToken', 'as2_receipt'),
+            ('leaseToken', 'cdc_ack'), ('settlementToken', 'dead_letter'),
+        ):
+            return False
+        return any(a is not target and ref[1] in (a['id'], a['name']) for a in task['activities'])
+
     def scrub(value, path=''):
         if isinstance(value, dict):
             output = {}
@@ -1746,8 +1765,27 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
                 child_path = f'{path}.{key}'.strip('.')
                 location = str(key).lower().endswith(('url','file','path'))
                 is_api_key_map = key == 'openApiApiKeySecrets' and isinstance(child, dict)
-                mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or '.inputMappings.' in child_path)
+                # Receipt handles are supplied by preceding activities. Only a complete
+                # runtime expression may cross this boundary, never a literal token.
+                receipt_reference = (
+                    (key, value.get('operation')) in (
+                        ('claimToken', 'message_receipt'),
+                        ('claimToken', 'as2_receipt'),
+                        ('leaseToken', 'cdc_ack'),
+                    )
+                    and re.fullmatch(r'(?:tasks\[\d+\]|process)\.activities\[\d+\]\.config', path)
+                )
+                mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or receipt_reference or '.inputMappings.' in child_path)
                                     and runtime_reference.fullmatch(child))
+                if not mapped_reference and isinstance(child, str):
+                    mapped_reference = named_receipt(path, key, child)
+                # The function catalog can use its function name as an output
+                # field. Only exempt reference-only calls, never inline values.
+                if (path.endswith('.inputMappings') and str(key).split('.')[-1].lower() == 'tokenize'
+                        and not sensitive.search(str(key).rpartition('.')[0]) and isinstance(child, str)
+                        and re.fullmatch(r'tokenize\(\s*' + runtime_reference.pattern +
+                                         r'\s*,\s*' + runtime_reference.pattern + r'\s*\)', child.strip(), re.I)):
+                    mapped_reference = True
                 if mapped_reference:
                     output[key] = child
                     continue
@@ -2070,9 +2108,31 @@ def multi_environment_package_files(item: Project, target: str, environments: li
 def build_deployment_archive(item: Project, target: str, environments: list[str], starter_ids: list[str] | None,
                              archive: str, artifacts: set[str] | None) -> tuple[bytes, str, str, dict]:
     """Build the exact archive used by both download and direct Control Plane deployment."""
+    # Older bookmarks and CI clients converge before validation and packaging.
+    if archive in ('python', 'python-direct'):
+        archive = 'python-engine'
+    if archive not in {'mpkg', 'ear', 'zip', 'tar.gz', 'python-engine'}:
+        raise HTTPException(400, 'Archive must be mpkg, zip, ear, tar.gz, or python-engine')
     selected, root_tasks, included_tasks = packaging_task_closure(item, starter_ids, environments)
     selected.packaging.pop('sourceFormat', None)
-    python_export = archive in ('python', 'python-engine', 'python-direct')
+    python_export = archive == 'python-engine'
+    if python_export:
+        selected.packaging['format'] = archive
+        for task in selected.tasks:
+            jdbc_steps = {step.id for step in task.activities if step.type == 'jdbc'}
+            parents = {group.id: group.parent_group_id for group in task.groups}
+            jdbc_groups = set()
+            for group in task.groups:
+                if jdbc_steps.intersection(group.member_activity_ids):
+                    current = group.id
+                    while current and current not in jdbc_groups:
+                        jdbc_groups.add(current)
+                        current = parents.get(current)
+            for group in task.groups:
+                if group.type != 'transaction_jdbc' or group.config.get('resourceId'):
+                    continue
+                if group.id not in jdbc_groups:
+                    raise HTTPException(400, f'{task.name}: JDBC transaction group needs JDBC activities or a configured connection')
     if python_export and target in DEPLOYMENT_ARTIFACTS and artifacts:
         unknown = artifacts - DEPLOYMENT_ARTIFACTS[target]
         if unknown:
@@ -2081,25 +2141,24 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     manifest = json.loads(files['manifest.json'])
     manifest['starterTaskIds'], manifest['includedTaskIds'] = root_tasks, included_tasks
     if python_export:
-        from .raw_python import engine_python_files, raw_python_files, python_archive_requirements, python_archive_resource_ids
+        from .raw_python import engine_python_files, python_archive_requirements, python_archive_resource_ids
         # The standard package builder provides exactly the same secret
         # sanitization and selected profile closure.  Its JSON descriptors
         # are input to the compiler only; none enter the raw archive.
         project_payload = json.loads(files['application/project.json'])
         profile_values = project_payload['properties']
         try:
-            python_files = raw_python_files(project_payload, profile_values) if archive == 'python-direct' else engine_python_files(project_payload, profile_values)
+            python_files = engine_python_files(project_payload, profile_values)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         manifest['runtime'] = 'python-async-standalone'
-        mode = 'direct' if archive == 'python-direct' else 'engine'
+        mode = 'engine'
         dependency_checks, external_files = python_archive_requirements(project_payload, mode)
         manifest['pythonSource'] = {'entrypoint': 'application/main.py', 'formatVersion': 2, 'mode': mode,
                                     'defaultEnvironment': next(iter(profile_values)), 'dependencies': dependency_checks,
                                     'externalFiles': external_files, 'preflightCommand': 'python run.py --check',
                                     'scriptEntrypoint': 'run.py', 'zipEntrypoint': '__main__.py'}
-        if archive == 'python-direct':
-            manifest['pythonSource']['qualificationCommand'] = 'python run.py --qualify-task <task-id> --iterations 1000 --concurrency 10'
+        manifest['pythonSource']['qualificationCommand'] = 'python run.py --qualify-task <task-id> --iterations 1000 --concurrency 10'
         manifest.pop('profileLayout', None)
         manifest['selectedArtifacts'] = []
         linked_resource_ids = python_archive_resource_ids(project_payload)
@@ -2141,15 +2200,12 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
             for name, body in files.items():
                 info = tarfile.TarInfo(name); info.size = len(body); bundle.addfile(info, io.BytesIO(body))
         extension, media = 'tar.gz', 'application/gzip'
-    elif archive in {'mpkg', 'ifpkg', 'ear', 'zip', 'python', 'python-engine', 'python-direct'}:
+    else:
         with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as bundle:
             for name, body in files.items(): bundle.writestr(name, body)
-        extension = 'ear' if archive == 'ear' else ('zip' if archive == 'zip' else ('pympkg' if archive in {'python', 'python-engine', 'python-direct'} else archive))
+        extension = 'pympkg' if python_export else archive
         media = 'application/java-archive' if archive == 'ear' else 'application/zip'
-    else:
-        raise HTTPException(400, 'Archive must be mpkg, zip, ear, tar.gz, python-engine, or python-direct (legacy ifpkg is also accepted)')
-    variant = '-direct' if archive == 'python-direct' else ''
-    return stream.getvalue(), f'{artifact}-{version}-{target}{variant}.{extension}', media, manifest
+    return stream.getvalue(), f'{artifact}-{version}-{target}.{extension}', media, manifest
 
 def _package_failure(item: Project, environments: list[str], error: Exception) -> HTTPException:
     """Persist useful build diagnostics while keeping configured secrets out of logs/UI."""

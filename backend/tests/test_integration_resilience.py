@@ -13,7 +13,7 @@ from app.retry_policy import (
     circuit_activity, outbound_activity,
 )
 from app.runtime import WorkflowRuntime, MinaFault
-from app.raw_python import raw_python_files, engine_python_files
+from app.raw_python import engine_python_files
 
 
 class IntegrationResilienceTests(unittest.TestCase):
@@ -151,13 +151,13 @@ class IntegrationResilienceTests(unittest.TestCase):
         project = dict(id='retry', name='Retry', resources=[], schemas=[], tasks=[dict(
             id='main', name='Main', kind='starter', groups=[], transitions=[],
             activities=[dict(id='a', name='Call', type='http', config={'operation':'request'})])])
-        for builder, engine in ((raw_python_files, False), (engine_python_files, True)):
-            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as folder:
-                for name, body in builder(project, {'local':[]}).items():
-                    path = Path(folder) / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(body)
-                script = '''
+        (builder, engine) = (engine_python_files, True)
+        with self.subTest(engine=engine), tempfile.TemporaryDirectory() as folder:
+            for name, body in builder(project, {'local':[]}).items():
+                path = Path(folder) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+            script = '''
 import asyncio
 from unittest.mock import AsyncMock
 ENGINE = %r
@@ -186,8 +186,8 @@ async def check():
         assert variables['fault'] == result
 asyncio.run(check())
 ''' % engine
-                result = subprocess.run([sys.executable, '-c', script], cwd=folder, capture_output=True, text=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([sys.executable, '-c', script], cwd=folder, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(importlib.util.find_spec('pyftpdlib'), 'Install test-only pyftpdlib for a live FTP server')
     def test_live_circuit_with_run_debug_and_both_exports(self):
@@ -244,16 +244,14 @@ asyncio.run(check())
                 self.assertIn('contentBase64', await debug('ready.txt'))
 
             asyncio.run(check_studio())
-            for compiler in (raw_python_files, engine_python_files):
-                with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as folder:
-                    for name, body in compiler(project, {'local':[], 'qa':[]}).items():
-                        path = Path(folder) / name
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_bytes(body)
-                    registry_import = ('from application.core import _ACTIVITY_CIRCUITS as circuits'
-                        if compiler is raw_python_files else
-                        'from application.main import RUNTIME\ncircuits = RUNTIME.activity_circuits')
-                    script = registry_import + '''
+            compiler = engine_python_files
+            with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as folder:
+                for name, body in compiler(project, {'local':[], 'qa':[]}).items():
+                    path = Path(folder) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(body)
+                registry_import = ('from application.main import RUNTIME\ncircuits = RUNTIME.activity_circuits')
+                script = registry_import + '''
 import asyncio
 from application.main import run_task
 
@@ -273,6 +271,6 @@ async def check():
 
 asyncio.run(check())
 '''
-                    result = subprocess.run([sys.executable, '-c', script], cwd=folder,
-                                            capture_output=True, text=True, timeout=40)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                result = subprocess.run([sys.executable, '-c', script], cwd=folder,
+                                        capture_output=True, text=True, timeout=40)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

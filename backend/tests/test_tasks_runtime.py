@@ -166,9 +166,11 @@ class TaskRuntimeTests(unittest.TestCase):
         mina_package = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production')
         self.assertEqual(mina_package.status_code, 200)
         self.assertIn('filename="task-runtime-test-1.0.0-cloud.mpkg"', mina_package.headers['content-disposition'])
-        cloud_package = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production&archive=ifpkg')
+        retired = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production&archive=ifpkg')
+        self.assertEqual(retired.status_code, 400, retired.text)
+        cloud_package = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production&archive=zip')
         self.assertEqual(cloud_package.status_code, 200)
-        self.assertIn('filename="task-runtime-test-1.0.0-cloud.ifpkg"', cloud_package.headers['content-disposition'])
+        self.assertIn('filename="task-runtime-test-1.0.0-cloud.zip"', cloud_package.headers['content-disposition'])
         self.assertNotIn(b'do-not-package', cloud_package.content)
         with zipfile.ZipFile(io.BytesIO(cloud_package.content)) as archive:
             names = archive.namelist()
@@ -183,7 +185,7 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertEqual(manifest['target'], 'cloud')
             self.assertIn('deployment', manifest['selectedArtifacts'])
             self.assertNotIn('service', manifest['selectedArtifacts'])
-        selected_cloud = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production&archive=ifpkg&artifacts=deployment,service')
+        selected_cloud = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production&archive=mpkg&artifacts=deployment,service')
         self.assertEqual(selected_cloud.status_code, 200)
         with zipfile.ZipFile(io.BytesIO(selected_cloud.content)) as archive:
             self.assertIn('deployment/cloud/deployment.yaml', archive.namelist())
@@ -259,7 +261,7 @@ class TaskRuntimeTests(unittest.TestCase):
         payload['properties']['dev'] = [{'key':'service.url','value':'https://dev.example','data_type':'string'}, {'key':'service.password','value':'dev-secret','data_type':'password'}]
         payload['properties']['qa'] = [{'key':'service.url','value':'https://qa.example','data_type':'string'}, {'key':'service.password','value':'qa-secret','data_type':'password'}]
         self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
-        response = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environments=dev,qa&archive=ifpkg&artifacts=configmap,secret,deployment,service,package')
+        response = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environments=dev,qa&archive=mpkg&artifacts=configmap,secret,deployment,service,package')
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotIn(b'dev-secret', response.content); self.assertNotIn(b'qa-secret', response.content)
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
@@ -284,7 +286,7 @@ class TaskRuntimeTests(unittest.TestCase):
             {'id':'orphan','name':'Unused Sub Task','kind':'subtask','activities':[{'id':'os','type':'start','name':'Start','position':{'x':0,'y':0},'config':{}},{'id':'oe','type':'end','name':'End','position':{'x':1,'y':0},'config':{}}], 'transitions':[{'id':'o1','source':'os','target':'oe'}]},
         ])
         self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
-        response = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=ifpkg')
+        response = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=mpkg')
         self.assertEqual(response.status_code, 200, response.text)
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             names = archive.namelist()
@@ -342,7 +344,7 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertNotIn('application/python/mina_dsl.py', names)
             self.assertIn(b'async def run(initial=', archive.read('application/tasks/task_0_main.py'))
             task_source = archive.read('application/tasks/task_0_main.py')
-            self.assertIn(b"Activity(\n            id='s'", task_source)
+            self.assertIn(b"Activity(\n        id='s'", task_source)
             self.assertNotIn(b'Activity(**', task_source)
             self.assertNotIn(b'position=', task_source)
             self.assertIn(b"operation='publish'", task_source)
@@ -359,7 +361,7 @@ class TaskRuntimeTests(unittest.TestCase):
             result = subprocess.run([sys.executable, '-m', 'application.main', '--environment', 'dev', '--task', 'main', '--input', '{"value":42}'], cwd=folder, capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['count'], 1)
-        normal = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=ifpkg')
+        normal = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=mpkg')
         self.assertEqual(normal.status_code, 200, normal.text)
         with zipfile.ZipFile(io.BytesIO(normal.content)) as archive:
             self.assertIn('application/project.json', archive.namelist())
@@ -401,7 +403,7 @@ class TaskRuntimeTests(unittest.TestCase):
         finally:
             self.client.delete('/api/projects/task-runtime-test')
 
-    def test_strict_direct_python_archive_uses_compiled_task_code(self):
+    def test_retired_python_request_uses_engine_with_qualification(self):
         self.assertEqual(self.client.post('/api/projects', json=self.project()).status_code, 200)
         try:
             response = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environments=dev&starters=main&archive=python-direct')
@@ -411,16 +413,16 @@ class TaskRuntimeTests(unittest.TestCase):
                 self.assertIn('application/main.py', names)
                 self.assertIn('run.py', names)
                 self.assertIn('__main__.py', names)
-                self.assertNotIn('application/engine/runtime.py', names)
+                self.assertIn('application/engine/runtime.py', names)
                 self.assertIn('legal/SBOM.cdx.json', names)
                 self.assertIn('legal/THIRD_PARTY_NOTICES.txt', names)
                 self.assertTrue(all(name.endswith('.py') or name == 'manifest.json' or name.startswith('legal/') for name in names))
                 source = archive.read('application/tasks/task_0_main.py')
-                self.assertIn(b"if current == 'p':", source)
+                self.assertIn(b'success(step_call_child, step_publish', source)
                 self.assertNotIn(b'TRANSITIONS =', source)
                 self.assertNotIn(b'Activity(**', source)
                 python_source = json.loads(archive.read('manifest.json'))['pythonSource']
-                self.assertEqual(python_source['mode'], 'direct')
+                self.assertEqual(python_source['mode'], 'engine')
                 self.assertEqual(python_source['scriptEntrypoint'], 'run.py')
                 self.assertEqual(python_source['preflightCommand'], 'python run.py --check')
                 self.assertIn('application/diagnostics.py', names)
@@ -432,11 +434,20 @@ class TaskRuntimeTests(unittest.TestCase):
                 preflight = subprocess.run([sys.executable, '-m', 'application.main', '--check'], cwd=folder, capture_output=True, text=True, timeout=20)
                 self.assertEqual(preflight.returncode, 0, preflight.stderr)
                 self.assertTrue(json.loads(preflight.stdout)['ready'])
-                direct_path = Path(folder) / 'direct.pyifpkg'
-                direct_path.write_bytes(response.content)
-                result = subprocess.run([sys.executable, str(direct_path), '--task', 'main', '--input', '{"value":42}'], capture_output=True, text=True, timeout=20)
+                archive_path = Path(folder) / 'engine.pympkg'
+                archive_path.write_bytes(response.content)
+                result = subprocess.run([sys.executable, str(archive_path), '--task', 'main', '--input', '{"value":42}'], capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['count'], 1)
+                self.assertIn('qualificationCommand', python_source)
+                result = subprocess.run([sys.executable, str(archive_path), '--qualify-task', 'child',
+                    '--iterations', '5', '--concurrency', '2', '--input', '{"value":42}'],
+                    capture_output=True, text=True, timeout=25)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report['successes'], 5)
+                self.assertEqual(report['concurrency'], 2)
+                self.assertIn('p95', report['latencyMs'])
         finally:
             self.client.delete('/api/projects/task-runtime-test')
 
@@ -534,7 +545,7 @@ class TaskRuntimeTests(unittest.TestCase):
         finally:
             self.client.delete('/api/projects/task-runtime-test')
 
-    def test_strict_direct_python_rejects_malformed_transaction_group(self):
+    def test_python_rejects_malformed_transaction_group(self):
         payload = self.project()
         payload['tasks'][0]['groups'] = [{'id': 'g1', 'type': 'transaction_jdbc', 'name': 'Transaction', 'member_activity_ids': ['c', 'p']}]
         self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
@@ -547,16 +558,33 @@ class TaskRuntimeTests(unittest.TestCase):
 
     def test_raw_python_packages_groups_with_the_full_python_engine(self):
         payload = self.project()
-        payload['tasks'][0]['groups'] = [{'id': 'g1', 'type': 'transaction_jdbc', 'name': 'Transaction', 'member_activity_ids': ['c', 'p']}]
+        payload['tasks'][0]['groups'] = [{'id': 'g1', 'type': 'scope', 'name': 'Transaction', 'member_activity_ids': ['c', 'p']}]
         self.assertEqual(self.client.post('/api/projects', json=payload).status_code, 200)
         response = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environment=dev&archive=python')
         self.assertEqual(response.status_code, 200, response.text)
         with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
-            self.assertIn(b"GroupDefinition(\n            id='g1'", bundle.read('application/tasks/task_0_main.py'))
+            self.assertIn(b"group_transaction = GroupDefinition(\n        id=id_group_transaction,", bundle.read('application/tasks/task_0_main.py'))
             self.assertIn('application/engine/runtime.py', bundle.namelist())
-        normal = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environment=dev&archive=ifpkg')
+        normal = self.client.get('/api/projects/task-runtime-test/package?target=on-prem&environment=dev&archive=mpkg')
         self.assertEqual(normal.status_code, 200)
         self.client.delete('/api/projects/task-runtime-test')
+
+    def test_python_export_tokenize_reference_is_not_an_inline_token(self):
+        from app.main import build_deployment_archive
+        from app.models import Project
+        from fastapi import HTTPException
+        model = Project.model_validate(self.project())
+        cfg = model.tasks[0].activities[-1].config
+        for mode in ('engine','direct'):
+            cfg['inputMappings'] = {'result.tokenize':'tokenize(${input.data}, ${input.delimiter})'}
+            content, _, _, manifest = build_deployment_archive(model,'on-prem',['dev'],None,'python-'+mode,None)
+            self.assertFalse(any('tokenize' in key for key in manifest['secretKeys']))
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                self.assertTrue(any(b'tokenize(' in archive.read(k) for k in archive.namelist() if k.startswith('application/tasks/')))
+            for target in ('result.tokenize','result.accessToken','secret.tokenize'):
+                cfg['inputMappings'] = {target:'inline-value'}
+                with self.assertRaises(HTTPException):
+                    build_deployment_archive(model,'on-prem',['dev'],None,'python-'+mode,None)
 
     def test_python_export_preserves_dynamic_delivery_tokens_and_rejects_literals(self):
         from app.main import build_deployment_archive
@@ -595,7 +623,7 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertFalse(any(key.startswith('resources[') for key in manifest['secretKeys']))
         self.client.delete('/api/projects/task-runtime-test')
 
-    def test_raw_python_direct_deploy_uploads_independent_archive(self):
+    def test_retired_python_deploy_uploads_engine_archive(self):
         self.assertEqual(self.client.post('/api/projects', json=self.project()).status_code, 200)
         uploaded = []
         class ControlPlaneClient:
@@ -608,7 +636,7 @@ class TaskRuntimeTests(unittest.TestCase):
                     with zipfile.ZipFile(io.BytesIO(kwargs['files']['file'][1])) as archive:
                         uploaded.extend(archive.namelist())
                         self_outer.assertEqual(json.loads(archive.read('manifest.json'))['pythonSource']['entrypoint'], 'application/main.py')
-                        self_outer.assertEqual(json.loads(archive.read('manifest.json'))['pythonSource']['mode'], 'direct')
+                        self_outer.assertEqual(json.loads(archive.read('manifest.json'))['pythonSource']['mode'], 'engine')
                     return httpx.Response(200, request=request, json={'packageId': 'task-runtime-test:1.0.0'})
                 return httpx.Response(200, request=request, json={'id': 'raw-deployment', 'state': 'DEPLOYED'})
         self_outer = self
@@ -621,7 +649,7 @@ class TaskRuntimeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn('application/main.py', uploaded)
         self.assertNotIn('application/project.json', uploaded)
-        self.assertNotIn('application/engine/runtime.py', uploaded)
+        self.assertIn('application/engine/runtime.py', uploaded)
         self.client.delete('/api/projects/task-runtime-test')
 
     def test_direct_control_plane_deployment_uploads_generated_archive_then_creates_deployment(self):
@@ -645,7 +673,7 @@ class TaskRuntimeTests(unittest.TestCase):
         self_outer = self
         with patch('app.main.httpx.AsyncClient', ControlPlaneClient):
             response = self.client.post('/api/projects/task-runtime-test/package/deploy', json={
-                'target':'cloud', 'environments':['dev'], 'starterTaskIds':['main'], 'archive':'ifpkg',
+                'target':'cloud', 'environments':['dev'], 'starterTaskIds':['main'], 'archive':'mpkg',
                 'controlPlaneUrl':'https://control.example', 'credential':'token',
                 'deploymentEnvironment':'dev', 'dataPlaneId':'kubernetes-dev', 'namespace':'team-a',
             })

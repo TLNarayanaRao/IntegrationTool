@@ -1,0 +1,1837 @@
+{
+  "date": "2026-12-16",
+  "frontend": {
+    "tests": 349,
+    "production_build": true,
+    "docs": true
+  },
+  "backend": {
+    "initial_tests": 1265,
+    "initial_skips": [
+      "test_integration_resilience.IntegrationResilienceTests.test_live_circuit_with_run_debug_and_both_exports",
+      "test_live_messaging_regressions.ProtonSdkRegressions.test_auto_and_manual_receives_use_real_blocking_sdk_signatures",
+      "test_live_messaging_regressions.ProtonSdkRegressions.test_expiration_milliseconds_are_converted_to_proton_seconds",
+      "test_live_messaging_regressions.ProtonSdkRegressions.test_no_expiration_and_optional_content_type_are_omitted",
+      "test_live_messaging_regressions.ProtonSdkRegressions.test_only_timeout_is_reported_as_no_message",
+      "test_live_messaging_services.LiveMessagingServices.test_amqp_default_ttl_and_auto_settlement",
+      "test_live_messaging_services.LiveMessagingServices.test_amqp_expiration_units_headers_and_client_settlement",
+      "test_live_messaging_services.LiveMessagingServices.test_amqp_short_lived_message_expires",
+      "test_live_messaging_services.LiveMessagingServices.test_jms_request_reply_keeps_temporary_destination_and_correlation",
+      "test_mysql_live.MySQLLiveTests.test_empty_loop_fans_out_to_live_mysql_and_http",
+      "test_mysql_live.MySQLLiveTests.test_live_batch_rollback_paging_and_typed_procedure_out",
+      "test_mysql_live.MySQLLiveTests.test_live_crud_run_debug_and_engine_python",
+      "test_mysql_live.MySQLLiveTests.test_live_failed_sessions_release_sockets_before_traceback_gc",
+      "test_mysql_live.MySQLLiveTests.test_live_mysql_socket_read_timeout_is_enforced",
+      "test_mysql_live.MySQLLiveTests.test_live_shared_transaction_serializes_concurrent_operations",
+      "test_mysql_live.MySQLLiveTests.test_live_transaction_group_rolls_back_in_run_debug_and_engine_python",
+      "test_orders_api_kafka_sample.OrdersApiKafkaSampleTests.test_kafka_profile_in_run_debug_and_both_archives",
+      "test_partner_acknowledgements.PartnerAcknowledgementTests.test_shared_reconciliation_from_independent_archive_processes",
+      "test_platform_extensions.PlatformExtensionsTests.test_shared_postgres_claim_and_leased_cdc",
+      "test_postgresql_examples.PostgreSQLExamplesTests.test_live_postgresql_examples_in_runtime_and_engine_python",
+      "test_transfer_network.TransferNetworkTests.test_ftp_binary_operations_run_debug_and_both_archives",
+      "test_transfer_network.TransferNetworkTests.test_ftps_verified_certificate_and_rejected_untrusted_chain"
+    ],
+    "initial_failures": [
+      "test_partner_acknowledgements.PartnerAcknowledgementTests.test_async_wire_callbacks_in_run_debug_and_both_python_formats",
+      "test_platform_extensions.PlatformExtensionsTests.test_sqs_sdk_run_debug_and_python_archives",
+      "test_trading_partner.TradingPartnerTests.test_as2_documents_authentication_and_retry_in_run_debug_and_both_python_formats"
+    ],
+    "initial_setup_error": "Sandboxed XSD renderer did not produce its result file",
+    "supplemental_passes": {
+      "mysql": [
+        "test_mysql_live.MySQLLiveTests.test_empty_loop_fans_out_to_live_mysql_and_http",
+        "test_mysql_live.MySQLLiveTests.test_live_batch_rollback_paging_and_typed_procedure_out",
+        "test_mysql_live.MySQLLiveTests.test_live_crud_run_debug_and_engine_python",
+        "test_mysql_live.MySQLLiveTests.test_live_failed_sessions_release_sockets_before_traceback_gc",
+        "test_mysql_live.MySQLLiveTests.test_live_mysql_socket_read_timeout_is_enforced",
+        "test_mysql_live.MySQLLiveTests.test_live_shared_transaction_serializes_concurrent_operations",
+        "test_mysql_live.MySQLLiveTests.test_live_transaction_group_rolls_back_in_run_debug_and_engine_python"
+      ],
+      "pg": [
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_shared_reconciliation_from_independent_archive_processes",
+        "test_platform_extensions.PlatformExtensionsTests.test_shared_postgres_claim_and_leased_cdc",
+        "test_postgresql_examples.PostgreSQLExamplesTests.test_live_postgresql_examples_in_runtime_and_engine_python"
+      ],
+      "edge": [
+        "test_live_messaging_services.LiveMessagingServices.test_amqp_default_ttl_and_auto_settlement",
+        "test_live_messaging_services.LiveMessagingServices.test_amqp_expiration_units_headers_and_client_settlement",
+        "test_live_messaging_services.LiveMessagingServices.test_amqp_short_lived_message_expires",
+        "test_live_messaging_services.LiveMessagingServices.test_jms_request_reply_keeps_temporary_destination_and_correlation"
+      ],
+      "orders2": [
+        "test_orders_api_kafka_sample.OrdersApiKafkaSampleTests.test_contract_files_match_sample",
+        "test_orders_api_kafka_sample.OrdersApiKafkaSampleTests.test_kafka_profile_in_run_debug_and_both_archives",
+        "test_orders_api_kafka_sample.OrdersApiKafkaSampleTests.test_memory_profile_in_run_debug_and_both_archives"
+      ],
+      "transfer": [
+        "test_file_transfer_memory.FileTransferMemoryTests.test_cancelled_io_preserves_destination_and_closes_resources_in_engine_python",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_directory_limits_and_disappearing_files",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_failed_reads_close_buffers_even_when_tracebacks_are_retained",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_failed_transfers_release_memory_buffers_and_connections",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_finished_debug_sessions_and_log_history_are_bounded",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_repeated_file_reads_do_not_retain_payload_allocations",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_runtime_cancelled_copy_does_not_publish",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_sftp_subsystem_handshake_cannot_wait_forever",
+        "test_file_transfer_memory.FileTransferMemoryTests.test_streamed_download_memory_is_bounded_and_no_temp_files_accumulate",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_context_free_xpath_with_json_payload_in_all_formats",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_database_probe_sql_and_cleanup",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_database_strict_types_flags_and_atomic_batch_rollback",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_file_guards_do_not_remove_source_or_destination",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_file_operations_in_runtime_and_engine_python",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_ftp_tls_passive_mode_and_cleanup_even_on_login_failure",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_jdbc_input_xpath_parameter_in_run_debug_and_archives",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_missing_transfer_host_fails_before_connecting",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_mysql_metadata_uses_selected_database",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_transfer_download_limits_unknown_operations_and_cleanup",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_xpath_help_examples_in_datacompose_and_shared_inputs",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_xpath_in_generic_input_run_debug_and_engine_python",
+        "test_input_xpath_and_connectors.InputXPathAndConnectorTests.test_xpath_runtime_nested_function_and_conditions",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_capacity_timeout_closes_waiter_without_disturbing_live_connection",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_closed_real_transports_are_collectable_after_parallel_connections",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_concurrent_factory_lookup_uses_one_pool",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_encrypted_private_key_operations_run_debug_and_both_archives",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_invalid_worker_limit_is_rejected_before_using_a_transport",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_parallel_streamed_transfers_keep_servers_and_payloads_isolated",
+        "test_sftp_transport_workers.SftpTransportWorkerTests.test_worker_capacity_is_bounded_and_reusable_after_failure"
+      ],
+      "protocols": [
+        "test_integration_resilience.IntegrationResilienceTests.test_backoff_bounds_jitter_and_budget",
+        "test_integration_resilience.IntegrationResilienceTests.test_both_exported_archives_execute_retry_and_fault_policies",
+        "test_integration_resilience.IntegrationResilienceTests.test_circuit_preserves_one_probe_against_stale_attempts_and_cancellation",
+        "test_integration_resilience.IntegrationResilienceTests.test_circuit_registry_bounds_state_and_reclaims_inactive_entries",
+        "test_integration_resilience.IntegrationResilienceTests.test_circuit_stops_retries_and_preserves_fault_policy",
+        "test_integration_resilience.IntegrationResilienceTests.test_connectors_share_outbound_classification",
+        "test_integration_resilience.IntegrationResilienceTests.test_disabled_or_zero_retries_still_execute_once",
+        "test_integration_resilience.IntegrationResilienceTests.test_fault_filter_accepts_type_and_code",
+        "test_integration_resilience.IntegrationResilienceTests.test_graph_rejects_duplicate_ids_and_dangling_transitions",
+        "test_integration_resilience.IntegrationResilienceTests.test_invalid_settings_fail_before_side_effects",
+        "test_integration_resilience.IntegrationResilienceTests.test_legacy_error_retry_overrides_advanced_consistently",
+        "test_integration_resilience.IntegrationResilienceTests.test_live_circuit_with_run_debug_and_both_exports",
+        "test_integration_resilience.IntegrationResilienceTests.test_runtime_does_not_retry_cancellation_or_filtered_faults",
+        "test_live_messaging_regressions.MessagingExportRegressions.test_explicit_google_tls_transport_closes_when_client_construction_fails",
+        "test_live_messaging_regressions.MessagingExportRegressions.test_forced_java_stop_reaps_only_the_selected_execution",
+        "test_live_messaging_regressions.MessagingExportRegressions.test_get_alias_retains_consumer_and_applies_partition_offset",
+        "test_live_messaging_regressions.MessagingExportRegressions.test_java_timeout_reports_configured_budget_after_host_interruption",
+        "test_live_messaging_regressions.MessagingExportRegressions.test_real_google_credentials_keep_sdk_copy_contract_with_custom_ca",
+        "test_live_messaging_regressions.MessagingExportRegressions.test_subscribe_alias_retains_pull_and_releases_transport",
+        "test_live_messaging_regressions.ProtonSdkRegressions.test_auto_and_manual_receives_use_real_blocking_sdk_signatures",
+        "test_live_messaging_regressions.ProtonSdkRegressions.test_expiration_milliseconds_are_converted_to_proton_seconds",
+        "test_live_messaging_regressions.ProtonSdkRegressions.test_no_expiration_and_optional_content_type_are_omitted",
+        "test_live_messaging_regressions.ProtonSdkRegressions.test_only_timeout_is_reported_as_no_message",
+        "test_transfer_network.TransferNetworkTests.test_ftp_binary_operations_run_debug_and_both_archives",
+        "test_transfer_network.TransferNetworkTests.test_ftps_verified_certificate_and_rejected_untrusted_chain",
+        "test_transfer_network.TransferNetworkTests.test_sftp_binary_operations_run_debug_and_both_archives"
+      ],
+      "callbacks": [
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_997_999_and_contrl_round_trip_in_all_runtimes",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_async_wire_callbacks_in_run_debug_and_engine_python",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_authenticated_decompression_failure_returns_cached_negative_receipt",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_cms_compression_size_and_stream_validation",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_mdn_warning_counts_as_processed",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_quoted_as2_identifier_round_trips",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_signed_negative_mdn_without_mic_and_success_requires_mic",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_unresolved_encryption_settings_fail_closed",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_wrong_acknowledgement_type_or_unmatched_decisions_fail",
+        "test_platform_extensions.PlatformExtensionsTests.test_event_contracts_run_debug_and_python_archives",
+        "test_platform_extensions.PlatformExtensionsTests.test_requeue_one_returns_exact_message_without_changing_other_keys",
+        "test_platform_extensions.PlatformExtensionsTests.test_s3_and_sqs_calls_do_not_acknowledge_at_receive",
+        "test_platform_extensions.PlatformExtensionsTests.test_sqs_sdk_run_debug_and_engine_python",
+        "test_platform_extensions.PlatformExtensionsTests.test_task_and_activity_spans_parentage_and_log_correlation",
+        "test_platform_extensions.PlatformExtensionsTests.test_trace_headers_keep_application_override_and_avoid_batch_parent"
+      ],
+      "xsd": [
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_asset_reload_keeps_selection_and_uses_updated_declarations",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_frontend_sample_lists_each_global_element_and_named_complex_type",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_mapper_task_boundaries_run_debug_and_both_downloaded_archives",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_named_type_without_a_target_namespace_has_a_valid_wrapper",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_selected_entries_preserve_refs_and_work_in_xml_json_and_openapi",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_selected_root_keeps_included_types_and_drives_data_record_fields",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_selected_source_view_links_validation_in_engine_python",
+        "test_xsd_structure_selection.XsdStructureSelectionTests.test_wrong_root_and_incomplete_selected_type_fail_without_mutating_original"
+      ],
+      "final": [
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_997_999_and_contrl_round_trip_in_all_runtimes",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_async_wire_callbacks_in_run_debug_and_engine_python",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_authenticated_decompression_failure_returns_cached_negative_receipt",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_cms_compression_size_and_stream_validation",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_mdn_warning_counts_as_processed",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_quoted_as2_identifier_round_trips",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_signed_negative_mdn_without_mic_and_success_requires_mic",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_unresolved_encryption_settings_fail_closed",
+        "test_partner_acknowledgements.PartnerAcknowledgementTests.test_wrong_acknowledgement_type_or_unmatched_decisions_fail",
+        "test_platform_extensions.PlatformExtensionsTests.test_engine_receipt_preserves_only_runtime_claim_references",
+        "test_platform_extensions.PlatformExtensionsTests.test_event_contracts_run_debug_and_python_archives",
+        "test_platform_extensions.PlatformExtensionsTests.test_requeue_one_returns_exact_message_without_changing_other_keys",
+        "test_platform_extensions.PlatformExtensionsTests.test_s3_and_sqs_calls_do_not_acknowledge_at_receive",
+        "test_platform_extensions.PlatformExtensionsTests.test_sqs_sdk_run_debug_and_engine_python",
+        "test_platform_extensions.PlatformExtensionsTests.test_task_and_activity_spans_parentage_and_log_correlation",
+        "test_platform_extensions.PlatformExtensionsTests.test_trace_headers_keep_application_override_and_avoid_batch_parent",
+        "test_tasks_runtime.TaskRuntimeTests.test_activity_testing_starts_paused_and_accepts_whole_payload",
+        "test_tasks_runtime.TaskRuntimeTests.test_deployment_explorer_uses_read_only_projection",
+        "test_tasks_runtime.TaskRuntimeTests.test_direct_control_plane_deployment_uploads_generated_archive_then_creates_deployment",
+        "test_tasks_runtime.TaskRuntimeTests.test_duplicate_import_leaves_open_workspace_project_intact",
+        "test_tasks_runtime.TaskRuntimeTests.test_dynamic_subtask_override_is_resolved_from_environment_properties",
+        "test_tasks_runtime.TaskRuntimeTests.test_modern_debugger_conditions_watches_edit_and_run_to",
+        "test_tasks_runtime.TaskRuntimeTests.test_multi_environment_package_has_common_application_and_profile_specific_descriptors",
+        "test_tasks_runtime.TaskRuntimeTests.test_package_failure_reports_cause_and_persists_diagnostics",
+        "test_tasks_runtime.TaskRuntimeTests.test_package_includes_selected_starters_and_only_transitive_subtask_dependencies",
+        "test_tasks_runtime.TaskRuntimeTests.test_package_scope_previews_selected_profiles_without_saving_the_draft",
+        "test_tasks_runtime.TaskRuntimeTests.test_project_save_removes_retry_from_non_outbound_activities_only",
+        "test_tasks_runtime.TaskRuntimeTests.test_python_archive_contains_direct_async_source_without_mina_descriptors",
+        "test_tasks_runtime.TaskRuntimeTests.test_python_archive_preflight_checks_only_reachable_connections",
+        "test_tasks_runtime.TaskRuntimeTests.test_python_archives_use_first_packaged_profile_and_supply_preflight",
+        "test_tasks_runtime.TaskRuntimeTests.test_python_export_preserves_dynamic_delivery_tokens_and_rejects_literals",
+        "test_tasks_runtime.TaskRuntimeTests.test_python_export_tokenize_reference_is_not_an_inline_token",
+        "test_tasks_runtime.TaskRuntimeTests.test_python_rejects_malformed_transaction_group",
+        "test_tasks_runtime.TaskRuntimeTests.test_raw_python_packages_groups_with_the_full_python_engine",
+        "test_tasks_runtime.TaskRuntimeTests.test_raw_python_secrets_are_sanitized_and_use_resource_ids",
+        "test_tasks_runtime.TaskRuntimeTests.test_retired_python_deploy_uploads_engine_archive",
+        "test_tasks_runtime.TaskRuntimeTests.test_retired_python_request_uses_engine_with_qualification",
+        "test_tasks_runtime.TaskRuntimeTests.test_script_transform_custom_functions_coercions_and_extended_collections",
+        "test_tasks_runtime.TaskRuntimeTests.test_script_transform_transform_executes_selectors_defaults_collections_and_xml",
+        "test_tasks_runtime.TaskRuntimeTests.test_subtask_messaging_export_import_and_debug",
+        "test_tasks_runtime.TaskRuntimeTests.test_success_fans_out_to_all_parallel_branches",
+        "test_trading_partner.TradingPartnerTests.test_as2_documents_authentication_and_retry_in_run_debug_and_engine_python",
+        "test_trading_partner.TradingPartnerTests.test_native_http_listener_emits_wire_mdn_and_rejects_wrong_correlation",
+        "test_trading_partner.TradingPartnerTests.test_parse_render_counts_and_partner_rules",
+        "test_trading_partner.TradingPartnerTests.test_tampered_content_and_wrong_partner_signatures_are_rejected"
+      ]
+    },
+    "unique_successful_test_names": 1275,
+    "remaining_failed": [],
+    "remaining_skips": [],
+    "method": "Full discovery plus successful targeted reruns. The renamed delivery tests are counted under their final names."
+  },
+  "linux": {
+    "platform": "Ubuntu 24.04.5 x86_64, Python 3.12.3, temporary VM, no source checkout",
+    "modes": [
+      "standalone .pympkg",
+      "standalone extracted source",
+      "Linux Control Plane HTTP"
+    ],
+    "checks_per_mode": 174,
+    "suites": {
+      "engine": [
+        "Catalog",
+        "branch0",
+        "branch1",
+        "branch2",
+        "branch3",
+        "branch4",
+        "branch5",
+        "branch6",
+        "branch7",
+        "branch8",
+        "branch9",
+        "branch10",
+        "branch11",
+        "branch12",
+        "branch13",
+        "Iterate",
+        "Iterate",
+        "Iterate",
+        "Error",
+        "LinuxFile",
+        "Nested",
+        "Nested",
+        "Nested",
+        "Notebook",
+        "Notebook",
+        "Notebook",
+        "Notebook"
+      ],
+      "groups-engine": [
+        "Scope",
+        "None",
+        "Critical-Section",
+        "JDBC-Transaction",
+        "If",
+        "While-True",
+        "Repeat-Until-True",
+        "Repeat-on-Error",
+        "For-Each",
+        "Iterate",
+        "Parallel-For-Each",
+        "Pick-First",
+        "First-Successful",
+        "Scatter-Gather",
+        "Background-Scope",
+        "Routing",
+        "Routing",
+        "Routing",
+        "Routing",
+        "Deep-Call",
+        "Nested-Condition",
+        "Nested-Condition",
+        "Flat-File",
+        "Local-Formats"
+      ],
+      "offline": [
+        "kafka-get",
+        "kafka-receive",
+        "ems-queue_receiver",
+        "ems-topic_subscriber",
+        "jms-get_queue_message",
+        "jms-receive_message",
+        "pubsub-subscribe",
+        "amqp-get",
+        "amqp-receive",
+        "sap-invoke_rfc_bapi",
+        "sap-read_table",
+        "FileRoundtrip",
+        "Batch-text",
+        "Batch-delimited",
+        "Batch-json",
+        "Batch-xml",
+        "Codecs",
+        "CloudEvents",
+        "Watermarks",
+        "Split",
+        "Database",
+        "Recovery"
+      ],
+      "dispatch": [
+        "amqp-dead-letter",
+        "avro-parse",
+        "avro-render",
+        "basic-aggregate-messages",
+        "basic-as2-lookup",
+        "basic-as2-mdn-deliver",
+        "basic-as2-mdn-receive",
+        "basic-as2-receipt",
+        "basic-as2-receive",
+        "basic-as2-send",
+        "basic-asyncapi-validate",
+        "basic-cdc-ack",
+        "basic-cdc-receive",
+        "basic-checkpoint",
+        "basic-deduplicate",
+        "basic-edi-ack-create",
+        "basic-edi-ack-read",
+        "basic-edi-parse",
+        "basic-edi-render",
+        "basic-external-command",
+        "basic-get-process-variable",
+        "basic-get-shared-variable",
+        "basic-message-receipt",
+        "basic-pack-zip-payload",
+        "basic-replay-messages",
+        "basic-s3-event",
+        "basic-s3-get",
+        "basic-s3-list",
+        "basic-s3-put",
+        "basic-set-shared-variable",
+        "basic-sleep",
+        "basic-sqs-ack",
+        "basic-sqs-receive",
+        "basic-sqs-send",
+        "basic-transcode-payload-text",
+        "basic-unpack-zip-payload",
+        "ems-reply",
+        "ems-request-reply",
+        "excel-read",
+        "file-poll",
+        "flat-render",
+        "ftp-change-dir",
+        "ftp-delete",
+        "ftp-dir",
+        "ftp-get",
+        "ftp-put",
+        "http-request",
+        "http-sse-read",
+        "http-websocket-exchange",
+        "http-write-precondition",
+        "http_listener-listen",
+        "java-invoke",
+        "jdbc-call",
+        "jdbc-dynamic",
+        "jdbc-truncate",
+        "jms-reply-message",
+        "jms-request-reply",
+        "jms-wait-request",
+        "python-invoke",
+        "rest-invoke",
+        "rethrow-rethrow",
+        "sap-dynamic-connection",
+        "sap-idoc-acknowledgment",
+        "sap-idoc-confirmation",
+        "sap-idoc-converter",
+        "sap-idoc-listener",
+        "sap-idoc-parser",
+        "sap-idoc-reader",
+        "sap-idoc-renderer",
+        "sap-post-idoc",
+        "sap-reply-rfc-bapi",
+        "sap-rfc-bapi-listener",
+        "script_transform-transform",
+        "sftp-change-dir",
+        "sftp-delete",
+        "sftp-dir",
+        "sftp-get",
+        "sftp-put",
+        "snowflake-bulk-load",
+        "snowflake-delete",
+        "snowflake-insert",
+        "snowflake-query",
+        "snowflake-update",
+        "soap-request-reply",
+        "soap-service",
+        "timer-schedule",
+        "xml-render"
+      ],
+      "witness": [
+        "Avro",
+        "AsyncAPI",
+        "Python",
+        "Java",
+        "http",
+        "rest",
+        "SSE",
+        "WebSocket",
+        "Excel"
+      ],
+      "extras": [
+        "Poll",
+        "Command",
+        "Receipt"
+      ],
+      "transfer": [
+        "ftp",
+        "sftp"
+      ]
+    },
+    "sha256": {
+      "engine": "6e88881cef190caf52676902c0a1078a792b5ca098f4f94cbb22929e17bad80a",
+      "groups-engine": "a2eed3fc96e2e9204f81d1a31d994f9392a17e571cf7152ddfdb259fe20ad05d",
+      "offline": "c827f68cc430e960d5c2186d07f2066104600b132609e38b6e90499f4ebefb20",
+      "dispatch": "182600bde5a4774d8d40128d35e3a76e16f1353cd30184e433509afe578958f3",
+      "witness": "cf9c66faf24b697ab45fac4d902fd7bc0152edd02f45bfa2b906ae3f31e7eff8",
+      "extras": "6af84dddcb3cee1b272b8fd759f5b198a97bca55a7da79e24c727ddad224a7a3",
+      "transfer": "8d326db13a9f044d25f8547928888c0ed25054ad0cb401f63d2887ef3d68ff68"
+    },
+    "deployment_stops": 7,
+    "guest_shutdown": true,
+    "isolated_build_compile_and_prepare": 147,
+    "activity_counts": {
+      "flow": 83,
+      "dispatch": 40,
+      "negative": 24
+    },
+    "activity_matrix": [
+      {
+        "id": "start:start",
+        "title": "Start",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "timer:schedule",
+        "title": "Scheduler",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "call_task:call",
+        "title": "Call Sub Task",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "end:end",
+        "title": "End",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:read",
+        "title": "Read File",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:read_batch_delimited",
+        "title": "Read Delimited File Batches",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:read_batch_text",
+        "title": "Read Flat File Batches",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:read_batch_xml",
+        "title": "Read XML File Batches",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:read_batch_json",
+        "title": "Read JSON File Batches",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:write",
+        "title": "Write File",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:list",
+        "title": "List Files",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:delete",
+        "title": "Delete File",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:rename",
+        "title": "Rename File",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:copy",
+        "title": "Copy File",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:checksum",
+        "title": "File Checksum",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:compare_content",
+        "title": "Compare File Content",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:mkdir",
+        "title": "Create Directory",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:exists",
+        "title": "File Exists",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:path_parts",
+        "title": "File Path Parts",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "file:poll",
+        "title": "File Poller",
+        "coverage": "flow",
+        "extra_case": "Poll",
+        "validation": "File path is required",
+        "fixture": ""
+      },
+      {
+        "id": "ftp:get",
+        "title": "FTP Get",
+        "coverage": "flow",
+        "extra_case": "ftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "ftp:put",
+        "title": "FTP Put",
+        "coverage": "flow",
+        "extra_case": "ftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "ftp:delete",
+        "title": "FTP Delete",
+        "coverage": "flow",
+        "extra_case": "ftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "ftp:dir",
+        "title": "FTP Directory",
+        "coverage": "flow",
+        "extra_case": "ftp",
+        "validation": "FTP host is required",
+        "fixture": ""
+      },
+      {
+        "id": "ftp:change_dir",
+        "title": "FTP Change Directory",
+        "coverage": "flow",
+        "extra_case": "ftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "sftp:get",
+        "title": "SFTP Get",
+        "coverage": "flow",
+        "extra_case": "sftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "sftp:put",
+        "title": "SFTP Put",
+        "coverage": "flow",
+        "extra_case": "sftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "sftp:delete",
+        "title": "SFTP Delete",
+        "coverage": "flow",
+        "extra_case": "sftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "sftp:dir",
+        "title": "SFTP Directory",
+        "coverage": "flow",
+        "extra_case": "sftp",
+        "validation": "SFTP host is required",
+        "fixture": ""
+      },
+      {
+        "id": "sftp:change_dir",
+        "title": "SFTP Change Directory",
+        "coverage": "flow",
+        "extra_case": "sftp",
+        "validation": "Remote path is required",
+        "fixture": ""
+      },
+      {
+        "id": "http_listener:listen",
+        "title": "HTTP Listener",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "http:request",
+        "title": "HTTP Request",
+        "coverage": "flow",
+        "extra_case": "http",
+        "validation": "HTTP connection failed",
+        "fixture": ""
+      },
+      {
+        "id": "http:sse_read",
+        "title": "Read Server-Sent Events",
+        "coverage": "flow",
+        "extra_case": "SSE",
+        "validation": "HTTP connection failed",
+        "fixture": ""
+      },
+      {
+        "id": "http:websocket_exchange",
+        "title": "WebSocket Exchange",
+        "coverage": "flow",
+        "extra_case": "WebSocket",
+        "validation": "WebSocket URL must use ws or wss",
+        "fixture": ""
+      },
+      {
+        "id": "http:write_precondition",
+        "title": "HTTP Write Preconditions",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "http_response:response",
+        "title": "HTTP Response",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "rest:receiver",
+        "title": "REST API Receiver",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "rest:invoke",
+        "title": "REST API Invoke",
+        "coverage": "flow",
+        "extra_case": "rest",
+        "validation": "HTTP connection failed",
+        "fixture": ""
+      },
+      {
+        "id": "soap:service",
+        "title": "SOAP Service",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "soap:request_reply",
+        "title": "SOAP Request Reply",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "HTTP connection failed",
+        "fixture": ""
+      },
+      {
+        "id": "ems:queue_receiver",
+        "title": "EMS Queue Receiver",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "ems:topic_subscriber",
+        "title": "EMS Topic Subscriber",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "ems:send",
+        "title": "EMS Queue Sender",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "ems:publish",
+        "title": "EMS Topic Publisher",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "ems:request_reply",
+        "title": "EMS Request Reply",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "ems:reply",
+        "title": "EMS Reply",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "jms:get_queue_message",
+        "title": "Get JMS Queue Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "jms:receive_message",
+        "title": "JMS Receive Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "jms:request_reply",
+        "title": "JMS Request Reply",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "jms:send_message",
+        "title": "JMS Send Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "jms:reply_message",
+        "title": "Reply to JMS Message",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "jms:wait_request",
+        "title": "Wait for JMS Request",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "kafka:receive",
+        "title": "Kafka Receive Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "kafka:send",
+        "title": "Kafka Send Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "kafka:get",
+        "title": "Kafka Get Messages",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "pubsub:subscribe",
+        "title": "Pub/Sub Subscriber",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "pubsub:publish",
+        "title": "Pub/Sub Publisher",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "sap:dynamic_connection",
+        "title": "Dynamic Connection",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_acknowledgment",
+        "title": "IDoc Acknowledgment",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_confirmation",
+        "title": "IDoc Confirmation",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_converter",
+        "title": "IDoc Converter",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_listener",
+        "title": "IDoc Listener",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_parser",
+        "title": "IDoc Parser",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_reader",
+        "title": "IDoc Reader",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:post_idoc",
+        "title": "Post IDoc to SAP",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:idoc_renderer",
+        "title": "IDoc Renderer",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:rfc_bapi_listener",
+        "title": "RFC BAPI Listener",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:invoke_rfc_bapi",
+        "title": "Invoke RFC BAPI in SAP",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:reply_rfc_bapi",
+        "title": "Reply from RFC BAPI in SAP",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "sap:read_table",
+        "title": "Read Table",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "mock"
+      },
+      {
+        "id": "jdbc:insert",
+        "title": "JDBC Create",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:update",
+        "title": "JDBC Update",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:query",
+        "title": "JDBC Query",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:metadata",
+        "title": "JDBC Metadata",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:health_check",
+        "title": "JDBC Health Check",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:truncate",
+        "title": "JDBC Truncate",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:delete",
+        "title": "JDBC Delete",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:call",
+        "title": "Stored Procedure",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "A stored procedure or function is required",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "jdbc:dynamic",
+        "title": "Dynamic SQL",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "SQLite"
+      },
+      {
+        "id": "snowflake:insert",
+        "title": "Snowflake Insert",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Snowflake activity requires a valid Snowflake JDBC shared connection",
+        "fixture": ""
+      },
+      {
+        "id": "snowflake:query",
+        "title": "Snowflake Query",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Snowflake activity requires a valid Snowflake JDBC shared connection",
+        "fixture": ""
+      },
+      {
+        "id": "snowflake:update",
+        "title": "Snowflake Update",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Snowflake activity requires a valid Snowflake JDBC shared connection",
+        "fixture": ""
+      },
+      {
+        "id": "snowflake:delete",
+        "title": "Snowflake Delete",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Snowflake activity requires a valid Snowflake JDBC shared connection",
+        "fixture": ""
+      },
+      {
+        "id": "snowflake:bulk_load",
+        "title": "Snowflake Bulk Load",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Snowflake activity requires a valid Snowflake JDBC shared connection",
+        "fixture": ""
+      },
+      {
+        "id": "amqp:receive",
+        "title": "AMQP Receive Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "amqp:get",
+        "title": "AMQP Get Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "amqp:send",
+        "title": "AMQP Send Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": "memory"
+      },
+      {
+        "id": "amqp:dead_letter",
+        "title": "AMQP Dead Letter Message",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Settlement token was not found or expired",
+        "fixture": "memory"
+      },
+      {
+        "id": "xml:parse",
+        "title": "Parse XML",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "xml:render",
+        "title": "Render XML",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "json:parse",
+        "title": "Parse JSON",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "json:render",
+        "title": "Render JSON",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "avro:parse",
+        "title": "Parse Avro",
+        "coverage": "flow",
+        "extra_case": "Avro",
+        "validation": "Map Avro bytes or base64 content up to 64 MiB",
+        "fixture": ""
+      },
+      {
+        "id": "avro:render",
+        "title": "Render Avro",
+        "coverage": "flow",
+        "extra_case": "Avro",
+        "validation": "Rendering Avro requires a writer schema",
+        "fixture": ""
+      },
+      {
+        "id": "flat:parse",
+        "title": "Parse Data",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "flat:render",
+        "title": "Render Data",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "excel:read",
+        "title": "Read Excel Workbook",
+        "coverage": "flow",
+        "extra_case": "Excel",
+        "validation": "Excel workbook not found: .",
+        "fixture": ""
+      },
+      {
+        "id": "basic:compress_payload",
+        "title": "Compress Payload",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:decompress_payload",
+        "title": "Decompress Payload",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:pack_zip_payload",
+        "title": "Pack ZIP Archive",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:unpack_zip_payload",
+        "title": "Unpack ZIP Archive",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:transcode_payload_text",
+        "title": "Transcode Text",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "mapper:map",
+        "title": "DataCompose",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "script_transform:transform",
+        "title": "Transform",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "log:write",
+        "title": "Log",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "catch:catch",
+        "title": "Catch Exception",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "throw:throw",
+        "title": "Throw Exception",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "rethrow:rethrow",
+        "title": "Rethrow Exception",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Rethrow requires an active caught exception",
+        "fixture": ""
+      },
+      {
+        "id": "confirm:acknowledge",
+        "title": "Confirm Message",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "java:invoke",
+        "title": "Java Activity",
+        "coverage": "flow",
+        "extra_case": "Java",
+        "validation": "Java Invoke requires a class name and method",
+        "fixture": ""
+      },
+      {
+        "id": "python:invoke",
+        "title": "Python Invoke",
+        "coverage": "flow",
+        "extra_case": "Python",
+        "validation": "Python Invoke requires a function name",
+        "fixture": ""
+      },
+      {
+        "id": "basic:external_command",
+        "title": "External Command",
+        "coverage": "flow",
+        "extra_case": "Command",
+        "validation": "External Command requires a command to execute",
+        "fixture": ""
+      },
+      {
+        "id": "basic:assign",
+        "title": "Assign",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:get_process_variable",
+        "title": "Get Task Variable",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:checkpoint",
+        "title": "Checkpoint",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:watermark_read",
+        "title": "Read Watermark",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:watermark_save",
+        "title": "Save Watermark",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:deduplicate",
+        "title": "Deduplicate Message",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:message_receipt",
+        "title": "Message Receipt",
+        "coverage": "flow",
+        "extra_case": "Receipt",
+        "validation": "A message/correlation key of at most 512 characters is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:replay_messages",
+        "title": "Replay Messages",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:aggregate_messages",
+        "title": "Aggregate Messages",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:split_records",
+        "title": "Split Records",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:sleep",
+        "title": "Sleep",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:get_shared_variable",
+        "title": "Get Shared Variable",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:set_shared_variable",
+        "title": "Set Shared Variable",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:edi_parse",
+        "title": "Parse and Validate EDI",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:edi_render",
+        "title": "Render EDI",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:edi_ack_create",
+        "title": "Create EDI Acknowledgement",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:edi_ack_read",
+        "title": "Read EDI Acknowledgement",
+        "coverage": "dispatch",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:as2_send",
+        "title": "AS2 Send",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Select a shared Trading Partner connection",
+        "fixture": ""
+      },
+      {
+        "id": "basic:as2_receive",
+        "title": "AS2 Receive",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Select a shared Trading Partner connection",
+        "fixture": ""
+      },
+      {
+        "id": "basic:as2_receipt",
+        "title": "AS2 Create Signed Receipt",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Select a shared Trading Partner connection",
+        "fixture": ""
+      },
+      {
+        "id": "basic:as2_mdn_receive",
+        "title": "AS2 Receive Async MDN",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Select a shared Trading Partner connection",
+        "fixture": ""
+      },
+      {
+        "id": "basic:as2_mdn_deliver",
+        "title": "AS2 Deliver Async MDN",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Select a shared Trading Partner connection",
+        "fixture": ""
+      },
+      {
+        "id": "basic:as2_lookup",
+        "title": "AS2 Exchange Lookup",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Select a shared Trading Partner connection",
+        "fixture": ""
+      },
+      {
+        "id": "basic:asyncapi_validate",
+        "title": "Validate AsyncAPI Message",
+        "coverage": "flow",
+        "extra_case": "AsyncAPI",
+        "validation": "AsyncAPI document must be an object",
+        "fixture": ""
+      },
+      {
+        "id": "basic:cloudevent_encode",
+        "title": "Create CloudEvent",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:cloudevent_decode",
+        "title": "Parse CloudEvent",
+        "coverage": "flow",
+        "extra_case": "",
+        "validation": "",
+        "fixture": ""
+      },
+      {
+        "id": "basic:s3_list",
+        "title": "S3 List Objects",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "bucket is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:s3_get",
+        "title": "S3 Read Object",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "bucket is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:s3_put",
+        "title": "S3 Write Object",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "bucket is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:s3_event",
+        "title": "S3 Event Receiver",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "queueUrl is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:sqs_send",
+        "title": "SQS Send Message",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "queueUrl is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:sqs_receive",
+        "title": "SQS Receive Message",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "queueUrl is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:sqs_ack",
+        "title": "SQS Acknowledge Message",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "queueUrl is required",
+        "fixture": ""
+      },
+      {
+        "id": "basic:cdc_receive",
+        "title": "PostgreSQL Change Receiver",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Set MINA_POSTGRES_CDC_DSN to use PostgreSQL change capture",
+        "fixture": ""
+      },
+      {
+        "id": "basic:cdc_ack",
+        "title": "PostgreSQL Change Receipt",
+        "coverage": "negative",
+        "extra_case": "",
+        "validation": "Set MINA_POSTGRES_CDC_DSN to use PostgreSQL change capture",
+        "fixture": ""
+      }
+    ],
+    "functions": [
+      "abs",
+      "add",
+      "addDays",
+      "addHours",
+      "addMinutes",
+      "addMonths",
+      "addSeconds",
+      "aggregateRecords",
+      "average",
+      "base64Decode",
+      "base64Encode",
+      "boolean",
+      "capitalize",
+      "ceiling",
+      "chunks",
+      "clamp",
+      "coalesce",
+      "compare",
+      "concat",
+      "contains",
+      "count",
+      "currentDate",
+      "currentDateTime",
+      "currentTime",
+      "dateDifference",
+      "day",
+      "decimalMath",
+      "deduplicateRecords",
+      "deepEqual",
+      "default",
+      "distinctValues",
+      "divide",
+      "empty",
+      "endsWith",
+      "enrich",
+      "equal",
+      "exists",
+      "filterBy",
+      "first",
+      "flatten",
+      "floor",
+      "formatDate",
+      "formatDateTime",
+      "greaterOrEqual",
+      "greaterThan",
+      "group",
+      "hash",
+      "hexDecode",
+      "hexEncode",
+      "hour",
+      "ifThenElse",
+      "indexBy",
+      "indexOf",
+      "integer",
+      "join",
+      "joinBy",
+      "joinRecords",
+      "jsonDiff",
+      "jsonMergePatch",
+      "jsonParse",
+      "jsonPatch",
+      "jsonPointer",
+      "jsonRender",
+      "last",
+      "lessOrEqual",
+      "lessThan",
+      "lookup",
+      "lookupTable",
+      "lowerCase",
+      "maskText",
+      "matches",
+      "max",
+      "min",
+      "minute",
+      "mod",
+      "modulo",
+      "month",
+      "multiply",
+      "normalizeSpace",
+      "not",
+      "notEqual",
+      "number",
+      "padLeft",
+      "padRight",
+      "parseDate",
+      "partitionBy",
+      "partitionRequired",
+      "pivotRecords",
+      "pluck",
+      "power",
+      "reconcileRecords",
+      "redactKeys",
+      "render-xml",
+      "replace",
+      "requireLookup",
+      "reverse",
+      "round",
+      "roundHalfToEven",
+      "second",
+      "sort",
+      "sortBy",
+      "split",
+      "sqrt",
+      "startsWith",
+      "string",
+      "stringLength",
+      "subsequence",
+      "substring",
+      "substringAfter",
+      "substringBefore",
+      "subtract",
+      "sum",
+      "sumBy",
+      "timezoneFromDateTime",
+      "tokenize",
+      "top",
+      "translate",
+      "trim",
+      "unpivotRecords",
+      "upperCase",
+      "urlDecode",
+      "urlEncode",
+      "uuid",
+      "year"
+    ],
+    "conditions": [
+      "${input.text} = \"A and B > C\"",
+      "contains(${input.text}, \"and B >\")",
+      "false or true and false",
+      "(false or true) and true",
+      "not (${input.n} < 3 or ${input.n} >= 9)",
+      "not(contains(${input.text}, \"or\"))",
+      "greaterThan(add(${input.n}, 1), 5) and empty(${input.empty})",
+      "\"a or b\" = \"a or b\"",
+      "\"can\\\"t\" = 'can\"t'",
+      "\"C:\\\\\" = \"C:\\\\\"",
+      "${input.missing} > 1",
+      "${input.n} > \"text\"",
+      "null = ${input.missing}",
+      "${input.n} = 5e0"
+    ],
+    "nested_cases": [
+      {
+        "input": {
+          "orders": []
+        },
+        "output": {
+          "result": []
+        }
+      },
+      {
+        "input": {
+          "orders": [
+            {
+              "lines": [
+                3,
+                -7,
+                2
+              ]
+            },
+            {
+              "lines": []
+            },
+            {
+              "lines": [
+                1,
+                0
+              ]
+            }
+          ]
+        },
+        "output": {
+          "result": [
+            {
+              "name": "rows",
+              "value": [
+                {
+                  "name": "joined",
+                  "value": 3
+                },
+                {
+                  "name": "joined",
+                  "value": 0
+                },
+                {
+                  "name": "joined",
+                  "value": 2
+                }
+              ]
+            },
+            {
+              "name": "rows",
+              "value": []
+            },
+            {
+              "name": "rows",
+              "value": [
+                {
+                  "name": "joined",
+                  "value": 1
+                },
+                {
+                  "name": "joined",
+                  "value": 0
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "notes": [
+      "Initial HTTP fixture incorrectly assumed an envelope. Corrected to default payload output for HTTP Request and separate envelope for REST Invoke.",
+      "The loopback FTP fixture used Python 3.11 asyncore/asynchat with the removal-version guard adjusted for the temporary Python 3.12 server. This does not ship with MINA.",
+      "The Linux receipt exercise used the subtask configuration. The additional single-task mirror fix was verified in a Windows packaging test.",
+      "Service simulations and validation-only cases do not establish production connectivity."
+    ]
+  },
+  "kafka_local": [
+    {
+      "mode": "run",
+      "passed": true,
+      "report": "run.json",
+      "elapsedSeconds": 2.3391881000134163
+    },
+    {
+      "mode": "debug",
+      "passed": true,
+      "report": "debug.json",
+      "elapsedSeconds": 2.0916838999983156
+    },
+    {
+      "mode": "python-engine",
+      "passed": true,
+      "report": "python-engine.json",
+      "elapsedSeconds": 3.88992239999061
+    }
+  ]
+}

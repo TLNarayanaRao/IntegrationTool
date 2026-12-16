@@ -15,7 +15,7 @@ from app.data_formats import DataFormats
 from app.debugger import DebugManager
 from app.faults import MinaFault
 from app.models import Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 from app.schema_import import import_schema_document
 
@@ -85,7 +85,7 @@ class AvroActivityTests(unittest.TestCase):
             with self.assertRaisesRegex(MinaFault, 'writer schema fingerprint'):
                 formats.run_format('avro', 'parse', {**settings, 'avroSchema': schema}, {'last': data})
 
-    def test_mapped_roundtrip_run_debug_and_both_archives(self):
+    def test_mapped_roundtrip_run_debug_and_engine_python(self):
         writer = import_schema_document(json.dumps(WRITER_SCHEMA).encode(), 'Writer.avsc')
         reader = import_schema_document(json.dumps(READER_SCHEMA).encode(), 'Reader.avsc')
         activities = [
@@ -117,23 +117,23 @@ class AvroActivityTests(unittest.TestCase):
             self.assertEqual((debug['status'], debug['output']), ('completed', expected), debug['logs'])
 
         asyncio.run(exercise())
-        for export in (engine_python_files, raw_python_files):
-            with self.subTest(export=export.__name__), TemporaryDirectory() as folder:
-                files = export(project, {'local': []})
-                self.assertIn('fastavro', files['legal/DEPENDENCIES.json'].decode())
-                if export is raw_python_files:
-                    archive = Path(folder, 'avro.pympkg')
-                    with ZipFile(archive, 'w') as destination:
-                        for name, content in files.items():
-                            destination.writestr(name, content)
-                    command = [str(archive)]
-                else:
+        export = engine_python_files
+        with self.subTest(export=export.__name__), TemporaryDirectory() as folder:
+            files = export(project, {'local': []})
+            self.assertIn('fastavro', files['legal/DEPENDENCIES.json'].decode())
+            if export is engine_python_files:
+                archive = Path(folder, 'avro.pympkg')
+                with ZipFile(archive, 'w') as destination:
                     for name, content in files.items():
-                        target = Path(folder, name)
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(content)
-                    command = ['-m', 'application.main']
-                result = subprocess.run([sys.executable, *command, '--task', 'avro', '--input', json.dumps(payload)],
-                                        cwd=folder, capture_output=True, text=True, timeout=75)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), expected)
+                        destination.writestr(name, content)
+                command = [str(archive)]
+            else:
+                for name, content in files.items():
+                    target = Path(folder, name)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
+                command = ['-m', 'application.main']
+            result = subprocess.run([sys.executable, *command, '--task', 'avro', '--input', json.dumps(payload)],
+                                    cwd=folder, capture_output=True, text=True, timeout=75)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), expected)

@@ -4,7 +4,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -339,11 +339,18 @@ class ActivityPackTests(unittest.TestCase):
             'receiveTimeout':'${properties.connections.ems.receiveTimeoutMs}',
             'acknowledgeMode':'Client',
         })
-        with patch('app.runtime.execute_jms', return_value=bridge_output) as bridge:
+        listener = MagicMock()
+        listener.next_event = AsyncMock(side_effect=[
+            dict(bridge_output, deliveryId='delivery-42'),
+            {'event': 'settled', 'deliveryId': 'delivery-42'},
+        ])
+        with patch('app.runtime.start_jms_listener', return_value=listener) as bridge:
             received = asyncio.run(self.runtime.execute(receiver, context))
         bridge.assert_called_once()
-        _, operation, destination, _, options = bridge.call_args.args
-        self.assertEqual((operation, destination), ('receive', 'orders.dev'))
+        _, destination, options = bridge.call_args.args
+        self.assertEqual(destination, 'orders.dev')
+        self.assertTrue(options['reportSettlement'])
+        listener.acknowledge.assert_not_called()
         self.assertEqual((options['maxSessions'], options['flowLimit'], options['receiveTimeout']), (3, 25, 4500))
         self.assertEqual(received['body'], {'orderId':42})
         self.assertIn(received['ackId'], self.runtime.acknowledgements)
@@ -354,6 +361,7 @@ class ActivityPackTests(unittest.TestCase):
         ), context))
         self.assertTrue(confirmed['confirmed'])
         self.assertEqual(confirmed['technologies'], ['ems'])
+        listener.acknowledge.assert_called_once_with('delivery-42', True)
 
     def test_confirm_reports_a_missing_acknowledgement_handle(self):
         context = {'input': {}, 'last': {}, 'vars': {}, 'resources': {}, 'properties': {}}

@@ -13,7 +13,7 @@ from app.data_formats import execute_format as run_format, xsd_shape
 from app.debugger import DebugManager
 from app.faults import MinaFault
 from app.models import Project
-from app.raw_python import raw_python_files, engine_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 
 SIMPLE = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -119,18 +119,18 @@ class XmlJsonFlowParityTests(unittest.TestCase):
         self.assertEqual(result['status'],'completed',result['logs'])
         self.assertEqual(result['output'],run.output)
         audit(result['output'])
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as folder:
-                for name,data in compiler(project.model_dump(),{'local':[]}).items():
-                    path = Path(folder)/name
-                    path.parent.mkdir(parents=True,exist_ok=True)
-                    path.write_bytes(data)
-                script = 'import asyncio,json;from application.main import run_task;print("RESULT="+json.dumps(asyncio.run(run_task("main",'+repr(payload)+',"local"))))'
-                process = subprocess.run([sys.executable,'-c',script],cwd=folder,capture_output=True,text=True,timeout=45)
-                self.assertEqual(process.returncode,0,process.stdout+process.stderr)
-                output = json.loads(next(line[7:] for line in process.stdout.splitlines() if line.startswith('RESULT=')))
-                self.assertEqual(output,run.output)
-                audit(output)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as folder:
+            for name,data in compiler(project.model_dump(),{'local':[]}).items():
+                path = Path(folder)/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(data)
+            script = 'import asyncio,json;from application.main import run_task;print("RESULT="+json.dumps(asyncio.run(run_task("main",'+repr(payload)+',"local"))))'
+            process = subprocess.run([sys.executable,'-c',script],cwd=folder,capture_output=True,text=True,timeout=45)
+            self.assertEqual(process.returncode,0,process.stdout+process.stderr)
+            output = json.loads(next(line[7:] for line in process.stdout.splitlines() if line.startswith('RESULT=')))
+            self.assertEqual(output,run.output)
+            audit(output)
 
     def test_simple_content_json_parse_render(self):
         value = {'total':{'currency':'USD','tax':True,'$':12.5},'confirmed':False,'label':{'lang':'en','$':''}}

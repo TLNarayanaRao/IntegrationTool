@@ -8,7 +8,7 @@ from pathlib import Path
 
 def package_entrypoint(root: Path) -> tuple[list[str], str]:
     manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
-    if not isinstance(manifest, dict) or manifest.get('format') not in {'mina-deployment', 'integration-fabric-deployment'}:
+    if not isinstance(manifest, dict) or manifest.get('format') != 'mina-deployment':
         raise ValueError('Expected a MINA deployment package exported from Package in Studio')
     source = manifest.get('pythonSource')
     entrypoint = source.get('entrypoint') if source else None

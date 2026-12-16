@@ -1,11 +1,14 @@
 """Run generated archives outside Studio to verify DataCompose/Input execution parity."""
 import asyncio
+import errno
 import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -18,10 +21,74 @@ HTTP_SERVER_NS = 'https://legacy.example.test/bw/models/sharedresource/httpconne
 JDBC_NS = 'https://legacy.example.test/amf/models/sharedresource/jdbc'
 
 
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
+
+
+@contextmanager
+def archive_slot():
+    """Bound simultaneous Windows cold starts across independent test shards."""
+    if sys.platform != 'win32':
+        yield
+        return
+    import msvcrt
+    directory = Path(__file__).parent / '__pycache__'
+    directory.mkdir(exist_ok=True)
+    # Byte-range locks are released by the OS even if a test worker is killed.
+    with (directory / 'mapper-archive-slots.lock').open('a+b') as slots:
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            for offset in range(2):
+                slots.seek(offset)
+                try:
+                    msvcrt.locking(slots.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    continue
+                try:
+                    yield
+                finally:
+                    slots.seek(offset)
+                    msvcrt.locking(slots.fileno(), msvcrt.LK_UNLCK, 1)
+                return
+            time.sleep(0.05)
+    raise TimeoutError('No free archive test slot within 90 seconds')
+
+
+def run_archive(command, directory, payload):
+    # Keep queue time separate from the hard per-process limit. Disposable
+    # checkouts never reuse bytecode, so skip writing hundreds of cache files.
+    with archive_slot():
+        return subprocess.run([command[0], '-B', *command[1:], '--task', 'main', '--input', json.dumps(payload)],
+                              cwd=directory, capture_output=True, text=True, timeout=30)
 
 
 class PythonMapperParityTests(unittest.TestCase):
+    def test_filtered_nested_loops_preserve_dragged_paths_and_fallbacks(self):
+        from app.main import mapper_test
+        sample = {'orders': [
+            {'id':'A','lines':[{'sku':'x','qty':0},{'sku':'y','qty':2}]},
+            {'id':'B','lines':[{'sku':'z','qty':3}]},
+            {'id':'C','lines':[]}]}
+        rules = [
+            dict(target='out',operator='for-each',source='sortBy(${input.orders},"id","desc")'),
+            dict(target='out.id',source='${input.orders.id}'),
+            dict(target='out.rows',operator='for-each',source='filterBy(current()/lines,"qty","gt",0)'),
+            dict(target='out.rows.sku',source='${input.orders.lines.sku}'),
+            dict(target='out.rows.n',source='position()'),
+            dict(target='out.rows.parent',source='parent-item()/id'),
+            dict(target='out.rows.label',source='default(${input.orders.lines.label}, "none")',omitMissing=True),
+            dict(target='out.rows.absent',source='${input.orders.lines.label}',omitMissing=True)]
+        expected = {'out': [{'id':'C','rows':[]},
+            {'id':'B','rows':[{'sku':'z','parent':'B','n':1,'label':'none'}]},
+            {'id':'A','rows':[{'sku':'y','parent':'A','n':1,'label':'none'}]}]}
+        self.assertEqual(mapper_test({'input':sample,'mappings':rules})['output'],expected)
+        fields = {'result.'+r['target']:{'$rule':r.get('operator','direct'),'source':r['source'],
+                                        'omitMissing':r.get('omitMissing',False)} for r in rules}
+        for project in (self.project(rules),self.project(input_mappings=fields)):
+            self.assert_studio(project,sample,expected)
+            self.assert_exports(project,sample,expected,test_zip=True)
+
     def test_structured_collection_identity_in_mapping_and_end(self):
         from app.main import mapper_test
         sample = {'values':[True, 1, 1.0, False, 0, '1', None, None],
@@ -76,13 +143,17 @@ class PythonMapperParityTests(unittest.TestCase):
         for kind in get_args(ActivityKind):
             with self.subTest(activity=kind):
                 activity = Activity(id=kind, name=kind, type=kind, config={
-                    'inputMappings': expressions, 'lookupTables': tables})
+                    'inputMappings': {**expressions, 'draft': {'$rule':'direct', 'pending':True, 'source':'divide(1,0)'},
+                                      'testLabel':'item-${input.testId}-${input.testId}'}, 'lookupTables': tables})
+                ctx['input']['testId'] = 0
                 cfg = runtime.resolve_activity_config(activity, ctx)
+                self.assertEqual(cfg['testLabel'], 'item-0-0')
+                self.assertNotIn('draft', cfg)
                 self.assertEqual({key:cfg[key] for key in expressions}, expected)
         with self.assertRaisesRegex(RuntimeError, 'countries.*not found'):
             runtime.resolve('lookupTable("US", "countries")', ctx)
 
-    def test_catalog_in_datacompose_and_end_in_both_archives(self):
+    def test_catalog_in_datacompose_and_end_in_engine_python(self):
         sample, expressions, expected, tables = self.function_matrix()
         project = self.project([dict(target=k, source=v) for k,v in expressions.items()],
             {'result.composed':'${last}', **{'result.input.'+k:v for k,v in expressions.items()}})
@@ -109,43 +180,42 @@ class PythonMapperParityTests(unittest.TestCase):
         profile = [{'key':'region', 'value':'us-east', 'data_type':'string'},
                    {'key':'unused', 'value':'unrelated', 'data_type':'string'}]
         self.assertEqual(_profile_closure(project, {'local':profile})['local'], profile[:1])
-        for compiler in (raw_python_files, engine_python_files):
-            result = self.exported_result(compiler, project, {'xmlString':'<orders/>'},
-                                          profiles={'local':profile}, test_zip=True)
-            self.assertEqual(result, {'first':'us-east', 'second':['us-east']})
+        compiler = engine_python_files
+        result = self.exported_result(compiler, project, {'xmlString':'<orders/>'},
+                                      profiles={'local':profile}, test_zip=True)
+        self.assertEqual(result, {'first':'us-east', 'second':['us-east']})
 
-    def exported_result(self, compiler, project, payload, *, error=None, test_zip=False, profiles=None):
+    def exported_result(self, compiler, project, payload, *, error=None, test_zip=True, profiles=None, raw_output=False):
         files = compiler(project, profiles or {'local': []})
         with tempfile.TemporaryDirectory() as directory:
             for name, body in files.items():
                 path = Path(directory) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
-            command = [sys.executable, 'run.py'] if compiler is raw_python_files else [sys.executable, '-m', 'application.main']
-            run = subprocess.run([*command, '--task', 'main', '--input', json.dumps(payload)],
-                                 cwd=directory, capture_output=True, text=True, timeout=30)
+            command = [sys.executable, '-m', 'application.main']
+            if raw_output: command.append('--raw-output')
+            run = run_archive(command, directory, payload)
             if error:
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(error, run.stderr + run.stdout)
                 return
             self.assertEqual(run.returncode, 0, run.stderr)
             result = json.loads(run.stdout)
-            if compiler is raw_python_files or test_zip:
+            if test_zip:
                 archive = Path(directory) / 'application.pympkg'
                 with zipfile.ZipFile(archive, 'w') as output:
                     for name, body in files.items(): output.writestr(name, body)
                 isolated = Path(directory) / 'zip-run'
                 isolated.mkdir()
-                zipped = subprocess.run([sys.executable, str(archive), '--task', 'main', '--input', json.dumps(payload)],
-                                        cwd=isolated, capture_output=True, text=True, timeout=30)
+                zipped = run_archive([sys.executable, str(archive)] + (['--raw-output'] if raw_output else []), isolated, payload)
                 self.assertEqual(zipped.returncode, 0, zipped.stderr)
                 self.assertEqual(json.loads(zipped.stdout), result)
             return result
 
     def assert_exports(self, project, payload, expected, *, test_zip=False):
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__):
-                self.assertEqual(self.exported_result(compiler, project, payload, test_zip=test_zip), expected)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            self.assertEqual(self.exported_result(compiler, project, payload, test_zip=test_zip), expected)
 
     def assert_studio(self, project, payload, expected, starter_event=False, *, debug_output=..., pause_on_error=True):
         from app.debugger import DebugManager
@@ -170,6 +240,79 @@ class PythonMapperParityTests(unittest.TestCase):
                 self.assertEqual((view['status'], view['output']), ('completed', expected_debug))
 
         asyncio.run(run())
+
+    def test_concurrent_nested_parent_collections_in_all_modes(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+        # Build requests inside each host, avoiding platform command-line limits.
+        fixtures = """
+def fixture(job, size):
+    orders, expected = [], []
+    for i in range(size):
+        value = f'{job}/{i}/' + 'x' * 512
+        notes = [] if i % 5 == 0 else [{'text':value}, {'text':str(job)}]
+        orders.append({'lines':[{'id':i}], 'notes':notes})
+        expected.append({'lines':[{'id':i, 'notes':[
+            {'value':n['text'], 'position':j} for j,n in enumerate(notes,1)]}]})
+    return {'orders':orders}, {'composed':expected, 'mapped':expected}
+"""
+        fields = {'mapped':{'$rule':'for-each','source':'${input.orders}'},
+                  'mapped.lines':{'$rule':'for-each','source':'./lines'},
+                  'mapped.lines.id':'current()/id',
+                  'mapped.lines.notes':{'$rule':'for-each','source':'../notes'},
+                  'mapped.lines.notes.value':'${input.orders.notes.text}',
+                  'mapped.lines.notes.position':'position()'}
+        rules = [dict(target=path, operator=v['$rule'], source=v['source']) if isinstance(v,dict)
+                 else dict(target=path, source=v) for path,v in fields.items()]
+        rules[3]['source'] = 'parent-item()/notes'
+        project = self.project(rules, {'result.composed':'${last.mapped}',
+                                      **{'result.'+path:v for path,v in fields.items()}})
+        jobs = [256, 0, 177, 321]
+        scope = {}
+        exec(fixtures, scope)
+        fixture = scope['fixture']
+        async def check():
+            runtime = WorkflowRuntime()
+            debug = DebugManager(runtime)
+            model = Project.model_validate(project)
+            async def run(job, size, debugging):
+                payload, expected = fixture(job, size)
+                if debugging:
+                    sid = debug.start(model, 'main', payload, {}, {}, [])['sessionId']
+                    view = await debug.action(sid, 'continue')
+                    self.assertEqual(view['status'], 'completed')
+                    output = view['output']
+                else:
+                    result = await runtime.run(model.tasks[0], payload, project=model)
+                    self.assertEqual(result.status, 'completed', result.logs)
+                    output = result.output
+                self.assertEqual(output, expected)
+                self.assertEqual(payload, fixture(job,size)[0])
+            for mode in (False, True):
+                await asyncio.gather(*(run(i,n,mode) for i,n in enumerate(jobs)))
+        asyncio.run(check())
+        script = fixtures + """
+from application.main import run_task
+import asyncio
+async def job(i,n):
+    payload, expected = fixture(i,n)
+    output = await run_task('main', payload)
+    if output != expected or payload != fixture(i,n)[0]:
+        raise AssertionError(f'Unexpected output or input mutation in job {i}')
+async def main(sizes):
+    await asyncio.gather(*(job(i,n) for i,n in enumerate(sizes)))
+""" + f'\nasyncio.run(main({jobs!r}))'
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'application.pympkg'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                for name, body in compiler(project, {'local':[]}).items():
+                    bundle.writestr(name, body)
+            command = [sys.executable, '-I', '-c', f'import sys; sys.path.insert(0, {str(archive)!r})\n{script}']
+            with archive_slot():
+                result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_relative_nested_loop_keeps_dragged_field_paths_in_scope(self):
         from app.main import mapper_test
@@ -412,16 +555,17 @@ async def main():
 
 asyncio.run(main())
 '''
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(repeated_jobs=compiler.__name__), tempfile.TemporaryDirectory() as directory:
-                archive = Path(directory) / 'application.pympkg'
-                with zipfile.ZipFile(archive, 'w') as bundle:
-                    for name, body in compiler(project, {'dev': [], 'qa': []}).items():
-                        bundle.writestr(name, body)
-                command = [sys.executable, '-c', f'import sys; sys.path.insert(0, {str(archive)!r})\n{script}']
+        compiler = engine_python_files
+        with self.subTest(repeated_jobs=compiler.__name__), tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'application.pympkg'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                for name, body in compiler(project, {'dev': [], 'qa': []}).items():
+                    bundle.writestr(name, body)
+            command = [sys.executable, '-c', f'import sys; sys.path.insert(0, {str(archive)!r})\n{script}']
+            with archive_slot():
                 launched = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=30)
-                self.assertEqual(launched.returncode, 0, launched.stderr)
-                self.assertEqual(json.loads(launched.stdout), [result, {**result, 'prior':'stored'}, result])
+            self.assertEqual(launched.returncode, 0, launched.stderr)
+            self.assertEqual(json.loads(launched.stdout), [result, {**result, 'prior':'stored'}, result])
 
         async def multiple_runs():
             runtime, model = WorkflowRuntime(), Project.model_validate(project)
@@ -608,9 +752,9 @@ asyncio.run(main())
                   'document': '<order xmlns="urn:orders">Updated</order>'}
         self.assert_studio(project, sample, sample)
         self.assert_exports(project, sample, sample, test_zip=True)
-        for compiler in (engine_python_files, raw_python_files):
-            self.exported_result(compiler, project, {**sample, 'document': '<cancel xmlns="urn:orders">Wrong</cancel>'},
-                                 error='Expected selected XSD root')
+        compiler = engine_python_files
+        self.exported_result(compiler, project, {**sample, 'document': '<cancel xmlns="urn:orders">Wrong</cancel>'},
+                             error='Expected selected XSD root')
 
     def test_linked_json_schemas_for_task_and_shared_variables(self):
         project = self.project()
@@ -646,8 +790,8 @@ asyncio.run(main())
         sample = dict(quantity=3, sku='stock')
         self.assert_studio(project, sample, {'order': sample})
         self.assert_exports(project, sample, {'order': sample}, test_zip=True)
-        for compiler in (engine_python_files, raw_python_files):
-            self.exported_result(compiler, project, {**sample, 'quantity': 0}, error='minimum of 1')
+        compiler = engine_python_files
+        self.exported_result(compiler, project, {**sample, 'quantity': 0}, error='minimum of 1')
 
     def test_live_task_variables_are_read_only_and_disposed_after_debug_stops(self):
         from app.debugger import DebugManager
@@ -982,9 +1126,9 @@ asyncio.run(main())
         from app.models import Activity
         self.assertEqual(Activity.model_validate(activity).model_dump(), {**activity, 'type': 'mapper',
                                                                          'position': {'x': 100, 'y': 100}})
-        for compiler in (raw_python_files, engine_python_files):
-            files = compiler(project, {'local': []})
-            self.assertNotIn(b'saxonche', files['application/requirements.py'])
+        compiler = engine_python_files
+        files = compiler(project, {'local': []})
+        self.assertNotIn(b'saxonche', files['application/requirements.py'])
         with self.assertRaisesRegex(ValueError, 'Remove the stylesheet binding'):
             execute({'input': payload}, rules, {'nativeOnly': True, 'generatedXmlBinding': True})
 
@@ -1076,10 +1220,10 @@ asyncio.run(main())
             project['tasks'][0]['activities'][1]['config'].update(xpathVersion=version, xmlNamespaces={'p': 'urn:orders'}, xmlVariables={'minimum': '${input.minimum}'})
             self.assert_studio(project, payload, {'region': expected})
             self.assert_exports(project, payload, {'region': expected})
-            for compiler in (raw_python_files, engine_python_files):
-                manifest = compiler(project, {'local': []})['application/requirements.py'].decode()
-                self.assertIn('lxml', manifest)
-                self.assertEqual('elementpath' in manifest, version == '2.0')
+            compiler = engine_python_files
+            manifest = compiler(project, {'local': []})['application/requirements.py'].decode()
+            self.assertIn('lxml', manifest)
+            self.assertEqual('elementpath' in manifest, version == '2.0')
 
     def test_xslt_binding_validates_project_schema_imports_and_preserves_nil(self):
         project = self.project([])
@@ -1170,9 +1314,9 @@ asyncio.run(main())
                                'content': '{"type":"object","properties":{"amount":{"type":"integer"}}}'}]
         project['tasks'][0]['activities'][1]['config'].update(targetSchemaId='Amount.schema.json',
             targetSchemaText='{"type":"object","properties":{"amount":{"type":"string"}}}')
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__), self.assertRaisesRegex(ValueError, 'Invalid input mappings.*\n.*amount'):
-                compiler(project, {'local': []})
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), self.assertRaisesRegex(ValueError, 'Invalid input mappings.*\n.*amount'):
+            compiler(project, {'local': []})
 
     def test_visual_mapping_validates_required_fields_from_linked_target_xsd(self):
         from app.debugger import DebugManager
@@ -1220,11 +1364,11 @@ asyncio.run(main())
             self.assertIn('order.qty: expected int', str(debug['logs']))
 
         asyncio.run(verify_invalid())
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__):
-                files = compiler(project, {'local': []})
-                self.assertIn(b'lxml', files['application/requirements.py'])
-                self.exported_result(compiler, project, invalid, error='order.qty: expected int')
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            files = compiler(project, {'local': []})
+            self.assertIn(b'lxml', files['application/requirements.py'])
+            self.exported_result(compiler, project, invalid, error='order.qty: expected int')
 
     def test_smart_mapper_branch_levels_and_exact_names(self):
         from app.main import mapper_suggest
@@ -1286,8 +1430,8 @@ asyncio.run(main())
         with patch.dict('os.environ', {'MINA_XSLT_TEST_SECRET': 'must-not-leak'}):
             self.assert_studio(project, payload, expected)
             self.assert_exports(project, payload, expected, test_zip=True)
-        for compiler in (raw_python_files, engine_python_files):
-            self.assertIn(b'saxonche', compiler(project, {'local': []})['application/requirements.py'])
+        compiler = engine_python_files
+        self.assertIn(b'saxonche', compiler(project, {'local': []})['application/requirements.py'])
 
     def test_legacy_process_graph_preserves_links_and_static_call(self):
         from app.bw_process import BPEL
@@ -1376,7 +1520,24 @@ asyncio.run(main())
                 server.shutdown()
                 thread.join()
 
-    def test_generated_binding_round_trips_and_executes_in_both_archives(self):
+    def test_decimal_and_required_routing_in_generated_binding(self):
+        from app.mapper_binding import generate_binding, reopen_binding
+        rules = [
+            {'target':'out.amount','source':'decimalMath(${input.price}, "multiply", "1.05", 2, "half-up")'},
+            {'target':'out.due','source':'decimalMath("-1", "divide", "8", 2)'},
+            {'target':'out.rows','source':'${input.rows}','functions':[{'name':'partitionRequired','args':[['id']]}]}]
+        restored = reopen_binding(generate_binding(rules))
+        self.assertEqual(restored['mappings'],rules)
+        project = self.project(rules, {'result.amount':'${last.out.amount}', 'result.due':'${last.out.due}',
+                                       'result.split':'jsonParse(${last.out.rows})'})
+        project['tasks'][0]['activities'][1]['config'].update(restored,xmlSource='${input.source}')
+        payload = {'source':'<input><price>19.90</price><rows>[{"id":0},{"id":null}]</rows></input>'}
+        expected = {'amount':'20.90','due':'-0.12','split':{'accepted':[{'id':0}],
+                    'rejected':[{'position':2,'missing':['id'],'record':{'id':None}}]}}
+        self.assert_studio(project,payload,expected)
+        self.assert_exports(project,payload,expected,test_zip=True)
+
+    def test_generated_binding_round_trips_and_executes_in_engine_python(self):
         from app.mapper_binding import generate_binding, reopen_binding
 
         rules = [{'target': 'result.name', 'source': 'person.name', 'functions': ['trim', 'upperCase']},
@@ -1412,7 +1573,7 @@ asyncio.run(main())
         result = transform_xml(parse_xml('<people><person><name>Ada</name></person><person><name>Grace</name></person></people>'), binding)
         self.assertEqual(result.xpath('/team/member/name/text()'), ['Ada', 'Grace'])
 
-    def test_named_source_coercions_and_cardinality_in_both_archives(self):
+    def test_named_source_coercions_and_cardinality_in_engine_python(self):
         from app.main import mapper_test
         from app.mapper import execute
 
@@ -1743,8 +1904,7 @@ asyncio.run(main())
         payload = {'body': '<input><name>Ada</name></input>'}
         expected = {'body': '<greet>Ada</greet>', 'statusCode': 200, 'headers': {'content-type': 'application/xml'}}
         self.assert_studio(project, payload, {**expected, '__httpResponse': True})
-        self.assertEqual(self.exported_result(raw_python_files, project, payload), {**expected, 'sent': True})
-        self.assertEqual(self.exported_result(engine_python_files, project, payload), {**expected, '__httpResponse': True})
+        self.assertEqual(self.exported_result(engine_python_files, project, payload, test_zip=True), {**expected, '__httpResponse': True})
 
     def test_legacy_process_xmi_file_binding_writes_from_start_xml(self):
         from app.bw_process import BPEL
@@ -1865,9 +2025,9 @@ asyncio.run(main())
         project = self.project(input_mappings={'result.name': 'unquoted'})
         project['tasks'][0]['activities'][-1]['config']['interfaceSchemaText'] = {
             'type': 'object', 'properties': {'result': {'type': 'object', 'properties': {'name': {'type': 'string'}}}}}
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(compiler=compiler.__name__), self.assertRaisesRegex(ValueError, 'string literals require'):
-                compiler(project, {'local': []})
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__), self.assertRaisesRegex(ValueError, 'string literals require'):
+            compiler(project, {'local': []})
 
     def test_selected_schema_replaces_stale_cached_contract(self):
         project = self.project([dict(target='name', source='"current"')])
@@ -1878,7 +2038,8 @@ asyncio.run(main())
     def test_schema_literal_references_are_preserved_in_archives(self):
         project = self.project([dict(target='literal', constant='${input.missing}')])
         project['tasks'][0]['activities'][1]['config']['targetSchema'] = {'type': 'object', 'properties': {'literal': {'enum': ['${input.missing}']}}}
-        self.assert_exports(project, {}, {'literal': '${input.missing}'})
+        self.assert_studio(project, {}, {'literal': '${input.missing}'})
+        self.assert_exports(project, {}, {'literal': '${input.missing}'}, test_zip=True)
 
     def test_json_parse_and_render_match_studio_shapes_and_policies(self):
         project = self.project()
@@ -1893,15 +2054,15 @@ asyncio.run(main())
     def test_contract_failure_is_enforced_by_standalone_archives(self):
         project = self.project([dict(target='rows', source='${input.rows}')])
         project['tasks'][0]['activities'][1]['config']['targetSchema'] = {'type': 'object', 'properties': {'rows': {'type': 'array', 'minItems': 1, 'items': {'type': 'integer', 'minimum': 1}}}}
-        for compiler in (raw_python_files, engine_python_files):
-            files = compiler(project, {'local': []})
-            with tempfile.TemporaryDirectory() as directory:
-                for name, body in files.items():
-                    path = Path(directory) / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
-                command = [sys.executable, 'run.py'] if compiler is raw_python_files else [sys.executable, '-m', 'application.main']
-                run = subprocess.run([*command, '--task', 'main', '--input', '{"rows":[]}'], cwd=directory, capture_output=True, text=True, timeout=30)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn('minItems', run.stderr)
+        compiler = engine_python_files
+        files = compiler(project, {'local': []})
+        with tempfile.TemporaryDirectory() as directory:
+            for name, body in files.items():
+                path = Path(directory) / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
+            command = [sys.executable, '-m', 'application.main']
+            run = run_archive(command, directory, {'rows':[]})
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn('minItems', run.stderr)
 
     def test_project_custom_functions_in_mapper_and_all_activity_inputs(self):
         definitions = [dict(id='normalize', name='normalize', parameters=['value'], expression='upperCase(trim($value))'),
@@ -2002,6 +2163,83 @@ asyncio.run(main())
         project = self.project(input_mappings=entries)
         self.assert_studio(project, payload, expected)
         self.assert_exports(project, payload, expected)
+
+    def test_activity_templates_in_nested_loops_and_literal_constants(self):
+        project = self.project(input_mappings={
+            'result.title':'${input.id}:${input.id}',
+            'result.quoted':'"sku-${input.id}"',
+            'result.enabled':{'$rule':'direct','constant':False},
+            'result.count':{'$rule':'direct','constant':0},
+            'result.orders':{'$rule':'for-each','source':'${input.orders}'},
+            'result.orders.lines':{'$rule':'for-each','source':'${input.orders.lines}'},
+            'result.orders.lines.key':'sku-${input.orders.id}-${input.orders.lines.id}',
+            'result.orders.lines.name':'upper-case(${input.orders.lines.id})'})
+        sample = {'id':'R','orders':[{'id':1,'lines':[{'id':'a'},{'id':'b'}]},{'id':2,'lines':[]}]}
+        expected = {'title':'R:R','quoted':'sku-${input.id}','enabled':False,'count':0,
+                    'orders':[{'lines':[{'key':'sku-1-a','name':'A'},{'key':'sku-1-b','name':'B'}]},{'lines':[]}]}
+        self.assert_studio(project, sample, expected)
+        self.assert_exports(project, sample, expected, test_zip=True)
+
+    def test_plain_input_template_with_missing_optional_reference(self):
+        project = self.project(input_mappings={'result.label':'ID-${input.id}-${input.extra}'})
+        self.assert_studio(project, {'id':0}, {'label':'ID-0-'})
+        self.assert_exports(project, {'id':0}, {'label':'ID-0-'}, test_zip=True)
+
+    def test_missing_optional_input_does_not_depend_on_sibling_function(self):
+        for sibling in ({}, {'result.upper':'upper-case("a")'}):
+            project = self.project(input_mappings={
+                'result.missing':'${input.absent}', 'result.nil':'${input.nil}',
+                'result.zero':'${input.zero}', **sibling})
+            expected = {'missing':'','nil':None,'zero':0}
+            if sibling: expected['upper'] = 'A'
+            payload = {'nil':None,'zero':0}
+            self.assert_studio(project, payload, expected)
+            self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_simple_indexed_fields_and_overlay_preserve_source(self):
+        project = self.project(input_mappings={
+            'result.first':'${input.rows[1].id}', 'result.missing':'${input.rows[9].id}',
+            'result.profile':'${input.profile}', 'result.profile.id':'"changed"',
+            'result.original':'${input.profile.id}'})
+        payload = {'rows':[{'id':1},{'id':2}], 'profile':{'id':'original','region':'west'}}
+        expected = {'first':1,'missing':'','profile':{'id':'changed','region':'west'},'original':'original'}
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_inactive_branches_and_explicit_null(self):
+        project = self.project(input_mappings={
+            'result.inactive':{'$rule':'for-each','enabled':False,'source':'${input.rows}'},
+            'result.inactive.bad':'divide(1,0)',
+            'result.draft':{'$rule':'direct','pending':True,'source':'divide(1,0)'},
+            'result.absent':{'$rule':'choose','whens':[{'condition':'false','source':'"bad"'}]},
+            'result.nullable':{'$rule':'choose','whens':[{'condition':'false','source':'"bad"'}],'otherwise':None},
+            'result.keep':'false'})
+        payload, expected = {'rows':[1,2]}, {'keep':False,'nullable':None}
+        self.assert_studio(project, payload, expected)
+        self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_empty_projection_does_not_forward_request(self):
+        payload = {'private':'do not pass through'}
+        for mappings, expected in [({},payload), ({'result.hidden':{'$rule':'if','condition':'false','source':'${input.private}'}},{})]:
+            project = self.project(input_mappings=mappings)
+            self.assert_studio(project, payload, expected)
+            self.assert_exports(project, payload, expected, test_zip=True)
+
+    def test_empty_duplicate_projection_at_call_boundary(self):
+        project = self.project()
+        task = project['tasks'][0]
+        child = self.project()['tasks'][0]
+        child.update(id='child', name='Child', kind='subtask')
+        project['tasks'].append(child)
+        occurrence = dict(target='payload.rows',operator='for-each',occurrenceId='extra',duplicateOf='primary')
+        task['activities'].insert(1, dict(id='Call',name='Call',type='call_task',config={
+            'taskId':'child','inputMappings':{'$occurrences':[occurrence]}}))
+        task['transitions'] = [dict(id='call',source='Start',target='Call'),dict(id='return',source='Call',target='End')]
+        payload = {'rows':[],'private':'original'}
+        for source, expected in [('', payload), ('${input.rows}', {})]:
+            occurrence['source'] = source
+            self.assert_studio(project, payload, expected)
+            self.assert_exports(project, payload, expected, test_zip=True)
 
     def test_call_subtask_input_uses_structural_mappings(self):
         project = self.project()
@@ -2215,9 +2453,9 @@ asyncio.run(main())
                     'numbered': [{**row, 'label': 'batch-a', 'index': index} for index, row in enumerate(rows, 1)]}
         response = {'statusCode': 200, 'body': {'payload': expected}, 'headers': {'x-row-1': '4', 'x-row-2': '7'}}
         self.assert_studio(project, data, {'__httpResponse': True, **response})
-        for compiler, marker in ((raw_python_files, 'sent'), (engine_python_files, '__httpResponse')):
-            with self.subTest(archive=compiler.__name__):
-                self.assertEqual(self.exported_result(compiler, project, data, test_zip=True), {marker: True, **response})
+        (compiler, marker) = (engine_python_files, '__httpResponse')
+        with self.subTest(archive=compiler.__name__):
+            self.assertEqual(self.exported_result(compiler, project, data, test_zip=True), {marker: True, **response})
 
     def test_repeat_item_values_support_scalar_nested_and_grouped_loops(self):
         from app.mapper import validate_mapping_rules
@@ -2297,13 +2535,13 @@ asyncio.run(main())
         self.assert_studio(project, payload, expected)
         self.assert_exports(project, payload, expected)
 
-    def test_blank_input_duplicate_does_not_change_direct_python_templates(self):
+    def test_blank_input_duplicate_does_not_change_engine_templates(self):
         entries = {'result.text':'prefix-${input.value}', '$occurrences':[
             dict(target='result.rows',operator='for-each',occurrenceId='blank',duplicateOf='primary',source='')]}
-        self.assertEqual(self.exported_result(raw_python_files, self.project(input_mappings=entries), {'value':'one'}),
+        self.assertEqual(self.exported_result(engine_python_files, self.project(input_mappings=entries), {'value':'one'}),
                          {'text':'prefix-one'})
         entries['$occurrences'][0].update(source='${input.rows}',operator='copy-of')
-        self.assertEqual(self.exported_result(raw_python_files, self.project(input_mappings=entries), {'value':'one','rows':['two']}),
+        self.assertEqual(self.exported_result(engine_python_files, self.project(input_mappings=entries), {'value':'one','rows':['two']}),
                          {'text':'prefix-one','rows':['two']})
 
     def test_plain_input_quotes_are_editor_syntax_not_output_characters(self):
@@ -2349,27 +2587,27 @@ asyncio.run(main())
                    dict(target='name', operator='if', condition='', source='"value"'),
                    dict(target='name', operator='choose', whens=[], otherwise='"value"'),
                    dict(target='name', targetType='string', operator='choose', whens=[dict(condition='true', source='unquoted')])]
-        for compiler in (raw_python_files, engine_python_files):
-            for rule in invalid:
-                with self.subTest(archive=compiler.__name__, rule=rule):
-                    with self.assertRaisesRegex(ValueError, 'Invalid input mappings'):
-                        compiler(self.project([rule]), {'local': []})
+        compiler = engine_python_files
+        for rule in invalid:
+            with self.subTest(archive=compiler.__name__, rule=rule):
+                with self.assertRaisesRegex(ValueError, 'Invalid input mappings'):
+                    compiler(self.project([rule]), {'local': []})
 
     def test_schema_types_override_stale_rule_types_in_export_validation(self):
         project = self.project([dict(target='name', source='123', targetType='number')])
         project['tasks'][0]['activities'][1]['config']['targetSchema'] = {'type': 'object', 'properties': {'name': {'type': 'string'}}}
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__):
-                with self.assertRaisesRegex(ValueError, 'string literals require'):
-                    compiler(project, {'local': []})
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            with self.assertRaisesRegex(ValueError, 'string literals require'):
+                compiler(project, {'local': []})
 
     def test_generic_input_type_metadata_is_enforced_at_export(self):
         project = self.project(input_mappings={'result.text': 'unquoted'})
         project['tasks'][0]['activities'][-1]['config']['inputMappingTypes'] = {'result.text': 'string'}
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__):
-                with self.assertRaisesRegex(ValueError, 'string literals require'):
-                    compiler(project, {'local': []})
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            with self.assertRaisesRegex(ValueError, 'string literals require'):
+                compiler(project, {'local': []})
 
     def test_named_xsd_types_are_used_for_literal_validation(self):
         xsd = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -2378,10 +2616,10 @@ asyncio.run(main())
         </xs:schema>'''
         project = self.project([dict(target='Root.name', source='123')])
         project['tasks'][0]['activities'][1]['config']['targetSchemaText'] = xsd
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__):
-                with self.assertRaisesRegex(ValueError, 'Root.name: string literals require'):
-                    compiler(project, {'local': []})
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            with self.assertRaisesRegex(ValueError, 'Root.name: string literals require'):
+                compiler(project, {'local': []})
 
     def test_named_xsd_repeating_fields_and_absent_optional_structures_execute(self):
         xsd = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -2435,9 +2673,9 @@ asyncio.run(main())
         project = self.project([dict(target='person.name', source='123')])
         schema = {'type':'object','properties':{'person':{'$ref':'#/$defs/person'}},'$defs':{'person':{'type':'object','properties':{'name':{'type':['string','null']}}}}}
         project['tasks'][0]['activities'][1]['config']['targetSchema'] = schema
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__), self.assertRaisesRegex(ValueError, 'string literals require'):
-                compiler(project, {'local': []})
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), self.assertRaisesRegex(ValueError, 'string literals require'):
+            compiler(project, {'local': []})
         project['tasks'][0]['activities'][1]['config']['mappings'][0]['source'] = '"Ada"'
         self.assert_exports(project, {}, {'person': {'name': 'Ada'}})
 

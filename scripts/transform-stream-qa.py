@@ -26,7 +26,7 @@ async def main(args):
         for index in range(args.records): writer.writerow([str(index), ' name-' + str(index) + ' '])
     reports = []
     for kind in ('mapper', 'script_transform'):
-        for mode in ('run', 'debug', 'python-direct', 'python-engine'):
+        for mode in ('run', 'debug', 'python-engine'):
             target = out / (kind + '-' + mode + '.jsonl')
             config = {'streamEnabled': True, 'streamInputFile': str(source), 'streamOutputFile': str(target),
                 'streamInputFormat': 'csv', 'streamTimeoutSeconds': 600,

@@ -1,5 +1,7 @@
 # Complete-flow throughput qualification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 The target is **100,000 correctly transformed and delivered records within 600 seconds of total wall-clock time**, including task orchestration. This is stricter than the earlier activity-only send/receive timings in `MESSAGING_THROUGHPUT.md`. There is no extrapolation from a smaller workload.
 
 ## Workload and execution modes
@@ -64,10 +66,10 @@ Use the selected provider's normal connection object, not Kafka settings for a J
 ```text
 python scripts/flow-throughput.py --family kafka --mode run --config PRIVATE.json --records 100000 --workers 4 --batch-size 1000 --deadline 600 --output RESULT.json --diagnostics PRIVATE_LOG_DIRECTORY
 python scripts/flow-throughput.py --family jms --mode debug --config PRIVATE.json --records 100000 --workers 4 --batch-size 1000 --deadline 600 --output RESULT.json --diagnostics PRIVATE_LOG_DIRECTORY
-python scripts/flow-throughput.py --family mapper --mode python-direct --records 100000 --output RESULT.json --diagnostics PRIVATE_LOG_DIRECTORY
+python scripts/flow-throughput.py --family mapper --mode python-engine --records 100000 --output RESULT.json --diagnostics PRIVATE_LOG_DIRECTORY
 ```
 
-Repeat with `--mode run`, `debug`, `python-direct` and `python-engine`. Use `--family ems` with the actual EMS provider to qualify EMS, or `pubsub` with actual cloud resources. A pass for a different provider is not sufficient. The final JSON excludes connection values and raw provider errors; protected diagnostic files retain errors needed for investigation.
+Repeat with `--mode run`, `debug` and `python-engine`. Use `--family ems` with the actual EMS provider to qualify EMS, or `pubsub` with actual cloud resources. A pass for a different provider is not sufficient. The final JSON excludes connection values and raw provider errors; protected diagnostic files retain errors needed for investigation.
 
 Run the harness correctness tests with `backend` on `PYTHONPATH`:
 

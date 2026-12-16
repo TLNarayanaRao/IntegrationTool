@@ -1,5 +1,7 @@
 # Pub/Sub throughput and temporary environment
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 ## Qualification scope
 
 An official Google Pub/Sub emulator was provisioned locally because no GCP QA environment was available. This is a real gRPC/client-library integration test against Google's emulator, not an in-memory MINA message queue or mocked SDK speed test. It **does not qualify hosted GCP throughput**, IAM, service-account token refresh, TLS, regional network latency, quotas, failover or exactly-once delivery. Google's documented emulator limitations apply: [Testing locally](https://docs.cloud.google.com/pubsub/docs/emulator).

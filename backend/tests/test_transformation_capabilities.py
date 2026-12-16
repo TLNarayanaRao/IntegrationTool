@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from app.mapper import execute, execute_async, apply_function, validate_output
 from app.message_state import operate
-from app.raw_python import raw_python_files, engine_python_files
+from app.raw_python import engine_python_files
 from app.transformation import differences, execute_batches, read_template, run_cases, schema_impact, template
 
 
@@ -40,9 +40,9 @@ class TransformationCapabilityTests(unittest.TestCase):
         self.assertTrue(run_cases(config)['passed'])
         mismatch = run_cases(config,[{**case, 'expectedXml':case['expectedXml'].replace('Grace','Lin')}])
         self.assertIn('/Order/name[2]',mismatch['results'][0]['error'])
-        for compiler in (raw_python_files,engine_python_files):
-            run = self.run_archive(compiler,self.project(config),['run_tests.py'])
-            self.assertEqual(run.returncode,0,run.stderr + run.stdout)
+        compiler = engine_python_files
+        run = self.run_archive(compiler,self.project(config),['run_tests.py'])
+        self.assertEqual(run.returncode,0,run.stderr + run.stdout)
         raw = {'mappings':[{'target':'val','source':'${last}'}], 'sampleSource':{'stageInput':True}}
         self.assertTrue(run_cases(raw,[{'inputJson':'"<a/>"','expected':{'val':'<a/>'}}])['passed'])
         for invalid in ('{"id":1,"id":2}', 'NaN', '1e999'):
@@ -184,29 +184,29 @@ class TransformationCapabilityTests(unittest.TestCase):
             run=subprocess.run([sys.executable,*command],cwd=directory,input=stdin,capture_output=True,text=True,timeout=30)
             return run
 
-    def test_saved_suites_and_streaming_cli_execute_in_both_python_archives(self):
+    def test_saved_suites_and_streaming_cli_execute_in_engine_python(self):
         config={'mappings':[{'target':'country','source':'lookupTable(${input.code}, "countries", "Unknown")'}, {'target':'id','source':'jsonPointer(${last}, "/id", null)'}], 'lookupTables':{'countries':{'US':'United States'}},
                 'targetSchema':{'properties':{'id':{'type':'integer'}}},
                 'testCases':[{'name':'USA','input':{'code':'US'},'expected':{'country':'United States'}},
                              {'name':'Large ID','inputJson':'{"code":"US","id":9007199254740993}',
                               'expectedJson':'{"country":"United States","id":9007199254740993}'},
                              {'name':'Invalid ID','inputJson':'{"code":"US","id":"abc"}','expectedError':'id: expected integer'}]}
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(compiler=compiler.__name__):
-                project=self.project(config)
-                run=self.run_archive(compiler,project,['run_tests.py']); self.assertEqual(run.returncode,0,run.stderr); self.assertTrue(json.loads(run.stdout)['main/Map']['passed'])
-                stream=self.run_archive(compiler,project,['transform_jsonl.py','--activity','main/Map','--batch-size','1'],'{"code":"US"}\n{"code":"UK"}\n')
-                self.assertEqual(stream.returncode,0,stream.stderr);self.assertEqual([json.loads(line) for line in stream.stdout.splitlines()],[{'country':'United States'},{'country':'Unknown'}])
-                broken=copy.deepcopy(project);broken['tasks'][0]['activities'][1]['config']['testCases'][0]['expected']={'country':'Wrong'}
-                run=self.run_archive(compiler,broken,['run_tests.py']);self.assertEqual(run.returncode,1,run.stderr);self.assertIn('$/country',run.stdout)
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__):
+            project=self.project(config)
+            run=self.run_archive(compiler,project,['run_tests.py']); self.assertEqual(run.returncode,0,run.stderr); self.assertTrue(json.loads(run.stdout)['main/Map']['passed'])
+            stream=self.run_archive(compiler,project,['transform_jsonl.py','--activity','main/Map','--batch-size','1'],'{"code":"US"}\n{"code":"UK"}\n')
+            self.assertEqual(stream.returncode,0,stream.stderr);self.assertEqual([json.loads(line) for line in stream.stdout.splitlines()],[{'country':'United States'},{'country':'Unknown'}])
+            broken=copy.deepcopy(project);broken['tasks'][0]['activities'][1]['config']['testCases'][0]['expected']={'country':'Wrong'}
+            run=self.run_archive(compiler,broken,['run_tests.py']);self.assertEqual(run.returncode,1,run.stderr);self.assertIn('$/country',run.stdout)
 
     def test_new_mediation_activities_export_and_persist_between_processes(self):
-        for compiler in (raw_python_files,engine_python_files):
-            with tempfile.TemporaryDirectory() as directory,self.subTest(compiler=compiler.__name__):
-                project=self.project({'operation':'deduplicate','stateFile':str(Path(directory)/'state.sqlite'),'namespace':'orders','messageKey':'a'},'basic')
-                command=['run.py','--task','main','--input','{"order":1}'] if compiler is raw_python_files else ['-m','application.main','--task','main','--input','{"order":1}']
-                first=self.run_archive(compiler,project,command);self.assertEqual(first.returncode,0,first.stderr); self.assertTrue(json.loads(first.stdout)['accepted'])
-                second=self.run_archive(compiler,project,command);self.assertEqual(second.returncode,0,second.stderr); self.assertFalse(json.loads(second.stdout)['accepted'])
+        compiler = engine_python_files
+        with tempfile.TemporaryDirectory() as directory,self.subTest(compiler=compiler.__name__):
+            project=self.project({'operation':'deduplicate','stateFile':str(Path(directory)/'state.sqlite'),'namespace':'orders','messageKey':'a'},'basic')
+            command=['-m','application.main','--task','main','--input','{"order":1}']
+            first=self.run_archive(compiler,project,command);self.assertEqual(first.returncode,0,first.stderr); self.assertTrue(json.loads(first.stdout)['accepted'])
+            second=self.run_archive(compiler,project,command);self.assertEqual(second.returncode,0,second.stderr); self.assertFalse(json.loads(second.stdout)['accepted'])
 
     def test_async_mapper_cancellation_stops_the_worker(self):
         entered=threading.Event(); stopped=threading.Event()
@@ -236,24 +236,24 @@ class TransformationCapabilityTests(unittest.TestCase):
         self.assertEqual(client.post('/api/mapper/template',json={'config':config}).status_code,400)
         self.assertEqual(client.post('/api/mapper/suite',json={'config':config,'cases':[{}]}).status_code,400)
 
-    def test_receipt_replay_aggregate_and_split_run_in_both_archives(self):
-        for compiler in (raw_python_files,engine_python_files):
-            with tempfile.TemporaryDirectory() as directory,self.subTest(compiler=compiler.__name__):
-                config={'stateFile':str(Path(directory)/'state.sqlite'),'namespace':'orders','messageKey':'key'}
-                command=['run.py','--task','main'] if compiler is raw_python_files else ['-m','application.main','--task','main']
-                def run(operation,extra=None,payload=None):
-                    project=self.project({**config,**(extra or {}),'operation':operation},'basic')
-                    result=self.run_archive(compiler,project,[*command,'--input',json.dumps(payload if payload is not None else {})])
-                    self.assertEqual(result.returncode,0,result.stderr)
-                    return json.loads(result.stdout)
-                claim=run('deduplicate',payload={'order':1})
-                self.assertEqual(run('message_receipt',{'claimToken':claim['claimToken']})['status'],'completed')
-                self.assertEqual(run('replay_messages')['count'],0)
-                aggregate={'correlationKey':'batch','expectedCount':2,'messageId':'a'}
-                self.assertFalse(run('aggregate_messages',aggregate,{'part':1})['ready'])
-                ready=run('aggregate_messages',{**aggregate,'messageId':'b'},{'part':2})
-                self.assertTrue(ready['ready']);self.assertEqual(ready['records'],[{'part':1},{'part':2}])
-                self.assertEqual(run('split_records',{'batchSize':2},[1,2,3])['batches'],[[1,2],[3]])
+    def test_receipt_replay_aggregate_and_split_run_in_engine_python(self):
+        compiler = engine_python_files
+        with tempfile.TemporaryDirectory() as directory,self.subTest(compiler=compiler.__name__):
+            config={'stateFile':str(Path(directory)/'state.sqlite'),'namespace':'orders','messageKey':'key'}
+            command=['-m','application.main','--task','main']
+            def run(operation,extra=None,payload=None):
+                project=self.project({**config,**(extra or {}),'operation':operation},'basic')
+                result=self.run_archive(compiler,project,[*command,'--input',json.dumps(payload if payload is not None else {})])
+                self.assertEqual(result.returncode,0,result.stderr)
+                return json.loads(result.stdout)
+            claim=run('deduplicate',payload={'order':1})
+            self.assertEqual(run('message_receipt',{'claimToken':claim['claimToken']})['status'],'completed')
+            self.assertEqual(run('replay_messages')['count'],0)
+            aggregate={'correlationKey':'batch','expectedCount':2,'messageId':'a'}
+            self.assertFalse(run('aggregate_messages',aggregate,{'part':1})['ready'])
+            ready=run('aggregate_messages',{**aggregate,'messageId':'b'},{'part':2})
+            self.assertTrue(ready['ready']);self.assertEqual(ready['records'],[{'part':1},{'part':2}])
+            self.assertEqual(run('split_records',{'batchSize':2},[1,2,3])['batches'],[[1,2],[3]])
 
     def test_batch_and_state_quotas_and_completed_record_cleanup(self):
         try: operate('split_records', {}, 'invalid')

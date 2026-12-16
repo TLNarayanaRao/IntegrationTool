@@ -25,7 +25,6 @@ from app.data_formats import execute_format
 from app.script_transform import execute as script_transform
 from app.mapper import execute as mapper
 from app.runtime import WorkflowRuntime
-from app.raw_python_support.activities import excel_read, python_invoke
 
 execute_format = partial(execute_format, payload=None)
 
@@ -64,7 +63,6 @@ def run(seconds, warmup, output):
 
         def excel():
             assert runtime.read_excel(cfg)['workbook']['sheets'][0]['rowCount'] == 5
-            assert excel_read(cfg)['workbook']['sheets'][0]['rowCount'] == 5
 
         def worker(name, action):
             try:
@@ -80,7 +78,6 @@ def run(seconds, warmup, output):
                 config = {'sourceCode': 'def transform(value):\n    return value + 1', 'function': 'transform', 'parameters': [41]}
                 while not stop.is_set():
                     assert (await runtime.python_worker(config, None))['result'] == 42
-                    assert (await python_invoke(config, None))['result'] == 42
                     with guard: counts['python'] += 1
             try: asyncio.run(execute())
             except Exception as error:

@@ -26,7 +26,7 @@ async def measure(args):
     project = Project.model_validate({'id': 'mapper-standards', 'name': 'Mapper-standards', 'tasks': [{'id': 'main', 'name': 'Main', 'kind': 'subtask',
         'activities': nodes, 'transitions': [{'id': str(index), 'source': a['id'], 'target': b['id']} for index, (a, b) in enumerate(zip(nodes, nodes[1:]))]}]})
     reports = []
-    for mode in ('run', 'debug', 'python-direct', 'python-engine'):
+    for mode in ('run', 'debug', 'python-engine'):
         executor = flow.Executor(mode, project, str(out / (mode + '.log')))
         started = time.monotonic(); samples = []; stopped = False
         await executor.start()

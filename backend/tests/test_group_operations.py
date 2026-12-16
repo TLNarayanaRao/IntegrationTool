@@ -9,7 +9,7 @@ from pathlib import Path
 from app.debugger import DebugManager
 from app.models import Project, TaskVariable
 from app.runtime import WorkflowRuntime
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 
 
 GROUP_SAMPLE = Path(__file__).resolve().parents[2] / 'frontend/public/samples/group-operations.json'
@@ -268,7 +268,7 @@ def group_exit_fanout_project():
 
 
 class GroupExportTests(unittest.TestCase):
-    def execute_archive(self, files, payload, entry=('run.py',), task='main'):
+    def execute_archive(self, files, payload, entry=('run.py','--raw-output'), task='main'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name, data in files.items():
@@ -280,16 +280,16 @@ class GroupExportTests(unittest.TestCase):
             self.assertEqual(process.returncode, 0, process.stderr)
             return json.loads(process.stdout)
 
-    def test_empty_and_populated_loops_fan_out_directly_in_both_archives(self):
+    def test_empty_and_populated_loops_fan_out_directly_in_engine_python(self):
         project = group_exit_fanout_project().model_dump()
-        for compiler, entry in [(engine_python_files, ('-m', 'application.main')), (raw_python_files, ('run.py',))]:
-            files = compiler(project, {'local': []})
-            for items in ([], [1, 2, 3]):
-                with self.subTest(archive=compiler.__name__, items=items):
-                    rows = [{'name': 'item', 'value': value} for value in items]
-                    self.assertEqual(self.execute_archive(files, {'items': items}, entry), {'a': rows, 'b': rows})
+        (compiler, entry) = (engine_python_files, ('-m', 'application.main'))
+        files = compiler(project, {'local': []})
+        for items in ([], [1, 2, 3]):
+            with self.subTest(archive=compiler.__name__, items=items):
+                rows = [{'name': 'item', 'value': value} for value in items]
+                self.assertEqual(self.execute_archive(files, {'items': items}, entry), {'a': rows, 'b': rows})
 
-    def test_group_with_one_exit_supports_parallel_continuation_in_both_archives(self):
+    def test_group_with_one_exit_supports_parallel_continuation_in_engine_python(self):
         project = group_exit_fanout_project().model_dump()
         task = project['tasks'][0]
         task['activities'].insert(-1, dict(id='dispatch', name='Dispatch', type='basic', config={'operation': 'empty'}))
@@ -297,21 +297,21 @@ class GroupExportTests(unittest.TestCase):
             if edge['source'] == 'first':
                 edge['source'] = 'dispatch'
         task['transitions'].append(dict(id='leave-group', source='first', target='dispatch'))
-        for compiler, entry in [(engine_python_files, ('-m', 'application.main')), (raw_python_files, ('run.py',))]:
-            with self.subTest(archive=compiler.__name__):
-                files = compiler(project, {'local': []})
-                for values in ([], [1, 2, 3]):
-                    rows = [{'name': 'item', 'value': value} for value in values]
-                    self.assertEqual(self.execute_archive(files, {'items': values}, entry), {'a': rows, 'b': rows})
+        (compiler, entry) = (engine_python_files, ('-m', 'application.main'))
+        with self.subTest(archive=compiler.__name__):
+            files = compiler(project, {'local': []})
+            for values in ([], [1, 2, 3]):
+                rows = [{'name': 'item', 'value': value} for value in values]
+                self.assertEqual(self.execute_archive(files, {'items': values}, entry), {'a': rows, 'b': rows})
 
     def test_sample_while_position_and_indexed_paths_in_python_exports(self):
         sample = json.loads(GROUP_SAMPLE.read_text(encoding='utf-8'))
         engine = engine_python_files(sample, {'local': []})
         self.assertEqual(self.execute_archive(engine, {}, ('-m', 'application.main'), task='While-True'), {'result': 3})
         sample['tasks'] = [task for task in sample['tasks'] if task['id'] in ('While-True', 'Scope')]
-        direct = raw_python_files(sample, {'local': []})
-        self.assertEqual(self.execute_archive(direct, {}, task='While-True'), 3)
-        self.assertEqual(self.execute_archive(direct, {}, task='Scope'), {'name': 'result', 'value': 'A-100'})
+        subset = engine_python_files(sample, {'local': []})
+        self.assertEqual(self.execute_archive(subset, {}, task='While-True'), 3)
+        self.assertEqual(self.execute_archive(subset, {}, task='Scope'), {'name': 'result', 'value': 'A-100'})
 
     def test_exclusive_condition_inside_loop_rejoins_and_accumulates(self):
         project = project_for('for_each', {'source': '${input.lines}', 'accumulateOutput': True,
@@ -333,15 +333,16 @@ class GroupExportTests(unittest.TestCase):
             dict(id='fallback-join', source='fallback', target='join', type='success'),
             dict(id='exit', source='join', target='end', type='success'),
         ]
-        for compiler, entry in [(engine_python_files, ('-m', 'application.main')), (raw_python_files, ('run.py',))]:
-            with self.subTest(archive=compiler.__name__):
-                files = compiler(project, {'local': []})
-                for lines in ([], [3, -1, 2]):
-                    self.assertEqual(self.execute_archive(files, {'lines': lines}, entry),
-                                     {'rows': [{'name': 'line', 'value': max(value, 0)} for value in lines]})
+        (compiler, entry) = (engine_python_files, ('-m', 'application.main'))
+        with self.subTest(archive=compiler.__name__):
+            files = compiler(project, {'local': []})
+            for lines in ([], [3, -1, 2]):
+                self.assertEqual(self.execute_archive(files, {'lines': lines}, entry),
+                                 {'rows': [{'name': 'line', 'value': max(value, 0)} for value in lines]})
         task['transitions'] = [transition for transition in task['transitions'] if transition['id'] != 'no']
-        with self.assertRaisesRegex(ValueError, 'one internal condition and one internal otherwise branch'):
-            raw_python_files(project, {'local': []})
+        # Engine supports a conditional route without an Otherwise branch.
+        self.assertEqual(self.execute_archive(engine_python_files(project, {'local': []}),
+            {'lines':[3]}, ('-m','application.main')), {'rows':[{'name':'line','value':3}]})
 
     def test_called_loop_preserves_non_object_result_envelope(self):
         project = project_for('for_each', {'source': '${input.lines}', 'accumulateOutput': True,
@@ -355,11 +356,11 @@ class GroupExportTests(unittest.TestCase):
             dict(id='call', name='Call', type='call_task', config={'taskId': 'child'}),
             dict(id='end', name='End', type='end', config={'inputMappings': {'lines': '${last.result}'}}),
         ], transitions=[dict(id='a', source='start', target='call'), dict(id='b', source='call', target='end')]))
-        for compiler, entry in [(engine_python_files, ('-m', 'application.main')), (raw_python_files, ('run.py',))]:
-            with self.subTest(archive=compiler.__name__):
-                files = compiler(project, {'local': []})
-                self.assertEqual(self.execute_archive(files, {'lines': [7]}, entry),
-                                 {'lines': [{'name': 'line', 'value': 7}]})
+        (compiler, entry) = (engine_python_files, ('-m', 'application.main'))
+        with self.subTest(archive=compiler.__name__):
+            files = compiler(project, {'local': []})
+            self.assertEqual(self.execute_archive(files, {'lines': [7]}, entry),
+                             {'lines': [{'name': 'line', 'value': 7}]})
 
     def test_parallel_branches_join_before_a_group_entry(self):
         project = project_for('for_each', {'source': '${last.value}', 'accumulateOutput': True,
@@ -375,9 +376,9 @@ class GroupExportTests(unittest.TestCase):
             ('start', 'a'), ('start', 'b'), ('a', 'first'), ('b', 'first'), ('first', 'end'),
         ])]
         expected = {'rows': [{'name': 'line', 'value': 1}, {'name': 'line', 'value': 2}]}
-        for compiler, entry in [(engine_python_files, ('-m', 'application.main')), (raw_python_files, ('run.py',))]:
-            with self.subTest(archive=compiler.__name__):
-                self.assertEqual(self.execute_archive(compiler(project, {'local': []}), {}, entry), expected)
+        (compiler, entry) = (engine_python_files, ('-m', 'application.main'))
+        with self.subTest(archive=compiler.__name__):
+            self.assertEqual(self.execute_archive(compiler(project, {'local': []}), {}, entry), expected)
 
     def test_nested_transaction_cannot_reuse_its_parent_connection(self):
         project = project_for('transaction_jdbc', {'resourceId': 'database'}).model_dump()
@@ -386,20 +387,20 @@ class GroupExportTests(unittest.TestCase):
         task['groups'].append(dict(id='inner', name='Nested transaction', type='transaction_jdbc', parent_group_id='group',
                                   member_activity_ids=['first'], config={'resourceId': 'database'}))
         with self.assertRaisesRegex(ValueError, 'nested JDBC transactions cannot reuse the same connection'):
-            raw_python_files(project, {'local': []})
+            engine_python_files(project, {'local': []})
 
-    def test_direct_batching_and_engine_parallel_export(self):
+    def test_sequential_and_parallel_batching(self):
         parallel = project_for('parallel_for_each', {'source': '${input.items}', 'batchSize': 2}).model_dump()
         output = self.execute_archive(engine_python_files(parallel, {'local': []}), {'items': [1, 2, 3]},
                                       entry=('-m', 'application.main'))
         self.assertEqual(output, {'result': [[1, 2], [3]]})
-        with self.assertRaisesRegex(ValueError, 'engine-backed Python export'):
-            raw_python_files(parallel, {'local': []})
+        self.assertEqual(self.execute_archive(engine_python_files(parallel, {'local': []}),
+                                              {'items':[1,2,3]}),[[1,2],[3]])
 
         sequential = project_for('iterate', {'source': '${input.items}', 'batchSize': 2,
                                              'accumulateOutput': True, 'accumulatorVariable': 'batches'}).model_dump()
         task = sequential['tasks'][0]
         task['activities'][1]['config'] = {'operation': 'assign', 'variable': 'batch', 'value': '${vars.currentElement}'}
         task['activities'][2]['config'] = {'inputMappings': {'result': '${vars.batches}'}}
-        output = self.execute_archive(raw_python_files(sequential, {'local': []}), {'items': [1, 2, 3]})
+        output = self.execute_archive(engine_python_files(sequential, {'local': []}), {'items': [1, 2, 3]})
         self.assertEqual(output, [{'name': 'batch', 'value': [1, 2]}, {'name': 'batch', 'value': [3]}])

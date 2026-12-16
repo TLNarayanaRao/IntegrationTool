@@ -43,7 +43,7 @@ async def verify(args):
     spec=importlib.util.spec_from_file_location('hdt_qa_flows',ROOT/'scripts/flow-throughput.py')
     flow=importlib.util.module_from_spec(spec);spec.loader.exec_module(flow)
     results=[]
-    for mode in ('run','debug','python-direct','python-engine'):
+    for mode in ('run','debug','python-engine'):
         executor=flow.Executor(mode,project,str(root/(mode+'.log')))
         groups=root/(mode+'.jsonl');target=root/(mode+'.csv')
         try:

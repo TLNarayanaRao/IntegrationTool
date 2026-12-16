@@ -6,7 +6,7 @@ import httpx, jwt
 from app import http_transport as transport
 from app.http_server import ListenerApp, listener_config, route_pattern
 from app.models import Project
-from app.raw_python import raw_python_files, engine_python_files, raw_python_requirements
+from app.raw_python import engine_python_files, raw_python_requirements
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -277,13 +277,13 @@ class HTTPExportTests(unittest.TestCase):
                     project={'id':'folder-trust','name':'Folder Trust','properties':{'local':[{'key':'http.roots','value':str(roots),'data_type':'string'}]},'resources':[{'id':'http','name':'HTTP','type':'http','config':{'connectorMode':'client','defaultConfidentiality':True,'baseUrl':f'https://localhost:{server.server_port}','trustedCertificateFolder':'${properties.http.roots}'}}],'tasks':[{'id':'main','name':'Main','kind':'starter','groups':[],'activities':[{'id':'Start','name':'Start','type':'start','config':{}},{'id':'Call','name':'Call','type':kind,'config':config},{'id':'End','name':'End','type':'end','config':{}}],'transitions':[{'id':'t1','source':'Start','target':'Call'},{'id':'t2','source':'Call','target':'End'}]}]}
                     model=Project.model_validate(project);result=asyncio.run(WorkflowRuntime().run(model.tasks[0],{}, {resource.id:resource for resource in model.resources},{'http.roots':str(roots)},project=model))
                     self.assertEqual(result.status,'completed',result.logs);self.assertEqual(result.output['statusCode'],200)
-                    for compiler in (raw_python_files,engine_python_files):
-                        with self.subTest(kind=kind,compiler=compiler.__name__),tempfile.TemporaryDirectory() as destination:
-                            for name,body in compiler(project,project['properties']).items():
-                                target=Path(destination)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(body)
-                            command=[sys.executable,'run.py'] if compiler is raw_python_files else [sys.executable,'-m','application.main']
-                            completed=subprocess.run([*command,'--task','main','--input','{}'],cwd=destination,capture_output=True,text=True,timeout=30)
-                            self.assertEqual(completed.returncode,0,completed.stderr);self.assertEqual(json.loads(completed.stdout)['statusCode'],200)
+                    compiler = engine_python_files
+                    with self.subTest(kind=kind,compiler=compiler.__name__),tempfile.TemporaryDirectory() as destination:
+                        for name,body in compiler(project,project['properties']).items():
+                            target=Path(destination)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(body)
+                        command=[sys.executable,'-m','application.main']
+                        completed=subprocess.run([*command,'--task','main','--input','{}'],cwd=destination,capture_output=True,text=True,timeout=30)
+                        self.assertEqual(completed.returncode,0,completed.stderr);self.assertEqual(json.loads(completed.stdout)['statusCode'],200)
                 self.assertEqual([path.name for path in roots.iterdir()],['root.crt'])
                 # Default confidentiality must also reject a hostname mismatch.
                 with self.assertRaises(transport.HTTPFault):transport.request({'url':f'https://127.0.0.1:{server.server_port}/echo','defaultConfidentiality':True,'trustedCertificateFolder':str(roots)})
@@ -304,7 +304,7 @@ class HTTPExportTests(unittest.TestCase):
         self.assertEqual(cfg['oauthTokenUrl'],'https://issuer.test/token');self.assertEqual(cfg['privateKeyFile'],'/secure/key.pem')
         self.assertEqual(cfg['oauthClientSecret'],'');self.assertEqual(cfg['privateKeyPassword'],'')
 
-    def test_rest_call_executes_in_both_python_archives(self):
+    def test_rest_call_executes_in_engine_python(self):
         import subprocess,sys
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler);worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
         project={'id':'http-export','name':'HTTP Export','resources':[{'id':'http','name':'HTTP','type':'http','config':{'connectorMode':'client','baseUrl':f'http://127.0.0.1:{server.server_port}','basePath':'api'}}],'tasks':[{'id':'main','name':'Main','kind':'starter','groups':[],'activities':[{'id':'Start','name':'Start','type':'start','config':{}},{'id':'rest','name':'REST','type':'rest','config':{'operation':'invoke','resourceId':'http','url':'/echo','method':'POST','body':{'value':False}}},{'id':'End','name':'End','type':'end','config':{}}],'transitions':[{'id':'t1','source':'Start','target':'rest'},{'id':'t2','source':'rest','target':'End'}]}]}
@@ -313,21 +313,21 @@ class HTTPExportTests(unittest.TestCase):
             model=Project.model_validate(project)
             studio=asyncio.run(WorkflowRuntime().run(model.tasks[0],{}, {value.id:value for value in model.resources},{},project=model))
             self.assertEqual(studio.status,'completed');self.assertEqual(studio.output['body']['path'],'/api/echo')
-            for compiler in (raw_python_files,engine_python_files):
-                with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                    for name,body in compiler(project,{'local':[]}).items():
-                        target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(body)
-                    command=[sys.executable,'run.py'] if compiler is raw_python_files else [sys.executable,'-m','application.main']
-                    completed=subprocess.run([*command,'--task','main','--input','{}'],cwd=folder,capture_output=True,text=True,timeout=30)
-                    self.assertEqual(completed.returncode,0,completed.stderr)
-                    result=json.loads(completed.stdout);self.assertEqual(result['statusCode'],200);self.assertEqual(json.loads(result['body']['body']),{'value':False});self.assertEqual(result['body']['path'],'/api/echo')
+            compiler = engine_python_files
+            with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+                for name,body in compiler(project,{'local':[]}).items():
+                    target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(body)
+                command=[sys.executable,'-m','application.main']
+                completed=subprocess.run([*command,'--task','main','--input','{}'],cwd=folder,capture_output=True,text=True,timeout=30)
+                self.assertEqual(completed.returncode,0,completed.stderr)
+                result=json.loads(completed.stdout);self.assertEqual(result['statusCode'],200);self.assertEqual(json.loads(result['body']['body']),{'value':False});self.assertEqual(result['body']['path'],'/api/echo')
         finally:server.shutdown();server.server_close();worker.join()
 
-    def test_shared_transport_and_optional_security_requirements_in_both_archives(self):
+    def test_shared_transport_and_optional_security_requirements_in_engine_python(self):
         for kind,operation in [('rest','invoke'),('rest','receiver')]:
             project=Project.model_validate({'id':'http-test','name':'HTTP','resources':[{'id':'shared','type':'http','name':'HTTP','config':{'connectorMode':'client' if operation=='invoke' else 'server','authentication':'JWT','jwtSecret':'x'*32}}],'tasks':[{'id':'task','name':'Task','kind':'starter','activities':[{'id':'Start','type':'start','name':'Start','config':{}},{'id':'rest','type':kind,'name':'REST','config':{'operation':operation,'resourceId':'shared','url':'https://api.example.com','path':'/api'}}],'transitions':[]}]}).model_dump()
-            direct=raw_python_files(project,project['properties']);engine=engine_python_files(project,project['properties'])
-            self.assertIn('application/native/http_transport.py',list(direct));self.assertIn('application/engine/http_transport.py',list(engine))
-            if operation=='receiver':self.assertIn('application/native/http_server.py',list(direct));self.assertIn('application/engine/http_server.py',list(engine))
+            engine=engine_python_files(project,project['properties'])
+            self.assertIn('application/engine/http_transport.py',list(engine))
+            if operation=='receiver':self.assertIn('application/engine/http_server.py',list(engine))
             names={item['name'] for item in raw_python_requirements(project)[0]};self.assertIn('JWT authentication',names);self.assertIn('HTTP transport',names)
 

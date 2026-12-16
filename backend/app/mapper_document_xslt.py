@@ -24,7 +24,7 @@ def _casefold_table():
                             for i in range(0x110000) if chr(i).casefold() != chr(i).lower()) + '}'
 
 
-def install(binding, *, record_tools=False):
+def install(binding, *, record_tools=False, selection=False, legacy_selection=False, mediation=False):
     """Embed deterministic, portable function declarations in a generated binding."""
     etree.SubElement(binding, XSL + 'variable', name='md:casefold', select=_casefold_table())
     def function(name, params, expression):
@@ -79,6 +79,12 @@ def install(binding, *, record_tools=False):
     if record_tools:
         _install_record_tools(function)
         extra_dispatch = "if ($name=('indexby','sumby')) then md:record-tool($name,$v,$args) else "
+    if selection:
+        _install_selection(function, legacy_selection)
+        extra_dispatch += "if ($name=('filterby','partitionby','sortby','pluck')) then md:select-rows($name,$v,$args) else "
+    if mediation:
+        _install_mediation(function)
+        extra_dispatch += "if ($name='partitionrequired') then md:partition-required($v,$args) else if ($name='decimalmath') then md:decimal-math($input,$args) else "
     function('call', 'name input args', """let $v := md:check(if ($name='masktext' and $input instance of node()) then string($input) else md:json($input)), $n := array:size($args), $a := if ($n ge 1) then $args(1) else (), $b := if ($n ge 2) then $args(2) else (), $c := if ($n ge 3) then $args(3) else () return md:check(""" + extra_dispatch + """
       if ($name='jsonpointer') then (if ($n=(1,2)) then (let $p := if ($a instance of node()) then string($a) else $a, $found := md:get($v,md:parts(if (starts-with($p,'#')) then md:unquote(substring($p,2)) else $p)) return if ($found?exists) then $found?value else if ($n=2) then md:json($b) else md:fail('JSON Pointer target missing')) else md:fail('jsonPointer arity'))
       else if ($name='jsonpatch') then (let $ops := md:check(md:json($a)) return if ($n ne 1 or not($ops instance of array(*)) or array:size($ops) gt 10000) then md:fail('Invalid patch operations') else fold-left(1 to array:size($ops),map{'exists':true(),'value':$v},function($state,$i){md:patch-one($state,$ops($i))})?value)
@@ -101,6 +107,43 @@ def install(binding, *, record_tools=False):
         for arity in arities:
             params = ['v'] + ['a' + str(i) for i in range(1, arity)]
             function(name, ' '.join(params), "md:call('" + name.lower() + "', $v, [" + ', '.join('$' + p for p in params[1:]) + '])')
+
+
+def _install_mediation(function):
+    function('partition-required', 'rows args', r"""if (not($rows instance of array(*)) or array:size($args) ne 1)
+      then md:fail('partitionRequired expects rows and paths') else let $paths := md:json($args(1))
+      return if (not($paths instance of array(*)) or array:size($paths) lt 1 or array:size($paths) gt 256 or
+        array:size($paths)*array:size($rows) gt 1000000 or (some $i in 1 to array:size($paths)
+        satisfies not($paths($i) instance of xs:string and matches($paths($i),'^[^.\[\]\s]+(\[[1-9][0-9]*\]|\.[^.\[\]\s]+)*$'))))
+      then md:fail('Invalid required paths or too many checks') else
+      fold-left(1 to array:size($rows),map{'accepted':[],'rejected':[]},function($s,$i){
+        let $row := $rows($i), $missing := array{for $path in $paths?*
+          return let $v := if ($row instance of map(*)) then md:field($row,tokenize(replace($path,'\[','.['),'\.')) else ()
+          return if (empty($v) or ($v instance of xs:string and normalize-space($v)='') or
+            ($v instance of array(*) and array:size($v)=0) or ($v instance of map(*) and map:size($v)=0))
+            then $path else ()}
+        return if (array:size($missing)=0) then map:put($s,'accepted',array:append($s?accepted,$row))
+          else map:put($s,'rejected',array:append($s?rejected,map{'position':$i,'missing':$missing,'record':$row}))
+      })""")
+    function('decimal-value', 'v', r"""let $s := normalize-space(string($v)) return
+      if (string-length($s) gt 512 or not(matches($s,'^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?$')))
+      then md:fail('Expected a finite decimal') else md:number(replace($s,'^\+',''))""")
+    # Compute the scaled quotient and remainder before rounding, avoiding
+    # the processor's default precision for non-terminating decimal division.
+    function('decimal-math', 'v args', """if (not(array:size($args)=(3,4))) then md:fail('decimalMath arity') else
+      let $a := md:decimal-value($v), $op := string($args(1)), $b := md:decimal-value($args(2)),
+          $scale := $args(3), $mode := if (array:size($args)=4) then string($args(4)) else 'half-even'
+      return if (not($scale instance of xs:integer) or $scale lt 0 or $scale gt 28 or
+        not($mode=('half-even','half-up','truncate')) or not($op=('add','subtract','multiply','divide')))
+        then md:fail('Invalid decimal operation, rounding mode or scale')
+      else let $factor := xs:integer(concat('1',string-join(for $i in 1 to $scale return '0',''))),
+        $n := $factor * (if ($op='add') then $a+$b else if ($op='subtract') then $a - $b else if ($op='multiply') then $a*$b else $a),
+        $d := if ($op='divide') then $b else 1, $q := abs($n) idiv abs($d), $r := 2*(abs($n) mod abs($d)),
+        $u := $q + (if ($mode ne 'truncate' and ($r gt abs($d) or ($r eq abs($d) and ($mode='half-up' or $q mod 2=1)))) then 1 else 0),
+        $digits := concat(string-join(for $i in 1 to ($scale + 1 - string-length(string($u))) return '0',''),string($u)),
+        $p := string-length($digits) - $scale
+      return concat(if ($n*$d lt 0 and $u ne 0) then '-' else '',substring($digits,1,$p),
+        if ($scale gt 0) then concat('.',substring($digits,$p+1)) else '')""")
 
 
 def _install_record_tools(function):
@@ -135,6 +178,60 @@ def _install_record_tools(function):
     function('sumBy', 'rows path', "md:call('sumby',$rows,[$path])")
     function('indexBy', 'rows path', "md:call('indexby',$rows,[$path])")
     function('indexBy', 'rows path mode', "md:call('indexby',$rows,[$path,$mode])")
+
+
+def _install_selection(function, legacy=False):
+    # Preserve the exact old declarations for canonical verification of saved bindings.
+    target = '$args(3)'
+    if not legacy:
+        function('selection-target', 'target rows path', r"""if (not($target instance of node())) then $target
+          else let $text := string($target), $parts := tokenize(replace($path,'\[','.['),'\.'),
+            $keys := $rows?* ! md:field(.,$parts)
+          return if (exists($keys) and (every $k in $keys satisfies $k instance of xs:numeric)) then
+            (if (matches(normalize-space($text),'^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'))
+             then md:number(replace(normalize-space($text),'^\+','')) else md:fail('Expected a numeric XML comparison value'))
+          else if (exists($keys) and (every $k in $keys satisfies $k instance of xs:boolean)) then
+            (if (normalize-space($text) castable as xs:boolean) then xs:boolean(normalize-space($text))
+             else md:fail('Expected a boolean XML comparison value'))
+          else $text""")
+        target = 'md:selection-target($args(3),$rows,$path)'
+    function('matches-row', 'v op target i', """if (empty($v)) then $op='missing'
+      else if ($op=('missing','exists')) then $op='exists'
+      else if ($op=('eq','ne')) then md:equal($v,$target)=($op='eq')
+      else if (not(($v instance of xs:string and $target instance of xs:string) or
+                   ($v instance of xs:numeric and $target instance of xs:numeric)))
+        then md:fail(concat('Incompatible comparison at record ',$i))
+      else if ($op='gt') then $v gt $target else if ($op='gte') then $v ge $target
+      else if ($op='lt') then $v lt $target else $v le $target""")
+    function('select-rows', 'name input args', r"""let $rows := md:object-rows($input), $n := array:size($args),
+      $path := if ($n ge 1 and ($args(1) instance of xs:string or $args(1) instance of node()))
+               then replace(string($args(1)),'^\s+|\s+$','') else '',
+      $op := if ($n ge 2) then string($args(2)) else 'asc',
+      $target := if ($n=3) then """ + target + r""" else ()
+      return if (not(matches($path,'^[^.\[\]]+(\[[1-9][0-9]*\]|\.[^.\[\]]+)*$'))) then md:fail('Invalid record field path')
+      else let $parts := tokenize(replace($path,'\[','.['),'\.'), $indices := 1 to array:size($rows),
+        $fields := array:join(for $i in $indices return [md:field($rows($i),$parts)])
+      return if ($name='pluck') then (if ($n=1) then $fields else md:fail('pluck requires one field path'))
+      else if ($name='sortby') then (
+        if (not($n=(1,2) and $op=('asc','desc'))) then md:fail('sortBy order must be asc or desc')
+        else if (not((every $v in $fields?* satisfies $v instance of xs:string) or
+                     (every $v in $fields?* satisfies $v instance of xs:numeric))) then md:fail('sortBy requires numbers or text of one type')
+        else let $present := $indices[exists($fields(.))], $missing := $indices[empty($fields(.))],
+          $sorted := sort(if ($op='desc') then reverse($present) else $present,(),function($i){$fields($i)}),
+          $order := if ($op='desc') then reverse($sorted) else $sorted
+          return array{for $i in ($order,$missing) return $rows($i)})
+      else if (not(($n=2 and $op=('exists','missing')) or
+               ($n=3 and exists($target) and ($op=('eq','ne') or
+                 ($op=('gt','gte','lt','lte') and ($target instance of xs:numeric or $target instance of xs:string))))))
+        then md:fail('Invalid record comparison')
+      else let $flags := array{for $i in $indices return md:matches-row($fields($i),$op,$target,$i)},
+        $matched := array{for $i in $indices[$flags(.)] return $rows($i)}
+        return if ($name='filterby') then $matched else map{'matched':$matched,
+          'unmatched':array{for $i in $indices[not($flags(.))] return $rows($i)}}""")
+    for name, arities in {'filterBy':(3,4), 'partitionBy':(3,4), 'sortBy':(2,3), 'pluck':(2,)}.items():
+        for arity in arities:
+            args = ['path','op','target'][:arity-1]
+            function(name, 'rows ' + ' '.join(args), "md:call('" + name.lower() + "', $rows, [" + ','.join('$'+a for a in args) + '])')
 
 
 def _install_records(function):

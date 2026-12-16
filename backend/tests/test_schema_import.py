@@ -14,7 +14,7 @@ from app.debugger import DebugManager
 from app.faults import MinaFault
 from app.main import app
 from app.models import Project
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 from app.schema_import import activity_schema_document, import_schema_document
 
@@ -199,13 +199,13 @@ class SchemaImportTests(unittest.TestCase):
             return run.output
 
         expected = asyncio.run(exercise())
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__), TemporaryDirectory() as folder:
-                for name, data in compiler(project.model_dump(), {'local': []}).items():
-                    path = Path(folder, name)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                result = subprocess.run([sys.executable, '-m', 'application.main', '--task', 'schema-flow', '--input', json.dumps(payload)],
-                                        cwd=folder, capture_output=True, text=True, encoding='utf-8', timeout=75)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), expected)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), TemporaryDirectory() as folder:
+            for name, data in compiler(project.model_dump(), {'local': []}).items():
+                path = Path(folder, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            result = subprocess.run([sys.executable, '-m', 'application.main', '--task', 'schema-flow', '--input', json.dumps(payload)],
+                                    cwd=folder, capture_output=True, text=True, encoding='utf-8', timeout=75)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), expected)

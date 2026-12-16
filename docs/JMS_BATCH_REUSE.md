@@ -1,5 +1,7 @@
 # JMS batch Get reuse and strict soak qualification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 The target is at least **100,000 persistent-send/readback records fully audited before the 600-second soak window ends**. This is stronger than the earlier paced correctness soak, which processed 92,000 roundtrips over approximately 605 seconds. Records finishing after the new window are excluded from its acceptance count.
 
 ## Measured results
@@ -54,7 +56,7 @@ python scripts/activity-throughput.py --family jms --operation publish --config 
 python scripts/flow-throughput.py --family jms --mode run --config PRIVATE_FOUR_QUEUES.json --records 100000 --workers 4 --batch-size 1000 --deadline 600 --output FLOW.json --diagnostics PRIVATE_LOG_DIRECTORY
 ```
 
-Repeat the flow command for `debug`, `python-direct` and `python-engine`. Use `--family ems` and the actual approved EMS provider configuration to qualify that provider; local JMS results are not a substitute. The runtime soak now fails explicitly if its minimum record count is not reached inside the requested window.
+Repeat the flow command for `debug` and `python-engine`. Use `--family ems` and the actual approved EMS provider configuration to qualify that provider; local JMS results are not a substitute. The runtime soak now fails explicitly if its minimum record count is not reached inside the requested window.
 
 Native contract tests compile the real Java bridge with a disposable JMS fixture. They check reuse, per-call consumer closure/selector handling, independent sender/receiver pools and no replay on receive error. These offline cases establish correctness, not live provider performance. Reports are under `docs/validation/jms-optimized-*-2026-11-16.json`.
 

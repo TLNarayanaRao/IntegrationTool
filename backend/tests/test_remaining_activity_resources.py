@@ -13,53 +13,31 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app import amqp, google_pubsub
 from app.runtime import WorkflowRuntime
-from app.raw_python import engine_python_files, raw_python_files
-from app.raw_python_support.activities import excel_read
-from app.raw_python_support import connectors
+from app.raw_python import engine_python_files
+from app.excel_activity import read_excel as excel_read
+from tests.connector_fixtures import EngineMessaging
 from app.debugger import DebugManager
 from app.models import Project
 
 
 class RemainingActivityResources(unittest.TestCase):
-    def test_direct_dynamic_publisher_configurations_are_bounded_and_closed(self):
-        producers = []
-        class Producer:
-            def __init__(self, **options):
-                self.options, self.stops = options, 0
-                producers.append(self)
-            async def start(self):
-                if self.options['client_id'] == 'fail': raise RuntimeError('start failed')
-            async def stop(self): self.stops += 1
-            async def send(self, *args, **kwargs): return object()
-        sdk = types.ModuleType('aiokafka')
-        sdk.AIOKafkaProducer, sdk.AIOKafkaConsumer = Producer, object
-        publishers = []
-        def publisher(**kwargs):
+    def test_engine_dynamic_publisher_configurations_are_bounded_and_closed(self):
+        runtime = WorkflowRuntime()
+        clients = []
+        def create():
             client = MagicMock()
-            client.publish.return_value.result.return_value = 'message-id'
-            client.topic_path.return_value = 'projects/demo/topics/events'
-            publishers.append(client)
+            clients.append(client)
             return client
-        async def exercise():
-            try:
-                with self.assertRaises(RuntimeError):
-                    await connectors.kafka('publish', {'clientId': 'fail'}, {'topic': 'events'}, {})
-                self.assertEqual(producers[-1].stops, 1)
-                for index in range(100):
-                    await connectors.kafka('publish', {'clientId': str(index)}, {'topic': 'events'}, {})
-                    await connectors.pubsub('publish', {'projectId': f'project-{index}'}, {'topic': 'events'}, {})
-                self.assertEqual(len(connectors._KAFKA_PRODUCERS), 32)
-                self.assertEqual(len(connectors._PUBSUB_PUBLISHERS), 32)
-                self.assertLessEqual(len(connectors._KAFKA_PRODUCER_LOCKS), 64)
-                self.assertTrue(all(client.stops == 1 for client in producers[33:]))
-                self.assertTrue(all(client.transport.close.call_count == 1 for client in publishers[32:]))
-            finally:
-                await connectors.close_kafka()
-                await connectors.close_pubsub()
-        with patch.dict(sys.modules, {'aiokafka': sdk}), patch('google.cloud.pubsub_v1.PublisherClient', side_effect=publisher):
-            asyncio.run(exercise())
-        self.assertTrue(all(client.stops == 1 for client in producers))
-        self.assertTrue(all(client.transport.close.call_count == 1 for client in publishers))
+        try:
+            for index in range(100):
+                client, transient = runtime._publisher('pubsub', {'projectId': str(index)}, create)
+                if transient:
+                    client.stop()
+                    client.transport.close()
+            self.assertEqual(len(runtime._publishers), 32)
+        finally:
+            runtime.close_publishers()
+        self.assertTrue(all(client.transport.close.call_count == 1 for client in clients))
 
     def test_refresh_closes_http_session_on_success_and_error(self):
         class Credentials:
@@ -98,7 +76,7 @@ class RemainingActivityResources(unittest.TestCase):
         executor.shutdown.assert_called_once()
         self.assertFalse(runtime._publishers)
 
-    def test_excel_direct_closes_workbook_even_when_selection_fails(self):
+    def test_excel_engine_closes_workbook_even_when_selection_fails(self):
         workbook = MagicMock()
         workbook.sheetnames = ['Sheet']
         with tempfile.TemporaryDirectory() as directory, patch('openpyxl.load_workbook', return_value=workbook):
@@ -146,7 +124,7 @@ class RemainingActivityResources(unittest.TestCase):
                     check(state['output'])
                 finally: await manager.stop(session)
             asyncio.run(debug())
-            for index, build in enumerate((raw_python_files, engine_python_files)):
+            for index, build in enumerate((engine_python_files,)):
                 archive = Path(directory) / f'excel-{index}.pyifpkg'
                 with zipfile.ZipFile(archive, 'w') as package:
                     for name, body in build(project.model_dump(), {'local': []}).items(): package.writestr(name, body)
@@ -160,17 +138,17 @@ class RemainingActivityResources(unittest.TestCase):
                 check(json.loads(result.stdout))
             runtime.close_publishers()
 
-    def test_direct_pubsub_pull_closes_transport_on_success_and_error(self):
+    def test_engine_pubsub_pull_closes_transport_on_success_and_error(self):
         for fail in (False, True):
             client = MagicMock()
             client.subscription_path.return_value = 'projects/demo/subscriptions/sub'
             client.pull.return_value = types.SimpleNamespace(received_messages=[])
             if fail: client.pull.side_effect = RuntimeError('pull failed')
-            with patch('google.cloud.pubsub_v1.SubscriberClient', return_value=client):
+            with patch('google.cloud.pubsub_v1.SubscriberClient', __name__='SubscriberClient',return_value=client):
                 if fail:
-                    with self.assertRaises(RuntimeError): asyncio.run(connectors.pubsub('pull', {'projectId': 'demo'}, {'subscription': 'sub'}, None))
-                else: self.assertEqual(asyncio.run(connectors.pubsub('pull', {'projectId': 'demo'}, {'subscription': 'sub'}, None))['count'], 0)
-            client.transport.close.assert_called_once()
+                    with self.assertRaises(RuntimeError): asyncio.run(EngineMessaging().call('pubsub', 'pull', {'projectId': 'demo'}, {'subscription': 'sub'}, None))
+                else: self.assertEqual(asyncio.run(EngineMessaging().call('pubsub', 'pull', {'projectId': 'demo'}, {'subscription': 'sub'}, None))['count'], 0)
+            client.close.assert_called_once()
 
     def rabbit(self):
         connection = MagicMock()
@@ -300,26 +278,23 @@ class RemainingActivityResources(unittest.TestCase):
         child.kill.assert_called_once()
         child.wait.assert_awaited_once()
 
-    def test_resource_fixes_are_packaged_in_both_archive_formats(self):
+    def test_resource_fixes_are_packaged_in_engine_archive(self):
         project = {'id': 'resources', 'name': 'Resources', 'resources': [], 'schemas': [], 'tasks': [{
             'id': 'main', 'name': 'Main', 'kind': 'subtask', 'groups': [], 'transitions': [],
             'activities': [dict(id=kind, name=kind, type=kind, config={'operation': operation}) for kind, operation in
                 [('amqp', 'get'), ('pubsub', 'publish'), ('excel', 'read'), ('java', 'invoke')]]}]}
         project['tasks'][0]['transitions'] = [dict(id=str(i), source=a, target=b)
             for i, (a, b) in enumerate(zip(('amqp', 'pubsub', 'excel'), ('pubsub', 'excel', 'java')))]
-        for build, prefix in ((raw_python_files, 'application/native/'), (engine_python_files, 'application/engine/')):
-            files = build(project, {'local': []})
-            for name in (('amqp.py',) if build is raw_python_files else ('amqp.py', 'google_pubsub.py')):
-                expected = (Path(__file__).parents[1] / 'app' / name).read_text(encoding='utf-8')
-                if build is raw_python_files and name == 'amqp.py':
-                    expected = expected.replace('from .observability import inject_messaging',
-                                                'from ..observability import inject_messaging')
-                self.assertEqual(files[prefix + name].decode().replace('\r\n', '\n'), expected)
-            with tempfile.TemporaryDirectory() as directory:
-                for name, body in files.items():
-                    path = Path(directory) / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(body)
-                result = subprocess.run([sys.executable, '-c', 'import application.main'], cwd=directory,
-                    capture_output=True, text=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
+        (build, prefix) = (engine_python_files, 'application/engine/')
+        files = build(project, {'local': []})
+        for name in (('amqp.py', 'google_pubsub.py')):
+            expected = (Path(__file__).parents[1] / 'app' / name).read_text(encoding='utf-8')
+            self.assertEqual(files[prefix + name].decode().replace('\r\n', '\n'), expected)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, body in files.items():
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+            result = subprocess.run([sys.executable, '-c', 'import application.main'], cwd=directory,
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)

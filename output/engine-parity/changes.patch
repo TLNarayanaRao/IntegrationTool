@@ -1,0 +1,440 @@
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -431,8 +431,8 @@
+     </svg>
+   );
+ }
+-const ResourceVendorIcon = ({ type }: { type: string }) => {
+-  const src = connectionIconUrl(type);
++const ResourceVendorIcon = ({ type, role }: { type: string; role?: string }) => {
++  const src = connectionIconUrl(type, role);
+   return src ? <img className={`resource-vendor-icon resource-${type}`} src={src} alt=""/> : <Database/>;
+ };
+ const packs: { name: string; icon: any; items: Def[] }[] = [
+@@ -4491,7 +4491,7 @@
+                     onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "resource", id: r.id, path: packagePath(r.package_path), x: e.clientX, y: e.clientY }); }}
+                     onClick={() => navigateTo({ kind: "resource", id: r.id })}
+                   >
+-                    <ResourceVendorIcon type={r.type}/>
++                    <ResourceVendorIcon type={r.type} role={r.config?.connectorMode}/>
+                     <span className="explorer-item-name" title={r.name}>{r.name}</span>
+                     <small>{r.type}</small>
+                   </button>
+@@ -8411,7 +8411,7 @@
+   const resolvedConfig = runtimeResource().config;
+   const nameError = validateName?.(draft.name || "");
+   return <ModalLayer className="modal-backdrop"><div className="runtime-modal connection-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-connection-dialog-title">
+-    <header><span className="connection-dialog-title"><Cable/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
++    <header><span className="connection-dialog-title"><ResourceVendorIcon type={type} role={draft.config?.connectorMode}/><span><b id="shared-connection-dialog-title">{initial ? "Edit" : "Create"} {type === "sap" ? "SAP ECC" : type === "snowflake" ? "Snowflake JDBC" : type === "trading_partner" ? "Trading Partner" : type === "sap_tid" ? "SAP TID" : type.toUpperCase()} shared connection</b><small>{reviewEnvironment ? `Test environment: ${reviewEnvironment}` : initial ? "Update the reusable project connection" : "Reusable across every task in this project"}</small></span></span><span className="connection-header-actions">{navigation && <EditorNavigation actions={navigation} isDirty={() => JSON.stringify(draft) !== JSON.stringify(originalDraft.current)}/>}{type === "sap" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchIdocs} disabled={idocLoading}><Download/> {idocLoading ? "Retrieving…" : "Retrieve IDoc types"}</button>}{type === "snowflake" && <button type="button" className="browse-properties retrieve-idocs" onClick={fetchSnowflakeEntities} disabled={snowflakeLoading}><Download/> {snowflakeLoading ? "Retrieving…" : "Retrieve entities"}</button>}<button aria-label="Close" onClick={onClose}>×</button></span></header>
+     <main>
+       <label>Name<input value={draft.name} aria-invalid={!!nameError} onChange={(event) => setDraft({ ...draft, name: event.target.value })}/>{nameError && <small className="endpoint-setup-error" role="alert">{nameError}</small>}</label>
+       {target && <section className="connection-property-picker">
+--- a/frontend/src/studioIcons.ts
++++ b/frontend/src/studioIcons.ts
+@@ -28,7 +28,9 @@
+ }
+ 
+ const connectionIcons: Record<string, string> = {
+-  http: "http.png", ftp: "ftp.png", sftp: "sftp.png", ems: "ems.png",
++  http: "http.png", http_client: "http-request.svg", http_server: "http-listener.svg",
++  ftp: "ftp.png", sftp: "sftp.png", ems: "ems-queue-receiver.svg",
++  trading_partner: "trading-partner.svg",
+   jms: "jms-connection.svg", jdbc: "JDBC-Query.png", snowflake: "snowflake.svg",
+ };
+ const vendorIcons: Record<string, string> = {
+@@ -36,10 +38,10 @@
+   sap: "sap.svg", sap_tid: "sap.svg",
+ };
+ 
+-// Shared by the connection creation menu and Project Explorer. Bundled SVGs
++// Shared by the connection menu, editor and Project Explorer. Bundled SVGs
+ // use content-based URLs, so an older public copy cannot mask a new drawing.
+-export function connectionIconUrl(type: string): string | undefined {
+-  const key = ["http_client", "http_server"].includes(type) ? "http" : type;
++export function connectionIconUrl(type: string, role?: string): string | undefined {
++  const key = type === "http" && (role === "client" || role === "server") ? `http_${role}` : type;
+   if (vendorIcons[key]) return `/vendor-logos/${vendorIcons[key]}`;
+   return connectionIcons[key] ? activityIconUrl(connectionIcons[key]) : undefined;
+ }
+--- a/frontend/src/popup-enhancements.css
++++ b/frontend/src/popup-enhancements.css
+@@ -35,6 +35,7 @@
+ .connection-dialog { width: min(760px, 94vw); height: min(90vh, 820px); }
+ .connection-dialog > header { min-height: 58px; padding-inline: 20px; }
+ .connection-dialog-title { display: flex; align-items: center; gap: 11px; min-width: 0; }
++.connection-dialog-title > img.resource-vendor-icon { width: 30px !important; height: 30px !important; object-fit: contain; flex: none; }
+ .connection-dialog-title > svg { width: 24px; height: 24px; padding: 4px; color: var(--accent); border: 1px solid color-mix(in srgb,var(--accent) 50%,var(--line)); border-radius: 8px; background: color-mix(in srgb,var(--accent) 12%,transparent); }
+ .connection-dialog-title > span { display: flex; flex-direction: column; gap: 3px; }
+ .connection-dialog-title small { color: var(--muted); font-size: 9px; font-weight: 400; }
+--- /dev/null
++++ b/frontend/src/assets/activity-icons/trading-partner.svg
+@@ -0,0 +1,8 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
++  <title>Trading partner</title>
++  <rect x="2" y="3" width="44" height="42" rx="10" fill="#142c49" stroke="#73c9ef" stroke-width="2"/>
++  <path d="M8 15h22l-5-5m5 5-5 5" fill="none" stroke="#7be8ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
++  <path d="M40 33H18l5-5m-5 5 5 5" fill="none" stroke="#72edb6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
++  <circle cx="38" cy="15" r="4" fill="#7be8ff"/>
++  <circle cx="10" cy="33" r="4" fill="#72edb6"/>
++</svg>
+--- a/frontend/tests/icon-consistency.test.mjs
++++ b/frontend/tests/icon-consistency.test.mjs
+@@ -66,7 +66,12 @@
+     assert(url,type);
+     assert(fs.existsSync(new URL(url.startsWith('/bundled/')?'src/assets/activity-icons/'+url.slice(9):'public'+url,root)),`${type}: ${url}`);
+   }
+-  assert.equal(icons.connectionIconUrl('http_server'),icons.connectionIconUrl('http'));
+-  assert.equal(icons.connectionIconUrl('http_client'),icons.connectionIconUrl('http'));
+-  for(const type of ['jms','snowflake']) assert(icons.connectionIconUrl(type).startsWith('/bundled/'));
++  for (const role of ['server','client']) {
++    assert.equal(icons.connectionIconUrl('http',role),icons.connectionIconUrl('http_'+role));
++    assert.notEqual(icons.connectionIconUrl('http',role),icons.connectionIconUrl('http'));
++  }
++  assert.equal(icons.connectionIconUrl('http','both'),icons.connectionIconUrl('http'));
++  assert.equal(icons.connectionIconUrl('ems'),'/bundled/ems-queue-receiver.svg');
++  for(const type of ['jms','snowflake','trading_partner']) assert(icons.connectionIconUrl(type).startsWith('/bundled/'));
++  assert.match(read('src/main.tsx'),/connection-dialog-title"><ResourceVendorIcon type=\{type\} role=\{draft.config\?\.connectorMode\}/);
+ });
+--- a/backend/app/raw_python_support/engine_main.py
++++ b/backend/app/raw_python_support/engine_main.py
+@@ -12,13 +12,13 @@
+ import json
+ import logging
+ import os
+-from pathlib import Path
+ from typing import Any
+ 
+ from .engine.models import effective_event_activities
+ from .engine.flow_intake import event_available as _event_available, timer_repeat
+ from .engine.runtime import WorkflowRuntime
+ from .engine.sap import sap_adapter
++from .diagnostics import deployment_overrides
+ from .project import DEFAULT_ENVIRONMENT, PACKAGED_ENVIRONMENTS, build_project
+ 
+ 
+@@ -29,14 +29,7 @@
+ 
+ 
+ def _secrets() -> dict[str, Any]:
+-    values: dict[str, Any] = {}
+-    source = os.environ.get('MINA_SECRET_FILE')
+-    if source:
+-        values.update(json.loads(Path(source).read_text(encoding='utf-8')))
+-    inline = os.environ.get('MINA_SECRET_VALUES')
+-    if inline:
+-        values.update(json.loads(inline))
+-    return values
++    return deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+ 
+ 
+ def prepare(environment: str):
+@@ -94,15 +87,24 @@
+     return capture['last'] if raw_output else result.output
+ 
+ 
+-async def _drain_background() -> None:
++async def _drain_background(*, cancel=False) -> None:
+     # Finite command-line runs must allow scheduled background work to finish
+     # before asyncio closes their event loop.
+     while RUNTIME._detached_runs:
+-        await asyncio.gather(*tuple(RUNTIME._detached_runs), return_exceptions=True)
++        jobs = tuple(RUNTIME._detached_runs)
++        if cancel:
++            for job in jobs:
++                if not job.done() and not job.cancelling():
++                    job.cancel()
++        await asyncio.gather(*jobs, return_exceptions=True)
+ 
+ 
+ async def _run_cli_task(task_id, payload, environment, raw_output=False):
+-    result = await run_task(task_id, payload, environment, raw_output=raw_output)
++    try:
++        result = await run_task(task_id, payload, environment, raw_output=raw_output)
++    except BaseException:
++        await _drain_background(cancel=True)
++        raise
+     await _drain_background()
+     return result
+ 
+@@ -131,7 +133,7 @@
+             max_error_rate=args.max_error_rate, max_p95_ms=args.max_p95_ms,
+             max_memory_growth_mb=args.max_memory_growth_mb)
+     finally:
+-        await _drain_background()
++        await _drain_background(cancel=bool(asyncio.current_task().cancelling()))
+ 
+ 
+ def _listener_context(project, task, resources, properties, environment: str) -> dict:
+@@ -139,7 +141,7 @@
+             'project': project, 'runtime': RUNTIME, 'logs': [], 'activities': {},
+             'tasks': {task.id: {'name': task.name, 'activities': {}}},
+             'context': {'taskId': task.id, 'activityId': '', 'environment': environment},
+-            'transport': {}}
++            'transport': {}, '_deliveryScope': set()}
+ 
+ 
+ async def _receive_forever(project, task, event, environment: str) -> None:
+@@ -150,8 +152,12 @@
+     sap = event.type == 'sap'
+     resource = resources.get(cfg.get('resourceId')) if sap else None
+     sap_cfg = {**RUNTIME.resolve(resource.config, context), **cfg} if resource else cfg
+-    try:
+-        workers = max(1, min(64, int(sap_cfg.get('maxConcurrentIdocs') or sap_cfg.get('maximumConnections') or sap_cfg.get('connectionCount') or 8))) if sap else 1
++    source = str(sap_cfg.get('messagingSource') or '').strip().lower().replace(' ', '')
++    native_sap = sap and (cfg.get('operation') != 'idoc_listener' or source in
++                          ('', 'nomessaging', 'direct', 'sapjcorfc/idoc_inbound_asynchronous'))
++    parallel_idocs = native_sap and cfg.get('operation') == 'idoc_listener'
++    try:
++        workers = max(1, min(64, int(sap_cfg.get('maxConcurrentIdocs') or sap_cfg.get('maximumConnections') or sap_cfg.get('connectionCount') or 8))) if parallel_idocs else 1
+     except (TypeError, ValueError):
+         workers = 8
+     receive_lock = asyncio.Lock()
+@@ -169,21 +175,24 @@
+                         output = await RUNTIME.execute_with_policy(event, context)
+                 else:
+                     output = await RUNTIME.execute_with_policy(event, context)
+-                retry_delay = 1.0
+                 if event.type == 'file':
+                     from .engine.file_operations import file_poll_events
+                     output, seen_files = file_poll_events(output, cfg, seen_files)
+                 if not _event_available(output):
+                     await asyncio.sleep(max(.1, float(cfg.get('pollInterval') or 1)) if event.type in ('file', 'basic') else .1)
+                     continue
+-                if sap and isinstance(output, dict):
++                if native_sap and isinstance(output, dict):
+                     delivery_id = output.pop('_sapDeliveryId', None)
+                     listener_key = output.pop('_sapListenerKey', None)
+                     transport = {'deliveryId': delivery_id, 'listenerKey': listener_key,
+                                  'functionName': output.get('functionName'), 'operation': event.config.get('operation'),
+                                  'invocationProtocol': output.get('invocationProtocol')}
+-                result = await RUNTIME.run(task, output, resources, properties, event.id, project,
+-                                           event_output=output, transport=transport)
++                try:
++                    result = await RUNTIME.run(task, output, resources, properties, event.id, project,
++                                               event_output=output, transport=transport,
++                                               delivery_scope=context['_deliveryScope'])
++                finally:
++                    await RUNTIME.release_delivery_scope(context['_deliveryScope'])
+                 if delivery_id and listener_key and not transport.get('completed'):
+                     protocol = str(transport.get('invocationProtocol') or 'Request/Reply').lower().replace('-', '').replace('/', '')
+                     needs_reply = transport['operation'] == 'rfc_bapi_listener' and protocol in ('requestreply', 'srfc')
+@@ -192,6 +201,14 @@
+                     if needs_reply and result.status == 'completed':
+                         LOG.error('RFC/BAPI request completed without a Reply from RFC/BAPI activity and was rolled back')
+                 _record(result)
++                if result.status != 'completed' and event.type not in ('timer', 'file'):
++                    # A poisoned message can be redelivered immediately after recovery.
++                    await asyncio.sleep(retry_delay)
++                    retry_delay = min(30.0, retry_delay * 2)
++                    continue
++                retry_delay = 1.0
++                if native_sap and isinstance(output, dict) and output.get('mock'):
++                    await asyncio.sleep(.1)
+                 if event.type == 'timer':
+                     repeat, delay = timer_repeat(cfg)
+                     if not repeat: return
+@@ -203,17 +220,21 @@
+                     sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
+                 raise
+             except Exception:
++                await RUNTIME.release_delivery_scope(context['_deliveryScope'])
+                 if delivery_id and listener_key and not transport.get('completed'):
+                     try: sap_adapter.acknowledge_idoc(listener_key, delivery_id, False)
+                     except Exception: LOG.exception('SAP rollback failed')
+                 LOG.exception('%s listener failed; retrying in %s seconds', event.name, retry_delay)
+                 await asyncio.sleep(retry_delay)
+                 retry_delay = min(30.0, retry_delay * 2)
++            finally:
++                if context['_deliveryScope']:
++                    await RUNTIME.release_delivery_scope(context['_deliveryScope'])
+ 
+     try:
+         await _run_starter_jobs(worker(index) for index in range(workers))
+     finally:
+-        if sap:
++        if native_sap:
+             try: sap_adapter.stop_listener(sap_cfg)
+             except Exception: LOG.exception('SAP listener shutdown failed')
+ 
+@@ -268,8 +289,10 @@
+     if http_listeners: jobs.append(_serve_http(project, http_listeners, environment_name))
+     try:
+         await _run_starter_jobs(jobs)
+-    finally:
+-        await _drain_background()
++    except BaseException:
++        await _drain_background(cancel=True)
++        raise
++    await _drain_background()
+     if os.environ.get('MINA_DEPLOYMENT_ID'):
+         await asyncio.Event().wait()
+ 
+--- a/docs/PYTHON_EXPORT.md
++++ b/docs/PYTHON_EXPORT.md
+@@ -9,6 +9,14 @@
+ The archive contains readable Python task modules, a Control Plane manifest and legal notices. It does not need a Studio checkout. The engine evaluates mappings, branches, loops and fault handlers at runtime. It does not generate independent per-task Python state machines.
+ 
+ The standard `.mpkg` and `.ear` exports remain available. Python archives require separately licensed vendor drivers where the underlying connection needs them (for example SAP JCo or JMS/EMS). A Python source package does not replace those vendor libraries.
++
++## Deployment overrides and shutdown
++
++Use a UTF-8 JSON object in `MINA_SECRET_FILE` or `MINA_SECRET_VALUES`. Inline values take precedence over the file, followed by individual environment variables and packaged defaults. Run `python orders.pympkg --check` before activation. Preflight validates the override object even when the application has no file references. The generated `application.config.deployment_overrides(file, inline)` helper uses the same rules.
++
++Engine Python releases unsettled deliveries before retrying a failed listener job. Consecutive failed message jobs wait 1, 2, 4, 8, 16 and then 30 seconds between attempts. Successful processing resets that delay. Activity retry settings still govern retries within each job. Native IDoc listeners support multiple workers. Broker-backed IDoc and RFC listeners use one receive loop per starter.
++
++Successful finite command-line runs wait for spawned work to finish. Failure or cancellation of the application cancels and joins pending background jobs before the event loop exits.
+ 
+ ## JMS and EMS request and reply
+ 
+--- a/backend/tests/test_ai_build_assets.py
++++ b/backend/tests/test_ai_build_assets.py
+@@ -859,9 +859,12 @@
+                     with patch.object(runtime, 'messaging', side_effect=fail_publish):
+                         executed = await runtime.run(starter, {}, resources, properties, project=project)
+                     self.assertEqual(executed.status, 'failed')
+-                    self.assertEqual(len(runtime.acknowledgements), 1)
++                    self.assertFalse(runtime.acknowledgements)
+                     self.assertNotIn('Confirm-EMS-Message', executed.activity_outputs)
+-                    return
++                    # The failed job must release the original order for retry.
++                    queued = [m for key, queue in runtime.messages.items() if key.startswith('ems:') for m in queue]
++                    self.assertEqual([m['data'] for m in queued], [payload])
++                    self.assertTrue(queued[0]['redelivered'])
+                 executed = await runtime.run(starter, {}, resources, properties, project=project)
+                 self.assertEqual(executed.status, 'completed', executed.logs)
+                 self.assertTrue(executed.output['confirmed'])
+--- a/backend/tests/test_unified_python_export.py
++++ b/backend/tests/test_unified_python_export.py
+@@ -100,6 +100,66 @@
+ asyncio.run(check())
+ """)
+ 
++    def test_deployment_overrides_match_preflight_even_without_external_files(self):
++        self.invoke('-c', """
++import os
++from pathlib import Path
++from application.config import deployment_overrides, environment
++from application.diagnostics import check_runtime
++path=Path('overrides.json')
++path.write_text('{"QA_NUMBER": 12, "QA_BOOL": false}',encoding='utf-8-sig')
++os.environ['MINA_SECRET_FILE']=str(path)
++os.environ['MINA_SECRET_VALUES']='{"QA_NUMBER": 14}'
++assert deployment_overrides(str(path),os.environ['MINA_SECRET_VALUES'])['QA_NUMBER']==14
++values,_=environment('qa')
++assert values['QA_NUMBER']==14 and values['QA_BOOL'] is False
++for bad in ('[["QA_NUMBER", 16]]', '{"test":"sensitive"'):
++    os.environ['MINA_SECRET_VALUES']=bad
++    report=check_runtime('qa')
++    assert not report['ready'] and 'sensitive' not in str(report)
++    try: environment('qa')
++    except ValueError as e: assert str(e)=='MINA_SECRET_VALUES must provide a readable JSON object'
++    else: raise AssertionError('non-object override accepted')
++""")
++
++    def test_exported_listener_backoff_and_shutdown(self):
++        self.invoke('-c', """
++import asyncio
++from types import SimpleNamespace
++from unittest.mock import patch
++from application import main as m
++async def check():
++    project = m.prepare('qa')
++    task = project.tasks[0]
++    event = SimpleNamespace(type='sap', id='s', name='Inbound',
++        config={'operation':'idoc_listener', 'messagingSource':'Kafka', 'maxConcurrentIdocs':8})
++    released, delays = [], []
++    async def receive(event, ctx):
++        token = m.RUNTIME.register_acknowledgement('kafka', 'record', release=lambda: released.append(1))
++        delivery = {'received': True, 'ackId': token}
++        m.RUNTIME.track_delivery(ctx['_deliveryScope'], delivery, managed=True)
++        return delivery
++    async def failed(*args, **kwargs):
++        return SimpleNamespace(status='failed', logs=[])
++    async def sleep(delay):
++        assert not m.RUNTIME.acknowledgements
++        delays.append(delay)
++        if len(delays) == 2: raise asyncio.CancelledError()
++    with patch.object(m.RUNTIME, 'execute_with_policy', receive), patch.object(m.RUNTIME, 'run', failed), patch.object(asyncio,'sleep',sleep):
++        try: await m._receive_forever(project, task, event, 'qa')
++        except asyncio.CancelledError: pass
++    assert delays == [1,2] and released == [1,1], (delays,released)
++    async def fail(*args, **kwargs): raise ValueError('controlled')
++    job = asyncio.create_task(asyncio.Event().wait())
++    m.RUNTIME._detached_runs.add(job)
++    job.add_done_callback(m.RUNTIME._detached_runs.discard)
++    with patch.object(m,'run_task',fail):
++        try: await m._run_cli_task('echo', {}, 'qa')
++        except ValueError: pass
++    assert job.cancelled() and not m.RUNTIME._detached_runs
++asyncio.run(check())
++""")
++
+     def test_raw_cli_and_qualification_gate(self):
+         self.assertEqual(json.loads(self.invoke('run.py','--task','echo','--input','[2,3]','--raw-output')), [2,3])
+         report = json.loads(self.invoke('run.py','--qualify-task','echo','--iterations','6',
+--- a/backend/app/raw_python.py
++++ b/backend/app/raw_python.py
+@@ -1503,6 +1503,7 @@
+     ).encode('utf-8')
+     files['application/config.py'] = (
+         '"""Inspect packaged profiles and resolve typed deployment overrides."""\n'
++        'from .diagnostics import deployment_overrides\n'
+         'from .main import prepare\n'
+         'from .project import DEFAULT_ENVIRONMENT, PACKAGED_ENVIRONMENTS, build_project\n\n'
+         '_project = build_project()\n'
+--- a/backend/app/raw_python_support/diagnostics.py
++++ b/backend/app/raw_python_support/diagnostics.py
+@@ -33,20 +33,25 @@
+     return shutil.which('java')
+ 
+ 
+-def _path_values(environment: str) -> dict[str, Any]:
+-    values = {**PATH_PROPERTIES[environment]}
++def deployment_overrides(file: str, inline: str) -> dict[str, Any]:
++    """Apply file first and inline last. Keep secret values out of diagnostics."""
+     overrides = {}
+-    for name in ('MINA_SECRET_FILE', 'MINA_SECRET_VALUES'):
+-        source = os.environ.get(name)
++    for name, source in (('MINA_SECRET_FILE', file), ('MINA_SECRET_VALUES', inline)):
+         if not source:
+             continue
+         try:
+-            supplied = json.loads(Path(source).read_text(encoding='utf-8') if name.endswith('_FILE') else source)
++            supplied = json.loads(Path(source).read_text(encoding='utf-8-sig') if name.endswith('_FILE') else source)
+             if not isinstance(supplied, dict):
+                 raise ValueError()
+         except (OSError, ValueError):
+             raise ValueError(f'{name} must provide a readable JSON object') from None
+         overrides.update(supplied)
++    return overrides
++
++
++def _path_values(environment: str) -> dict[str, Any]:
++    values = {**PATH_PROPERTIES[environment]}
++    overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+     for key in PATH_PROPERTY_KEYS[environment]:
+         if key in overrides or key in os.environ:
+             values[key] = overrides.get(key, os.environ.get(key))
+@@ -78,11 +83,8 @@
+         checks.append({'name': 'Java runtime', 'kind': 'executable', 'ok': bool(java), 'found': java,
+                        'required': ['java'], 'install': 'Set MINA_JAVA to a Java executable or provision Java on PATH.'})
+     declared_keys = {key for keys in PATH_PROPERTY_KEYS.values() for key in keys}
+-    paths_use_properties = any(
+-        match.startswith('properties.') or match in declared_keys
+-        for path in EXTERNAL_FILES for match in PATH_REFERENCE.findall(path))
+     try:
+-        values = _path_values(environment) if paths_use_properties else {}
++        values = _path_values(environment)
+     except ValueError as error:
+         checks.append({'name': 'Deployment overrides', 'kind': 'environment', 'ok': False,
+                        'required': [], 'found': None, 'install': str(error)})
+--- a/backend/app/http_transport.py
++++ b/backend/app/http_transport.py
+@@ -657,6 +657,7 @@
+                     if temporary:
+                         try:
+                             if boolean(cfg.get('overwriteResponseFile')):temporary.replace(target)
++                            elif os.name == 'nt':temporary.rename(target)
+                             else:os.link(temporary,target)
+                         except FileExistsError:
+                             raise HTTPFault('Response file already exists','HTTP_CONFIGURATION',400) from None

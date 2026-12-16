@@ -17,7 +17,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / 'frontend/public/samples/file-batch-readers.json'
-MODES = ('run', 'debug', 'python-direct', 'python-engine')
+MODES = ('run', 'debug', 'python-engine')
 BATCH_SIZE = 8
 PAYLOAD = b'x' * (256 * 1024)
 CASES = (

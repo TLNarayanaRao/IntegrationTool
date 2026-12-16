@@ -240,5 +240,5 @@ python scripts/flow-throughput.py --family mapper --mode run --records 100000 --
 python scripts/flow-throughput.py --family transformer --mode run --records 100000 --deadline 600 --output tmp/transformer-run.json --diagnostics tmp/transformer-run-logs
 ```
 
-Repeat each with `debug`, `python-direct` and `python-engine` and fresh output paths.
+Repeat each with `debug` and `python-engine` and fresh output paths.
 No broker or network service is required. Keep temporary generated files out of Git.

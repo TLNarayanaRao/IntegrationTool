@@ -78,8 +78,7 @@ the main payload through. At its concurrency limit it waits for a slot first.
 
 Debug steps over routed groups and shows their execution logs. Use the
 engine-backed Python archive for routed groups, Pick First, and configured
-scope variables or fault handlers. The direct Python archive supports plain
-scopes, sequential batching, and isolated retries on qualifying graphs.
+scope variables or fault handlers. Engine Python also supports plain scopes, sequential batching and isolated retries.
 Critical sections coordinate within one runtime. JDBC transactions use one
 connection. Scope-local event handlers and distributed transactions are
 outside this group model.

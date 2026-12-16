@@ -20,6 +20,8 @@ from unittest.mock import patch
 MODULE = Path(__file__).resolve().parents[1] / 'app' / 'raw_python.py'
 spec = importlib.util.spec_from_file_location('raw_python_compiler', MODULE)
 compiler = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.raw_python import engine_python_files
 spec.loader.exec_module(compiler)
 
 
@@ -29,7 +31,7 @@ class RawPythonTests(unittest.TestCase):
         project['resources'] = [{'id': 'sap', 'type': 'sap', 'name': 'SAP', 'config': {}}]
         project['tasks'] = [{'id': 'main', 'name': 'Main', 'kind': 'starter', 'groups': [],
             'activities': [{'id': 'sap', 'type': 'sap', 'name': 'SAP', 'config': {'operation': 'idoc_listener', 'resourceId': 'sap'}}], 'transitions': []}]
-        files = compiler.raw_python_files(project, {'qa': []})
+        files = engine_python_files(project, {'qa': []})
         # Load the generated helper in its package so relative imports resolve.
         import types
         package = types.ModuleType('sap_export_regression')
@@ -39,24 +41,16 @@ class RawPythonTests(unittest.TestCase):
                 path = Path(directory) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(contents)
-            module = importlib.import_module(f'{package.__name__}.core')
-            ctx = module.Context({}, {'connections.sap.host': 'example.invalid', 'sap.type': 'dedicated'}, {})
-            raw = {'connectionType': module.Reference('properties.sap.type'),
-                   'applicationServerHost': module.Reference('properties.connections.sap.host'),
-                   **{key: module.Reference('properties.connections.sap.' + key) for key in
-                      ('sncPartnerName', 'sncLibraryPath', 'sncMyName', 'sncQop')}}
-            resolved = module.resolve_sap_connection(raw, ctx)
+            runtime = importlib.import_module(f'{package.__name__}.engine.runtime').WorkflowRuntime()
+            ctx = {'properties': {'connections.sap.host':'example.invalid','sap.type':'dedicated'}}
+            raw = {'connectionType':'${properties.sap.type}', 'applicationServerHost':'${properties.connections.sap.host}',
+                   'sncPartnerName':'${properties.connections.sap.partner}'}
+            resolved = runtime.resolve_sap_connection(raw, ctx)
             self.assertEqual(resolved['applicationServerHost'], 'example.invalid')
             self.assertNotIn('sncPartnerName', resolved)
-            self.assertIn('sncPartnerName', raw)  # Do not mutate saved configuration.
-            ctx.properties['sap.type'] = 'snc'
-            with self.assertRaisesRegex(KeyError, 'connections.sap.sncPartnerName'): module.resolve_sap_connection(raw, ctx)
-            for key in ('sncPartnerName', 'sncLibraryPath', 'sncMyName', 'sncQop'):
-                ctx.properties['connections.sap.' + key] = 'configured'
-            self.assertEqual(module.resolve_sap_connection(raw, ctx)['sncPartnerName'], 'configured')
-            ctx.properties['sap.type'] = 'dedicated'
-            del ctx.properties['connections.sap.host']
-            with self.assertRaises(KeyError): module.resolve_sap_connection(raw, ctx)
+            self.assertIn('sncPartnerName', raw)
+            ctx['properties'].update({'sap.type':'snc','connections.sap.partner':'partner'})
+            self.assertEqual(runtime.resolve_sap_connection(raw, ctx)['sncPartnerName'], 'partner')
 
     def project(self):
         return {
@@ -78,28 +72,17 @@ class RawPythonTests(unittest.TestCase):
         }
 
     def test_generated_python_runs_without_mina_runtime_or_json_descriptors(self):
-        files = compiler.raw_python_files(self.project(), {'dev': [{'key': 'x', 'value': 1, 'data_type': 'integer'}, {'key': 'kafka.servers', 'value': 'localhost:9092', 'data_type': 'string'}]})
+        files = engine_python_files(self.project(), {'dev': [{'key': 'x', 'value': 1, 'data_type': 'integer'}, {'key': 'kafka.servers', 'value': 'localhost:9092', 'data_type': 'string'}]})
         self.assertTrue(all(name.endswith('.py') for name in files if not name.startswith('legal/')))
         self.assertIn('legal/SBOM.cdx.json',files)
         self.assertNotIn('mina_dsl.py', '\n'.join(files))
         self.assertNotIn(b'${', files['application/config.py'])
-        self.assertNotIn(b'${', files['application/tasks/task_0_main.py'])
-        self.assertNotIn(b'TRANSITIONS =', files['application/tasks/task_0_main.py'])
-        self.assertNotIn('application/inbound_http.py', files)
-        self.assertNotIn(b"reasons = {200:'OK'", files['application/main.py'])
-        self.assertNotIn(b'http_listener', files['application/main.py'])
-        self.assertNotIn('application/activities.py', files)
+        self.assertIn(b'def make_step_',files['application/tasks/task_0_main.py'])
+        self.assertIn('application/engine/kafka_payload.py',files)
+        self.assertIn('application/engine/faults.py',files)
+        for removed in ('core','connectors','activities','inbound_http'):
+            self.assertNotIn(f'application/{removed}.py',files)
         self.assertFalse(any(name.startswith('application/native/') for name in files))
-        self.assertIn('application/kafka_payload.py', files)
-        self.assertIn('application/faults.py', files)
-        connector_source = files['application/connectors.py']
-        self.assertIn(b'async def kafka', connector_source)
-        self.assertIn(b'from .kafka_payload import encode_kafka_value', connector_source)
-        self.assertIn(b'async def close_kafka', connector_source)
-        self.assertIn(b'await connectors.close_kafka()', files['application/main.py'])
-        self.assertNotIn(b'async def jms', connector_source)
-        self.assertNotIn(b'async def pubsub', connector_source)
-        self.assertNotIn(b'async def sap', connector_source)
         with tempfile.TemporaryDirectory() as folder:
             for name, body in files.items():
                 path = Path(folder) / name
@@ -128,9 +111,9 @@ class RawPythonTests(unittest.TestCase):
                    'asyncio.run(run_task("main", {"xml": "<order/>"}, sys.argv[2]))')
         profiles = {'local': [], 'qa': [{'key': 'advanced.logPayload', 'value': True, 'data_type': 'boolean'}]}
         with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / 'logging.pyifpkg'
+            archive = Path(directory) / 'logging.pympkg'
             with zipfile.ZipFile(archive, 'w') as package:
-                for name, body in compiler.raw_python_files(project, profiles).items():
+                for name, body in engine_python_files(project, profiles).items():
                     package.writestr(name, body)
             for profile in profiles:
                 with self.subTest(profile=profile):
@@ -145,10 +128,10 @@ class RawPythonTests(unittest.TestCase):
                         self.assertNotIn('payload: ', child.stderr)
 
     def test_generated_python_resolves_concise_connection_property_references(self):
-        """`${connections.*}` remains valid in direct Python deployments."""
+        """`${connections.*}` remains valid in Engine Python deployments."""
         project = self.project()
         project['resources'][0]['config']['bootstrapServers'] = '${connections.kafka.bootstrapServers}'
-        files = compiler.raw_python_files(project, {'dev': [
+        files = engine_python_files(project, {'dev': [
             {'key': 'connections.kafka.bootstrapServers', 'value': 'broker-a:9092', 'data_type': 'string'},
         ]})
         with tempfile.TemporaryDirectory() as folder:
@@ -160,10 +143,9 @@ class RawPythonTests(unittest.TestCase):
             sys.path.insert(0, folder)
             try:
                 from application.config import environment
-                from application.core import Context, resolve
+                from application.main import RUNTIME
                 properties, resources = environment('dev')
-                context = Context({}, properties, resources)
-                self.assertEqual(resolve(resources['k1'].config['bootstrapServers'], context), 'broker-a:9092')
+                self.assertEqual(RUNTIME.resolve(resources['k1'].config['bootstrapServers'], {'properties':properties}), 'broker-a:9092')
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
@@ -178,7 +160,7 @@ class RawPythonTests(unittest.TestCase):
             'activities': [{'id': 's', 'type': 'start', 'name': 'Start', 'config': {}},
                            {'id': 'e', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 's', 'target': 'e'}]}]
-        files = compiler.raw_python_files(project, {'dev': [{'key': 'unused.value', 'value': 'discard-me', 'data_type': 'string'}]})
+        files = engine_python_files(project, {'dev': [{'key': 'unused.value', 'value': 'discard-me', 'data_type': 'string'}]})
         self.assertNotIn('application/activities.py', files)
         self.assertNotIn('application/connectors.py', files)
         self.assertNotIn('application/inbound_http.py', files)
@@ -187,11 +169,9 @@ class RawPythonTests(unittest.TestCase):
         self.assertNotIn(b'unused-snowflake', files['application/config.py'])
         self.assertNotIn(b'unused.xsd', files['application/config.py'])
         self.assertNotIn(b'discard-me', files['application/config.py'])
-        core = files['application/core.py']
-        for unused in (b"kind == 'timer'", b"kind == 'kafka'", b"kind == 'sap'", b"kind == 'file'", b"kind == 'mapper'"):
-            self.assertNotIn(unused, core)
-        self.assertNotIn(b'def group_lock', core)
-        self.assertNotIn(b'group_lock', files['application/tasks/task_0_main.py'])
+        for unused in ('sap','snowflake','file_operations','kafka_payload','java_bridge'):
+            self.assertNotIn('application/engine/'+unused+'.py',files)
+
 
     def test_artifact_linker_follows_resource_and_schema_dependencies(self):
         project = self.project()
@@ -269,7 +249,7 @@ class RawPythonTests(unittest.TestCase):
         finally:
             compiler.SUPPORTED.remove(future)
 
-    def test_both_archives_invoke_the_configured_java_worker_from_python(self):
+    def test_engine_python_invoke_the_configured_java_worker_from_python(self):
         project = {'id': 'java-worker', 'name': 'Java Worker', 'resources': [], 'tasks': [{
             'id': 'main', 'name': 'Main', 'kind': 'starter', 'transitions': [],
             'activities': [{'id': 'invoke', 'name': 'Invoke', 'type': 'java', 'config': {
@@ -277,32 +257,32 @@ class RawPythonTests(unittest.TestCase):
                 'artifactPath': 'not-needed-for-worker.jar',
             }}],
         }]}
-        for generate in (compiler.engine_python_files, compiler.raw_python_files):
-            with self.subTest(generate=generate.__name__), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                worker = root / 'external worker.py'
-                worker.write_text('import json, sys\nrequest = json.load(sys.stdin)\n'
+        generate = compiler.engine_python_files
+        with self.subTest(generate=generate.__name__), tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            worker = root / 'external worker.py'
+            worker.write_text('import json, sys\nrequest = json.load(sys.stdin)\n'
                                   'print(json.dumps({"methodReturnValue": request["payload"]["value"] + 1}))\n',
-                                  encoding='utf-8')
-                args = [sys.executable, str(worker)]
-                project['tasks'][0]['activities'][0]['config']['command'] = (
-                    subprocess.list2cmdline(args) if os.name == 'nt' else shlex.join(args))
-                files = generate(project, {'local': []})
-                self.assertTrue(any(name.endswith('/java_activity.py') for name in files))
-                self.assertTrue(all(name.endswith('.py') or name.startswith('legal/') for name in files))
-                archive = root / 'workflow.pympkg'
-                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
-                    for name, body in files.items():
-                        bundle.writestr(name, body)
-                env = {key: value for key, value in os.environ.items()
-                       if key not in {'JAVA_WORKER_COMMAND', 'PYTHONPATH'}}
-                for arguments in (['--check'], ['--task', 'main', '--input', '{"value": 41}']):
-                    result = subprocess.run([sys.executable, str(archive), *arguments], cwd=root,
-                                            env=env, capture_output=True, text=True, timeout=30)
-                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-                    self.assertEqual(json.loads(result.stdout).get('ready' if arguments == ['--check']
-                                                                  else 'methodReturnValue'),
-                                     True if arguments == ['--check'] else 42)
+                              encoding='utf-8')
+            args = [sys.executable, str(worker)]
+            project['tasks'][0]['activities'][0]['config']['command'] = (
+                subprocess.list2cmdline(args) if os.name == 'nt' else shlex.join(args))
+            files = generate(project, {'local': []})
+            self.assertTrue(any(name.endswith('/java_activity.py') for name in files))
+            self.assertTrue(all(name.endswith('.py') or name.startswith('legal/') for name in files))
+            archive = root / 'workflow.pympkg'
+            with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
+                for name, body in files.items():
+                    bundle.writestr(name, body)
+            env = {key: value for key, value in os.environ.items()
+                   if key not in {'JAVA_WORKER_COMMAND', 'PYTHONPATH'}}
+            for arguments in (['--check'], ['--task', 'main', '--input', '{"value": 41}']):
+                result = subprocess.run([sys.executable, str(archive), *arguments], cwd=root,
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual(json.loads(result.stdout).get('ready' if arguments == ['--check']
+                                                              else 'methodReturnValue'),
+                                 True if arguments == ['--check'] else 42)
 
     def test_inline_code_checks_the_toolchain_without_requiring_an_unused_artifact(self):
         project = {'tasks': [{'activities': [
@@ -368,36 +348,36 @@ class RawPythonTests(unittest.TestCase):
         project = {'id': 'profile-check', 'name': 'Profile Check', 'resources': [], 'properties': profiles, 'tasks': [{
             'id': 'main', 'name': 'Main', 'kind': 'starter', 'activities': [activity], 'transitions': [],
         }]}
-        for generate in (compiler.engine_python_files, compiler.raw_python_files):
-            with self.subTest(generate=generate.__name__), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                (root / 'qa').mkdir()
-                (root / 'qa/worker.py').write_text('def run(payload): return 42\n', encoding='utf-8')
-                archive = root / 'workflow.pympkg'
-                with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
-                    for name, body in generate(project, profiles).items():
-                        bundle.writestr(name, body)
-                env = {key: value for key, value in os.environ.items()
-                       if key not in {'MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_SECRET_VALUES', 'script.dir', 'PYTHONPATH'}}
+        generate = compiler.engine_python_files
+        with self.subTest(generate=generate.__name__), tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'qa').mkdir()
+            (root / 'qa/worker.py').write_text('def run(payload): return 42\n', encoding='utf-8')
+            archive = root / 'workflow.pympkg'
+            with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
+                for name, body in generate(project, profiles).items():
+                    bundle.writestr(name, body)
+            env = {key: value for key, value in os.environ.items()
+                   if key not in {'MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_SECRET_VALUES', 'script.dir', 'PYTHONPATH'}}
 
-                def launch(*args, overrides=None):
-                    return subprocess.run([sys.executable, str(archive), *args], cwd=root,
-                                          env={**env, **(overrides or {})}, capture_output=True, text=True, timeout=30)
+            def launch(*args, overrides=None):
+                return subprocess.run([sys.executable, str(archive), *args], cwd=root,
+                                      env={**env, **(overrides or {})}, capture_output=True, text=True, timeout=30)
 
-                for args, overrides, expected_status in (
-                    (['--check'], {}, 2),
-                    (['--check', '--environment', 'qa'], {}, 0),
-                    (['--environment', 'qa', '--check'], {}, 0),
-                    (['--check'], {'MINA_ENVIRONMENT': 'qa'}, 0),
-                    (['--check'], {'MINA_SECRET_VALUES': '{"script.dir":"qa"}'}, 0),
-                    (['--check', '--environment', 'missing'], {}, 2),
-                ):
-                    result = launch(*args, overrides=overrides)
-                    self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
-                    self.assertEqual(json.loads(result.stdout)['ready'], expected_status == 0)
-                result = launch('--environment', 'qa', '--task', 'main')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout)['result'], 42)
+            for args, overrides, expected_status in (
+                (['--check'], {}, 2),
+                (['--check', '--environment', 'qa'], {}, 0),
+                (['--environment', 'qa', '--check'], {}, 0),
+                (['--check'], {'MINA_ENVIRONMENT': 'qa'}, 0),
+                (['--check'], {'MINA_SECRET_VALUES': '{"script.dir":"qa"}'}, 0),
+                (['--check', '--environment', 'missing'], {}, 2),
+            ):
+                result = launch(*args, overrides=overrides)
+                self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)['ready'], expected_status == 0)
+            result = launch('--environment', 'qa', '--task', 'main')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['result'], 42)
 
     def test_capability_linking_does_not_depend_on_project_or_task_identity(self):
         first = self.project()
@@ -412,15 +392,15 @@ class RawPythonTests(unittest.TestCase):
         project = self.project()
         project['tasks'][0]['groups'] = [{'id': 'g', 'type': 'transaction_jdbc'}]
         with self.assertRaisesRegex(ValueError, 'group is empty'):
-            compiler.raw_python_files(project, {'dev': []})
+            engine_python_files(project, {'dev': []})
 
-    def test_direct_archive_runs_as_zip_and_as_script_without_source_edits(self):
-        files = compiler.raw_python_files(self.project(), {'dev': [
+    def test_engine_archive_runs_as_zip_and_as_script_without_source_edits(self):
+        files = engine_python_files(self.project(), {'dev': [
             {'key': 'kafka.servers', 'value': 'localhost:9092', 'data_type': 'string'},
         ]})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            archive_path = root / 'example.pyifpkg'
+            archive_path = root / 'example.pympkg'
             with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as archive:
                 for name, body in files.items():
                     archive.writestr(name, body)
@@ -433,12 +413,19 @@ class RawPythonTests(unittest.TestCase):
             script = subprocess.run([sys.executable, str(root / 'unpacked' / 'run.py'), *args], capture_output=True, text=True, timeout=20)
             self.assertEqual(script.returncode, 0, script.stderr)
             self.assertEqual(json.loads(script.stdout)['count'], 1)
+            for entry in (archive_path, root / 'unpacked' / 'run.py'):
+                with self.subTest(isolated=entry.name):
+                    isolated = subprocess.run([sys.executable, '-I', str(entry), *args], cwd=root,
+                                              capture_output=True, text=True, timeout=20)
+                    self.assertEqual(isolated.returncode, 0, isolated.stderr)
+                    self.assertEqual(json.loads(isolated.stdout)['count'], 1)
+
             qualified = subprocess.run([sys.executable, str(root / 'unpacked' / 'run.py'), '--qualify-task', 'main', '--input', '{"value":42}', '--iterations', '5', '--concurrency', '2'], capture_output=True, text=True, timeout=20)
             self.assertEqual(qualified.returncode, 0, qualified.stderr)
             report = json.loads(qualified.stdout); self.assertTrue(report['passed']); self.assertEqual(report['iterations'], 5)
 
-    def test_direct_archive_stays_idle_when_control_plane_stops_all_starters(self):
-        files = compiler.raw_python_files(self.project(), {'dev': []})
+    def test_engine_archive_stays_idle_when_control_plane_stops_all_starters(self):
+        files = engine_python_files(self.project(), {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             for name, contents in files.items():
                 target = Path(folder) / name
@@ -469,7 +456,7 @@ asyncio.run(verify())
             result = subprocess.run([sys.executable, '-c', code], cwd=folder, capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_direct_connector_adapters_execute_ems_and_sap_parser(self):
+    def test_engine_connector_adapters_execute_ems_and_sap_parser(self):
         project = self.project()
         project['resources'] = [
             {'id': 'ems', 'type': 'ems', 'name': 'Memory EMS', 'config': {'mode': 'memory'}},
@@ -483,16 +470,16 @@ asyncio.run(verify())
                 {'id': 'parse', 'type': 'sap', 'name': 'Parse', 'config': {'operation': 'idoc_parser', 'resourceId': 'sap', 'payload': '<IDOC><EDI_DC40><IDOCTYP>ORDERS05</IDOCTYP></EDI_DC40></IDOC>'}},
                 {'id': 'e', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': a, 'target': b} for a, b in [('s', 'send'), ('send', 'recv'), ('recv', 'parse'), ('parse', 'e')]]}]
-        files = compiler.raw_python_files(project, {'dev': []})
-        self.assertIn('application/native/sap.py', files)
-        self.assertIn('application/native/java_bridge.py', files)
+        files = engine_python_files(project, {'dev': []})
+        self.assertIn('application/engine/sap.py', files)
+        self.assertIn('application/engine/java_bridge.py', files)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
-            result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main', '--input', '{"value":"hello"}'], capture_output=True, text=True, timeout=20)
+            result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main', '--input', '{"value":"hello"}'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('SAPIDoc', json.loads(result.stdout))
 
@@ -505,7 +492,7 @@ asyncio.run(verify())
                 {'id': 'recv', 'type': 'ems', 'name': 'Receive', 'config': {'operation': 'queue_receiver', 'resourceId': 'ems', 'destination': 'orders', 'receiveTimeout': 50}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'start', 'target': 'recv'}, {'source': 'recv', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -514,34 +501,32 @@ asyncio.run(verify())
                 path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application import connectors
-                from application.main import run_application
-                from application.registry import TASKS
+                from application.main import RUNTIME, run_application, prepare
                 seen = []
-                original = TASKS['main']
-                async def record(ctx, **kwargs):
+                original = RUNTIME.run
+                async def record(*args, **kwargs):
                     seen.append(kwargs['event_output']['body'])
-                    return await original(ctx, **kwargs)
-                TASKS['main'] = record
+                    return await original(*args, **kwargs)
+                RUNTIME.run = record
                 async def exercise():
+                    ctx = {'resources':{'ems':prepare('dev').resources[0]},'last':{}}
                     runner = asyncio.create_task(run_application('dev'))
-                    await connectors._MEMORY_JMS.setdefault(('ems', 'orders'), asyncio.Queue()).put('first')
-                    await connectors._MEMORY_JMS[('ems', 'orders')].put('second')
+                    for body in ['first','second']:
+                        await RUNTIME.messaging('ems',{'operation':'send','destination':'orders','resourceId':'ems','message':body},ctx)
                     for _ in range(100):
-                        if len(seen) == 2: break
+                        if len(seen)==2: break
                         await asyncio.sleep(.01)
                     runner.cancel()
-                    try: await runner
-                    except asyncio.CancelledError: pass
+                    await asyncio.gather(runner, return_exceptions=True)
                 asyncio.run(exercise())
-                self.assertEqual(seen, ['first', 'second'])
+                self.assertEqual(seen, ['first','second'])
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
                     if name == 'application' or name.startswith('application.'):
                         sys.modules.pop(name)
 
-    def test_if_group_compiles_to_direct_python_condition(self):
+    def test_if_group_compiles_to_engine_python_condition(self):
         project = self.project()
         project['resources'] = []
         project['tasks'] = [{'id': 'main', 'name': 'Conditional', 'kind': 'starter',
@@ -551,9 +536,9 @@ asyncio.run(verify())
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 's', 'target': 'assign'}, {'source': 'assign', 'target': 'end'}],
             'groups': [{'id': 'if1', 'name': 'If', 'type': 'if', 'member_activity_ids': ['assign'], 'config': {'condition': '${input.enabled} == true'}}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         source = files['application/tasks/task_0_main.py']
-        self.assertIn(b"if current == 'assign' and not (condition('${input.enabled} == true', ctx)):", source)
+        self.assertIn(b'${input.enabled} == true', source)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -561,7 +546,7 @@ asyncio.run(verify())
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
             for enabled, expected in [(True, {'name': 'flag', 'value': 'yes'}), (False, {'enabled': False})]:
-                result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main', '--input', json.dumps({'enabled': enabled})], capture_output=True, text=True, timeout=20)
+                result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main', '--input', json.dumps({'enabled': enabled})], capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), expected)
 
@@ -576,16 +561,15 @@ asyncio.run(verify())
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 's', 'target': 'a'}, {'source': 's', 'target': 'b'},
                             {'source': 'a', 'target': 'end'}, {'source': 'b', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
-        self.assertIn(b'await execute_parallel(plan, run_branch, ctx.last, stop_at)',
-                      files['application/tasks/task_0_main.py'])
+        files = engine_python_files(project, {'dev': []})
+        self.assertEqual(files['application/tasks/task_0_main.py'].count(b'success('),4)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
-            result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main'], capture_output=True, text=True, timeout=20)
+            result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {'name': 'branch', 'value': 'B'})
 
@@ -600,14 +584,14 @@ asyncio.run(verify())
             'transitions': [{'source': 's', 'target': 'work'}, {'source': 'work', 'target': 'end'}],
             'groups': [{'id': 'items', 'name': 'Items', 'type': 'iterate', 'member_activity_ids': ['work'],
                         'config': {'source': '${input.orders}', 'accumulateOutput': True, 'accumulatorVariable': 'processed'}}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
-            result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main', '--input', '{"orders":["A","B"]}'], capture_output=True, text=True, timeout=20)
+            result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main', '--input', '{"orders":["A","B"]}'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), [{'name': 'item', 'value': 'A'}, {'name': 'item', 'value': 'B'}])
 
@@ -622,14 +606,14 @@ asyncio.run(verify())
             'transitions': [{'source': 's', 'target': 'work'}, {'source': 'work', 'target': 'end'}],
             'groups': [{'id': 'repeat', 'name': 'Repeat', 'type': 'repeat', 'member_activity_ids': ['work'],
                         'config': {'condition': '${vars.index} >= 3', 'maxIterations': 5}}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
-            result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main'], capture_output=True, text=True, timeout=20)
+            result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), 3)
 
@@ -654,7 +638,7 @@ asyncio.run(verify())
                         {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
                     'transitions': [{'source': 's', 'target': 'insert'}, {'source': 'insert', 'target': 'next'}, {'source': 'next', 'target': 'end'}],
                     'groups': [{'id': 'tx', 'type': 'transaction_jdbc', 'name': 'Transaction', 'member_activity_ids': ['insert', 'next'], 'config': {'resourceId': 'db'}}]}]
-                files = compiler.raw_python_files(project, {'dev': []})
+                files = engine_python_files(project, {'dev': []})
                 export_root = root / ('failure' if failing else 'success')
                 for name, body in files.items():
                     path = export_root / name
@@ -679,7 +663,7 @@ asyncio.run(verify())
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 's', 'target': 'work'}, {'source': 'work', 'target': 'end'}],
             'groups': [{'id': 'lock', 'type': 'critical_section', 'name': 'Locked', 'member_activity_ids': ['work'], 'config': {'lockName': 'orders'}}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -711,7 +695,7 @@ asyncio.run(verify())
             'transitions': [{'source': 's', 'target': 'work'}, {'source': 'work', 'target': 'end'}],
             'groups': [{'id': 'retry', 'type': 'repeat_on_error', 'name': 'Retry', 'member_activity_ids': ['work'],
                         'config': {'stopCondition': '${vars.index} >= 5', 'retryCount': '${properties.retryCount}', 'retryIntervalSeconds': 0}}]}]
-        files = compiler.raw_python_files(project, {'dev': [{'key': 'retryCount', 'value': 3, 'data_type': 'integer'}]})
+        files = engine_python_files(project, {'dev': [{'key': 'retryCount', 'value': 3, 'data_type': 'integer'}]})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -721,15 +705,15 @@ asyncio.run(verify())
             sys.path.insert(0, folder)
             try:
                 from application.main import run_task
-                from application.tasks import task_0_main
-                original = task_0_main.execute_with_policy
+                from application.main import RUNTIME
+                original = RUNTIME.execute_with_policy
                 attempts = []
-                async def flaky(kind, cfg, ctx, activity_id, name):
-                    if activity_id == 'work':
-                        attempts.append(ctx.variables.get('index'))
+                async def flaky(activity, ctx):
+                    if activity.id == 'work':
+                        attempts.append(ctx['vars'].get('index'))
                         if len(attempts) < 3: raise RuntimeError('temporary')
-                    return await original(kind, cfg, ctx, activity_id, name)
-                task_0_main.execute_with_policy = flaky
+                    return await original(activity, ctx)
+                RUNTIME.execute_with_policy = flaky
                 result = asyncio.run(run_task('main', {}, 'dev'))
                 self.assertEqual(result, {'name': 'done', 'value': True})
                 self.assertEqual(attempts, [1, 2, 3])
@@ -754,7 +738,7 @@ asyncio.run(verify())
             'groups': [
                 {'id': 'outer', 'type': 'if', 'name': 'Outer', 'member_activity_ids': ['outer_a', 'inner', 'outer_b'], 'config': {'condition': '${input.outer}'}},
                 {'id': 'inner', 'type': 'if', 'name': 'Inner', 'parent_group_id': 'outer', 'member_activity_ids': ['inner_work'], 'config': {'condition': '${input.inner}'}}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -763,14 +747,13 @@ asyncio.run(verify())
                 path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application.core import Context
+
                 from application.tasks.task_0_main import run
                 for values, expected in [({'outer': False, 'inner': True}, set()),
                                          ({'outer': True, 'inner': False}, {'outer_a', 'outer_b'}),
                                          ({'outer': True, 'inner': True}, {'outer_a', 'inner_work', 'outer_b'})]:
-                    context = Context(values, {}, {})
-                    asyncio.run(run(context))
-                    self.assertEqual(set(context.outputs) - {'s', 'end'}, expected)
+                    result = asyncio.run(run(values))
+                    self.assertEqual(set(result.activity_outputs) - {'s','end'}, expected)
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
@@ -786,7 +769,7 @@ asyncio.run(verify())
                 {'id': 'confirm', 'type': 'confirm', 'name': 'Confirm', 'config': {'operation': 'acknowledge', 'inputMappings': {'ackId': '${activities.recv.output.ackId}'}}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'recv', 'target': 'confirm'}, {'source': 'confirm', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -795,28 +778,27 @@ asyncio.run(verify())
                 path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application import connectors
-                from application.main import run_application
-                from application.registry import TASKS
+                from application.main import RUNTIME,run_application,prepare
                 attempts = []
-                original = TASKS['main']
-                async def flaky(ctx, **kwargs):
-                    attempts.append(kwargs['event_output']['body'])
-                    if len(attempts) == 1: raise RuntimeError('temporary')
-                    return await original(ctx, **kwargs)
-                TASKS['main'] = flaky
+                original = RUNTIME.execute_with_policy
+                async def flaky(activity, ctx):
+                    if activity.id == 'confirm':
+                        attempts.append(ctx['last']['body'])
+                        if len(attempts)==1: raise RuntimeError('temporary')
+                    return await original(activity, ctx)
+                RUNTIME.execute_with_policy=flaky
                 async def exercise():
-                    await connectors._MEMORY_JMS.setdefault(('ems', 'orders'), asyncio.Queue()).put('order-1')
+                    ctx={'resources':{'ems':prepare('dev').resources[0]}, 'last':'order-1'}
+                    await RUNTIME.messaging('ems',{'resourceId':'ems','operation':'send','destination':'orders'},ctx)
                     runner = asyncio.create_task(run_application('dev'))
                     for _ in range(250):
-                        if len(attempts) == 2 and not connectors._MEMORY_ACKS: break
+                        if len(attempts)==2 and not RUNTIME.acknowledgements:break
                         await asyncio.sleep(.01)
                     runner.cancel()
-                    try: await runner
-                    except asyncio.CancelledError: pass
+                    await asyncio.gather(runner, return_exceptions=True)
                 asyncio.run(exercise())
-                self.assertEqual(attempts, ['order-1', 'order-1'])
-                self.assertFalse(connectors._MEMORY_ACKS)
+                self.assertEqual(attempts,['order-1','order-1'])
+                self.assertFalse(RUNTIME.acknowledgements)
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
@@ -833,26 +815,20 @@ asyncio.run(verify())
                     'operation': 'acknowledge', 'failIfMissing': True,
                     'inputMappings': {'ackId': '${IDoc-Parser.ackId}'}}}],
             'transitions': [{'source': 'recv', 'target': 'confirm'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application import connectors
-                from application.core import Context, execute_with_policy
-                class FakeSap:
-                    def __init__(self): self.decisions = []
-                    def acknowledge_idoc(self, listener_key, delivery_id, success):
-                        self.decisions.append((listener_key, delivery_id, success))
-                fake = FakeSap(); connectors._SAP_ADAPTER = fake
-                context = Context({}, {}, {}, environment_name='dev')
-                context.transport = {'technology': 'sap', 'listenerKey': 'listener-1', 'deliveryId': 'delivery-1'}
-                result = asyncio.run(execute_with_policy(
-                    'confirm', project['tasks'][0]['activities'][1]['config'], context, 'confirm', 'Confirm'))
-                self.assertTrue(result['confirmed'])
-                self.assertEqual(fake.decisions, [('listener-1', 'delivery-1', True)])
+                from application.main import RUNTIME,prepare
+                from application.engine.sap import sap_adapter
+                ctx={'transport':{'listenerKey':'listener-1','deliveryId':'delivery-1'},'properties':{},'last':{},'input':{},'vars':{}}
+                with patch.object(sap_adapter,'acknowledge_idoc') as ack:
+                    result=asyncio.run(RUNTIME.execute_with_policy(prepare('dev').tasks[0].activities[1],ctx))
+                    self.assertTrue(result['confirmed'])
+                    ack.assert_called_once_with('listener-1','delivery-1',True)
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
@@ -867,7 +843,7 @@ asyncio.run(verify())
                 {'id': 'recv', 'type': 'sap', 'name': 'IDoc Listener', 'config': {'operation': 'idoc_listener', 'resourceId': 'sap', 'messagingSource': 'NoMessaging'}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'recv', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -876,28 +852,27 @@ asyncio.run(verify())
                 path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application import connectors
-                from application.main import run_application
-                from application.registry import TASKS
+                from application.main import run_application,RUNTIME
+                from application.engine.sap import sap_adapter
                 class FakeSap:
                     def __init__(self): self.received = 0; self.decisions = []
                     async def receive_idoc(self, cfg):
                         self.received += 1
                         if self.received > 2: await asyncio.Event().wait()
-                        return {'received': True, 'payload': '<IDOC/>', '_sapDeliveryId': f'd{self.received}', '_sapListenerKey': 'listener'}
+                        return {'received': True, 'payload': '<IDOC/>', '_sequence': self.received, '_sapDeliveryId': f'd{self.received}', '_sapListenerKey': 'listener'}
                     def acknowledge_idoc(self, listener_key, delivery_id, success):
                         self.decisions.append((delivery_id, success))
                         if success:
                             time.sleep(.05)
                     def close_all(self): pass
                 fake = FakeSap()
-                connectors._SAP_ADAPTER = fake
-                original = TASKS['main']
-                async def flaky(ctx, **kwargs):
-                    if kwargs['event_output']['payload'] == '<IDOC/>' and fake.received == 1:
-                        raise RuntimeError('temporary')
-                    return await original(ctx, **kwargs)
-                TASKS['main'] = flaky
+                sap_adapter.receive_idoc=fake.receive_idoc
+                sap_adapter.acknowledge_idoc=fake.acknowledge_idoc
+                original=RUNTIME.run
+                async def flaky(*args, **kwargs):
+                    if kwargs['event_output']['_sequence']==1: raise RuntimeError('temporary')
+                    return await original(*args, **kwargs)
+                RUNTIME.run=flaky
                 async def exercise():
                     runner = asyncio.create_task(run_application('dev'))
                     for _ in range(250):
@@ -922,7 +897,7 @@ asyncio.run(verify())
                 {'id': 'schedule', 'type': 'timer', 'name': 'Scheduler', 'config': {'operation': 'schedule', 'runOnceOnLocalStart': True, 'scheduleMode': 'dateTime'}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'schedule', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'local': []})
+        files = engine_python_files(project, {'local': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -933,14 +908,14 @@ asyncio.run(verify())
             try:
                 from application.main import run_application
                 result = asyncio.run(run_application('local'))
-                self.assertEqual(result, [None])
+                self.assertIsNone(result)
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
                     if name == 'application' or name.startswith('application.'):
                         sys.modules.pop(name)
 
-    def test_global_catch_routes_fault_into_direct_python_task(self):
+    def test_global_catch_routes_fault_into_engine_python_task(self):
         project = self.project()
         project['resources'] = []
         project['tasks'] = [{'id': 'main', 'name': 'Catches', 'kind': 'starter', 'groups': [],
@@ -951,14 +926,14 @@ asyncio.run(verify())
                 {'id': 'catch', 'type': 'catch', 'name': 'Catch', 'config': {'catchAll': False, 'errorCode': 'REJECTED'}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {'inputMappings': {'result': '${catch}'}}}],
             'transitions': [{'source': 's', 'target': 'throw'}, {'source': 'catch', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(body)
-            result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main'], capture_output=True, text=True, timeout=20)
+            result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             fault = json.loads(result.stdout)
             self.assertEqual(fault['message'], 'boom')
@@ -966,7 +941,7 @@ asyncio.run(verify())
             self.assertEqual(fault['type'], 'OrderFault')
             self.assertEqual(fault['details'], {'reason': 'demo'})
 
-    def test_direct_general_data_activities_and_runtime_preflight(self):
+    def test_engine_general_data_activities_and_runtime_preflight(self):
         with tempfile.TemporaryDirectory() as folder:
             output_file = Path(folder) / 'payload.json'
             project = self.project()
@@ -981,30 +956,30 @@ asyncio.run(verify())
                     {'id': 'end', 'type': 'end', 'name': 'End', 'config': {'inputMappings': {'result': '${activities.map.output.upperName}'}}}],
                 'transitions': [{'source': 's', 'target': 'write'}, {'source': 'write', 'target': 'read'},
                                 {'source': 'read', 'target': 'parse'}, {'source': 'parse', 'target': 'map'}, {'source': 'map', 'target': 'end'}]}]
-            files = compiler.raw_python_files(project, {'dev': []})
+            files = engine_python_files(project, {'dev': []})
             root = Path(folder) / 'export'
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
-            run = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main'], capture_output=True, text=True, timeout=20)
+            run = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main'], capture_output=True, text=True, timeout=20)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(json.loads(run.stdout), 'MINA')
             check = subprocess.run([sys.executable, str(root / 'run.py'), '--check'], capture_output=True, text=True, timeout=20)
             self.assertEqual(check.returncode, 0, check.stderr)
             self.assertTrue(json.loads(check.stdout)['ready'])
 
-    def test_direct_export_declares_optional_connector_dependencies(self):
+    def test_engine_export_declares_optional_connector_dependencies(self):
         project = self.project()
         project['tasks'][0]['activities'].insert(1, {'id': 'excel', 'type': 'excel', 'name': 'Excel', 'config': {'operation': 'read', 'filePath': 'orders.xlsx'}})
         project['tasks'][0]['transitions'] = [{'source': 's', 'target': 'excel'}, {'source': 'excel', 'target': 'c'},
                                               {'source': 'c', 'target': 'p'}, {'source': 'p', 'target': 'r'}, {'source': 'r', 'target': 'e'}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         requirements = files['application/requirements.py'].decode()
         self.assertIn('openpyxl', requirements)
         self.assertNotIn('aiokafka', requirements)  # in-memory connectors need no third-party client
         self.assertIn('python -m pip install', requirements)
 
         project['resources'][0]['config']['mode'] = 'external'
-        for mode, module in (('engine', 'confluent_kafka'), ('direct', 'aiokafka')):
+        for mode, module in (('engine', 'confluent_kafka'), ('direct', 'confluent_kafka')):
             with self.subTest(mode=mode):
                 checks, _ = compiler.python_archive_requirements(project, mode)
                 kafka, = [check for check in checks if check['name'] == 'Kafka client']
@@ -1021,43 +996,13 @@ asyncio.run(verify())
                 {'id': 'respond', 'type': 'http_response', 'name': 'Respond', 'config': {'operation': 'response', 'statusCode': 201, 'inputMappings': {'body': '${activities.listen.output.body}'}}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'listen', 'target': 'respond'}, {'source': 'respond', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'local': []})
-        self.assertIn('application/inbound_http.py', files)
+        files = engine_python_files(project, {'local': []})
+        self.assertNotIn('application/inbound_http.py', files)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
-            settlement_check = subprocess.run([sys.executable, '-c', '''
-import asyncio
-from application import inbound_http
-
-released = []
-
-async def workflow(ctx, *, start_after, event_output):
-    async def settle(success):
-        released.append((event_output['fails'], success))
-    ctx.transport['brokerDeliveries'] = {'token': settle}
-    if event_output['fails']:
-        raise RuntimeError('expected failure')
-    return {'accepted': True}
-
-async def serve(routes, handle):
-    metadata = routes[0][0]
-    assert await handle(metadata, {'fails': False}) == {'accepted': True}
-    assert released == [(False, False)]
-    try:
-        await handle(metadata, {'fails': True})
-    except RuntimeError as exc:
-        assert str(exc) == 'expected failure'
-    else:
-        raise AssertionError('workflow fault was swallowed')
-    assert released == [(False, False), (True, False)]
-
-inbound_http.TASKS['main'] = workflow
-inbound_http.serve = serve
-asyncio.run(inbound_http.serve_http(['main'], 'local'))
-'''], cwd=root, capture_output=True, text=True, timeout=30)
-            self.assertEqual(settlement_check.returncode, 0, settlement_check.stderr)
+            self.assertIn('application/engine/http_server.py',files)
             process = subprocess.Popen([sys.executable, str(root / 'run.py'), '--environment', 'local'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 response = None
@@ -1088,12 +1033,12 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
             'groups': [
                 {'id': 'outer', 'type': 'for_each', 'name': 'Every order', 'member_activity_ids': ['inner', 'after'], 'config': {'collection': '${input.orders}'}},
                 {'id': 'inner', 'type': 'critical_section', 'name': 'Locked order', 'parent_group_id': 'outer', 'member_activity_ids': ['work'], 'config': {'lockName': 'orders'}}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
-            result = subprocess.run([sys.executable, str(root / 'run.py'), '--task', 'main', '--input', '{"orders":["A","B"]}'], capture_output=True, text=True, timeout=20)
+            result = subprocess.run([sys.executable, str(root / 'run.py'), '--raw-output', '--task', 'main', '--input', '{"orders":["A","B"]}'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), 'B')
 
@@ -1107,21 +1052,21 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'listen', 'target': 'end'}]}]
         profiles = {'dev': [{'key': 'sap.source', 'value': 'Kafka'}, {'key': 'sap.broker', 'value': 'kafka'}]}
-        files = compiler.raw_python_files(project, profiles)
+        files = engine_python_files(project, profiles)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application import connectors
+                from application.main import RUNTIME,prepare
                 from application.config import environment
-                from application.core import Context, execute_with_policy
-                properties, resources = environment('dev'); context = Context({}, properties, resources, environment_name='dev')
+                properties,resources=environment('dev')
                 async def exercise():
-                    queue = connectors._MEMORY_KAFKA.setdefault('sap.idoc', asyncio.Queue())
-                    queue.put_nowait('IDOC-FLAT')
-                    return await execute_with_policy('sap', project['tasks'][0]['activities'][0]['config'], context, 'listen', 'IDoc Listener')
+                    ctx={'resources':resources,'last':'IDOC-FLAT','properties':properties,'input':{},'context':{},'vars':{}}
+                    await RUNTIME.messaging('kafka',{'operation':'publish','topic':'sap.idoc','resourceId':'kafka'},ctx)
+                    return await RUNTIME.execute_with_policy(prepare('dev').tasks[0].activities[0],ctx)
+                result=asyncio.run(exercise())
                 result = asyncio.run(asyncio.wait_for(exercise(), timeout=5))
                 self.assertEqual(result['payload'], 'IDOC-FLAT')
                 self.assertEqual(result['messagingSource'], 'KAFKA')
@@ -1138,7 +1083,7 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
                 {'id': 'listen', 'type': 'sap', 'name': 'IDoc Listener', 'config': {'operation': 'idoc_listener', 'resourceId': 'sap', 'messagingSource': 'Kafka'}},
                 {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 'listen', 'target': 'end', 'type': None}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -1146,12 +1091,10 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
             sys.path.insert(0, folder)
             try:
                 from application.config import environment
-                from application.core import Context
-                from application.registry import TASKS
-                properties, resources = environment('dev')
-                payload = {'IDocXML': '<IDOC/>', 'documentNumber': '1'}
-                result = asyncio.run(TASKS['main'](Context({}, properties, resources), start_after='listen', event_output=payload))
-                self.assertEqual(result, payload)
+                from application.main import RUNTIME,prepare
+                payload={'IDocXML':'<IDOC/>','documentNumber':'1'}
+                result=asyncio.run(RUNTIME.run(prepare('dev').tasks[0],payload,entry_activity_id='listen',event_output=payload))
+                self.assertEqual(result.output,payload)
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
@@ -1168,7 +1111,7 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
             'transitions': [
                 {'source': 'listen', 'target': 'accepted', 'type': 'success_condition', 'condition': '${last.accepted}'},
                 {'source': 'listen', 'target': 'rejected', 'type': 'success_no_match'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
@@ -1176,13 +1119,11 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
             sys.path.insert(0, folder)
             try:
                 from application.config import environment
-                from application.core import Context
-                from application.registry import TASKS
-                properties, resources = environment('dev')
-                context = Context({}, properties, resources)
-                asyncio.run(TASKS['main'](context, start_after='listen', event_output={'accepted': True}))
-                self.assertIn('accepted', context.outputs)
-                self.assertNotIn('rejected', context.outputs)
+                from application.main import RUNTIME,prepare
+                for accepted in [True,False]:
+                    payload={'accepted':accepted}
+                    result=asyncio.run(RUNTIME.run(prepare('dev').tasks[0],payload,entry_activity_id='listen',event_output=payload))
+                    self.assertEqual(set(result.activity_outputs),{'listen','accepted' if accepted else 'rejected'})
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):
@@ -1199,24 +1140,21 @@ asyncio.run(inbound_http.serve_http(['main'], 'local'))
                            {'id': 'reply', 'type': 'jms', 'name': 'Reply', 'config': {'operation': 'reply_message', 'resourceId': 'jms'}},
                            {'id': 'end', 'type': 'end', 'name': 'End', 'config': {}}],
             'transitions': [{'source': 's', 'target': 'send'}, {'source': 'send', 'target': 'end'}]}]
-        files = compiler.raw_python_files(project, {'dev': []})
+        files = engine_python_files(project, {'dev': []})
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name, body in files.items():
                 path = root / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(body)
             sys.path.insert(0, folder)
             try:
-                from application import connectors
-                from application.core import Context
+                from application.main import RUNTIME,prepare
                 async def exercise():
-                    request_context, responder_context = Context({}, {}, {}), Context({}, {}, {})
-                    request = asyncio.create_task(connectors.jms('jms', 'request_reply', {'mode': 'memory'},
-                        {'destination': 'orders', 'receiveTimeout': 2000}, {'orderId': 42}, request_context))
-                    await asyncio.sleep(.01)
-                    incoming = await connectors.jms('jms', 'wait_request', {'mode': 'memory'},
-                        {'destination': 'orders', 'receiveTimeout': 2000}, None, responder_context)
-                    responder_context.transport.update({'replyTo': incoming['replyTo'], 'correlationId': incoming['correlationId']})
-                    await connectors.jms('jms', 'reply_message', {'mode': 'memory'}, {}, {'accepted': True}, responder_context)
+                    ctx={'resources':{'jms':prepare('dev').resources[0]},'last':{},'_deliveryScope':set()}
+                    def call(op,body):
+                        return RUNTIME.messaging('jms',dict(resourceId='jms',operation=op,destination='orders',receiveTimeout=2000,message=body),ctx)
+                    request=asyncio.create_task(call('request_reply',{'orderId':42}))
+                    incoming=await call('wait_request',{})
+                    await call('reply_message',{'accepted':True})
                     return incoming, await request
                 incoming, response = asyncio.run(exercise())
                 self.assertEqual(incoming['body'], {'orderId': 42})

@@ -40,6 +40,8 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
     remote = str(config.get('remotePath') or '')
     if operation != 'dir' and not remote.strip(): raise ValueError('Remote path is required')
     if any(char in str(value) for value in (remote,config.get('workingDirectory') or '') for char in '\r\n\x00'): raise ValueError('Remote path cannot contain control characters')
+    if not str(config.get('host') or '').strip():
+        raise ValueError(f'{kind.upper()} host is required')
     limit = byte_limit(config.get('maxDownloadBytes'))
     local=Path(str(config['localPath'])).expanduser() if str(config.get('localPath') or '').strip() else None
     if operation=='get' and local is not None and (local.exists() or local.is_symlink()) and not _boolean(config.get('overwrite')):raise FileExistsError(str(local))

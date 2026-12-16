@@ -1,0 +1,3844 @@
+{
+  "notes": [
+    "Each row identifies one scenario whose assertions cover this operation. Several activities can contribute to the same asserted output. Additional tests cover empty and nested groups, functions, conditions, retries and error routing.",
+    "The Linux VM used Ubuntu 24.04.5 and Python 3.12.3. It ran the exported archives without a MINA source checkout. Standalone tests used the exported run_task entry point or launcher. Control Plane tests deployed packages and sent requests to the running workflows.",
+    "Artemis provided AMQP and JMS. The JMS-compatible EMS tests covered request, response and correlation. This was not a native EMS provider test. SAP used the mock adapter. Kafka, Pub/Sub and some messaging cases used in-memory connections.",
+    "PostgreSQL, SQLite, local HTTP/REST, SOAP, SSE, WebSocket, FTP, SFTP and HTTPS AS2 partner services were exercised locally. Moto provided S3 and SQS. The Snowflake client connected to fakesnow with a test-only proxy that normalizes Windows upload paths for Linux.",
+    "Shared stages and hosted services were not used. This is an output regression, not a provider certification, load test or exhaustive check of every configuration.",
+    "The first isolated extracted listener failed because the launcher could not import application. The corrected export was rebuilt and its HTTP, REST, SOAP and log assertions were repeated in all three modes. Other groups ran on builds taken during the pass."
+  ],
+  "activities": [
+    {
+      "id": "start:start",
+      "activity": "Start",
+      "suite": "suite12",
+      "scenario": "vars",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "timer:schedule",
+      "activity": "Scheduler",
+      "suite": "suite12",
+      "scenario": "timer",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "call_task:call",
+      "activity": "Call Sub Task",
+      "suite": "groups-engine",
+      "scenario": "Deep-Call",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "end:end",
+      "activity": "End",
+      "suite": "suite12",
+      "scenario": "vars",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:read",
+      "activity": "Read File",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:read_batch_delimited",
+      "activity": "Read Delimited File Batches",
+      "suite": "suite13",
+      "scenario": "Batch-delimited",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:read_batch_text",
+      "activity": "Read Flat File Batches",
+      "suite": "suite13",
+      "scenario": "Batch-text",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:read_batch_xml",
+      "activity": "Read XML File Batches",
+      "suite": "suite13",
+      "scenario": "Batch-xml",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:read_batch_json",
+      "activity": "Read JSON File Batches",
+      "suite": "suite13",
+      "scenario": "Batch-json",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:write",
+      "activity": "Write File",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:list",
+      "activity": "List Files",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:delete",
+      "activity": "Delete File",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:rename",
+      "activity": "Rename File",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:copy",
+      "activity": "Copy File",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:checksum",
+      "activity": "File Checksum",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:compare_content",
+      "activity": "Compare File Content",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:mkdir",
+      "activity": "Create Directory",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:exists",
+      "activity": "File Exists",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:path_parts",
+      "activity": "File Path Parts",
+      "suite": "suite13",
+      "scenario": "FileRoundtrip",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "file:poll",
+      "activity": "File Poller",
+      "suite": "extras",
+      "scenario": "Poll",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ftp:get",
+      "activity": "FTP Get",
+      "suite": "suite15",
+      "scenario": "ftp",
+      "provider": "Local FTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ftp:put",
+      "activity": "FTP Put",
+      "suite": "suite15",
+      "scenario": "ftp",
+      "provider": "Local FTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ftp:delete",
+      "activity": "FTP Delete",
+      "suite": "suite15",
+      "scenario": "ftp",
+      "provider": "Local FTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ftp:dir",
+      "activity": "FTP Directory",
+      "suite": "suite15",
+      "scenario": "ftp",
+      "provider": "Local FTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ftp:change_dir",
+      "activity": "FTP Change Directory",
+      "suite": "suite15",
+      "scenario": "ftp",
+      "provider": "Local FTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sftp:get",
+      "activity": "SFTP Get",
+      "suite": "suite15",
+      "scenario": "sftp",
+      "provider": "Local SFTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sftp:put",
+      "activity": "SFTP Put",
+      "suite": "suite15",
+      "scenario": "sftp",
+      "provider": "Local SFTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sftp:delete",
+      "activity": "SFTP Delete",
+      "suite": "suite15",
+      "scenario": "sftp",
+      "provider": "Local SFTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sftp:dir",
+      "activity": "SFTP Directory",
+      "suite": "suite15",
+      "scenario": "sftp",
+      "provider": "Local SFTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sftp:change_dir",
+      "activity": "SFTP Change Directory",
+      "suite": "suite15",
+      "scenario": "sftp",
+      "provider": "Local SFTP server",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "http_listener:listen",
+      "activity": "HTTP Listener",
+      "suite": "suite18",
+      "scenario": "http_listener",
+      "provider": "Loopback HTTP",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "http:request",
+      "activity": "HTTP Request",
+      "suite": "witness",
+      "scenario": "http",
+      "provider": "Loopback HTTP or policy evaluation",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "http:sse_read",
+      "activity": "Read Server-Sent Events",
+      "suite": "witness",
+      "scenario": "SSE",
+      "provider": "Loopback HTTP or policy evaluation",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "http:websocket_exchange",
+      "activity": "WebSocket Exchange",
+      "suite": "witness",
+      "scenario": "WebSocket",
+      "provider": "Loopback HTTP or policy evaluation",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "http:write_precondition",
+      "activity": "HTTP Write Preconditions",
+      "suite": "suite12",
+      "scenario": "precondition",
+      "provider": "Loopback HTTP or policy evaluation",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "http_response:response",
+      "activity": "HTTP Response",
+      "suite": "suite18",
+      "scenario": "http_listener",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "rest:receiver",
+      "activity": "REST API Receiver",
+      "suite": "suite18",
+      "scenario": "rest",
+      "provider": "Loopback REST",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "rest:invoke",
+      "activity": "REST API Invoke",
+      "suite": "witness",
+      "scenario": "rest",
+      "provider": "Loopback REST",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "soap:service",
+      "activity": "SOAP Service",
+      "suite": "suite18",
+      "scenario": "soap",
+      "provider": "Loopback SOAP",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "soap:request_reply",
+      "activity": "SOAP Request Reply",
+      "suite": "suite8",
+      "scenario": "SOAP",
+      "provider": "Loopback SOAP",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ems:queue_receiver",
+      "activity": "EMS Queue Receiver",
+      "suite": "suite16",
+      "scenario": "ems-service",
+      "provider": "Artemis via JMS bridge",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ems:topic_subscriber",
+      "activity": "EMS Topic Subscriber",
+      "suite": "suite13",
+      "scenario": "ems-topic_subscriber",
+      "provider": "In-memory EMS",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ems:send",
+      "activity": "EMS Queue Sender",
+      "suite": "suite13",
+      "scenario": "ems-queue_receiver",
+      "provider": "In-memory EMS",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ems:publish",
+      "activity": "EMS Topic Publisher",
+      "suite": "suite13",
+      "scenario": "ems-topic_subscriber",
+      "provider": "In-memory EMS",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ems:request_reply",
+      "activity": "EMS Request Reply",
+      "suite": "suite16",
+      "scenario": "ems-client",
+      "provider": "Artemis via JMS bridge",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "ems:reply",
+      "activity": "EMS Reply",
+      "suite": "suite16",
+      "scenario": "ems-service",
+      "provider": "Artemis via JMS bridge",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jms:get_queue_message",
+      "activity": "Get JMS Queue Message",
+      "suite": "suite13",
+      "scenario": "jms-get_queue_message",
+      "provider": "In-memory JMS",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jms:receive_message",
+      "activity": "JMS Receive Message",
+      "suite": "suite13",
+      "scenario": "jms-receive_message",
+      "provider": "In-memory JMS",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jms:request_reply",
+      "activity": "JMS Request Reply",
+      "suite": "suite16",
+      "scenario": "jms-client",
+      "provider": "Artemis via JMS bridge",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jms:send_message",
+      "activity": "JMS Send Message",
+      "suite": "suite13",
+      "scenario": "jms-get_queue_message",
+      "provider": "In-memory JMS",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jms:reply_message",
+      "activity": "Reply to JMS Message",
+      "suite": "suite16",
+      "scenario": "jms-service",
+      "provider": "Artemis via JMS bridge",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jms:wait_request",
+      "activity": "Wait for JMS Request",
+      "suite": "suite16",
+      "scenario": "jms-service",
+      "provider": "Artemis via JMS bridge",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "kafka:receive",
+      "activity": "Kafka Receive Message",
+      "suite": "suite13",
+      "scenario": "kafka-receive",
+      "provider": "In-memory Kafka",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "kafka:send",
+      "activity": "Kafka Send Message",
+      "suite": "suite13",
+      "scenario": "kafka-get",
+      "provider": "In-memory Kafka",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "kafka:get",
+      "activity": "Kafka Get Messages",
+      "suite": "suite13",
+      "scenario": "kafka-get",
+      "provider": "In-memory Kafka",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "pubsub:subscribe",
+      "activity": "Pub/Sub Subscriber",
+      "suite": "suite13",
+      "scenario": "pubsub-subscribe",
+      "provider": "In-memory Pub/Sub",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "pubsub:publish",
+      "activity": "Pub/Sub Publisher",
+      "suite": "suite13",
+      "scenario": "pubsub-subscribe",
+      "provider": "In-memory Pub/Sub",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:dynamic_connection",
+      "activity": "Dynamic Connection",
+      "suite": "suite17",
+      "scenario": "verify-dynamic_connection",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_acknowledgment",
+      "activity": "IDoc Acknowledgment",
+      "suite": "suite17",
+      "scenario": "verify-idoc_acknowledgment",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_confirmation",
+      "activity": "IDoc Confirmation",
+      "suite": "suite17",
+      "scenario": "verify-idoc_confirmation",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_converter",
+      "activity": "IDoc Converter",
+      "suite": "suite12",
+      "scenario": "sap-idoc_converter",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_listener",
+      "activity": "IDoc Listener",
+      "suite": "suite12",
+      "scenario": "sap-idoc_listener",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_parser",
+      "activity": "IDoc Parser",
+      "suite": "suite12",
+      "scenario": "sap-idoc_parser",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_reader",
+      "activity": "IDoc Reader",
+      "suite": "suite17",
+      "scenario": "verify-idoc_reader",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:post_idoc",
+      "activity": "Post IDoc to SAP",
+      "suite": "suite17",
+      "scenario": "verify-post_idoc",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:idoc_renderer",
+      "activity": "IDoc Renderer",
+      "suite": "suite17",
+      "scenario": "verify-idoc_renderer",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:rfc_bapi_listener",
+      "activity": "RFC BAPI Listener",
+      "suite": "suite12",
+      "scenario": "sap-rfc_bapi_listener",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:invoke_rfc_bapi",
+      "activity": "Invoke RFC BAPI in SAP",
+      "suite": "suite17",
+      "scenario": "verify-invoke_rfc_bapi",
+      "provider": "SAP mock adapter",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:reply_rfc_bapi",
+      "activity": "Reply from RFC BAPI in SAP",
+      "suite": "suite12",
+      "scenario": "sap-reply_rfc_bapi",
+      "provider": "SAP mock adapter",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "sap:read_table",
+      "activity": "Read Table",
+      "suite": "suite17",
+      "scenario": "verify-read_table",
+      "provider": "SAP mock adapter",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:insert",
+      "activity": "JDBC Create",
+      "suite": "suite13",
+      "scenario": "Database",
+      "provider": "SQLite",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:update",
+      "activity": "JDBC Update",
+      "suite": "suite12",
+      "scenario": "truncate",
+      "provider": "SQLite",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:query",
+      "activity": "JDBC Query",
+      "suite": "suite12",
+      "scenario": "truncate",
+      "provider": "SQLite",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:metadata",
+      "activity": "JDBC Metadata",
+      "suite": "suite13",
+      "scenario": "Database",
+      "provider": "SQLite",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:health_check",
+      "activity": "JDBC Health Check",
+      "suite": "suite13",
+      "scenario": "Database",
+      "provider": "SQLite",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:truncate",
+      "activity": "JDBC Truncate",
+      "suite": "suite12",
+      "scenario": "truncate",
+      "provider": "SQLite",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:delete",
+      "activity": "JDBC Delete",
+      "suite": "suite13",
+      "scenario": "Database",
+      "provider": "SQLite",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:call",
+      "activity": "Stored Procedure",
+      "suite": "suite9",
+      "scenario": "Procedure",
+      "provider": "PostgreSQL",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "jdbc:dynamic",
+      "activity": "Dynamic SQL",
+      "suite": "suite12",
+      "scenario": "truncate",
+      "provider": "SQLite",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "snowflake:insert",
+      "activity": "Snowflake Insert",
+      "suite": "suite11",
+      "scenario": "CRUD",
+      "provider": "Snowflake client + fakesnow",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "snowflake:query",
+      "activity": "Snowflake Query",
+      "suite": "suite11",
+      "scenario": "CRUD",
+      "provider": "Snowflake client + fakesnow",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "snowflake:update",
+      "activity": "Snowflake Update",
+      "suite": "suite11",
+      "scenario": "CRUD",
+      "provider": "Snowflake client + fakesnow",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "snowflake:delete",
+      "activity": "Snowflake Delete",
+      "suite": "suite11",
+      "scenario": "CRUD",
+      "provider": "Snowflake client + fakesnow",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "snowflake:bulk_load",
+      "activity": "Snowflake Bulk Load",
+      "suite": "suite11",
+      "scenario": "Bulk",
+      "provider": "Snowflake client + fakesnow",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "amqp:receive",
+      "activity": "AMQP Receive Message",
+      "suite": "suite13",
+      "scenario": "amqp-receive",
+      "provider": "In-memory AMQP",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "amqp:get",
+      "activity": "AMQP Get Message",
+      "suite": "suite13",
+      "scenario": "amqp-get",
+      "provider": "In-memory AMQP",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "amqp:send",
+      "activity": "AMQP Send Message",
+      "suite": "suite13",
+      "scenario": "amqp-get",
+      "provider": "In-memory AMQP",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "amqp:dead_letter",
+      "activity": "AMQP Dead Letter Message",
+      "suite": "suite9",
+      "scenario": "Reject",
+      "provider": "Artemis broker",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "xml:parse",
+      "activity": "Parse XML",
+      "suite": "groups-engine",
+      "scenario": "Scope",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "xml:render",
+      "activity": "Render XML",
+      "suite": "suite12",
+      "scenario": "xml",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "json:parse",
+      "activity": "Parse JSON",
+      "suite": "groups-engine",
+      "scenario": "Local-Formats",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "json:render",
+      "activity": "Render JSON",
+      "suite": "groups-engine",
+      "scenario": "Local-Formats",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "avro:parse",
+      "activity": "Parse Avro",
+      "suite": "witness",
+      "scenario": "Avro",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "avro:render",
+      "activity": "Render Avro",
+      "suite": "witness",
+      "scenario": "Avro",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "flat:parse",
+      "activity": "Parse Data",
+      "suite": "groups-engine",
+      "scenario": "Flat-File",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "flat:render",
+      "activity": "Render Data",
+      "suite": "suite12",
+      "scenario": "flat",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "excel:read",
+      "activity": "Read Excel Workbook",
+      "suite": "witness",
+      "scenario": "Excel",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:compress_payload",
+      "activity": "Compress Payload",
+      "suite": "suite13",
+      "scenario": "Codecs",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:decompress_payload",
+      "activity": "Decompress Payload",
+      "suite": "suite13",
+      "scenario": "Codecs",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:pack_zip_payload",
+      "activity": "Pack ZIP Archive",
+      "suite": "suite12",
+      "scenario": "codec",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:unpack_zip_payload",
+      "activity": "Unpack ZIP Archive",
+      "suite": "suite12",
+      "scenario": "codec",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:transcode_payload_text",
+      "activity": "Transcode Text",
+      "suite": "suite12",
+      "scenario": "transcode",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "mapper:map",
+      "activity": "DataCompose",
+      "suite": "engine",
+      "scenario": "Catalog",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "script_transform:transform",
+      "activity": "Transform",
+      "suite": "suite12",
+      "scenario": "transform",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "log:write",
+      "activity": "Log",
+      "suite": "suite18",
+      "scenario": "http_listener",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "catch:catch",
+      "activity": "Catch Exception",
+      "suite": "suite13",
+      "scenario": "Recovery",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "throw:throw",
+      "activity": "Throw Exception",
+      "suite": "suite13",
+      "scenario": "Recovery",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "rethrow:rethrow",
+      "activity": "Rethrow Exception",
+      "suite": "suite9",
+      "scenario": "Rethrow",
+      "provider": "Local execution",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "confirm:acknowledge",
+      "activity": "Confirm Message",
+      "suite": "suite13",
+      "scenario": "kafka-get",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "java:invoke",
+      "activity": "Java Activity",
+      "suite": "witness",
+      "scenario": "Java",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "python:invoke",
+      "activity": "Python Invoke",
+      "suite": "witness",
+      "scenario": "Python",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:external_command",
+      "activity": "External Command",
+      "suite": "extras",
+      "scenario": "Command",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:assign",
+      "activity": "Assign",
+      "suite": "suite12",
+      "scenario": "vars",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:get_process_variable",
+      "activity": "Get Task Variable",
+      "suite": "suite12",
+      "scenario": "vars",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:checkpoint",
+      "activity": "Checkpoint",
+      "suite": "suite12",
+      "scenario": "checkpoint",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:watermark_read",
+      "activity": "Read Watermark",
+      "suite": "suite13",
+      "scenario": "Watermarks",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:watermark_save",
+      "activity": "Save Watermark",
+      "suite": "suite13",
+      "scenario": "Watermarks",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:deduplicate",
+      "activity": "Deduplicate Message",
+      "suite": "suite12",
+      "scenario": "replay",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:message_receipt",
+      "activity": "Message Receipt",
+      "suite": "suite12",
+      "scenario": "replay",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:replay_messages",
+      "activity": "Replay Messages",
+      "suite": "suite12",
+      "scenario": "replay",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:aggregate_messages",
+      "activity": "Aggregate Messages",
+      "suite": "suite12",
+      "scenario": "aggregate",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:split_records",
+      "activity": "Split Records",
+      "suite": "suite13",
+      "scenario": "Split",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:sleep",
+      "activity": "Sleep",
+      "suite": "suite12",
+      "scenario": "checkpoint",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:get_shared_variable",
+      "activity": "Get Shared Variable",
+      "suite": "suite12",
+      "scenario": "vars",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:set_shared_variable",
+      "activity": "Set Shared Variable",
+      "suite": "suite12",
+      "scenario": "vars",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:edi_parse",
+      "activity": "Parse and Validate EDI",
+      "suite": "suite12",
+      "scenario": "edi",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:edi_render",
+      "activity": "Render EDI",
+      "suite": "suite12",
+      "scenario": "edi",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:edi_ack_create",
+      "activity": "Create EDI Acknowledgement",
+      "suite": "suite12",
+      "scenario": "edi",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:edi_ack_read",
+      "activity": "Read EDI Acknowledgement",
+      "suite": "suite12",
+      "scenario": "edi",
+      "provider": "Local execution",
+      "previous": "dispatch",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:as2_send",
+      "activity": "AS2 Send",
+      "suite": "suite8",
+      "scenario": "Send",
+      "provider": "Local HTTPS partners",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:as2_receive",
+      "activity": "AS2 Receive",
+      "suite": "suite8",
+      "scenario": "Receive",
+      "provider": "Local HTTPS partners",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:as2_receipt",
+      "activity": "AS2 Create Signed Receipt",
+      "suite": "suite8",
+      "scenario": "Receive",
+      "provider": "Local HTTPS partners",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:as2_mdn_receive",
+      "activity": "AS2 Receive Async MDN",
+      "suite": "suite8",
+      "scenario": "Callback",
+      "provider": "Local HTTPS partners",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:as2_mdn_deliver",
+      "activity": "AS2 Deliver Async MDN",
+      "suite": "suite8",
+      "scenario": "Send",
+      "provider": "Local HTTPS partners",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:as2_lookup",
+      "activity": "AS2 Exchange Lookup",
+      "suite": "suite8",
+      "scenario": "Send",
+      "provider": "Local HTTPS partners",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:asyncapi_validate",
+      "activity": "Validate AsyncAPI Message",
+      "suite": "witness",
+      "scenario": "AsyncAPI",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:cloudevent_encode",
+      "activity": "Create CloudEvent",
+      "suite": "suite13",
+      "scenario": "CloudEvents",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:cloudevent_decode",
+      "activity": "Parse CloudEvent",
+      "suite": "suite13",
+      "scenario": "CloudEvents",
+      "provider": "Local execution",
+      "previous": "flow",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:s3_list",
+      "activity": "S3 List Objects",
+      "suite": "suite9",
+      "scenario": "Storage",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:s3_get",
+      "activity": "S3 Read Object",
+      "suite": "suite9",
+      "scenario": "Storage",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:s3_put",
+      "activity": "S3 Write Object",
+      "suite": "suite9",
+      "scenario": "Storage",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:s3_event",
+      "activity": "S3 Event Receiver",
+      "suite": "suite9",
+      "scenario": "Notification",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:sqs_send",
+      "activity": "SQS Send Message",
+      "suite": "suite9",
+      "scenario": "Queue",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:sqs_receive",
+      "activity": "SQS Receive Message",
+      "suite": "suite9",
+      "scenario": "Queue",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:sqs_ack",
+      "activity": "SQS Acknowledge Message",
+      "suite": "suite9",
+      "scenario": "Queue",
+      "provider": "Moto with boto3",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:cdc_receive",
+      "activity": "PostgreSQL Change Receiver",
+      "suite": "suite9",
+      "scenario": "CDC",
+      "provider": "PostgreSQL",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    },
+    {
+      "id": "basic:cdc_ack",
+      "activity": "PostgreSQL Change Receipt",
+      "suite": "suite9",
+      "scenario": "CDC",
+      "provider": "PostgreSQL",
+      "previous": "negative",
+      "pympkg": "pass",
+      "extracted": "pass",
+      "control_plane": "pass"
+    }
+  ],
+  "archives": {
+    "suite12": {
+      "sha256": "5cd9aa4ba5a78ceb054820ffa692d3d0672e18e43ff6488fcf19fd943a575af3",
+      "cases": [
+        {
+          "task": "codec",
+          "expected": {
+            "filename": "order.txt",
+            "data": "b2s="
+          }
+        },
+        {
+          "task": "transcode",
+          "expected": {
+            "result": "b3JkZXI="
+          }
+        },
+        {
+          "task": "edi",
+          "expected": {
+            "sender": "SENDER",
+            "text": "UNA:+.? 'UNB+UNOC:3+SENDER+RECEIVER+250101:1230+1'UNH+1+ORDERS:D:96A:UN'FTX+AAI+++A?+B?'C'UNT+3+1'UNZ+1+1'",
+            "ack": "CONTRL",
+            "ref": "2"
+          }
+        },
+        {
+          "task": "vars",
+          "expected": {
+            "task": 32,
+            "saved": 32,
+            "shared": 32
+          }
+        },
+        {
+          "task": "checkpoint",
+          "expected": {
+            "checkpoint": "batch-42",
+            "delay": 8
+          }
+        },
+        {
+          "task": "aggregate",
+          "expected": {
+            "partial": false,
+            "complete": true,
+            "records": [
+              {
+                "qty": 2
+              },
+              {
+                "qty": 4
+              }
+            ]
+          }
+        },
+        {
+          "task": "replay",
+          "expected": {
+            "accepted": true,
+            "status": "ready",
+            "record": 7
+          }
+        },
+        {
+          "task": "precondition",
+          "expected": {
+            "result": true
+          }
+        },
+        {
+          "task": "stale",
+          "expected": {
+            "result": 412
+          }
+        },
+        {
+          "task": "timer",
+          "expected": {
+            "result": 1
+          }
+        },
+        {
+          "task": "transform",
+          "expected": {
+            "result": "ADA"
+          }
+        },
+        {
+          "task": "xml",
+          "expected": {
+            "result": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root><id>ABC</id></root>"
+          }
+        },
+        {
+          "task": "flat",
+          "expected": {
+            "result": "id\nABC\n"
+          }
+        },
+        {
+          "task": "soap",
+          "expected": {
+            "result": "ABC"
+          }
+        },
+        {
+          "task": "http_listener",
+          "expected": {
+            "result": "ABC"
+          }
+        },
+        {
+          "task": "truncate",
+          "expected": {
+            "total": 7,
+            "remaining": 0
+          }
+        },
+        {
+          "task": "sap-dynamic_connection",
+          "expected": {
+            "result": true
+          }
+        },
+        {
+          "task": "sap-idoc_acknowledgment",
+          "expected": {
+            "result": "0042"
+          }
+        },
+        {
+          "task": "sap-idoc_confirmation",
+          "expected": {
+            "result": "39"
+          }
+        },
+        {
+          "task": "sap-idoc_converter",
+          "expected": {
+            "result": "E1TEST"
+          }
+        },
+        {
+          "task": "sap-idoc_listener",
+          "expected": {
+            "result": "MOCKIDOC"
+          }
+        },
+        {
+          "task": "sap-idoc_parser",
+          "expected": {
+            "result": "E1TEST"
+          }
+        },
+        {
+          "task": "sap-idoc_reader",
+          "expected": {
+            "result": "idoc_reader"
+          }
+        },
+        {
+          "task": "sap-idoc_renderer",
+          "expected": {
+            "result": "1"
+          }
+        },
+        {
+          "task": "sap-post_idoc",
+          "expected": {
+            "result": "EDI_DC40\nE1TEST"
+          }
+        },
+        {
+          "task": "sap-reply_rfc_bapi",
+          "expected": {
+            "result": "EDI_DC40\nE1TEST"
+          }
+        },
+        {
+          "task": "sap-rfc_bapi_listener",
+          "expected": {
+            "result": "MINA mock RFC"
+          }
+        },
+        {
+          "task": "ems-client",
+          "expected": {
+            "reply": "ack-42",
+            "correlation": "ems-42"
+          }
+        },
+        {
+          "task": "ems-service",
+          "expected": {
+            "request": "order-42",
+            "replied": true,
+            "correlation": "ems-42"
+          }
+        },
+        {
+          "task": "jms-client",
+          "expected": {
+            "reply": "ack-42",
+            "correlation": "jms-42"
+          }
+        },
+        {
+          "task": "jms-service",
+          "expected": {
+            "request": "order-42",
+            "replied": true,
+            "correlation": "jms-42"
+          }
+        }
+      ]
+    },
+    "suite13": {
+      "sha256": "707f67be542e14e8b780fdc5a3f7f58e1b14c82455431aae4f4d0c7067b7f70b",
+      "cases": [
+        {
+          "task": "kafka-get",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "kafka-receive",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "ems-queue_receiver",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "ems-topic_subscriber",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "jms-get_queue_message",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "jms-receive_message",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "pubsub-subscribe",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "amqp-get",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "amqp-receive",
+          "expected": {
+            "confirmed": true,
+            "count": 1,
+            "sent": true,
+            "original": "order"
+          }
+        },
+        {
+          "task": "sap-invoke_rfc_bapi",
+          "expected": {
+            "successful": true,
+            "action": "invoke_rfc_bapi"
+          }
+        },
+        {
+          "task": "sap-read_table",
+          "expected": {
+            "successful": true,
+            "action": "read_table"
+          }
+        },
+        {
+          "task": "FileRoundtrip",
+          "expected": {
+            "exists": false,
+            "folder": true,
+            "written": true,
+            "copied": true,
+            "same": true,
+            "renamed": true,
+            "filename": "second.txt",
+            "checksum": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+            "content": "one",
+            "deleted": true,
+            "first": "first.txt"
+          }
+        },
+        {
+          "task": "Batch-text",
+          "expected": {
+            "count": 2,
+            "eof": true,
+            "records": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        {
+          "task": "Batch-delimited",
+          "expected": {
+            "count": 2,
+            "eof": true,
+            "records": [
+              [
+                "one",
+                "1"
+              ],
+              [
+                "two",
+                "2"
+              ]
+            ]
+          }
+        },
+        {
+          "task": "Batch-json",
+          "expected": {
+            "count": 2,
+            "eof": true,
+            "records": [
+              {
+                "id": 1
+              },
+              {
+                "id": 2
+              }
+            ]
+          }
+        },
+        {
+          "task": "Batch-xml",
+          "expected": {
+            "count": 2,
+            "eof": true,
+            "records": [
+              "<row>a</row>",
+              "<row>b</row>"
+            ]
+          }
+        },
+        {
+          "task": "Codecs",
+          "expected": {
+            "text": "orders",
+            "size": 6
+          }
+        },
+        {
+          "task": "CloudEvents",
+          "expected": {
+            "data": "orders",
+            "version": "1.0"
+          }
+        },
+        {
+          "task": "Watermarks",
+          "expected": {
+            "watermark": 123,
+            "saved": true
+          }
+        },
+        {
+          "task": "Split",
+          "expected": {
+            "batches": [
+              [
+                1,
+                2
+              ],
+              [
+                3
+              ]
+            ]
+          }
+        },
+        {
+          "task": "Database",
+          "expected": {
+            "rows": [
+              {
+                "qty": 9
+              }
+            ],
+            "healthy": true,
+            "table": "orders",
+            "deleted": 1,
+            "inserted": 1,
+            "updated": 1
+          }
+        },
+        {
+          "task": "Recovery",
+          "expected": {
+            "caught": true,
+            "message": "controlled"
+          }
+        }
+      ]
+    },
+    "suite18": {
+      "sha256": "36d0b2f7260c84a678a2ae0a8c3296035651edd39b9815bad0ca46d097dbd1c5",
+      "cases": [
+        {
+          "task": "http_listener",
+          "expected": {
+            "order": 42
+          }
+        },
+        {
+          "task": "soap",
+          "expected": "SOAP body containing id 42"
+        },
+        {
+          "task": "rest",
+          "expected": {
+            "order": 42
+          }
+        }
+      ]
+    },
+    "suite15": {
+      "sha256": "bc992597602557fb3620e6ea4b6eb0671eda1a3d8fa627c5a125a37f04f367e6",
+      "cases": [
+        {
+          "task": "ftp",
+          "expected": {
+            "cwd": true,
+            "written": 3,
+            "entries": true,
+            "data": "AAH/",
+            "deleted": true
+          }
+        },
+        {
+          "task": "sftp",
+          "expected": {
+            "cwd": true,
+            "written": 3,
+            "entries": true,
+            "data": "AAH/",
+            "deleted": true
+          }
+        }
+      ]
+    },
+    "suite17": {
+      "sha256": "e3f3d03f95d6adf669e957fbe8bd4aeb1ab8a791f859a7946d92fb0292f5df1a",
+      "cases": [
+        {
+          "task": "verify-read_table",
+          "expected": {
+            "action": "read_table",
+            "echo": "EDI_DC40\nE1TEST",
+            "function": "BAPI_TEST",
+            "table": "T000"
+          }
+        },
+        {
+          "task": "verify-invoke_rfc_bapi",
+          "expected": {
+            "action": "invoke_rfc_bapi",
+            "echo": "EDI_DC40\nE1TEST",
+            "function": "BAPI_TEST",
+            "table": "T000"
+          }
+        },
+        {
+          "task": "verify-idoc_reader",
+          "expected": {
+            "action": "idoc_reader",
+            "echo": "EDI_DC40\nE1TEST",
+            "function": "BAPI_TEST",
+            "table": "T000"
+          }
+        },
+        {
+          "task": "verify-post_idoc",
+          "expected": {
+            "action": "post_idoc",
+            "echo": "EDI_DC40\nE1TEST",
+            "function": "BAPI_TEST",
+            "table": "T000"
+          }
+        },
+        {
+          "task": "verify-idoc_acknowledgment",
+          "expected": {
+            "acknowledged": true,
+            "document": "0042",
+            "status": "39"
+          }
+        },
+        {
+          "task": "verify-idoc_confirmation",
+          "expected": {
+            "acknowledged": true,
+            "document": "0042",
+            "status": "39"
+          }
+        },
+        {
+          "task": "verify-dynamic_connection",
+          "expected": {
+            "connected": true,
+            "session": 36
+          }
+        },
+        {
+          "task": "verify-idoc_renderer",
+          "expected": {
+            "number": "1",
+            "parent": "0",
+            "level": "01"
+          }
+        }
+      ]
+    },
+    "witness": {
+      "sha256": "f8b782e0e534b5e6caeac4c92b748f1a91a956cf843d1e58ad912baf536f02b1",
+      "cases": [
+        {
+          "task": "Avro",
+          "expected": {
+            "result": [
+              {
+                "id": 42,
+                "items": [
+                  "pencil",
+                  "notebook"
+                ],
+                "priority": 0
+              },
+              {
+                "id": 43,
+                "items": [],
+                "priority": 0
+              }
+            ]
+          }
+        },
+        {
+          "task": "AsyncAPI",
+          "expected": {
+            "result": "ABC"
+          }
+        },
+        {
+          "task": "Python",
+          "expected": {
+            "result": "abc"
+          }
+        },
+        {
+          "task": "Java",
+          "expected": {
+            "result": 5
+          }
+        },
+        {
+          "task": "http",
+          "expected": {
+            "result": 42
+          }
+        },
+        {
+          "task": "rest",
+          "expected": {
+            "result": 42
+          }
+        },
+        {
+          "task": "SSE",
+          "expected": {
+            "result": "abc"
+          }
+        },
+        {
+          "task": "WebSocket",
+          "expected": {
+            "result": "hello"
+          }
+        },
+        {
+          "task": "Excel",
+          "expected": {
+            "result": 2
+          }
+        }
+      ]
+    },
+    "extras": {
+      "sha256": "4da7d56cdbe5dc7ea4261e01a7531cb2fbdeed7669b7debf90b9257acafbd698",
+      "cases": [
+        {
+          "task": "Poll",
+          "expected": {
+            "result": 1
+          }
+        },
+        {
+          "task": "Command",
+          "expected": {
+            "result": "qa"
+          }
+        },
+        {
+          "task": "Receipt",
+          "expected": {
+            "result": "completed"
+          }
+        }
+      ]
+    },
+    "suite8": {
+      "sha256": "ea3aee2a55d2d16bf03966c30bfe73ee8366cca8562e39e3f015a4288739bda3",
+      "cases": [
+        {
+          "task": "Send",
+          "expected": {
+            "result": "processed"
+          }
+        },
+        {
+          "task": "SOAP",
+          "expected": {
+            "result": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><reply>42</reply></soap:Body></soap:Envelope>"
+          }
+        },
+        {
+          "task": "Receive",
+          "expected": {
+            "result": "pending"
+          }
+        },
+        {
+          "task": "Callback",
+          "expected": {
+            "result": true
+          }
+        }
+      ]
+    },
+    "suite9": {
+      "sha256": "033d95281f18b346ae8498d2ba813cfa5f3a7b6f40b8b2fe17577c9f56c9071b",
+      "cases": [
+        {
+          "task": "Procedure",
+          "expected": {
+            "result": "32.000000"
+          }
+        },
+        {
+          "task": "CDC",
+          "expected": {
+            "result": true,
+            "row": 42
+          }
+        },
+        {
+          "task": "Queue",
+          "expected": {
+            "result": true,
+            "body": "qa"
+          }
+        },
+        {
+          "task": "Storage",
+          "expected": {
+            "result": "YWJj",
+            "key": "qa a.txt"
+          }
+        },
+        {
+          "task": "Notification",
+          "expected": {
+            "result": true,
+            "key": "qa a.txt"
+          }
+        },
+        {
+          "task": "Reject",
+          "expected": {
+            "result": "Success"
+          }
+        },
+        {
+          "task": "Rethrow",
+          "expected": {
+            "result": "original"
+          }
+        }
+      ]
+    },
+    "suite11": {
+      "sha256": "b132c97a97cbf65074a470823eeeb14b315e4be3f3075eb96913601da973f3e9",
+      "cases": [
+        {
+          "task": "CRUD",
+          "expected": {
+            "result": 0,
+            "before": 3,
+            "after": 10
+          }
+        },
+        {
+          "task": "Bulk",
+          "expected": {
+            "result": 9
+          }
+        }
+      ]
+    },
+    "groups-engine": {
+      "sha256": "b0e21a486dc1a01840171c939f2a42958fdc585beb216e444bc7890373be7006",
+      "cases": [
+        {
+          "task": "Scope",
+          "expected": {
+            "name": "result",
+            "value": "A-100"
+          }
+        },
+        {
+          "task": "None",
+          "expected": {
+            "name": "result",
+            "value": "A-100"
+          }
+        },
+        {
+          "task": "Critical-Section",
+          "expected": {
+            "name": "result",
+            "value": [
+              {
+                "id": "A-100",
+                "line": [
+                  "Widget",
+                  "Gasket"
+                ]
+              },
+              {
+                "id": "B-200",
+                "line": [
+                  "Valve",
+                  "Seal"
+                ]
+              },
+              {
+                "id": "C-300",
+                "line": [
+                  "Filter"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "task": "JDBC-Transaction",
+          "expected": {
+            "result": [
+              {
+                "id": "A-100"
+              }
+            ]
+          }
+        },
+        {
+          "task": "If",
+          "expected": {
+            "name": "result",
+            "value": "A-100"
+          }
+        },
+        {
+          "task": "While-True",
+          "expected": {
+            "result": 3
+          }
+        },
+        {
+          "task": "Repeat-Until-True",
+          "expected": {
+            "result": 3
+          }
+        },
+        {
+          "task": "Repeat-on-Error",
+          "expected": {
+            "result": 2
+          }
+        },
+        {
+          "task": "For-Each",
+          "expected": {
+            "result": [
+              {
+                "name": "result",
+                "value": "A-100"
+              },
+              {
+                "name": "result",
+                "value": "B-200"
+              },
+              {
+                "name": "result",
+                "value": "C-300"
+              }
+            ]
+          }
+        },
+        {
+          "task": "Iterate",
+          "expected": {
+            "result": [
+              {
+                "name": "result",
+                "value": [
+                  {
+                    "id": "A-100",
+                    "line": [
+                      "Widget",
+                      "Gasket"
+                    ]
+                  },
+                  {
+                    "id": "B-200",
+                    "line": [
+                      "Valve",
+                      "Seal"
+                    ]
+                  }
+                ]
+              },
+              {
+                "name": "result",
+                "value": [
+                  {
+                    "id": "C-300",
+                    "line": [
+                      "Filter"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "task": "Parallel-For-Each",
+          "expected": {
+            "result": [
+              {
+                "name": "result",
+                "value": "A-100"
+              },
+              {
+                "name": "result",
+                "value": "B-200"
+              },
+              {
+                "name": "result",
+                "value": "C-300"
+              }
+            ]
+          }
+        },
+        {
+          "task": "Pick-First",
+          "expected": {
+            "name": "result",
+            "value": "A-100"
+          }
+        },
+        {
+          "task": "First-Successful",
+          "expected": {
+            "name": "result",
+            "value": "B-200"
+          }
+        },
+        {
+          "task": "Scatter-Gather",
+          "expected": {
+            "result": [
+              {
+                "name": "result",
+                "value": "A-100"
+              },
+              {
+                "name": "result",
+                "value": "B-200"
+              }
+            ]
+          }
+        },
+        {
+          "task": "Background-Scope",
+          "expected": {
+            "result": [
+              {
+                "id": "A-100",
+                "line": [
+                  "Widget",
+                  "Gasket"
+                ]
+              },
+              {
+                "id": "B-200",
+                "line": [
+                  "Valve",
+                  "Seal"
+                ]
+              },
+              {
+                "id": "C-300",
+                "line": [
+                  "Filter"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "task": "Routing",
+          "expected": {
+            "branch": "accepted"
+          }
+        },
+        {
+          "task": "Routing",
+          "expected": {
+            "branch": "otherwise"
+          }
+        },
+        {
+          "task": "Routing",
+          "expected": {
+            "branch": "otherwise"
+          }
+        },
+        {
+          "task": "Routing",
+          "expected": {
+            "branch": "error"
+          }
+        },
+        {
+          "task": "Deep-Call",
+          "expected": {
+            "result": [
+              {
+                "name": "result",
+                "value": "A-100"
+              },
+              {
+                "name": "result",
+                "value": "B-200"
+              },
+              {
+                "name": "result",
+                "value": "C-300"
+              }
+            ]
+          }
+        },
+        {
+          "task": "Nested-Condition",
+          "expected": {
+            "result": []
+          }
+        },
+        {
+          "task": "Nested-Condition",
+          "expected": {
+            "result": [
+              {
+                "name": "rows",
+                "value": [
+                  {
+                    "name": "joined",
+                    "value": 3
+                  },
+                  {
+                    "name": "joined",
+                    "value": 0
+                  },
+                  {
+                    "name": "joined",
+                    "value": 2
+                  }
+                ]
+              },
+              {
+                "name": "rows",
+                "value": []
+              },
+              {
+                "name": "rows",
+                "value": [
+                  {
+                    "name": "joined",
+                    "value": 1
+                  },
+                  {
+                    "name": "joined",
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "task": "Flat-File",
+          "expected": {
+            "parsed": {
+              "mediaType": "application/xml",
+              "xml": "<customers><customer><id>1</id><name>Sample</name></customer><customer><id>2</id><name>Other</name></customer></customers>",
+              "xmlString": "<customers><customer><id>1</id><name>Sample</name></customer><customer><id>2</id><name>Other</name></customer></customers>",
+              "root": "customers",
+              "value": {
+                "customer": [
+                  {
+                    "id": 1,
+                    "name": "Sample"
+                  },
+                  {
+                    "id": 2,
+                    "name": "Other"
+                  }
+                ]
+              },
+              "records": [
+                {
+                  "id": 1,
+                  "name": "Sample"
+                },
+                {
+                  "id": 2,
+                  "name": "Other"
+                }
+              ],
+              "recordCount": 2,
+              "Rows": {
+                "schema": {
+                  "customer": [
+                    {
+                      "id": 1,
+                      "name": "Sample"
+                    },
+                    {
+                      "id": 2,
+                      "name": "Other"
+                    }
+                  ]
+                }
+              },
+              "ErrorRows": {
+                "error": []
+              },
+              "done": true,
+              "nextRecord": 2,
+              "fields": [
+                "id",
+                "name"
+              ]
+            }
+          }
+        },
+        {
+          "task": "Local-Formats",
+          "expected": {
+            "content": "{\n  \"row\": {\n    \"name\": \"SAMPLE\",\n    \"number\": 7\n  }\n}",
+            "jsonString": "{\n  \"row\": {\n    \"name\": \"SAMPLE\",\n    \"number\": 7\n  }\n}"
+          }
+        }
+      ]
+    },
+    "engine": {
+      "sha256": "51cb0f77fb95d314b682d0c7ba9c79c23eb6ba090186b250896096c9286d0375",
+      "cases": [
+        {
+          "task": "Catalog",
+          "expected": {
+            "map": {
+              "decimalMath": "20.90",
+              "partitionRequired": {
+                "accepted": [
+                  {
+                    "id": 0,
+                    "customer": {
+                      "name": "Ada"
+                    }
+                  }
+                ],
+                "rejected": [
+                  {
+                    "position": 2,
+                    "missing": [
+                      "customer.name"
+                    ],
+                    "record": {
+                      "id": 2
+                    }
+                  }
+                ]
+              },
+              "filterBy": [
+                {
+                  "sku": "B",
+                  "qty": 2
+                }
+              ],
+              "partitionBy": {
+                "matched": [
+                  {
+                    "status": "READY"
+                  }
+                ],
+                "unmatched": [
+                  {
+                    "status": "HOLD"
+                  },
+                  {}
+                ]
+              },
+              "sortBy": [
+                {
+                  "priority": 3
+                },
+                {
+                  "priority": 1
+                },
+                {}
+              ],
+              "pluck": [
+                "A",
+                null,
+                "C"
+              ],
+              "pivotRecords": [
+                {
+                  "key": [
+                    1
+                  ],
+                  "values": {
+                    "net": 20,
+                    "tax": 2
+                  }
+                }
+              ],
+              "unpivotRecords": [
+                {
+                  "key": [
+                    1
+                  ],
+                  "column": "net",
+                  "value": 20
+                },
+                {
+                  "key": [
+                    1
+                  ],
+                  "column": "tax",
+                  "value": 2
+                }
+              ],
+              "reconcileRecords": {
+                "inserted": [
+                  {
+                    "id": 2,
+                    "amount": 8
+                  }
+                ],
+                "updated": [
+                  {
+                    "key": [
+                      1
+                    ],
+                    "before": {
+                      "id": 1,
+                      "amount": 20
+                    },
+                    "after": {
+                      "id": 1,
+                      "amount": 22
+                    }
+                  }
+                ],
+                "deleted": [],
+                "unchanged": []
+              },
+              "aggregateRecords": [
+                {
+                  "key": [
+                    "West"
+                  ],
+                  "count": 2,
+                  "values": {
+                    "total": 25
+                  }
+                }
+              ],
+              "jsonPointer": 7,
+              "jsonPatch": {
+                "count": 5
+              },
+              "jsonMergePatch": {
+                "status": "ready"
+              },
+              "jsonDiff": [
+                {
+                  "op": "replace",
+                  "path": "/count",
+                  "value": 5
+                }
+              ],
+              "joinRecords": [
+                {
+                  "left": {
+                    "id": 1,
+                    "name": "Ada"
+                  },
+                  "right": {
+                    "id": 1,
+                    "team": "Sales"
+                  }
+                }
+              ],
+              "deduplicateRecords": [
+                {
+                  "id": 1,
+                  "name": "Ada"
+                }
+              ],
+              "redactKeys": {
+                "name": "Ada",
+                "token": "[REDACTED]"
+              },
+              "maskText": "****5678",
+              "concat": "Order-42",
+              "trim": "Ada",
+              "normalizeSpace": "Ada Lovelace",
+              "upperCase": "MINA",
+              "lowerCase": "mina",
+              "capitalize": "Mina",
+              "stringLength": 4,
+              "substring": "in",
+              "substringBefore": "Order",
+              "substringAfter": "42",
+              "replace": "new-order",
+              "matches": true,
+              "startsWith": true,
+              "endsWith": true,
+              "contains": true,
+              "compare": -1,
+              "translate": "ABC",
+              "padLeft": "00042",
+              "padRight": "42...",
+              "tokenize": [
+                "a",
+                "b",
+                "c"
+              ],
+              "currentDate": true,
+              "currentTime": true,
+              "currentDateTime": true,
+              "parseDate": "2026-01-15T00:00:00+00:00",
+              "formatDate": "2026/01/15",
+              "formatDateTime": "2026-01-15 11:42:18",
+              "addDays": "2026-01-17T00:00:00+00:00",
+              "addMonths": "2026-02-28T00:00:00+00:00",
+              "addHours": "2026-01-15T13:42:18+00:00",
+              "addMinutes": "2026-01-15T11:57:18+00:00",
+              "addSeconds": "2026-01-15T11:42:20+00:00",
+              "dateDifference": 2.0,
+              "timezoneFromDateTime": "+0530",
+              "equal": true,
+              "notEqual": true,
+              "greaterThan": true,
+              "lessThan": true,
+              "greaterOrEqual": true,
+              "lessOrEqual": true,
+              "add": 15,
+              "subtract": 9,
+              "multiply": 36,
+              "divide": 4.0,
+              "mod": 1,
+              "number": 12.5,
+              "integer": 12,
+              "round": 12.35,
+              "roundHalfToEven": 2.0,
+              "floor": 12,
+              "ceiling": 13,
+              "abs": 12.0,
+              "sqrt": 9.0,
+              "power": 9.0,
+              "modulo": 3,
+              "clamp": 100.0,
+              "lookup": "United States",
+              "lookupTable": "United States",
+              "requireLookup": "Canada",
+              "enrich": {
+                "id": 7,
+                "status": "ready"
+              },
+              "chunks": [
+                [
+                  1,
+                  2
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  5
+                ]
+              ],
+              "joinBy": [
+                {
+                  "id": 1,
+                  "name": "Ada",
+                  "team": "Sales"
+                }
+              ],
+              "group": [
+                [
+                  {
+                    "product": "A",
+                    "id": 1
+                  },
+                  {
+                    "product": "A",
+                    "id": 3
+                  }
+                ],
+                [
+                  {
+                    "product": "B",
+                    "id": 2
+                  }
+                ]
+              ],
+              "indexBy": {
+                "A": {
+                  "id": "A",
+                  "qty": 2
+                },
+                "B": {
+                  "id": "B",
+                  "qty": 3
+                }
+              },
+              "sumBy": 19.75,
+              "top": [
+                9,
+                7
+              ],
+              "distinctValues": [
+                2,
+                1
+              ],
+              "sort": [
+                1,
+                2,
+                3
+              ],
+              "reverse": [
+                3,
+                2,
+                1
+              ],
+              "first": "Ada",
+              "last": "Grace",
+              "indexOf": 1,
+              "subsequence": [
+                2,
+                3
+              ],
+              "flatten": [
+                1,
+                2,
+                3
+              ],
+              "join": "A-B-C",
+              "split": [
+                "A",
+                "B",
+                "C"
+              ],
+              "deepEqual": true,
+              "string": "42",
+              "boolean": true,
+              "jsonParse": {
+                "id": 7
+              },
+              "jsonRender": "{\"id\": 7}",
+              "render-xml": "<person><name>Ada</name></person>",
+              "coalesce": "ready",
+              "default": "ready",
+              "exists": true,
+              "empty": true,
+              "not": false,
+              "ifThenElse": "yes",
+              "uuid": true,
+              "base64Encode": "TUlOQQ==",
+              "base64Decode": "MINA",
+              "hexEncode": "41",
+              "hexDecode": "A",
+              "urlEncode": "A%20B",
+              "urlDecode": "A B",
+              "hash": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              "year": 2026,
+              "month": 1,
+              "day": 15,
+              "hour": 11,
+              "minute": 42,
+              "second": 18,
+              "min": 1,
+              "max": 3,
+              "sum": 6,
+              "average": 2.0,
+              "count": 3,
+              "ifThenElseLazy": "ok",
+              "defaultLazy": "ok",
+              "coalesceLazy": "ok"
+            },
+            "end": {
+              "decimalMath": "20.90",
+              "partitionRequired": {
+                "accepted": [
+                  {
+                    "id": 0,
+                    "customer": {
+                      "name": "Ada"
+                    }
+                  }
+                ],
+                "rejected": [
+                  {
+                    "position": 2,
+                    "missing": [
+                      "customer.name"
+                    ],
+                    "record": {
+                      "id": 2
+                    }
+                  }
+                ]
+              },
+              "filterBy": [
+                {
+                  "sku": "B",
+                  "qty": 2
+                }
+              ],
+              "partitionBy": {
+                "matched": [
+                  {
+                    "status": "READY"
+                  }
+                ],
+                "unmatched": [
+                  {
+                    "status": "HOLD"
+                  },
+                  {}
+                ]
+              },
+              "sortBy": [
+                {
+                  "priority": 3
+                },
+                {
+                  "priority": 1
+                },
+                {}
+              ],
+              "pluck": [
+                "A",
+                null,
+                "C"
+              ],
+              "pivotRecords": [
+                {
+                  "key": [
+                    1
+                  ],
+                  "values": {
+                    "net": 20,
+                    "tax": 2
+                  }
+                }
+              ],
+              "unpivotRecords": [
+                {
+                  "key": [
+                    1
+                  ],
+                  "column": "net",
+                  "value": 20
+                },
+                {
+                  "key": [
+                    1
+                  ],
+                  "column": "tax",
+                  "value": 2
+                }
+              ],
+              "reconcileRecords": {
+                "inserted": [
+                  {
+                    "id": 2,
+                    "amount": 8
+                  }
+                ],
+                "updated": [
+                  {
+                    "key": [
+                      1
+                    ],
+                    "before": {
+                      "id": 1,
+                      "amount": 20
+                    },
+                    "after": {
+                      "id": 1,
+                      "amount": 22
+                    }
+                  }
+                ],
+                "deleted": [],
+                "unchanged": []
+              },
+              "aggregateRecords": [
+                {
+                  "key": [
+                    "West"
+                  ],
+                  "count": 2,
+                  "values": {
+                    "total": 25
+                  }
+                }
+              ],
+              "jsonPointer": 7,
+              "jsonPatch": {
+                "count": 5
+              },
+              "jsonMergePatch": {
+                "status": "ready"
+              },
+              "jsonDiff": [
+                {
+                  "op": "replace",
+                  "path": "/count",
+                  "value": 5
+                }
+              ],
+              "joinRecords": [
+                {
+                  "left": {
+                    "id": 1,
+                    "name": "Ada"
+                  },
+                  "right": {
+                    "id": 1,
+                    "team": "Sales"
+                  }
+                }
+              ],
+              "deduplicateRecords": [
+                {
+                  "id": 1,
+                  "name": "Ada"
+                }
+              ],
+              "redactKeys": {
+                "name": "Ada",
+                "token": "[REDACTED]"
+              },
+              "maskText": "****5678",
+              "concat": "Order-42",
+              "trim": "Ada",
+              "normalizeSpace": "Ada Lovelace",
+              "upperCase": "MINA",
+              "lowerCase": "mina",
+              "capitalize": "Mina",
+              "stringLength": 4,
+              "substring": "in",
+              "substringBefore": "Order",
+              "substringAfter": "42",
+              "replace": "new-order",
+              "matches": true,
+              "startsWith": true,
+              "endsWith": true,
+              "contains": true,
+              "compare": -1,
+              "translate": "ABC",
+              "padLeft": "00042",
+              "padRight": "42...",
+              "tokenize": [
+                "a",
+                "b",
+                "c"
+              ],
+              "currentDate": true,
+              "currentTime": true,
+              "currentDateTime": true,
+              "parseDate": "2026-01-15T00:00:00+00:00",
+              "formatDate": "2026/01/15",
+              "formatDateTime": "2026-01-15 11:42:18",
+              "addDays": "2026-01-17T00:00:00+00:00",
+              "addMonths": "2026-02-28T00:00:00+00:00",
+              "addHours": "2026-01-15T13:42:18+00:00",
+              "addMinutes": "2026-01-15T11:57:18+00:00",
+              "addSeconds": "2026-01-15T11:42:20+00:00",
+              "dateDifference": 2.0,
+              "timezoneFromDateTime": "+0530",
+              "equal": true,
+              "notEqual": true,
+              "greaterThan": true,
+              "lessThan": true,
+              "greaterOrEqual": true,
+              "lessOrEqual": true,
+              "add": 15,
+              "subtract": 9,
+              "multiply": 36,
+              "divide": 4.0,
+              "mod": 1,
+              "number": 12.5,
+              "integer": 12,
+              "round": 12.35,
+              "roundHalfToEven": 2.0,
+              "floor": 12,
+              "ceiling": 13,
+              "abs": 12.0,
+              "sqrt": 9.0,
+              "power": 9.0,
+              "modulo": 3,
+              "clamp": 100.0,
+              "lookup": "United States",
+              "lookupTable": "United States",
+              "requireLookup": "Canada",
+              "enrich": {
+                "id": 7,
+                "status": "ready"
+              },
+              "chunks": [
+                [
+                  1,
+                  2
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  5
+                ]
+              ],
+              "joinBy": [
+                {
+                  "id": 1,
+                  "name": "Ada",
+                  "team": "Sales"
+                }
+              ],
+              "group": [
+                [
+                  {
+                    "product": "A",
+                    "id": 1
+                  },
+                  {
+                    "product": "A",
+                    "id": 3
+                  }
+                ],
+                [
+                  {
+                    "product": "B",
+                    "id": 2
+                  }
+                ]
+              ],
+              "indexBy": {
+                "A": {
+                  "id": "A",
+                  "qty": 2
+                },
+                "B": {
+                  "id": "B",
+                  "qty": 3
+                }
+              },
+              "sumBy": 19.75,
+              "top": [
+                9,
+                7
+              ],
+              "distinctValues": [
+                2,
+                1
+              ],
+              "sort": [
+                1,
+                2,
+                3
+              ],
+              "reverse": [
+                3,
+                2,
+                1
+              ],
+              "first": "Ada",
+              "last": "Grace",
+              "indexOf": 1,
+              "subsequence": [
+                2,
+                3
+              ],
+              "flatten": [
+                1,
+                2,
+                3
+              ],
+              "join": "A-B-C",
+              "split": [
+                "A",
+                "B",
+                "C"
+              ],
+              "deepEqual": true,
+              "string": "42",
+              "boolean": true,
+              "jsonParse": {
+                "id": 7
+              },
+              "jsonRender": "{\"id\": 7}",
+              "render-xml": "<person><name>Ada</name></person>",
+              "coalesce": "ready",
+              "default": "ready",
+              "exists": true,
+              "empty": true,
+              "not": false,
+              "ifThenElse": "yes",
+              "uuid": true,
+              "base64Encode": "TUlOQQ==",
+              "base64Decode": "MINA",
+              "hexEncode": "41",
+              "hexDecode": "A",
+              "urlEncode": "A%20B",
+              "urlDecode": "A B",
+              "hash": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              "year": 2026,
+              "month": 1,
+              "day": 15,
+              "hour": 11,
+              "minute": 42,
+              "second": 18,
+              "min": 1,
+              "max": 3,
+              "sum": 6,
+              "average": 2.0,
+              "count": 3,
+              "ifThenElseLazy": "ok",
+              "defaultLazy": "ok",
+              "coalesceLazy": "ok"
+            }
+          }
+        },
+        {
+          "task": "branch0",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch1",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch2",
+          "expected": {
+            "branch": false
+          }
+        },
+        {
+          "task": "branch3",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch4",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch5",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch6",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch7",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch8",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch9",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch10",
+          "expected": {
+            "branch": false
+          }
+        },
+        {
+          "task": "branch11",
+          "expected": {
+            "branch": false
+          }
+        },
+        {
+          "task": "branch12",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "branch13",
+          "expected": {
+            "branch": true
+          }
+        },
+        {
+          "task": "Iterate",
+          "expected": [
+            {
+              "name": "item",
+              "value": "A"
+            },
+            {
+              "name": "item",
+              "value": "B"
+            }
+          ]
+        },
+        {
+          "task": "Iterate",
+          "expected": []
+        },
+        {
+          "task": "Iterate",
+          "expected": [
+            {
+              "name": "item",
+              "value": 0
+            },
+            {
+              "name": "item",
+              "value": false
+            },
+            {
+              "name": "item",
+              "value": "x"
+            }
+          ]
+        },
+        {
+          "task": "Error",
+          "expected": {
+            "caught": true
+          }
+        },
+        {
+          "task": "LinuxFile",
+          "expected": {
+            "data": "hello-linux"
+          }
+        },
+        {
+          "task": "Nested",
+          "expected": {
+            "orders": [
+              {
+                "lines": [
+                  {
+                    "sku": "a",
+                    "order": 0,
+                    "n": 1
+                  },
+                  {
+                    "sku": "b",
+                    "order": 0,
+                    "n": 2
+                  }
+                ]
+              },
+              {
+                "lines": []
+              }
+            ]
+          }
+        },
+        {
+          "task": "Nested",
+          "expected": {
+            "orders": [
+              {
+                "lines": [
+                  {
+                    "sku": "a",
+                    "order": 1,
+                    "n": 1
+                  },
+                  {
+                    "sku": "b",
+                    "order": 1,
+                    "n": 2
+                  }
+                ]
+              },
+              {
+                "lines": []
+              }
+            ]
+          }
+        },
+        {
+          "task": "Nested",
+          "expected": {
+            "orders": [
+              {
+                "lines": [
+                  {
+                    "sku": "a",
+                    "order": 2,
+                    "n": 1
+                  },
+                  {
+                    "sku": "b",
+                    "order": 2,
+                    "n": 2
+                  }
+                ]
+              },
+              {
+                "lines": []
+              }
+            ]
+          }
+        },
+        {
+          "task": "Notebook",
+          "expected": {
+            "value": false,
+            "region": "linux-fixture"
+          }
+        },
+        {
+          "task": "Notebook",
+          "expected": {
+            "value": 0,
+            "region": "linux-fixture"
+          }
+        },
+        {
+          "task": "Notebook",
+          "expected": {
+            "value": "",
+            "region": "linux-fixture"
+          }
+        },
+        {
+          "task": "Notebook",
+          "expected": {
+            "value": [],
+            "region": "linux-fixture"
+          }
+        }
+      ]
+    },
+    "suite16": {
+      "sha256": "7f2118fc949fbf2f083a36b389ee3394ffa5d3344f0ec982feea5a396811f5e4",
+      "cases": [
+        {
+          "task": "ems-client",
+          "expected": {
+            "reply": "ack-42",
+            "correlation": "ems-42"
+          }
+        },
+        {
+          "task": "ems-service",
+          "expected": {
+            "request": "order-42",
+            "replied": true,
+            "correlation": "ems-42"
+          }
+        },
+        {
+          "task": "jms-client",
+          "expected": {
+            "reply": "ack-42",
+            "correlation": "jms-42"
+          }
+        },
+        {
+          "task": "jms-service",
+          "expected": {
+            "request": "order-42",
+            "replied": true,
+            "correlation": "jms-42"
+          }
+        }
+      ]
+    }
+  },
+  "regression_tests": [
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_amqp_memory_send_receive_confirm_and_dead_letter",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_database_jdbc_urls_are_normalized_for_native_drivers",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_databricks_jdbc_url_and_pat_settings",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_excel_reads_all_tabs_and_builds_nested_json",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_external_command_captures_and_splits_output",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_jdbc_batch_binds_by_sql_name_instead_of_record_key_order",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_jdbc_binding_ignores_quoted_and_commented_markers",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_jdbc_insert_fallback_subsets_and_returning_persist",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_jdbc_native_procedure_passes_typed_values_in_declared_order",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_jdbc_prepared_parameter_metadata_coerces_runtime_input_types",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_jdbc_query_update_dynamic_parameters_and_metadata",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_positional_object_bindings_follow_prepared_parameter_order",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_rabbit_manual_get_uses_workflow_managed_delivery",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_rabbit_send_checks_routing_and_only_sets_positive_expiration",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_sqlserver_adds_driver_to_odbc_attributes_and_reports_missing_driver",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_sqlserver_and_oracle_default_to_pure_jdbc_without_native_clients",
+    "test_amqp_jdbc_excel_command.AmqpJdbcExcelCommandTests.test_sqlserver_builds_odbc_string_from_jdbc_fields_and_uses_qmark_parameters",
+    "test_http_extended.HTTPExtendedLiveTests.test_http3_runs_over_udp_with_verified_certificate",
+    "test_http_extended.HTTPExtendedLiveTests.test_webhook_and_callback_with_origin_policy_and_combined_keys",
+    "test_http_extended.HTTPExtendedLiveTests.test_websocket_exchange_returns_text_and_binary",
+    "test_http_extended.HTTPPoliciesTests.test_cache_honors_freshness_reuses_response_metadata_and_partitions_transport",
+    "test_http_extended.HTTPPoliciesTests.test_cache_only_miss_does_not_exchange_oauth_token",
+    "test_http_extended.HTTPPoliciesTests.test_public_cache_is_partitioned_and_invalidated_after_write",
+    "test_http_extended.HTTPPoliciesTests.test_sse_parses_multiline_events_and_sends_resume_header",
+    "test_http_extended.HTTPPoliciesTests.test_write_preconditions_use_strong_match_and_weak_none_match",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_997_999_and_contrl_round_trip_in_all_runtimes",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_async_wire_callbacks_in_run_debug_and_engine_python",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_authenticated_decompression_failure_returns_cached_negative_receipt",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_cms_compression_size_and_stream_validation",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_mdn_warning_counts_as_processed",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_quoted_as2_identifier_round_trips",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_shared_reconciliation_from_independent_archive_processes",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_signed_negative_mdn_without_mic_and_success_requires_mic",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_unresolved_encryption_settings_fail_closed",
+    "test_partner_acknowledgements.PartnerAcknowledgementTests.test_wrong_acknowledgement_type_or_unmatched_decisions_fail",
+    "test_platform_extensions.PlatformExtensionsTests.test_engine_receipt_preserves_only_runtime_claim_references",
+    "test_platform_extensions.PlatformExtensionsTests.test_event_contracts_run_debug_and_python_archives",
+    "test_platform_extensions.PlatformExtensionsTests.test_requeue_one_returns_exact_message_without_changing_other_keys",
+    "test_platform_extensions.PlatformExtensionsTests.test_s3_and_sqs_calls_do_not_acknowledge_at_receive",
+    "test_platform_extensions.PlatformExtensionsTests.test_shared_postgres_claim_and_leased_cdc",
+    "test_platform_extensions.PlatformExtensionsTests.test_sqs_sdk_run_debug_and_engine_python",
+    "test_platform_extensions.PlatformExtensionsTests.test_task_and_activity_spans_parentage_and_log_correlation",
+    "test_platform_extensions.PlatformExtensionsTests.test_trace_headers_keep_application_override_and_avoid_batch_parent",
+    "test_postgresql_examples.PostgreSQLExamplesTests.test_live_postgresql_examples_in_runtime_and_engine_python",
+    "test_raw_python.RawPythonTests.test_advanced_payload_logging_honors_default_property_and_activity_override",
+    "test_raw_python.RawPythonTests.test_artifact_linker_follows_resource_and_schema_dependencies",
+    "test_raw_python.RawPythonTests.test_as2_keeps_property_selected_trading_partner_profiles",
+    "test_raw_python.RawPythonTests.test_capability_linking_does_not_depend_on_project_or_task_identity",
+    "test_raw_python.RawPythonTests.test_client_acknowledge_requeues_failed_delivery_and_confirms_success",
+    "test_raw_python.RawPythonTests.test_critical_section_serializes_concurrent_generated_tasks",
+    "test_raw_python.RawPythonTests.test_dynamic_schema_reference_conservatively_keeps_schema_options",
+    "test_raw_python.RawPythonTests.test_ems_starter_receives_events_without_manual_run",
+    "test_raw_python.RawPythonTests.test_engine_archive_runs_as_zip_and_as_script_without_source_edits",
+    "test_raw_python.RawPythonTests.test_engine_archive_stays_idle_when_control_plane_stops_all_starters",
+    "test_raw_python.RawPythonTests.test_engine_connector_adapters_execute_ems_and_sap_parser",
+    "test_raw_python.RawPythonTests.test_engine_export_declares_optional_connector_dependencies",
+    "test_raw_python.RawPythonTests.test_engine_general_data_activities_and_runtime_preflight",
+    "test_raw_python.RawPythonTests.test_engine_python_invoke_the_configured_java_worker_from_python",
+    "test_raw_python.RawPythonTests.test_event_starter_accepts_legacy_null_success_transition",
+    "test_raw_python.RawPythonTests.test_event_starter_routes_injected_payload_through_conditions",
+    "test_raw_python.RawPythonTests.test_exported_sap_ignores_inactive_snc_mappings",
+    "test_raw_python.RawPythonTests.test_future_supported_operation_cannot_be_silently_omitted",
+    "test_raw_python.RawPythonTests.test_generated_python_resolves_concise_connection_property_references",
+    "test_raw_python.RawPythonTests.test_generated_python_runs_without_mina_runtime_or_json_descriptors",
+    "test_raw_python.RawPythonTests.test_global_catch_routes_fault_into_engine_python_task",
+    "test_raw_python.RawPythonTests.test_if_group_compiles_to_engine_python_condition",
+    "test_raw_python.RawPythonTests.test_inbound_rest_starter_hosts_generated_application",
+    "test_raw_python.RawPythonTests.test_inline_code_checks_the_toolchain_without_requiring_an_unused_artifact",
+    "test_raw_python.RawPythonTests.test_iterate_group_uses_current_element_and_accumulates",
+    "test_raw_python.RawPythonTests.test_jdbc_transaction_group_commits_and_rolls_back_same_session",
+    "test_raw_python.RawPythonTests.test_jms_request_reply_round_trip_uses_reply_destination_and_correlation",
+    "test_raw_python.RawPythonTests.test_linker_registry_covers_every_supported_studio_operation",
+    "test_raw_python.RawPythonTests.test_minimal_project_links_only_structural_runtime",
+    "test_raw_python.RawPythonTests.test_mixed_nested_foreach_and_critical_group_executes",
+    "test_raw_python.RawPythonTests.test_nested_if_groups_compile_without_runtime_descriptors",
+    "test_raw_python.RawPythonTests.test_parallel_success_branches_compile_to_asyncio_gather",
+    "test_raw_python.RawPythonTests.test_preflight_declares_each_linked_amqp_provider",
+    "test_raw_python.RawPythonTests.test_preflight_declares_sftp_artifacts_and_property_bound_http2",
+    "test_raw_python.RawPythonTests.test_preflight_resolves_artifacts_in_the_selected_profile",
+    "test_raw_python.RawPythonTests.test_repeat_group_emits_bounded_python_loop",
+    "test_raw_python.RawPythonTests.test_repeat_on_error_retries_generated_body_from_property",
+    "test_raw_python.RawPythonTests.test_sap_early_confirm_ignores_unavailable_generic_ack_mapping",
+    "test_raw_python.RawPythonTests.test_sap_inbound_delivery_is_acknowledged_after_generated_flow",
+    "test_raw_python.RawPythonTests.test_sap_listener_reads_memory_kafka_in_direct_runtime",
+    "test_raw_python.RawPythonTests.test_scheduler_starter_runs_once_from_generated_python",
+    "test_raw_python.RawPythonTests.test_unsupported_semantics_are_rejected",
+    "test_tasks_runtime.TaskRuntimeTests.test_activity_testing_starts_paused_and_accepts_whole_payload",
+    "test_tasks_runtime.TaskRuntimeTests.test_deployment_explorer_uses_read_only_projection",
+    "test_tasks_runtime.TaskRuntimeTests.test_direct_control_plane_deployment_uploads_generated_archive_then_creates_deployment",
+    "test_tasks_runtime.TaskRuntimeTests.test_duplicate_import_leaves_open_workspace_project_intact",
+    "test_tasks_runtime.TaskRuntimeTests.test_dynamic_subtask_override_is_resolved_from_environment_properties",
+    "test_tasks_runtime.TaskRuntimeTests.test_modern_debugger_conditions_watches_edit_and_run_to",
+    "test_tasks_runtime.TaskRuntimeTests.test_multi_environment_package_has_common_application_and_profile_specific_descriptors",
+    "test_tasks_runtime.TaskRuntimeTests.test_package_failure_reports_cause_and_persists_diagnostics",
+    "test_tasks_runtime.TaskRuntimeTests.test_package_includes_selected_starters_and_only_transitive_subtask_dependencies",
+    "test_tasks_runtime.TaskRuntimeTests.test_package_scope_previews_selected_profiles_without_saving_the_draft",
+    "test_tasks_runtime.TaskRuntimeTests.test_project_save_removes_retry_from_non_outbound_activities_only",
+    "test_tasks_runtime.TaskRuntimeTests.test_python_archive_contains_direct_async_source_without_mina_descriptors",
+    "test_tasks_runtime.TaskRuntimeTests.test_python_archive_preflight_checks_only_reachable_connections",
+    "test_tasks_runtime.TaskRuntimeTests.test_python_archives_use_first_packaged_profile_and_supply_preflight",
+    "test_tasks_runtime.TaskRuntimeTests.test_python_export_preserves_dynamic_delivery_tokens_and_rejects_literals",
+    "test_tasks_runtime.TaskRuntimeTests.test_python_export_tokenize_reference_is_not_an_inline_token",
+    "test_tasks_runtime.TaskRuntimeTests.test_python_rejects_malformed_transaction_group",
+    "test_tasks_runtime.TaskRuntimeTests.test_raw_python_packages_groups_with_the_full_python_engine",
+    "test_tasks_runtime.TaskRuntimeTests.test_raw_python_secrets_are_sanitized_and_use_resource_ids",
+    "test_tasks_runtime.TaskRuntimeTests.test_retired_python_deploy_uploads_engine_archive",
+    "test_tasks_runtime.TaskRuntimeTests.test_retired_python_request_uses_engine_with_qualification",
+    "test_tasks_runtime.TaskRuntimeTests.test_script_transform_custom_functions_coercions_and_extended_collections",
+    "test_tasks_runtime.TaskRuntimeTests.test_script_transform_transform_executes_selectors_defaults_collections_and_xml",
+    "test_tasks_runtime.TaskRuntimeTests.test_subtask_messaging_export_import_and_debug",
+    "test_tasks_runtime.TaskRuntimeTests.test_success_fans_out_to_all_parallel_branches",
+    "test_trading_partner.TradingPartnerTests.test_as2_documents_authentication_and_retry_in_run_debug_and_engine_python",
+    "test_trading_partner.TradingPartnerTests.test_native_http_listener_emits_wire_mdn_and_rejects_wrong_correlation",
+    "test_trading_partner.TradingPartnerTests.test_parse_render_counts_and_partner_rules",
+    "test_trading_partner.TradingPartnerTests.test_tampered_content_and_wrong_partner_signatures_are_rejected",
+    "test_transition_retry_parity.TransitionRetryParity.test_ems_actual_operation_names_enable_retry",
+    "test_transition_retry_parity.TransitionRetryParity.test_http_retry_count_and_error_output_are_consistent",
+    "test_transition_retry_parity.TransitionRetryParity.test_otherwise_and_plain_success_both_run_when_conditions_fail",
+    "test_transition_retry_parity.TransitionRetryParity.test_retry_after_and_opt_in_cloud_delivery",
+    "test_unified_python_export.UnifiedExportTests.test_deployment_overrides_match_preflight_even_without_external_files",
+    "test_unified_python_export.UnifiedExportTests.test_exported_listener_backoff_and_shutdown",
+    "test_unified_python_export.UnifiedExportTests.test_memory_and_live_messaging_requirements_match_runtime_dispatch",
+    "test_unified_python_export.UnifiedExportTests.test_preflight_uses_configured_bridge_java_and_masks_expanded_paths",
+    "test_unified_python_export.UnifiedExportTests.test_public_entrypoints_and_typed_overrides",
+    "test_unified_python_export.UnifiedExportTests.test_raw_cli_and_qualification_gate"
+  ]
+}

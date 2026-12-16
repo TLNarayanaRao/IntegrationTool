@@ -1,5 +1,7 @@
 # Messaging and DataCompose throughput qualification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 The acceptance target is **100,000 records per direction within 600 seconds**, or at least 166.67 records/second. Lower elapsed time is better. Results are workload- and environment-specific; this is not a universal performance guarantee.
 
 For the subsequent **complete-flow** qualification, including task orchestration and 100,000-record archive execution, see [Complete-flow throughput](COMPLETE_FLOW_THROUGHPUT.md). The activity-only and small compatibility reports below retain their original scope and are historical evidence, rather than the final full-flow matrix.

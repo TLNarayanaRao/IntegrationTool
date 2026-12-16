@@ -1,0 +1,140 @@
+--- a/backend/app/runtime.py
++++ b/backend/app/runtime.py
+@@ -1191,6 +1191,25 @@
+         local = {**ctx, '_lookupTables': activity.config['lookupTables']} if activity.config.get('lookupTables') else ctx
+         cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, local)
+         cfg.update({key: value for key, value in activity.config.items() if key in literal_keys})
++        if activity.type == 'http' and cfg.get('operation') == 'write_precondition':
++            # HTTP entity tags include their quotes. The expression resolver
++            # otherwise treats a strong tag as a quoted string literal.
++            from .http_policy import _entity_tags
++
++            def restore_tags(raw, resolved):
++                if isinstance(raw, list) and isinstance(resolved, list) and len(raw) == len(resolved):
++                    return [restore_tags(a, b) for a, b in zip(raw, resolved)]
++                if isinstance(raw, str) and '${' not in raw and _entity_tags(raw):
++                    return raw
++                return resolved
++
++            if 'currentETag' in cfg:
++                cfg['currentETag'] = restore_tags(activity.config['currentETag'], cfg['currentETag'])
++            headers = activity.config.get('headers')
++            if isinstance(headers, dict) and isinstance(cfg.get('headers'), dict):
++                for name, raw in headers.items():
++                    if name.lower() in ('if-match', 'if-none-match'):
++                        cfg['headers'][name] = restore_tags(raw, cfg['headers'].get(name))
+         if activity.type in ('mapper', 'transform', 'ai_transform') and (cfg.get('targetSchemaId') or cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId')):
+             from .xsd_catalog import inherit_schema_selection
+             schemas = getattr(ctx.get('project'), 'schemas', ())
+--- a/backend/tests/test_http_extended.py
++++ b/backend/tests/test_http_extended.py
+@@ -68,6 +68,9 @@
+         self.assertEqual(calls, ['GET','GET','PUT','GET'])
+ 
+     def test_write_preconditions_use_strong_match_and_weak_none_match(self):
++        from app.models import Activity
++        from app.runtime import WorkflowRuntime
++        runtime = WorkflowRuntime()
+         config = {'operation':'write_precondition','currentETag':'"v2"','requireWritePrecondition':True}
+         cases = [
+             ({}, 428),
+@@ -78,6 +81,14 @@
+         ]
+         for headers, status in cases:
+             self.assertEqual(transport.request({**config,'headers':headers}), {'allowed':status == 200,'statusCode':status})
++            activity = Activity(id='guard', name='Guard', type='http', config={**config, 'headers': headers})
++            self.assertEqual(asyncio.run(runtime.execute(activity, {'input': {}, 'last': {}}))['statusCode'], status)
++
++        for header in [['"old"', '"v2"'], '${input.etag}']:
++            activity = Activity(id='guard', name='Guard', type='http',
++                                config={**config, 'headers': {'if-match': header}})
++            context = {'input': {'etag': '"v2"'}, 'last': {}}
++            self.assertTrue(asyncio.run(runtime.execute(activity, context))['allowed'])
+ 
+     def test_sse_parses_multiline_events_and_sends_resume_header(self):
+         def respond(request):
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1739,6 +1739,25 @@
+         if value.get('data_type') == 'password': value['value'] = ''
+     sensitive = re.compile(r'(password|passwd|secret|token|private.?key|credential|service.?account)', re.I)
+     runtime_reference = re.compile(r'\$\{(?:input|last|activities|vars|context|attributes)(?:[./][\w:-]+|\[\d+\])*\}')
++
++    def named_receipt(path, key, expression):
++        """Allow an exact handle reference to an activity in the same task."""
++        if key not in ('claimToken', 'leaseToken', 'settlementToken'):
++            return False
++        ref = re.fullmatch(r'\$\{([\w:-]+)\.' + key + r'\}', expression)
++        scope = re.fullmatch(r'(?:tasks\[(\d+)\]|process)\.activities\[(\d+)\]\.config(?:\.inputMappings)?', path)
++        if not ref or not scope:
++            return False
++        task = (sanitized_project['process'] if scope[1] is None
++                else sanitized_project['tasks'][int(scope[1])])
++        target = task['activities'][int(scope[2])]
++        if (key, target['config'].get('operation')) not in (
++            ('claimToken', 'message_receipt'), ('claimToken', 'as2_receipt'),
++            ('leaseToken', 'cdc_ack'), ('settlementToken', 'dead_letter'),
++        ):
++            return False
++        return any(a is not target and ref[1] in (a['id'], a['name']) for a in task['activities'])
++
+     def scrub(value, path=''):
+         if isinstance(value, dict):
+             output = {}
+@@ -1758,6 +1777,8 @@
+                 )
+                 mapped_reference = (isinstance(child, str) and (key == 'settlementToken' or receipt_reference or '.inputMappings.' in child_path)
+                                     and runtime_reference.fullmatch(child))
++                if not mapped_reference and isinstance(child, str):
++                    mapped_reference = named_receipt(path, key, child)
+                 # The function catalog can use its function name as an output
+                 # field. Only exempt reference-only calls, never inline values.
+                 if (path.endswith('.inputMappings') and str(key).split('.')[-1].lower() == 'tokenize'
+--- a/backend/tests/test_platform_extensions.py
++++ b/backend/tests/test_platform_extensions.py
+@@ -107,7 +107,12 @@
+                 with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                     self.assertTrue(any(reference.encode() in archive.read(path)
+                                         for path in archive.namelist() if path.startswith('application/tasks/')))
+-            for token in ('literal', 'prefix-' + reference, reference + '-suffix'):
++            config[key] = '${Start.' + key + '}'
++            self.assertFalse(export()[3]['secretKeys'])
++            config['inputMappings'] = {key: config.pop(key)}
++            self.assertFalse(export()[3]['secretKeys'])
++            del config['inputMappings']
++            for token in ('literal', 'prefix-' + reference, reference + '-suffix', '${Unknown.' + key + '}'):
+                 config[key] = token
+                 with self.subTest(operation=operation, token=token), self.assertRaises(HTTPException) as error:
+                     export()
+--- a/backend/app/raw_python.py
++++ b/backend/app/raw_python.py
+@@ -46,6 +46,13 @@
+ import sys
+ 
+ if __name__ == '__main__':
++    if __spec__ is None and (sys.flags.isolated or getattr(sys.flags, 'safe_path', False)):
++        # Isolated script execution omits the script directory. Resolve only
++        # the packaged sibling modules, never the caller's working directory.
++        from pathlib import Path
++        root = Path(__file__).resolve().parent
++        if (root / 'application' / '__init__.py').is_file():
++            sys.path.insert(0, str(root))
+     if '--check' in sys.argv[1:]:
+         from application.diagnostics import main
+     else:
+--- a/backend/tests/test_raw_python.py
++++ b/backend/tests/test_raw_python.py
+@@ -413,6 +413,13 @@
+             script = subprocess.run([sys.executable, str(root / 'unpacked' / 'run.py'), *args], capture_output=True, text=True, timeout=20)
+             self.assertEqual(script.returncode, 0, script.stderr)
+             self.assertEqual(json.loads(script.stdout)['count'], 1)
++            for entry in (archive_path, root / 'unpacked' / 'run.py'):
++                with self.subTest(isolated=entry.name):
++                    isolated = subprocess.run([sys.executable, '-I', str(entry), *args], cwd=root,
++                                              capture_output=True, text=True, timeout=20)
++                    self.assertEqual(isolated.returncode, 0, isolated.stderr)
++                    self.assertEqual(json.loads(isolated.stdout)['count'], 1)
++
+             qualified = subprocess.run([sys.executable, str(root / 'unpacked' / 'run.py'), '--qualify-task', 'main', '--input', '{"value":42}', '--iterations', '5', '--concurrency', '2'], capture_output=True, text=True, timeout=20)
+             self.assertEqual(qualified.returncode, 0, qualified.stderr)
+             report = json.loads(qualified.stdout); self.assertTrue(report['passed']); self.assertEqual(report['iterations'], 5)

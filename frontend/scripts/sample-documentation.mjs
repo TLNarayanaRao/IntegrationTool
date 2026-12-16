@@ -65,7 +65,7 @@ export function sampleReference({ catalog, projects, tools, cards, workbench, wo
     ]),
     section('Workbench cards', [suiteTable]),
     section('Order Routing suite for CI', [
-     p('Use mypyunit-order-routing.json with mypyunit-order-routing-suite.json for a compact passing suite across Run, Debug, Direct Python and Engine Python.'),
+     p('Use mypyunit-order-routing.json with mypyunit-order-routing-suite.json for a compact passing suite across Run, Debug and Engine Python.'),
      table(['Case', 'Task'], routingSuite.cases.map(item => [item.name, taskLabel(routingProject, item)])),
     ]),
    ],

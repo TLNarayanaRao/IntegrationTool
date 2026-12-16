@@ -1,5 +1,7 @@
 # Live messaging verification
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 ## What was actually exercised
 
 Real Kafka 3.9.1 and Artemis 2.40.0 broker processes were started in an isolated temporary directory. They listened on loopback test ports with dedicated topics and queues; existing project destinations were not used. Kafka, JMS and AMQP 1.0 each passed a real round trip in Run, Debug, Direct Python and Engine Python: twelve checks in total. The exported applications were run through their command-line entry points, including connector shutdown.
@@ -103,7 +105,7 @@ The generated process reports its own PID so resource samples refer to the actua
 Give each format its own fresh destinations. The final local archive runs use one worker per family, 60 seconds of warmup and 900 measured seconds per format, with the same one-second minimum cycle interval. In addition to controller metrics, each generated Python process has separate gates: at most 64 MiB RSS growth, 16 extra handles, 4 extra threads and 0.5 MiB/minute late RSS slope. These gates cover the generated Python processes; nested Java process trends remain a separate measurement/qualification concern.
 
 ```powershell
-python scripts/live-messaging-archive-soak.py --mode python-direct --config <private-direct-config.json> --output <private-direct-report.json>
+python scripts/live-messaging-archive-soak.py --mode python-engine --config <private-direct-config.json> --output <private-direct-report.json>
 python scripts/live-messaging-archive-soak.py --mode python-engine --config <private-engine-config.json> --output <private-engine-report.json>
 ```
 

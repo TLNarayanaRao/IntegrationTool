@@ -11,6 +11,40 @@ from app.snowflake import SnowflakeAdapterError, entity_metadata, execute, list_
 
 
 class SnowflakeConnectorTests(unittest.TestCase):
+    def test_bulk_copy_and_purge_only_target_this_upload(self):
+        stages = set()
+        for _ in range(2):
+            connection = Mock()
+            cursor = connection.cursor.return_value
+            cursor.description = None
+            with patch('app.snowflake.connect', return_value=connection):
+                execute({}, {'operation': 'bulk_load', 'tableName': 'ORDERS',
+                             'purgeStageFiles': True}, [{'ID': 1}])
+            upload, copy = [call.args[0] for call in cursor.execute.call_args_list]
+            stage = upload.split(' AUTO_COMPRESS')[0].split()[-1]
+            self.assertRegex(stage, r'^@~/mina_[a-f0-9]{32}/$')
+            self.assertIn(f' FROM {stage} FILE_FORMAT=', copy)
+            self.assertIn('PURGE=TRUE', copy)
+            stages.add(stage)
+        self.assertEqual(len(stages), 2)
+
+    def test_bulk_load_checks_put_result_and_uses_qualified_table_stage(self):
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.description = [('status',), ('target',)]
+        config = {'operation': 'bulk_load', 'stageType': 'TableStage', 'tableName': 'ORDERS'}
+        resource = {'database': 'QA', 'schema': 'PUBLIC'}
+        with patch('app.snowflake.connect', return_value=connection):
+            cursor.fetchall.return_value = [('ERROR', 'failed.csv')]
+            with self.assertRaisesRegex(SnowflakeAdapterError, 'did not upload'):
+                execute(resource, config, [{'ID': 1}])
+            self.assertEqual(cursor.execute.call_count, 1)
+            cursor.fetchall.side_effect = [[('UPLOADED', 'orders.csv.gz')], [('LOADED', 'orders.csv.gz')]]
+            execute(resource, config, [{'ID': 2}])
+            sql = cursor.execute.call_args.args[0]
+            self.assertIn(' FROM @"QA"."PUBLIC".%"ORDERS"/mina_', sql)
+            self.assertIn(" FILES=('orders.csv.gz')", sql)
+
     def test_strict_insert_rolls_back_on_a_later_batch_failure(self):
         from unittest.mock import call
         resource = {'database': 'SALES', 'schema': 'PUBLIC'}

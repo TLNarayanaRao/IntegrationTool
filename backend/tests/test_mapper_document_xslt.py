@@ -78,12 +78,27 @@ def fixture():
     rows = [{'id': 1, 'prices': [{'net': 0.1}]}, {'id': '1', 'prices': [{'net': 0.2}]},
             {'id': 9007199254740993, 'prices': []}, {'id': 'empty', 'prices': [{'net': None}]}]
     etree.SubElement(root, 'items').text = json.dumps(rows)
+    etree.SubElement(root, 'minimum').text = '0.15'
+    etree.SubElement(root, 'status').text = 'ready'
+    etree.SubElement(root, 'active').text = 'true'
+    etree.SubElement(root, 'statuses').text = '[{"status":"ready","active":true},{"status":"hold","active":false}]'
     rules.extend([
+        {'target':'result.threshold', 'source':'filterBy(${input.items}, "prices[1].net", "gt", ${input.minimum})'},
+        {'target':'result.scientific', 'source':'filterBy(${input.items}, "prices[1].net", "gt", 1.5e-1)'},
+        {'target':'result.status', 'source':'filterBy(${input.statuses}, "status", "eq", ${input.status})'},
+        {'target':'result.active', 'source':'partitionBy(${input.statuses}, "active", "eq", ${input.active})'},
         {'target':'result.total', 'source':'sumBy(${input.items}, "prices[1].net")'},
+        {'target':'result.selected', 'source':'pluck(sortBy(filterBy(${input.items}, "prices[1].net", "gt", 0), "prices[1].net", "desc"), "id")'},
+        {'target':'result.split', 'source':'${input.items}', 'functions':[{'name':'partitionBy','args':['prices[1].net','missing']}]},
+        {'target':'result.prices', 'source':'pluck(${input.items}, "prices[1].net")'},
         {'target':'result.first', 'source':'indexBy(${input.items}, "id", "first")'},
         {'target':'result.last', 'source':'${input.items}', 'functions':[{'name':'indexBy','args':['id','last']}]},
     ])
     expected.update(total=0.3, first={str(r['id']):r for r in reversed(rows)}, last={str(r['id']):r for r in rows})
+    expected.update(selected=['1',1], split={'matched':rows[2:],'unmatched':rows[:2]}, prices=[0.1,0.2,None,None])
+    ready = [{'status':'ready','active':True}]
+    expected.update(threshold=[rows[1]], scientific=[rows[1]], status=ready,
+                    active={'matched':ready,'unmatched':[{'status':'hold','active':False}]})
     return root, rules, expected
 
 
@@ -105,6 +120,28 @@ def target_schema(expected):
 
 
 class MapperDocumentXsltTests(unittest.TestCase):
+    def test_exact_large_amounts_and_missing_record_paths(self):
+        rules = [
+            {'target':'result.total','source':'decimalMath("-67824745038896.57","multiply","96.531",7,"truncate")'},
+            {'target':'result.fraction','source':'decimalMath("1","divide","3",28,"half-even")'},
+            {'target':'result.change','source':'decimalMath("9007199254740993.01","subtract","9007199254740993.00",2)'},
+            {'target':'result.checks','source':'partitionRequired(${input.rows},["id","items[1].ok"])'}]
+        rows = [{'id':0,'items':[{'ok':False}]},{'id':'  ','items':[]}]
+        source = parse_xml('<input><rows>'+json.dumps(rows)+'</rows></input>')
+        style = generate_binding(rules)
+        self.assertEqual(reopen_binding(style)['mappings'],rules)
+        expected = {'total':'-6547190463349724.7986700','fraction':'0.'+'3'*28,'change':'0.01',
+                    'checks':{'accepted':rows[:1],'rejected':[{'position':2,'missing':['id','items[1].ok'],'record':rows[1]}]}}
+        self.assertEqual(decode(transform_xml(source,style),expected),expected)
+
+    def test_previous_selection_bindings_still_reopen_and_bad_thresholds_fail(self):
+        rules = [{'target':'out.rows','source':'filterBy(${input.rows},"qty","gt",${input.limit})'}]
+        legacy = generate_binding(rules, _legacy_selection=True)
+        self.assertEqual(reopen_binding(legacy)['mappings'],rules)
+        source = parse_xml('<input><rows>[{"qty":2}]</rows><limit>bad</limit></input>')
+        with self.assertRaisesRegex(ValueError,'numeric XML comparison'):
+            transform_xml(source,generate_binding(rules))
+
     def test_record_binding_rejects_duplicate_and_invalid_fields(self):
         for call, records in [('indexBy','[{"id":1},{"id":"1"}]'), ('indexBy','[{"id":false}]'),
                               ('indexBy','[{"id":1.5}]'), ('sumBy','[{"id":"3"}]')]:

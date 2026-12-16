@@ -69,7 +69,7 @@ class AIExceptionDataTests(unittest.TestCase):
 
     def test_ai_builder_generated_rest_flow_executes_in_studio_and_archives(self):
         from tests.test_python_mapper_parity import PythonMapperParityTests
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
 
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
             proposal = asyncio.run(generate('Host POST /orders using a REST receiver, parse JSON, log, catch errors and send response with status 201.', 'project'))
@@ -86,11 +86,11 @@ class AIExceptionDataTests(unittest.TestCase):
         parity = PythonMapperParityTests()
         payload = {'body': '{"id":42}'}
         parity.assert_studio(project, payload, expected)
-        for compiler in (engine_python_files, raw_python_files):
-            with self.subTest(archive=compiler.__name__):
-                output = parity.exported_result(compiler, project, payload)
-                self.assertEqual({key: output[key] for key in ('headers', 'statusCode', 'body')},
-                                 {key: expected[key] for key in ('headers', 'statusCode', 'body')})
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            output = parity.exported_result(compiler, project, payload)
+            self.assertEqual({key: output[key] for key in ('headers', 'statusCode', 'body')},
+                             {key: expected[key] for key in ('headers', 'statusCode', 'body')})
 
     def test_ai_builder_reuses_starter_and_rejects_incomplete_designs(self):
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
@@ -114,7 +114,7 @@ class AIExceptionDataTests(unittest.TestCase):
             _review_proposal({'scope': 'task', 'project': updated}, model_generated=True)
 
     def test_local_builder_preserves_file_payload_through_studio_and_archives(self):
-        from app.raw_python import engine_python_files, raw_python_files
+        from app.raw_python import engine_python_files
         from tests.test_python_mapper_parity import PythonMapperParityTests
 
         with TemporaryDirectory() as directory, patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
@@ -143,10 +143,10 @@ class AIExceptionDataTests(unittest.TestCase):
             parity = PythonMapperParityTests()
             parity.assert_studio(project, {}, expected)
             self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'order': 42})
-            for compiler in (engine_python_files, raw_python_files):
-                target.unlink()
-                self.assertEqual(parity.exported_result(compiler, project, {}), expected)
-                self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'order': 42})
+            compiler = engine_python_files
+            target.unlink()
+            self.assertEqual(parity.exported_result(compiler, project, {}), expected)
+            self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'order': 42})
 
     def test_model_builder_retries_an_invalid_design_at_most_once(self):
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):

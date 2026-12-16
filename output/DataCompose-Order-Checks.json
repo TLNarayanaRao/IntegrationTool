@@ -1,0 +1,331 @@
+{
+  "id": "dc18-order-example",
+  "name": "DataCompose-Order-Checks",
+  "active_environment": "local",
+  "properties": {
+    "local": []
+  },
+  "description": "Run Run-example once. Inspect Check-and-price to test each mapping independently. This example checks field presence, then calculates totals. No external services are used.",
+  "resources": [],
+  "tasks": [
+    {
+      "id": "main",
+      "name": "Check-and-price",
+      "kind": "subtask",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 60,
+            "y": 150
+          },
+          "config": {
+            "interfaceSchemaText": "{\"type\": \"object\", \"properties\": {\"orders\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"price\": {\"type\": \"string\"}, \"qty\": {\"type\": [\"integer\", \"null\"]}}}}}, \"required\": [\"orders\"]}"
+          }
+        },
+        {
+          "id": "Check-orders",
+          "name": "Check-orders",
+          "type": "mapper",
+          "position": {
+            "x": 240,
+            "y": 150
+          },
+          "config": {
+            "mappings": [
+              {
+                "target": "checks",
+                "source": "partitionRequired(${last.orders}, [\"id\",\"price\",\"qty\"])"
+              }
+            ],
+            "targetSchemaText": "{\"type\": \"object\", \"properties\": {\"checks\": {\"type\": \"object\", \"properties\": {\"accepted\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"price\": {\"type\": \"string\"}, \"qty\": {\"type\": [\"integer\", \"null\"]}}}}, \"rejected\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"position\": {\"type\": \"integer\"}, \"missing\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"record\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"price\": {\"type\": \"string\"}, \"qty\": {\"type\": [\"integer\", \"null\"]}}}}, \"required\": [\"position\", \"missing\", \"record\"]}}}, \"required\": [\"accepted\", \"rejected\"]}}, \"required\": [\"checks\"]}",
+            "sampleInputText": "{\n  \"orders\": [\n    {\n      \"id\": \"SO-101\",\n      \"price\": \"19.90\",\n      \"qty\": 3\n    },\n    {\n      \"id\": \"SO-102\",\n      \"price\": \"4.20\",\n      \"qty\": 0\n    },\n    {\n      \"id\": \"SO-103\",\n      \"price\": \"\",\n      \"qty\": 1\n    },\n    {\n      \"id\": \"SO-104\",\n      \"qty\": null\n    }\n  ]\n}",
+            "testCases": [
+              {
+                "name": "Check-orders",
+                "input": {
+                  "orders": [
+                    {
+                      "id": "SO-101",
+                      "price": "19.90",
+                      "qty": 3
+                    },
+                    {
+                      "id": "SO-102",
+                      "price": "4.20",
+                      "qty": 0
+                    },
+                    {
+                      "id": "SO-103",
+                      "price": "",
+                      "qty": 1
+                    },
+                    {
+                      "id": "SO-104",
+                      "qty": null
+                    }
+                  ]
+                },
+                "expected": {
+                  "checks": {
+                    "accepted": [
+                      {
+                        "id": "SO-101",
+                        "price": "19.90",
+                        "qty": 3
+                      },
+                      {
+                        "id": "SO-102",
+                        "price": "4.20",
+                        "qty": 0
+                      }
+                    ],
+                    "rejected": [
+                      {
+                        "position": 3,
+                        "missing": [
+                          "price"
+                        ],
+                        "record": {
+                          "id": "SO-103",
+                          "price": "",
+                          "qty": 1
+                        }
+                      },
+                      {
+                        "position": 4,
+                        "missing": [
+                          "price",
+                          "qty"
+                        ],
+                        "record": {
+                          "id": "SO-104",
+                          "qty": null
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "Calculate-totals",
+          "name": "Calculate-totals",
+          "type": "mapper",
+          "position": {
+            "x": 440,
+            "y": 150
+          },
+          "config": {
+            "mappings": [
+              {
+                "target": "ready",
+                "operator": "for-each",
+                "source": "${last.checks.accepted}"
+              },
+              {
+                "target": "ready.id",
+                "source": "current()/id"
+              },
+              {
+                "target": "ready.amount",
+                "source": "decimalMath(current()/price,\"multiply\",current()/qty,2,\"half-up\")"
+              },
+              {
+                "target": "rejected",
+                "source": "${last.checks.rejected}"
+              }
+            ],
+            "targetSchemaText": "{\"type\": \"object\", \"properties\": {\"ready\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"amount\": {\"type\": \"string\", \"pattern\": \"^-?[0-9]+\\\\.[0-9]{2}$\"}}, \"required\": [\"id\", \"amount\"]}}, \"rejected\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"position\": {\"type\": \"integer\"}, \"missing\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"record\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"price\": {\"type\": \"string\"}, \"qty\": {\"type\": [\"integer\", \"null\"]}}}}, \"required\": [\"position\", \"missing\", \"record\"]}}}, \"required\": [\"ready\", \"rejected\"]}",
+            "sampleInputText": "{\n  \"checks\": {\n    \"accepted\": [\n      {\n        \"id\": \"SO-101\",\n        \"price\": \"19.90\",\n        \"qty\": 3\n      },\n      {\n        \"id\": \"SO-102\",\n        \"price\": \"4.20\",\n        \"qty\": 0\n      }\n    ],\n    \"rejected\": [\n      {\n        \"position\": 3,\n        \"missing\": [\n          \"price\"\n        ],\n        \"record\": {\n          \"id\": \"SO-103\",\n          \"price\": \"\",\n          \"qty\": 1\n        }\n      },\n      {\n        \"position\": 4,\n        \"missing\": [\n          \"price\",\n          \"qty\"\n        ],\n        \"record\": {\n          \"id\": \"SO-104\",\n          \"qty\": null\n        }\n      }\n    ]\n  }\n}",
+            "testCases": [
+              {
+                "name": "Calculate-totals",
+                "input": {
+                  "checks": {
+                    "accepted": [
+                      {
+                        "id": "SO-101",
+                        "price": "19.90",
+                        "qty": 3
+                      },
+                      {
+                        "id": "SO-102",
+                        "price": "4.20",
+                        "qty": 0
+                      }
+                    ],
+                    "rejected": [
+                      {
+                        "position": 3,
+                        "missing": [
+                          "price"
+                        ],
+                        "record": {
+                          "id": "SO-103",
+                          "price": "",
+                          "qty": 1
+                        }
+                      },
+                      {
+                        "position": 4,
+                        "missing": [
+                          "price",
+                          "qty"
+                        ],
+                        "record": {
+                          "id": "SO-104",
+                          "qty": null
+                        }
+                      }
+                    ]
+                  }
+                },
+                "expected": {
+                  "ready": [
+                    {
+                      "id": "SO-101",
+                      "amount": "59.70"
+                    },
+                    {
+                      "id": "SO-102",
+                      "amount": "0.00"
+                    }
+                  ],
+                  "rejected": [
+                    {
+                      "position": 3,
+                      "missing": [
+                        "price"
+                      ],
+                      "record": {
+                        "id": "SO-103",
+                        "price": "",
+                        "qty": 1
+                      }
+                    },
+                    {
+                      "position": 4,
+                      "missing": [
+                        "price",
+                        "qty"
+                      ],
+                      "record": {
+                        "id": "SO-104",
+                        "qty": null
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 640,
+            "y": 150
+          },
+          "config": {
+            "interfaceSchemaText": "{\"type\": \"object\", \"properties\": {\"ready\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"amount\": {\"type\": \"string\", \"pattern\": \"^-?[0-9]+\\\\.[0-9]{2}$\"}}, \"required\": [\"id\", \"amount\"]}}, \"rejected\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"position\": {\"type\": \"integer\"}, \"missing\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"record\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"price\": {\"type\": \"string\"}, \"qty\": {\"type\": [\"integer\", \"null\"]}}}}, \"required\": [\"position\", \"missing\", \"record\"]}}}, \"required\": [\"ready\", \"rejected\"]}",
+            "inputMappings": {
+              "result": "${last}"
+            }
+          }
+        }
+      ],
+      "groups": [],
+      "transitions": [
+        {
+          "id": "main0",
+          "source": "Start",
+          "target": "Check-orders",
+          "type": "success"
+        },
+        {
+          "id": "main1",
+          "source": "Check-orders",
+          "target": "Calculate-totals",
+          "type": "success"
+        },
+        {
+          "id": "main2",
+          "source": "Calculate-totals",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "entry",
+      "name": "Run-example",
+      "kind": "starter",
+      "activities": [
+        {
+          "id": "Timer",
+          "name": "Timer",
+          "type": "timer",
+          "position": {
+            "x": 60,
+            "y": 150
+          },
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "repeatEnabled": false
+          }
+        },
+        {
+          "id": "Process-orders",
+          "name": "Process-orders",
+          "type": "call_task",
+          "position": {
+            "x": 260,
+            "y": 150
+          },
+          "config": {
+            "taskId": "main",
+            "inputMappings": {
+              "payload": "__mina_constant__:{\"orders\": [{\"id\": \"SO-101\", \"price\": \"19.90\", \"qty\": 3}, {\"id\": \"SO-102\", \"price\": \"4.20\", \"qty\": 0}, {\"id\": \"SO-103\", \"price\": \"\", \"qty\": 1}, {\"id\": \"SO-104\", \"qty\": null}]}"
+            }
+          }
+        },
+        {
+          "id": "Finish",
+          "name": "Finish",
+          "type": "end",
+          "position": {
+            "x": 460,
+            "y": 150
+          },
+          "config": {}
+        }
+      ],
+      "groups": [],
+      "transitions": [
+        {
+          "id": "entry0",
+          "source": "Timer",
+          "target": "Process-orders",
+          "type": "success"
+        },
+        {
+          "id": "entry1",
+          "source": "Process-orders",
+          "target": "Finish",
+          "type": "success"
+        }
+      ]
+    }
+  ],
+  "active_task_id": "main",
+  "schemas": []
+}

@@ -1,5 +1,7 @@
 # Kafka send performance
 
+> Historical results retain the original export names. Use [Engine Python](PYTHON_EXPORT.md) for new builds and `python-engine` for current benchmarks.
+
 Kafka already reuses producers, defaults to zero linger, and isolates publishing
 from the shared executor used by blocking connectors. This update removes another
 head-of-line blocking case: four confirmed sends could occupy all four Kafka

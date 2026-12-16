@@ -31,17 +31,17 @@ CASES = [
 
 
 class TransformExecutionParityTests(unittest.TestCase):
-    def test_both_archives_declare_the_transform_xml_reader(self):
-        from app.raw_python import raw_python_files, engine_python_files
+    def test_engine_python_declare_the_transform_xml_reader(self):
+        from app.raw_python import engine_python_files
         project = {'id': 'xml-reader', 'name': 'XML-reader', 'resources': [], 'tasks': [
             {'id': 'main', 'name': 'Main', 'kind': 'subtask', 'activities': [
                 {'id': 'transform', 'name': 'Transform', 'type': 'script_transform', 'config': {}}
             ], 'transitions': []}]}
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__):
-                files = compiler(project, {'local': []})
-                requirements = json.loads(files['legal/DEPENDENCIES.json'])['requirements']
-                self.assertTrue(any(item['name'] == 'lxml.etree' for item in requirements))
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__):
+            files = compiler(project, {'local': []})
+            requirements = json.loads(files['legal/DEPENDENCIES.json'])['requirements']
+            self.assertTrue(any(item['name'] == 'lxml.etree' for item in requirements))
 
     def test_preview_run_debug_and_both_generated_archives(self):
         from app.main import script_transform_test

@@ -1,0 +1,121 @@
+{
+  "kafkaLocal": {
+    "passed": true,
+    "environment": "Actual local Apache Kafka, single-node KRaft",
+    "recordsPerMode": 100000,
+    "deadlineSeconds": 600,
+    "results": [
+      {
+        "mode": "run",
+        "passed": true,
+        "report": "run.json",
+        "elapsedSeconds": 98.09711640000751
+      },
+      {
+        "mode": "debug",
+        "passed": true,
+        "report": "debug.json",
+        "elapsedSeconds": 111.31424869998591
+      },
+      {
+        "mode": "python-engine",
+        "passed": true,
+        "report": "python-engine.json",
+        "elapsedSeconds": 45.81059700000333
+      }
+    ],
+    "brokerStopped": true,
+    "kafkaDistribution": "kafka_2.13-3.9.1",
+    "workers": 4,
+    "partitionsPerTopic": 1,
+    "security": "Loopback PLAINTEXT test fixture; TLS/SASL not qualified"
+  },
+  "perMode": {
+    "run": {
+      "passed": true,
+      "records": 100000,
+      "uniquePayloadsVerified": 100000,
+      "elapsedSeconds": 98.09711640000751,
+      "recordsPerSecond": 1019.3979565335352,
+      "exceptionType": null,
+      "normalRunDebugLogEntries": 701800,
+      "scope": "Complete task orchestration, Mapper, validation and cleanup; archive generation/startup/IPC where applicable; confirmed send and readback through receive tasks",
+      "family": "kafka",
+      "mode": "run",
+      "targetRecords": 100000,
+      "deadlineSeconds": 600,
+      "workers": 4,
+      "batchSize": 1000,
+      "approximatePayloadBytes": 1024,
+      "sharedStudioRuntime": true,
+      "archiveProcesses": 0
+    },
+    "debug": {
+      "passed": true,
+      "records": 100000,
+      "uniquePayloadsVerified": 100000,
+      "elapsedSeconds": 111.31424869998591,
+      "recordsPerSecond": 898.3575882501793,
+      "exceptionType": null,
+      "normalRunDebugLogEntries": 501500,
+      "scope": "Complete task orchestration, Mapper, validation and cleanup; archive generation/startup/IPC where applicable; confirmed send and readback through receive tasks",
+      "family": "kafka",
+      "mode": "debug",
+      "targetRecords": 100000,
+      "deadlineSeconds": 600,
+      "workers": 4,
+      "batchSize": 1000,
+      "approximatePayloadBytes": 1024,
+      "sharedStudioRuntime": true,
+      "archiveProcesses": 0
+    },
+    "python-engine": {
+      "passed": true,
+      "records": 100000,
+      "uniquePayloadsVerified": 100000,
+      "elapsedSeconds": 45.81059700000333,
+      "recordsPerSecond": 2182.9010436164526,
+      "exceptionType": null,
+      "normalRunDebugLogEntries": 0,
+      "scope": "Complete task orchestration, Mapper, validation and cleanup; archive generation/startup/IPC where applicable; confirmed send and readback through receive tasks",
+      "family": "kafka",
+      "mode": "python-engine",
+      "targetRecords": 100000,
+      "deadlineSeconds": 600,
+      "workers": 4,
+      "batchSize": 1000,
+      "approximatePayloadBytes": 1024,
+      "sharedStudioRuntime": false,
+      "archiveProcesses": 4
+    }
+  },
+  "kafkaLinux": {
+    "standalone": {
+      "uniquePayloadsVerified": 1000,
+      "elapsedSeconds": 24.106279099999995
+    },
+    "control": {
+      "uniquePayloadsVerified": 1000,
+      "elapsedSeconds": 27.580864700000006
+    }
+  },
+  "linuxEnvironment": "Ubuntu 24.04.5 QEMU snapshot, Python 3.12, no source checkout. Brokers on host loopback through SSH reverse forwards. Linux checks are functional smoke tests.",
+  "jmsProvider": "Apache Artemis 2.40.0 via JMS on both the jms and ems activity paths. No native EMS server or provider was tested.",
+  "linuxFinalChecks": [
+    "PASS standalone jms-temp",
+    "PASS redelivery standalone jms",
+    "batch confirmed 3",
+    "PASS batch standalone",
+    "PASS standalone ems-named",
+    "PASS redelivery standalone ems",
+    "PASS control jms-temp",
+    "PASS redelivery control jms",
+    "batch confirmed 3",
+    "PASS batch control",
+    "PASS control ems-named",
+    "PASS redelivery control ems",
+    "CP status STOPPED",
+    "Guest result 0"
+  ],
+  "windowsArtemis": "Two concurrent requests per destination style per activity path. Verified temporary and shared reply queues, distinct correlations, properties, forced failure, redelivery and Confirm. JMS client Get confirmed three records."
+}

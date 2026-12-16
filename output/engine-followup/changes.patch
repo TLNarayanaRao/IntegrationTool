@@ -1,0 +1,263 @@
+--- a/backend/app/raw_python.py
++++ b/backend/app/raw_python.py
+@@ -628,9 +628,15 @@
+     }
+     declared_keys = {name: tuple(sorted({item['key'] for item in values if item.get('key') in path_keys}))
+                      for name, values in profiles.items()}
++    typed_overrides = {
++        name: {item['key']: item['data_type'] for item in values
++               if item.get('data_type') in ('integer', 'long', 'number', 'json')}
++        for name, values in profiles.items()
++    }
+     return ('"""Generated deployment requirements for this application."""\n'
+             f'CHECKS = {pformat(checks, width=100, sort_dicts=False)}\n'
+             f'EXTERNAL_FILES = {pformat(external_files, width=100, sort_dicts=False)}\n'
++            f'TYPED_OVERRIDES = {pformat(typed_overrides, width=100, sort_dicts=False)}\n'
+             f'PATH_PROPERTIES = {pformat(path_properties, width=100, sort_dicts=False)}\n'
+             f'PATH_PROPERTY_KEYS = {pformat(declared_keys, width=100, sort_dicts=False)}\n').encode('utf-8')
+ 
+@@ -1094,7 +1100,8 @@
+         task_calls.append(f'{builder}()')
+         files[f'application/tasks/{module}.py'] = (
+             _engine_task_source(task, modules) +
+-            'async def run(initial=None, *, resources=None, properties=None, project=None):\n'
++            '_MISSING_INPUT = object()\n\n'
++            'async def run(initial=_MISSING_INPUT, *, resources=None, properties=None, project=None):\n'
+             '    """Run this task directly from a notebook or Python caller."""\n'
+             '    from application.main import DEFAULT_ENVIRONMENT, RUNTIME, prepare\n'
+             '    if project is None:\n'
+@@ -1103,7 +1110,7 @@
+             '        resources = {r.id: r for r in project.resources}\n'
+             '    if properties is None:\n'
+             '        properties = {p.key: p.value for p in project.properties.get(project.active_environment, [])}\n'
+-            '    return await RUNTIME.run(build_task(), {} if initial is None else initial, resources, properties, project=project)\n'
++            '    return await RUNTIME.run(build_task(), {} if initial is _MISSING_INPUT else initial, resources, properties, project=project)\n'
+         ).encode('utf-8')
+     project_fields = {key: value for key, value in project.items()
+                       if key not in {'tasks', 'resources', 'schemas', 'properties', 'custom_functions', 'process'}}
+@@ -1159,9 +1166,9 @@
+         'PROFILES = {name: _project.properties[name] for name in PACKAGED_ENVIRONMENTS}\n'
+         'RESOURCES = {item.id: item for item in _project.resources}\n'
+         'del _project\n\n'
+-        'def environment(name=DEFAULT_ENVIRONMENT):\n'
++        'def environment(name=None):\n'
+         '    project = prepare(name)\n'
+-        '    return ({p.key: p.value for p in project.properties[name]},\n'
++        '    return ({p.key: p.value for p in project.properties[project.active_environment]},\n'
+         '            {item.id: item for item in project.resources})\n'
+     ).encode('utf-8')
+     files.update(_transformation_tools(project, 'application.engine'))
+--- a/backend/app/raw_python_support/engine_main.py
++++ b/backend/app/raw_python_support/engine_main.py
+@@ -26,13 +26,30 @@
+ TIMING_LOG = LOG.getChild('timing')
+ TIMING_LOG.setLevel(logging.INFO)
+ RUNTIME = WorkflowRuntime()
++_MISSING = object()
+ 
+ 
+ def _secrets() -> dict[str, Any]:
+     return deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+ 
+ 
+-def prepare(environment: str):
++def _resource_overrides(value, path, overrides):
++    # Follow the same field and list-index paths as the package manifest.
++    # Walk the packaged shape so unknown keys cannot create arbitrary fields.
++    if path in overrides:
++        return overrides[path]
++    if path in os.environ:
++        return os.environ[path]
++    if isinstance(value, dict):
++        return {k: _resource_overrides(v, f'{path}.{k}', overrides) for k, v in value.items()}
++    if isinstance(value, list):
++        return [_resource_overrides(v, f'{path}[{i}]', overrides) for i, v in enumerate(value)]
++    return value
++
++
++def prepare(environment: str | None = None):
++    if environment is None:
++        environment = os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT)
+     project = build_project()
+     if environment not in PACKAGED_ENVIRONMENTS:
+         raise ValueError(f'Unknown packaged environment {environment!r}')
+@@ -46,10 +63,9 @@
+             except (TypeError, ValueError):
+                 raise ValueError(f'Invalid {prop.data_type} override for property {prop.key}') from None
+     for resource in project.resources:
+-        for field in list(resource.config):
++        for field, value in resource.config.items():
+             key = f'resources.{resource.id}.config.{field}'
+-            if key in secrets or key in os.environ:
+-                resource.config[field] = secrets.get(key, os.environ.get(key))
++            resource.config[field] = _resource_overrides(value, key, secrets)
+     return project
+ 
+ 
+@@ -66,9 +82,9 @@
+                    json.dumps(entry, ensure_ascii=False, default=str))
+ 
+ 
+-async def run_task(task_id: str, payload: Any = None, environment_name: str = DEFAULT_ENVIRONMENT, *, raw_output: bool = False) -> Any:
++async def run_task(task_id: str, payload: Any = _MISSING, environment_name: str | None = None, *, raw_output: bool = False) -> Any:
+     """Callable directly from a notebook or other Python host."""
+-    return await _run_prepared(prepare(environment_name), task_id, payload, raw_output)
++    return await _run_prepared(prepare(environment_name), task_id, {} if payload is _MISSING else payload, raw_output)
+ 
+ 
+ async def _run_prepared(project, task_id, payload, raw_output=False):
+@@ -76,7 +92,7 @@
+     task = next((item for item in project.tasks if item.id == task_id), None)
+     if task is None: raise ValueError(f'Unknown task: {task_id}')
+     capture = {} if raw_output else None
+-    result = await RUNTIME.run(task, {} if payload is None else payload, {item.id: item for item in project.resources},
++    result = await RUNTIME.run(task, payload, {item.id: item for item in project.resources},
+                                _properties(project, environment_name), project=project, branch_output=capture)
+     _record(result)
+     if result.status != 'completed':
+@@ -265,8 +281,9 @@
+     await serve(routes,handle)
+ 
+ 
+-async def run_application(environment_name: str = DEFAULT_ENVIRONMENT) -> None:
++async def run_application(environment_name: str | None = None) -> None:
+     project = prepare(environment_name)
++    environment_name = project.active_environment
+     enabled = os.environ.get('MINA_ENABLED_STARTERS')
+     enabled_ids = set(json.loads(enabled)) if enabled else None
+     starters = [task for task in project.tasks if task.kind == 'starter' and (enabled_ids is None or task.id in enabled_ids)]
+--- a/backend/app/raw_python_support/diagnostics.py
++++ b/backend/app/raw_python_support/diagnostics.py
+@@ -10,7 +10,7 @@
+ from pathlib import Path
+ from typing import Any
+ 
+-from .requirements import CHECKS, EXTERNAL_FILES, PATH_PROPERTIES, PATH_PROPERTY_KEYS
++from .requirements import CHECKS, EXTERNAL_FILES, PATH_PROPERTIES, PATH_PROPERTY_KEYS, TYPED_OVERRIDES
+ 
+ PATH_REFERENCE = re.compile(r'\$\{([^}]+)\}')
+ 
+@@ -49,9 +49,8 @@
+     return overrides
+ 
+ 
+-def _path_values(environment: str) -> dict[str, Any]:
++def _path_values(environment: str, overrides: dict[str, Any]) -> dict[str, Any]:
+     values = {**PATH_PROPERTIES[environment]}
+-    overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+     for key in PATH_PROPERTY_KEYS[environment]:
+         if key in overrides or key in os.environ:
+             values[key] = overrides.get(key, os.environ.get(key))
+@@ -84,7 +83,20 @@
+                        'required': ['java'], 'install': 'Set MINA_JAVA to a Java executable or provision Java on PATH.'})
+     declared_keys = {key for keys in PATH_PROPERTY_KEYS.values() for key in keys}
+     try:
+-        values = _path_values(environment)
++        overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
++        values = _path_values(environment, overrides)
++        # Preflight runs without importing the engine or optional packages.
++        converters = {'integer': int, 'long': int, 'number': float, 'json': json.loads}
++        for key, kind in TYPED_OVERRIDES[environment].items():
++            value = overrides.get(key, os.environ.get(key))
++            if not isinstance(value, str) or not value.strip():
++                continue
++            try:
++                converters[kind](value)
++            except ValueError:
++                checks.append({'name': key, 'kind': 'environment', 'ok': False,
++                               'required': [kind], 'found': None,
++                               'install': f'Supply a valid {kind} override for property {key!r}.'})
+     except ValueError as error:
+         checks.append({'name': 'Deployment overrides', 'kind': 'environment', 'ok': False,
+                        'required': [], 'found': None, 'install': str(error)})
+--- a/backend/tests/test_unified_python_export.py
++++ b/backend/tests/test_unified_python_export.py
+@@ -47,7 +47,9 @@
+         root = tempfile.TemporaryDirectory()
+         cls.addClassCleanup(root.cleanup)
+         cls.directory = Path(root.name)
+-        project = dict(id='test', name='Test', resources=[], tasks=[
++        project = dict(id='test', name='Test', resources=[
++            dict(id='foo.bar', name='Client', type='http', config={
++                'auth': {'password': ''}, 'members': [{'token': ''}], 'headers': {'x.test': ''}})], tasks=[
+             dict(id='echo', name='Echo', kind='starter', activities=[
+                 dict(id='s', type='start', name='Start', config={}),
+                 dict(id='e', type='end', name='End', config={})],
+@@ -55,6 +57,7 @@
+         profiles = {'qa': [dict(key='QA_NUMBER', value=2, data_type='integer'),
+                            dict(key='QA_BOOL', value=False, data_type='boolean'),
+                            dict(key='QA_JSON', value={}, data_type='json')]}
++        profiles['dev'] = [dict(key='OTHER', value='second')]
+         for name, body in raw_python_files(project, profiles).items():
+             file = cls.directory / name
+             file.parent.mkdir(parents=True, exist_ok=True)
+@@ -68,6 +71,52 @@
+         self.assertEqual(result.returncode, code, result.stderr)
+         return result.stdout
+ 
++    def test_null_payload_is_distinct_from_omitted_input(self):
++        self.assertIsNone(json.loads(self.invoke('run.py', '--task', 'echo', '--input', 'null', '--raw-output')))
++        self.assertEqual(json.loads(self.invoke('run.py', '--task', 'echo', '--raw-output')), {})
++
++    def test_selected_environment_and_nested_resource_overrides(self):
++        self.invoke('-c', """
++import asyncio, json, os
++from application.config import environment
++from application.registry import TASKS
++from application.main import run_task
++os.environ['MINA_ENVIRONMENT'] = 'dev'
++assert environment()[0]['OTHER'] == 'second'
++assert environment('qa')[0]['QA_NUMBER'] == 8
++os.environ['MINA_ENVIRONMENT'] = 'missing'
++for fn in (run_task, TASKS['echo']):
++    try: asyncio.run(fn('echo') if fn is run_task else fn())
++    except ValueError: pass
++    else: raise AssertionError('ignored environment')
++assert asyncio.run(run_task('echo', environment_name='dev')) == {}
++""")
++
++    def test_nested_resource_secrets_are_applied_without_mutating_defaults(self):
++        self.invoke('-c', """
++import json, os
++from application.config import environment, RESOURCES
++prefix='resources.foo.bar.config.'
++os.environ[prefix+'auth.password']='old'
++os.environ['MINA_SECRET_VALUES']=json.dumps({prefix+'auth.password':'new',prefix+'members[0].token':'sample',prefix+'headers.x.test':'value'})
++cfg=environment()[1]['foo.bar'].config
++assert cfg['auth']['password']=='new'
++assert cfg['members'][0]['token']=='sample'
++assert cfg['headers']['x.test']=='value'
++assert RESOURCES['foo.bar'].config['auth']['password']==''
++""")
++
++    def test_invalid_typed_override_fails_preflight_without_leaking_value(self):
++        self.invoke('-c', """
++import os
++from application.diagnostics import check_runtime
++os.environ['QA_NUMBER']='bad-private-input'
++report=check_runtime('qa')
++assert not report['ready'] and 'QA_NUMBER' in str(report)
++assert 'bad-private-input' not in str(report)
++assert check_runtime('dev')['ready']
++""")
++
+     def test_public_entrypoints_and_typed_overrides(self):
+         self.assertIs(raw_python_files, engine_python_files)
+         self.invoke('-c', """
+@@ -78,13 +127,13 @@
+ from application.main import run_task, _run_starter_jobs
+ assert 'structural' in CAPABILITIES
+ assert STARTERS == ['echo']
+-assert set(PROFILES) == {'qa'}
+-try: environment('dev')
++assert set(PROFILES) == {'qa','dev'}
++try: environment('missing')
+ except ValueError: pass
+ else: raise AssertionError('unexpected profile')
+ assert {k:v for k,v in environment('qa')[0].items() if k.startswith('QA_')} == {'QA_NUMBER':8, 'QA_BOOL':True, 'QA_JSON':[1,2]}
+ async def check():
+-    for value in (0, False, '', [], [1,2], {'result':[3]}):
++    for value in (None, 0, False, '', [], [1,2], {'result':[3]}):
+         output = await TASKS['echo'](value)
+         assert type(output) is type(value) and output == value, output
+         assert await run_task('echo', value) == (value if isinstance(value,dict) else {'result':value})

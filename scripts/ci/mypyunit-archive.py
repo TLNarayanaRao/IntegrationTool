@@ -20,7 +20,7 @@ async def run(mode, environment, request):
     from application import main
 
     probes = Probes(case, mock_only=request['mockOnly'])
-    if mode == 'engine':
+    if hasattr(main, 'RUNTIME'):  # also handles a legacy mode name with a new archive
         from application.engine.faults import MinaFault as ArchiveFault
 
         probes.bind_runtime(main.RUNTIME, ArchiveFault)

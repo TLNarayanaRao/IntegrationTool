@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape
 from app.debugger import DebugManager
 from app.models import Project
 from app.project_import import project_payload
-from app.raw_python import raw_python_files, engine_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 
 
@@ -47,17 +47,17 @@ class BW613VendorSamples(unittest.TestCase):
         result = asyncio.run(debug.action(session['sessionId'],'continue'))
         self.assertEqual(result['status'],'completed',result['logs'])
         self.assertEqual(result['output'],run.output)
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                for name, data in compiler(project.model_dump(), {'local':[]}).items():
-                    file = Path(folder) / name
-                    file.parent.mkdir(parents=True,exist_ok=True)
-                    file.write_bytes(data)
-                script = ('import asyncio,json; from application.main import run_task; '
+        compiler = engine_python_files
+        with self.subTest(compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            for name, data in compiler(project.model_dump(), {'local':[]}).items():
+                file = Path(folder) / name
+                file.parent.mkdir(parents=True,exist_ok=True)
+                file.write_bytes(data)
+            script = ('import asyncio,json; from application.main import run_task; '
                           f'print("RESULT="+json.dumps(asyncio.run(run_task({task["id"]!r},{payload!r}))))')
-                run_archive = subprocess.run([sys.executable,'-c',script],cwd=folder,capture_output=True,text=True,timeout=40)
-                self.assertEqual(run_archive.returncode,0,run_archive.stdout+run_archive.stderr)
-                self.assertEqual(json.loads(next(line[7:] for line in run_archive.stdout.splitlines() if line.startswith('RESULT='))),run.output)
+            run_archive = subprocess.run([sys.executable,'-c',script],cwd=folder,capture_output=True,text=True,timeout=40)
+            self.assertEqual(run_archive.returncode,0,run_archive.stdout+run_archive.stderr)
+            self.assertEqual(json.loads(next(line[7:] for line in run_archive.stdout.splitlines() if line.startswith('RESULT='))),run.output)
         return run.output
 
     @cached_property

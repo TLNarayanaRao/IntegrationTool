@@ -2,7 +2,7 @@
 
 Streaming Parse Data and Render Data support explicit header/detail/trailer
 groups, per-group trailer controls and validation through end of file. The
-implementation is shared by Run, Debug, direct Python and engine Python.
+implementation is shared by Run, Debug, Engine Python.
 
 ## Enable and map a grouped format
 

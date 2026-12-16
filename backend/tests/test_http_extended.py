@@ -68,6 +68,9 @@ class HTTPPoliciesTests(unittest.TestCase):
         self.assertEqual(calls, ['GET','GET','PUT','GET'])
 
     def test_write_preconditions_use_strong_match_and_weak_none_match(self):
+        from app.models import Activity
+        from app.runtime import WorkflowRuntime
+        runtime = WorkflowRuntime()
         config = {'operation':'write_precondition','currentETag':'"v2"','requireWritePrecondition':True}
         cases = [
             ({}, 428),
@@ -78,6 +81,14 @@ class HTTPPoliciesTests(unittest.TestCase):
         ]
         for headers, status in cases:
             self.assertEqual(transport.request({**config,'headers':headers}), {'allowed':status == 200,'statusCode':status})
+            activity = Activity(id='guard', name='Guard', type='http', config={**config, 'headers': headers})
+            self.assertEqual(asyncio.run(runtime.execute(activity, {'input': {}, 'last': {}}))['statusCode'], status)
+
+        for header in [['"old"', '"v2"'], '${input.etag}']:
+            activity = Activity(id='guard', name='Guard', type='http',
+                                config={**config, 'headers': {'if-match': header}})
+            context = {'input': {'etag': '"v2"'}, 'last': {}}
+            self.assertTrue(asyncio.run(runtime.execute(activity, context))['allowed'])
 
     def test_sse_parses_multiline_events_and_sends_resume_header(self):
         def respond(request):

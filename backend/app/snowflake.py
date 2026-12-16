@@ -348,15 +348,34 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
             return {"rowsAffected": affected}
         if operation == "bulk_load":
             stage_type = str(cfg.get("stageType") or "UserStage")
-            stage = "@~" if stage_type == "UserStage" else f"@%{table}" if stage_type == "TableStage" else f'@{cfg.get("namedStage")}'
+            if stage_type == "TableStage":
+                # Snowflake places the % immediately before the table name.
+                namespace, separator, name = table.rpartition(".")
+                stage = f"@{namespace}{separator}%{name}"
+            elif stage_type == "UserStage":
+                stage = "@~"
+            else:
+                stage = f'@{cfg.get("namedStage")}'
             file_path = cfg.get("filePath")
             temporary = None
+            files_clause = ""
             if stage_type != "AmazonS3":
+                # Never COPY or PURGE a sibling job's files from a shared stage.
+                stage = f"{stage.rstrip('/')}/mina_{uuid.uuid4().hex}/"
                 if not file_path:
                     temporary = tempfile.NamedTemporaryFile("w", suffix=".csv", newline="", delete=False, encoding="utf-8")
                     columns = _columns(cfg.get("valueColumns")) or list(records[0] if records else {})
                     writer = csv.DictWriter(temporary, fieldnames=columns); writer.writeheader(); writer.writerows(records); temporary.close(); file_path = temporary.name
-                cursor.execute(f"PUT 'file://{Path(file_path).resolve().as_posix()}' {stage} AUTO_COMPRESS={'TRUE' if _bool(cfg.get('compressData', True)) else 'FALSE'} OVERWRITE=TRUE")
+                source_uri = Path(file_path).resolve().as_posix().replace("'", "''")
+                cursor.execute(f"PUT 'file://{source_uri}' {stage} AUTO_COMPRESS={'TRUE' if _bool(cfg.get('compressData', True)) else 'FALSE'} OVERWRITE=TRUE")
+                if cursor.description:
+                    names = [column[0].lower() for column in cursor.description]
+                    uploads = [dict(zip(names, row)) for row in cursor.fetchall()]
+                    if not uploads or any(str(row.get("status", "")).upper() != "UPLOADED" for row in uploads):
+                        raise SnowflakeAdapterError("Bulk Load did not upload every file to its staging directory")
+                    if len(uploads) == 1 and uploads[0].get("target"):
+                        target = str(uploads[0]["target"]).replace("'", "''")
+                        files_clause = f" FILES=('{target}')"
             format_name = str(cfg.get("fileFormat") or "DelimitedFiles")
             format_sql = "TYPE=CSV SKIP_HEADER=1" if format_name == "DelimitedFiles" else f"TYPE={format_name}"
             on_error = str(cfg.get("onError") or "ABORT_STATEMENT")
@@ -373,7 +392,7 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                 temporary_table = _identifier(f"IF_BULK_{uuid.uuid4().hex[:12]}")
                 cursor.execute(f"CREATE TEMP TABLE {temporary_table} LIKE {table}")
                 copy_target = temporary_table
-            cursor.execute(f"COPY INTO {copy_target} FROM {stage} FILE_FORMAT=({format_sql}) ON_ERROR='{on_error}' PURGE={'TRUE' if _bool(cfg.get('purgeStageFiles')) else 'FALSE'}{validation}")
+            cursor.execute(f"COPY INTO {copy_target} FROM {stage}{files_clause} FILE_FORMAT=({format_sql}) ON_ERROR='{on_error}' PURGE={'TRUE' if _bool(cfg.get('purgeStageFiles')) else 'FALSE'}{validation}")
             names = [item[0] for item in cursor.description or []]
             rows = [dict(zip(names, row)) for row in cursor.fetchall()] if cursor.description else []
             if temporary_table:

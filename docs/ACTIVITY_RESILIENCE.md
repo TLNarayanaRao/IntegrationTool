@@ -62,8 +62,8 @@ that opened after they started.
 
 State is in memory per runtime instance, project, execution mode, environment,
 task and activity. Use separate activities for dependencies that must fail
-independently. Debug and Run use independent circuits. Both Python archives
-apply the same policy across task invocations within the life of the Python
+independently. Debug and Run use independent circuits. Engine Python
+applies the same policy across task invocations within the life of the Python
 process. Separate workers apply independent limits. Each registry bounds its
 state to 4,096 circuits and reclaims inactive entries after one hour as needed.
 If every slot is occupied, new protected activities raise

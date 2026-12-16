@@ -1,0 +1,123 @@
+--- a/backend/app/raw_python.py
++++ b/backend/app/raw_python.py
+@@ -814,7 +814,12 @@
+     for item in project.get('resources', []): resources.setdefault(str(item.get('type') or ''), []).append(item.get('config') or {})
+     def needs_external(kind: str) -> bool:
+         configured = resources.get(kind) or []
+-        return not configured or any(str(item.get('mode') or '').lower() not in {'memory', 'mock'} for item in configured)
++        # Only SAP recognizes "mock". Messaging adapters use exactly "memory".
++        # Unknown or mixed profile settings must retain the live dependencies.
++        def simulated(item):
++            mode = item.get('mode')
++            return str(mode).strip().lower() == 'mock' if kind == 'sap' else mode == 'memory'
++        return not configured or not all(map(simulated, configured))
+     checks: list[dict] = []
+     def add(name: str, modules: list[str], install: str, *, any_module: bool = False, java: bool = False,
+             executables: tuple[str, ...] = ()):
+@@ -892,7 +897,8 @@
+     if re.search(r'''\b(?:matches|replace|tokenize|split)(?:\s*\(|['"])''', repr(project.get('tasks', [])) + repr(project.get('custom_functions', [])), re.I):
+         add('Bounded text patterns', ['regex'], 'python -m pip install regex')
+     if any(kind == 'kafka' for kind, _ in activity_pairs) and needs_external('kafka'): add_kafka()
+-    if any(kind == 'pubsub' for kind, _ in activity_pairs): add('Google Pub/Sub client', ['google.cloud.pubsub_v1', 'google.oauth2'], 'python -m pip install google-cloud-pubsub google-auth')
++    if any(kind == 'pubsub' for kind, _ in activity_pairs) and needs_external('pubsub'):
++        add('Google Pub/Sub client', ['google.cloud.pubsub_v1', 'google.oauth2'], 'python -m pip install google-cloud-pubsub google-auth')
+     if any(kind == 'sftp' for kind, _ in activity_pairs): add('SFTP client', ['paramiko'], 'python -m pip install "paramiko>=5.1,<6" "PyNaCl>=1.6.2,<2" "cryptography>=50"')
+     excel_configs = [activity.get('config') or {} for task in project.get('tasks', [])
+                      for activity in task.get('activities', []) if activity.get('type') == 'excel']
+--- a/backend/app/raw_python_support/diagnostics.py
++++ b/backend/app/raw_python_support/diagnostics.py
+@@ -18,6 +18,19 @@
+ def _module_available(name: str) -> bool:
+     try: return importlib.util.find_spec(name) is not None
+     except (ImportError, ModuleNotFoundError, ValueError): return False
++
++
++def _bridge_java() -> str | None:
++    """Use the bridge's runtime selection without importing optional adapters."""
++    override = os.environ.get('MINA_JAVA') or os.environ.get('FABRIC_JAVA')
++    if override:
++        return shutil.which(override)
++    home = os.environ.get('MINA_JAVA_BRIDGE_HOME') or os.environ.get('FABRIC_JAVA_BRIDGE_HOME')
++    if home:
++        bundled = Path(home).expanduser().resolve() / 'runtime' / 'bin' / ('java.exe' if os.name == 'nt' else 'java')
++        if bundled.exists():
++            return shutil.which(str(bundled))
++    return shutil.which('java')
+ 
+ 
+ def _path_values(environment: str) -> dict[str, Any]:
+@@ -51,7 +64,7 @@
+     for item in CHECKS:
+         modules = item.get('modules') or []
+         executables = item.get('executables') or []
+-        if modules or not executables:
++        if modules or not (executables or item.get('java')):
+             available = [name for name in modules if _module_available(name)]
+             ok = bool(available) if item.get('any') else len(available) == len(modules)
+             checks.append({'name': item['name'], 'kind': 'python-package', 'ok': ok,
+@@ -61,9 +74,9 @@
+             checks.append({'name': item['name'], 'kind': 'executable', 'ok': len(available) == len(executables),
+                            'required': executables, 'found': available, 'install': item.get('install', '')})
+     if any(item.get('java') for item in CHECKS):
+-        java = shutil.which('java')
++        java = _bridge_java()
+         checks.append({'name': 'Java runtime', 'kind': 'executable', 'ok': bool(java), 'found': java,
+-                       'required': ['java'], 'install': 'Install or provision a Java runtime and put java on PATH.'})
++                       'required': ['java'], 'install': 'Set MINA_JAVA to a Java executable or provision Java on PATH.'})
+     declared_keys = {key for keys in PATH_PROPERTY_KEYS.values() for key in keys}
+     paths_use_properties = any(
+         match.startswith('properties.') or match in declared_keys
+@@ -98,7 +111,7 @@
+             except (OSError, ValueError):
+                 found = False
+         # An injected value can be secret. For bindings report the expression.
+-        visible = expanded if found and resolved == value else value if found else None
++        visible = value if found else None
+         checks.append({'name': value, 'kind': 'external-file', 'ok': found, 'found': visible,
+                        'required': [value], 'install': install})
+     failures = [item for item in checks if not item['ok']]
+--- a/backend/tests/test_unified_python_export.py
++++ b/backend/tests/test_unified_python_export.py
+@@ -7,10 +7,41 @@
+ import tempfile
+ import unittest
+ 
+-from app.raw_python import engine_python_files, raw_python_files
++from app.raw_python import engine_python_files, raw_python_files, raw_python_requirements
+ 
+ 
+ class UnifiedExportTests(unittest.TestCase):
++    def test_memory_and_live_messaging_requirements_match_runtime_dispatch(self):
++        def dependencies(kind, *modes):
++            project = dict(resources=[dict(type=kind, config={'mode': mode}) for mode in modes],
++                           tasks=[dict(activities=[dict(type=kind, config={})])])
++            return {item['name'] for item in raw_python_requirements(project)[0]}
++
++        for kind, client in [('pubsub', 'Google Pub/Sub client'), ('kafka', 'Kafka client'),
++                             ('jms', 'Java vendor bridge'), ('ems', 'Java vendor bridge')]:
++            with self.subTest(kind=kind):
++                self.assertNotIn(client, dependencies(kind, 'memory'))
++                self.assertIn(client, dependencies(kind, 'memory', 'external'))
++                self.assertIn(client, dependencies(kind, 'mock'))
++        self.assertNotIn('Java vendor bridge', dependencies('sap', 'mock'))
++        self.assertIn('Java vendor bridge', dependencies('sap', 'memory'))
++
++    def test_preflight_uses_configured_bridge_java_and_masks_expanded_paths(self):
++        self.invoke('-c', """
++from application import diagnostics as d
++import os, sys, json
++d.CHECKS = [{'name':'Bridge', 'java': True, 'modules':[]}]
++d.EXTERNAL_FILES = ['$QA_ARTIFACT']
++os.environ['QA_ARTIFACT'] = sys.executable
++os.environ['MINA_JAVA'] = sys.executable
++os.environ['PATH'] = ''
++report = d.check_runtime('qa')
++assert report['ready'], report
++assert report['checks'][-1]['found'] == '$QA_ARTIFACT'
++os.environ['MINA_JAVA'] = 'missing-qa-runtime'
++assert not d.check_runtime('qa')['ready']
++""")
++
+     @classmethod
+     def setUpClass(cls):
+         root = tempfile.TemporaryDirectory()

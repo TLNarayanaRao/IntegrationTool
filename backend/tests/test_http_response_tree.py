@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from app.http_messages import response_message
 from app.models import EnvironmentProperty, Project
-from app.raw_python import raw_python_files, engine_python_files
+from app.raw_python import engine_python_files
 from app.runtime import WorkflowRuntime
 
 
@@ -61,6 +61,17 @@ def assert_response(test,response):
 
 
 class ResponseTreeTests(unittest.TestCase):
+    def test_database_decimals_survive_nested_json_responses_without_rounding(self):
+        from decimal import Decimal
+        from app.http_listener import _response_json
+        amount = "12345678901234567890.123400"
+        encoded = _response_json({'rows': [Decimal(amount), 12, None]})
+        self.assertEqual(json.loads(encoded), {'rows': [amount, 12, None]})
+        with self.assertRaises(ValueError):
+            _response_json([Decimal('NaN')])
+        with self.assertRaises(TypeError):
+            _response_json([object()])
+
     def test_xsd_reply_order_and_namespaces_in_preview_run_debug_and_archives(self):
         from app import main
         from xml.etree import ElementTree
@@ -116,32 +127,32 @@ class ResponseTreeTests(unittest.TestCase):
                                 studio.post(f'/api/projects/{project.id}/stop')
                             main.runtime_states.pop(project.id, None)
 
-        for compiler in (raw_python_files, engine_python_files):
-            with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
-                project, url = make_project('rest')
-                for name, data in compiler(project.model_dump(), {'local': []}).items():
-                    target = Path(directory) / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
-                with subprocess.Popen([sys.executable, '-m', 'application.main'], cwd=directory,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
-                    try:
-                        with httpx.Client(trust_env=False, timeout=1) as live:
-                            deadline = time.monotonic() + 15
-                            while True:
-                                self.assertIsNone(worker.poll(), 'Archive exited before listening')
-                                try:
-                                    check(live, url)
-                                    break
-                                except (httpx.ConnectError, httpx.ConnectTimeout):
-                                    if time.monotonic() >= deadline:
-                                        raise
-                                    time.sleep(.05)
-                    finally:
-                        worker.terminate()
-                        worker.wait(timeout=10)
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
+            project, url = make_project('rest')
+            for name, data in compiler(project.model_dump(), {'local': []}).items():
+                target = Path(directory) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            with subprocess.Popen([sys.executable, '-m', 'application.main'], cwd=directory,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
+                try:
+                    with httpx.Client(trust_env=False, timeout=1) as live:
+                        deadline = time.monotonic() + 15
+                        while True:
+                            self.assertIsNone(worker.poll(), 'Archive exited before listening')
+                            try:
+                                check(live, url)
+                                break
+                            except (httpx.ConnectError, httpx.ConnectTimeout):
+                                if time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(.05)
+                finally:
+                    worker.terminate()
+                    worker.wait(timeout=10)
 
-    def test_file_range_on_wire_in_run_debug_and_both_archives(self):
+    def test_file_range_on_wire_in_run_debug_and_engine_python(self):
         from app import main
 
         def project_for_file(path, kind):
@@ -189,34 +200,34 @@ class ResponseTreeTests(unittest.TestCase):
                                 else:
                                     studio.post(f'/api/projects/{project.id}/stop')
                         main.runtime_states.pop(project.id, None)
-            for compiler in (raw_python_files, engine_python_files):
-                with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as archive:
-                    project, url = project_for_file(path, 'rest')
-                    for name, data in compiler(project.model_dump(), {'local': []}).items():
-                        target = Path(archive) / name
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(data)
-                    with subprocess.Popen([sys.executable, '-m', 'application.main'], cwd=archive,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
-                        try:
-                            with httpx.Client(trust_env=False, timeout=1) as live:
-                                deadline = time.monotonic() + 10
-                                while True:
-                                    self.assertIsNone(worker.poll(), 'The exported worker exited before listening')
-                                    try:
-                                        result = live.get(url, headers={'Range': 'bytes=-3'})
-                                        break
-                                    except httpx.TransportError:
-                                        if time.monotonic() >= deadline:
-                                            self.fail('The exported worker did not start')
-                                        time.sleep(.05)
-                                self.assertEqual((result.status_code, result.content), (206, b'789'))
-                                self.assertEqual(result.headers['content-range'], 'bytes 7-9/10')
-                                result = live.get(url, headers={'If-Match': 'W/"fixture"'})
-                                self.assertEqual((result.status_code, result.content), (412, b''))
-                        finally:
-                            worker.terminate()
-                            worker.wait(timeout=10)
+            compiler = engine_python_files
+            with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as archive:
+                project, url = project_for_file(path, 'rest')
+                for name, data in compiler(project.model_dump(), {'local': []}).items():
+                    target = Path(archive) / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                with subprocess.Popen([sys.executable, '-m', 'application.main'], cwd=archive,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as worker:
+                    try:
+                        with httpx.Client(trust_env=False, timeout=1) as live:
+                            deadline = time.monotonic() + 10
+                            while True:
+                                self.assertIsNone(worker.poll(), 'The exported worker exited before listening')
+                                try:
+                                    result = live.get(url, headers={'Range': 'bytes=-3'})
+                                    break
+                                except httpx.TransportError:
+                                    if time.monotonic() >= deadline:
+                                        self.fail('The exported worker did not start')
+                                    time.sleep(.05)
+                            self.assertEqual((result.status_code, result.content), (206, b'789'))
+                            self.assertEqual(result.headers['content-range'], 'bytes 7-9/10')
+                            result = live.get(url, headers={'If-Match': 'W/"fixture"'})
+                            self.assertEqual((result.status_code, result.content), (412, b''))
+                    finally:
+                        worker.terminate()
+                        worker.wait(timeout=10)
 
     def test_container_entrypoint_binds_override_port_and_reads_mounted_secret(self):
         from app.main import build_deployment_archive, deployment_package_files
@@ -492,15 +503,15 @@ class ResponseTreeTests(unittest.TestCase):
                         else:client.post(f'/api/projects/{project.id}/stop')
                 main.runtime_states.pop(project.id,None)
 
-    def test_both_python_archives_send_structured_headers_on_wire(self):
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(archive=compiler.__name__),socket.socket() as probe:
-                probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
-            project=fixture(port)
-            with tempfile.TemporaryDirectory() as folder:
-                for name,data in compiler(project.model_dump(),{'local':[]}).items():
-                    target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-                script=f'''import asyncio,httpx
+    def test_engine_python_send_structured_headers_on_wire(self):
+        compiler = engine_python_files
+        with self.subTest(archive=compiler.__name__),socket.socket() as probe:
+            probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+        project=fixture(port)
+        with tempfile.TemporaryDirectory() as folder:
+            for name,data in compiler(project.model_dump(),{'local':[]}).items():
+                target=Path(folder)/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+            script=f'''import asyncio,httpx
 from application.main import run_application
 async def main():
     job=asyncio.create_task(run_application('local'))
@@ -535,9 +546,9 @@ async def main():
         except asyncio.CancelledError:pass
 asyncio.run(main())
 '''
-                driver=Path(folder)/'check_response.py';driver.write_text(script,encoding='utf-8')
-                result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            driver=Path(folder)/'check_response.py';driver.write_text(script,encoding='utf-8')
+            result=subprocess.run([sys.executable,str(driver)],cwd=folder,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
 
 if __name__=='__main__':unittest.main()

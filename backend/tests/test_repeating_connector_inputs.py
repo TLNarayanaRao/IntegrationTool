@@ -16,7 +16,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from app import sap
-from app.raw_python import engine_python_files, raw_python_files
+from app.raw_python import engine_python_files
 from tests import test_python_mapper_parity as parity_tests
 
 
@@ -183,13 +183,13 @@ class RepeatingConnectorInputsTests(unittest.TestCase):
         expected = {'rows': [{'CLIENT': '100', 'LABEL': 'first'}, {'CLIENT': '200', 'LABEL': 'second'}], 'count': 2}
         with patch.object(sap, 'start_sap_worker', return_value=RFCWitness()):
             parity_tests.PythonMapperParityTests().assert_studio(project, payload, expected)
-        for compiler, adapter in [(raw_python_files, 'application.native.sap'), (engine_python_files, 'application.engine.sap')]:
-            with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
-                archive = Path(directory, 'sap-repeat.pympkg')
-                with ZipFile(archive, 'w') as output:
-                    for name, data in compiler(project, {'local': []}).items():
-                        output.writestr(name, data)
-                script = """import importlib, runpy, sys
+        (compiler, adapter) = (engine_python_files, 'application.engine.sap')
+        with self.subTest(archive=compiler.__name__), tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory, 'sap-repeat.pympkg')
+            with ZipFile(archive, 'w') as output:
+                for name, data in compiler(project, {'local': []}).items():
+                    output.writestr(name, data)
+            script = """import importlib, runpy, sys
 sys.path.insert(0, sys.argv[1])
 adapter = importlib.import_module(sys.argv[2])
 fixture = runpy.run_path(sys.argv[3])['RFCWitness']
@@ -198,13 +198,13 @@ sys.argv = [sys.argv[1], '--task', 'main', '--input', sys.argv[4]]
 from application.main import main
 raise SystemExit(main())
 """
-                # Import only the witness class inside each packaged runtime.
-                source = Path(directory, 'rfc_witness.py')
-                source.write_text(inspect.getsource(RFCWitness), encoding='utf-8')
-                result = subprocess.run([sys.executable, '-c', script, str(archive), adapter, str(source), json.dumps(payload)],
-                                        cwd=directory, capture_output=True, text=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-                self.assertEqual(json.loads(result.stdout), expected)
+            # Import only the witness class inside each packaged runtime.
+            source = Path(directory, 'rfc_witness.py')
+            source.write_text(inspect.getsource(RFCWitness), encoding='utf-8')
+            result = subprocess.run([sys.executable, '-c', script, str(archive), adapter, str(source), json.dumps(payload)],
+                                    cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertEqual(json.loads(result.stdout), expected)
 
     def test_confirm_settles_two_mapped_handles_in_all_modes(self):
         handles = 'jsonParse(concat(\'["\', ${ReadOne.ackId}, \'","\', ${ReadTwo.ackId}, \'"]\'))'

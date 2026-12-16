@@ -4,7 +4,7 @@ Use a Linux container host with Docker and access to the package registries used
 
 | What to deploy | Use |
 | --- | --- |
-| An application in Docker or your own Kubernetes manifests | Export a standard **MINA package (.mpkg)**, **direct Python**, or a **Python compatibility archive** from Studio, then build the application image below. |
+| An application in Docker or your own Kubernetes manifests | Export a standard **MINA package (.mpkg)** or an **Engine Python archive** from Studio, then build the application image below. |
 | A Control Plane-managed Kubernetes application | Export either Python format with the **Cloud** target and deploy to a registered Kubernetes Python data plane. |
 | Browser-based Studio | Build the root `Dockerfile`. This image serves Studio and its API on port 8787. |
 | Standard `.mpkg` on a configured Linux host without containers | Follow the [Control Plane and Data Plane setup](LINUX_SETUP.md). |
@@ -14,7 +14,7 @@ The standard Cloud package includes templates for self-managed Kubernetes. For C
 ## 1. Export the application in Studio
 
 1. Open your project and select **Validate Project**. Fix errors and test with the intended environment.
-2. Open **Package** and select the Starter Tasks and environment profiles. Download the standard `.mpkg` to run the saved flow with the MINA engine in the runtime image. The two Python export options produce `.pympkg` files.
+2. Open **Package** and select the Starter Tasks and environment profiles. Download the standard `.mpkg` to run the saved flow with the MINA engine in the runtime image. The Engine Python export produces `.pympkg` files.
 3. For HTTP or REST, configure the packaged listener to bind to `0.0.0.0`. Pick one port for the first smoke test and record the method and URI path. For event-driven flows, record the test destination and configure that environment's connector properties.
 4. Move passwords into typed environment properties or supported shared-connection secret fields. Check `manifest.json` inside the archive for `secretKeys` or `secretKeysByEnvironment`.
 
@@ -38,13 +38,13 @@ For a Python archive, name the file `application.pympkg` and omit `MINA_PACKAGE_
 
 The runtime stage includes Python, Java and the MINA Java bridge. Enable native Db2 dependencies with `--build-arg MINA_INSTALL_DB2=true` when building the runtime if the application needs them. Licensed jars and native libraries, database drivers installed at the OS level, custom CAs, and client certificates must be provisioned for the target Linux architecture. Mount vendor jars under `/opt/mina/drivers` and verify the actual connector before production.
 
-For a direct Python image, verify the installed connector dependencies before starting it.
+For an Engine Python image, verify the installed connector dependencies before starting it.
 
 ```bash
 docker run --rm mina-orders:1.0.0 --environment production --check
 ```
 
-Both Python archive formats can run a callable task once. For a standard `.mpkg`, start the packaged Starter Tasks as shown in step 3. Substitute the actual task ID and a safe fixture payload. Use a test profile for tasks with external side effects.
+The Python archive can run a callable task once. For a standard `.mpkg`, start the packaged Starter Tasks as shown in step 3. Substitute the actual task ID and a safe fixture payload. Use a test profile for tasks with external side effects.
 
 ```bash
 docker run --rm mina-orders:1.0.0 --environment qa \
@@ -94,7 +94,7 @@ Set that image in the generated `deployment.yaml` and use the generated `configm
 
 For HTTP, the generated Deployment and Service use the distinct listener ports resolved for the profile from the selected Starter Tasks. Leave **Primary Service port** blank to publish each listener on its own port. Set it to publish the first listener on a different Service port while preserving its container port. Event-only packages omit the HTTP Service and TCP probes. Start with one replica and apply the HPA only after qualifying scaling with the actual connector.
 
-The shared Python runtime image includes the Kafka client used by Direct Python exports as well as the MINA engine client.
+Engine Python uses the confluent-kafka client in the shared runtime image.
 
 ### Control Plane-managed application
 

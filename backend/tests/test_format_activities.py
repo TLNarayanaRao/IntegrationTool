@@ -5,7 +5,7 @@ from app.runtime import WorkflowRuntime,MinaFault
 from app.data_formats import execute_format
 from app.debugger import DebugManager
 from app.models import Project
-from app.raw_python import raw_python_files,engine_python_files
+from app.raw_python import engine_python_files
 from app.project_import import project_payload
 
 XSD='''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="order"><xs:complexType><xs:sequence><xs:element name="quantity" type="xs:positiveInteger"/></xs:sequence><xs:attribute name="id" type="xs:string" use="required"/></xs:complexType></xs:element></xs:schema>'''
@@ -330,15 +330,15 @@ class FormatImportTests(unittest.TestCase):
 
 class ArchiveFormatTests(unittest.TestCase):
     def assert_archives(self, project, payload, expected, case, environment='local', profiles=None):
-        for compiler in (raw_python_files,engine_python_files):
-            with self.subTest(case=case,compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
-                for name,data in compiler(project.model_dump(),profiles or {'local':[]}).items():
-                    path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-                script='import asyncio,json;from application.main import run_task;print("RESULT="+json.dumps(asyncio.run(run_task('+repr(project.tasks[0].id)+','+repr(payload)+','+repr(environment)+'))))'
-                result=subprocess.run([sys.executable,'-c',script],cwd=folder,capture_output=True,text=True,timeout=30)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                actual=json.loads(next(line[7:] for line in result.stdout.splitlines() if line.startswith('RESULT=')))
-                self.assertEqual(actual,expected)
+        compiler = engine_python_files
+        with self.subTest(case=case,compiler=compiler.__name__),tempfile.TemporaryDirectory() as folder:
+            for name,data in compiler(project.model_dump(),profiles or {'local':[]}).items():
+                path=Path(folder)/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+            script='import asyncio,json;from application.main import run_task;print("RESULT="+json.dumps(asyncio.run(run_task('+repr(project.tasks[0].id)+','+repr(payload)+','+repr(environment)+'))))'
+            result=subprocess.run([sys.executable,'-c',script],cwd=folder,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            actual=json.loads(next(line[7:] for line in result.stdout.splitlines() if line.startswith('RESULT=')))
+            self.assertEqual(actual,expected)
 
     def test_bw613_json_model_imports_as_native_parse_and_render(self):
         process = '''<b:process xmlns:b="http://docs.oasis-open.org/wsbpel/2.0/process/executable" xmlns:t="http://example.test/bpel/2007/extensions" xmlns:m="http://example.test/bw/model/core/bwext" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:items">
@@ -489,7 +489,7 @@ class ArchiveFormatTests(unittest.TestCase):
                 self.assertEqual(result['output'],run.output)
                 self.assert_archives(project,payload,run.output,kind + ' linked XSD')
 
-    def test_all_six_activities_match_studio_in_both_python_archives(self):
+    def test_all_six_activities_match_studio_in_engine_python(self):
         cases=[('xml','<order id="A"><quantity>2</quantity></order>',{'schemaText':XSD,'validateOutput':True},{'schemaText':XSD,'validateInput':True}),('json','{"id":2,"items":[null,3]}',{}, {'omitNulls':True}),('flat','id,text\n1,"hello\nworld"',{'fields':'id,text','fieldTypes':'integer,string'},{'fields':'id,text','fieldTypes':'integer,string'})]
         cases.extend([
             ('xml','<order id="A"><quantity>2</quantity></order>',{'schemaId':'order','validateOutput':True},{'schemaId':'order','validateInput':True,'outputStyle':'Binary','byteEncoding':'UTF-16'}),
