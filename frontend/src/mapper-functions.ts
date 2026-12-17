@@ -90,7 +90,10 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   ...["min", "max", "sum", "average", "count"].map((name) => fn("Number", name, `${name}(values)`, `${name[0].toUpperCase()}${name.slice(1)} collection values.`, `${name}($value)`)),
 
   fn("Collection", "lookup", "lookup(value, table, default?)", "Look up a key in an object table.", 'lookup($value, ${input.table}, "Unknown")', 'lookup({})'),
-  fn("Collection", "lookupTable", "lookupTable(value, name, default?)", "Look up a key in a named table saved with this activity.", 'lookupTable($value, "countries", "Unknown")', 'lookupTable("countries", "Unknown")'),
+  fn("Collection", "lookupTable", "lookupTable(value, name, default?)", "Translate a key using a Resources lookup table or an existing activity table.", 'lookupTable($value, "countries", "Unknown")', 'lookupTable("countries", "Unknown")'),
+  fn("Collection", "reverseLookup", "reverseLookup(value, name, default?)", "Find a key by its typed value. Duplicate values raise an ambiguity error.", 'reverseLookup($value, "countries", "Unknown")', 'reverseLookup("countries", "Unknown")'),
+  fn("Collection", "lookupKey", "lookupKey(first, second, ...)", "Combine two or more key parts for a multi-key table. Use inside lookupTable or requireLookup.", 'lookupKey($value, "USD")', 'lookupKey("USD")'),
+  fn("Collection", "lookupIf", "lookupIf(value, name, condition, default?)", "Translate only when the boolean condition is true. Return the fallback for a false condition or an unknown key.", 'lookupIf($value, "countries", true, "Unknown")', 'lookupIf("countries", true, "Unknown")'),
   fn("Collection", "requireLookup", "requireLookup(value, name)", "Look up a case-sensitive key in a saved table. A missing table or key raises a mapping error.", 'requireLookup($value, "countries")', 'requireLookup("countries")'),
   fn("Collection", "enrich", "enrich(record, fields)", "Merge enrichment fields into a record; enrichment replaces matching fields.", 'enrich($value, ${input.fields})', 'enrich({})'),
   fn("Collection", "chunks", "chunks(records, size)", "Split records into bounded batches.", 'chunks($value, 100)', 'chunks(100)'),

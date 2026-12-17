@@ -17,7 +17,7 @@ export function repairCopiedTask<T extends { activities: any[]; transitions?: an
     return !existing.has(id) && targets?.size === 1 ? [...targets][0] : id;
   };
   const rewrite = (value: any): any => {
-    if (typeof value === 'string') return value.replace(/\$\{([^{}]+)\}/g, (whole, path: string) => {
+    if (typeof value === 'string') return value.replace(/\$\{([^{}]+)\}/g, (_whole, path: string) => {
       const parts = path.split('.');
       if (parts[0] === 'activities' && parts.length > 1) parts[1] = replacement(parts[1]);
       else if (!reserved.has(parts[0])) parts[0] = replacement(parts[0]);

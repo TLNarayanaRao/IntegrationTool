@@ -108,7 +108,8 @@ test('all activity input fields suggest versioned XPath expressions and namespac
 test('the shared Data tab exposes scoped iteration sources and drags the literal expressions', () => {
  const ast=ts.createSourceFile('editor.tsx',awaitSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const pane=ast.statements.find(node=>node.name?.text==='DataSourcePane');
- const component=ts.transpileModule(pane.getText(ast).replace(/^export /,''),{
+ const lookup=ast.statements.find(node=>node.name?.text==='LookupSources');
+ const component=ts.transpileModule(lookup.getText(ast)+'\n'+pane.getText(ast).replace(/^export /,''),{
   compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022},
  }).outputText;
  const states=['data','', '',false,null];
@@ -117,7 +118,7 @@ test('the shared Data tab exposes scoped iteration sources and drags the literal
   React:{createElement:(type,props,...children)=>({type,props,children:children.flat(Infinity)})},
   useState:()=>[states[index++],()=>{}], useRef:()=>({current:null}),
   useTreeCollapse:()=>({visible:()=>true}), dataTreeRows:fields=>fields,
-  mapperFunctionCatalog:[], Braces:'braces', TaskVariableIcon:'task-variable', PropertiesIcon:'properties',
+  useLookups:()=>({Countries:{US:'USA'}}),mapperFunctionCatalog:[], Braces:'braces', TaskVariableIcon:'task-variable', PropertiesIcon:'properties',
  });
  vm.runInContext(component,context);
  const all=node=>node&&typeof node==='object'?[node,...node.children.flatMap(all)]:[];
@@ -127,6 +128,12 @@ test('the shared Data tab exposes scoped iteration sources and drags the literal
    ['current-element()', 'parent-item()'].includes(node.props?.['data-expression']));
  };
  assert.deepEqual(iterationRows(),[]);
+ index=0;
+ const lookupNode=all(context.DataSourcePane({properties:[]})).find(node=>node.type===context.LookupSources);
+ const row=all(context.LookupSources({...lookupNode.props,source:'${input.country}'})).find(node=>node.props?.draggable);
+ const transfer=new Map();
+ row.props.onDragStart({dataTransfer:{setData:(key,value)=>transfer.set(key,value)}});
+ assert.equal(transfer.get('expression'),'requireLookup(${input.country}, "Countries")');
  const group=(depth)=>({runtimeVariables:[{name:'item',iterationItem:true,iterationDepth:depth}]});
  assert.deepEqual(iterationRows(group(1)).map(node=>node.props['data-expression']),['current-element()']);
  for (const settings of [group(2), {mappingIterationPaths:['current-element()', 'parent-item()']}]) {

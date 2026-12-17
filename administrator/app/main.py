@@ -104,8 +104,8 @@ def read_json(path: Path, default: Any) -> Any:
 def write_json(path: Path, value: Any) -> None:
     with STATE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + f".{uuid4().hex}.tmp")
-        temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
+        temporary = path.with_name(f".{uuid4().hex}.tmp")
+        temporary.write_bytes(json.dumps(value, indent=2).encode("utf-8"))
         temporary.replace(path)
         try:
             path.chmod(0o600)
@@ -538,6 +538,8 @@ def data_plane_inventory() -> list[dict]:
 
 
 class DeploymentTarget(BaseModel):
+    lookupSourceId: str | None = None
+    lookupSourceRevision: int | None = Field(default=None, ge=0)
     packageId: str
     teamId: str | None = None
     environment: str
@@ -828,6 +830,8 @@ def agent_deployment_record(plane_id: str, deployment_id: str | None = None):
     path = metrics_path()
     for item in deployments:
         record = {**item, 'secrets': deployment_secret_values(item['id'])}
+        if lookup_names(item):
+            record['runtimeLookups'] = lookup_document(item)
         if activity_metrics.settings(path, item['id'])['hasHistory']:
             record['activityMetricOffsets'] = activity_metrics.offsets(path, item['id'])
         output.append(record)
@@ -1581,6 +1585,11 @@ def get_deployment(deployment_id: str, request: Request):
 
 @app.delete("/api/deployments/{deployment_id}")
 def delete_application(deployment_id: str, request: Request):
+    with STATE_LOCK:
+        return delete_application_record(deployment_id, request)
+
+
+def delete_application_record(deployment_id: str, request: Request):
     deployments = read_json(DEPLOYMENTS_FILE, [])
     item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
@@ -1588,6 +1597,11 @@ def delete_application(deployment_id: str, request: Request):
     if item.get("state") != "UNDEPLOYED": raise HTTPException(409, "Undeploy the application before deleting it")
     write_json(DEPLOYMENTS_FILE, [value for value in deployments if value.get("id") != deployment_id])
     secrets_store = read_json(SECRETS_FILE, {}); secrets_store.pop(deployment_id, None); write_json(SECRETS_FILE, secrets_store)
+    directory = lookup_path(item).parent
+    if directory.is_dir() and not directory.is_symlink():
+        for path in directory.glob('*.json'):
+            if re.fullmatch(r'[a-f0-9]{32}[.]json', path.name):
+                path.unlink(missing_ok=True)
     caller = identity(request); audit("application.delete", deployment_id, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
     record_revision("deployment", deployment_id, "application.delete", {"deleted":True}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
     return {"deleted":True, "deploymentId":deployment_id}
@@ -1643,6 +1657,39 @@ def check_machine_capacity(plane: dict, environment: str, instances: int, *, res
         raise HTTPException(409, "Requested instances exceed available machine slots")
 
 
+def previous_lookups(payload, team, package, deployments):
+    """Only inherit within a single application, team, profile and namespace."""
+    source = payload.lookupSourceId
+    if source == 'none':
+        return None
+    candidates = [d for d in deployments
+                  if package.get('applicationId') and d.get('applicationId') == package['applicationId']
+                  and (d.get('teamId') or TECHNOLOGY_TEAM_ID) == team
+                  and d.get('target') == package.get('target')
+                  and d.get('environment') == payload.environment
+                  and d.get('namespace', 'default') == payload.namespace]
+    if source:
+        match = next((d for d in candidates if d['id'] == source), None)
+        if not match:
+            raise HTTPException(409, 'Lookup source unavailable for this application and deployment scope.')
+    else:
+        # Keep parallel same-version deployments independent. Follow the latest
+        # generation of each chain, even when an earlier version is still running.
+        parents = {d.get('lookupSourceId') for d in candidates}
+        heads = [d for d in candidates if d['id'] not in parents]
+        if any(d['packageId'] == payload.packageId and d['state'] != 'UNDEPLOYED' for d in heads):
+            return None
+        if not any(lookup_path(d).is_file() and lookup_document(d)['revision'] for d in heads):
+            return None
+        if len(heads) != 1:
+            raise HTTPException(409, 'Multiple prior deployments. Choose a lookup source or packaged values.')
+        match = heads[0]
+    doc = lookup_document(match)
+    if payload.lookupSourceRevision is not None and payload.lookupSourceRevision != doc['revision']:
+        raise HTTPException(409, 'Lookup source changed. Check readiness again.')
+    return doc
+
+
 @app.post("/api/deployments/preflight")
 def deployment_preflight(payload: DeploymentPreflightRequest, request: Request):
     require_application_manager(request)
@@ -1656,11 +1703,19 @@ def deployment_preflight(payload: DeploymentPreflightRequest, request: Request):
         if plane["id"] == "localhost" and not package.get("pythonSource") and not RUNTIME_COMMAND:
             warnings.append("The local runtime adapter is not configured. Configure it before starting this package.")
         deployments = visible_assets(request, read_json(DEPLOYMENTS_FILE, []), asset_team)
+        source = previous_lookups(payload, asset_team, package, deployments)
+        if source:
+            count = sum(len(rows) for rows in source['tables'].values())
+            warnings.append(f"Copy {count} runtime lookup entries from {source['deploymentId']} at revision {source['revision']}.")
+            inactive = sorted(set(source['tables']) - set(package.get('runtimeLookupTables') or []))
+            if inactive:
+                warnings.append('Retained but inactive tables in this version: ' + ', '.join(inactive))
         if any(item.get("packageId") == payload.packageId and item.get("environment") == payload.environment
                and item.get("state") != "UNDEPLOYED" and (item.get("dataPlaneId") or item.get("machine")) == plane["id"]
                and item.get("namespace") == payload.namespace for item in deployments):
             warnings.append("This package and environment already have an active deployment in the selected namespace.")
         return {"ready": not missing, "missingSecrets": missing, "warnings": warnings,
+                "lookupSource": {"lookupSourceId": source["deploymentId"], "lookupSourceRevision": source["revision"]} if source else None,
                 "target": {"dataPlaneId": plane["id"], "status": plane.get("status"), "namespace": payload.namespace,
                            "capabilityId": capability["id"], "instances": payload.instances}}
 
@@ -1683,10 +1738,18 @@ def create_deployment(payload: DeploymentRequest, request: Request):
                  if (value.get("teamId") or TECHNOLOGY_TEAM_ID) == asset_team}
         item["applicationName"] = str(item["application"] or package.get("artifact") or "Application")
         item["application"] = allocate_deployment_name(item["applicationName"], taken)
+        source = previous_lookups(payload, asset_team, package, deployments)
+        if source:
+            item.update(lookupSourceId=source['deploymentId'], lookupSourceRevision=source['revision'])
+            write_json(lookup_path(item), {**source, 'deploymentId': deployment_id})
         deployments.append(item)
         write_json(DEPLOYMENTS_FILE, deployments)
         save_deployment_secrets(deployment_id, payload.secrets)
         caller = identity(request); audit("application.deploy", deployment_id, detail=f"{payload.packageId} / {payload.environment} / {data_plane_id} / {payload.namespace}", actor=caller["name"], team_id=asset_team)
+        if source:
+            audit("deployment.lookup.copy", deployment_id,
+                  detail=f"{item['lookupSourceId']} / {payload.environment} / revision {item['lookupSourceRevision']}",
+                  actor=caller["name"], team_id=asset_team)
         record_revision("deployment", deployment_id, "application.deploy", {"packageId":payload.packageId, "environment":payload.environment, "dataPlaneId":data_plane_id, "namespace":payload.namespace, "instances":payload.instances, "starterStates":starter_states}, actor=caller["name"], team_id=asset_team)
         return item
 
@@ -1798,6 +1861,88 @@ def require_local_runtime(item: dict) -> None:
         raise HTTPException(409, "This build can execute only the localhost command adapter")
 
 
+def lookup_path(item):
+    profile = hashlib.sha256(item['environment'].encode()).hexdigest()[:32]
+    return DATA_DIR / 'lookup-overrides' / safe(item['id']) / (profile + '.json')
+
+
+def lookup_names(item):
+    if not item.get('packageStoragePath') and ':' not in str(item.get('packageId', '')):
+        return []
+    manifest = read_json(deployment_package_path(item) / 'manifest.json', {})
+    names = manifest.get('runtimeLookupTables', [])
+    if manifest.get('runtimeLookupVersion') != 1 or not isinstance(names, list):
+        return []
+    return sorted({name for name in names if isinstance(name, str) and re.fullmatch(r'[A-Za-z_][\w.-]{0,119}', name)})
+
+
+def lookup_document(item):
+    path = lookup_path(item)
+    if not path.is_file():
+        return {'deploymentId': item['id'], 'environment': item['environment'], 'applicationId': item.get('applicationId'),
+                'revision': 0, 'tables': {}}
+    doc = read_json(path, None)
+    if (not isinstance(doc, dict) or not isinstance(doc.get('tables'), dict)
+            or type(doc.get('revision')) is not int or doc['revision'] < 0
+            or any(not isinstance(entries, dict) for entries in doc['tables'].values())
+            or doc.get('deploymentId') != item['id'] or doc.get('environment') != item['environment']
+            or doc.get('applicationId') != item.get('applicationId')):
+        raise HTTPException(409, 'Lookup storage is invalid. Restore the deployment lookup file before updating.')
+    return doc
+
+
+class LookupEdit(BaseModel):
+    environment: str
+    packageId: str
+    revision: int = Field(ge=0)
+    table: str
+    key: str = Field(min_length=1, max_length=1024)
+    action: str
+    value: Any = None
+
+
+@app.get('/api/deployments/{deployment_id}/lookup-tables')
+def deployment_lookups(deployment_id: str, request: Request):
+    item = get_deployment(deployment_id, request)
+    return {**lookup_document(item), 'names': lookup_names(item), 'packageId': item['packageId']}
+
+
+@app.put('/api/deployments/{deployment_id}/lookup-tables')
+def edit_deployment_lookup(deployment_id: str, payload: LookupEdit, request: Request):
+    with STATE_LOCK:
+        item = get_deployment(deployment_id, request)
+        require_application_write(request, item)
+        doc = lookup_document(item)
+        if (payload.environment != item['environment'] or payload.packageId != item['packageId']
+                or payload.revision != doc['revision'] or item['state'] == 'UNDEPLOYED'):
+            raise HTTPException(409, 'Deployment or lookup revision changed. Refresh before editing.')
+        if payload.table not in lookup_names(item) or not payload.key.strip():
+            raise HTTPException(400, 'Select a packaged project table and provide a nonblank key.')
+        entries = doc['tables'].setdefault(payload.table, {})
+        if payload.action == 'add' and payload.key in entries:
+            raise HTTPException(409, 'An override already exists for this key.')
+        if payload.action in ('update', 'remove') and payload.key not in entries:
+            raise HTTPException(409, 'The selected override does not exist.')
+        if payload.action == 'remove':
+            del entries[payload.key]
+        elif payload.action in ('add', 'update') and type(payload.value) in (str, bool, int, float):
+            entries[payload.key] = payload.value
+        else:
+            raise HTTPException(400, 'Use add, update or remove with a text, number or boolean value.')
+        doc['revision'] += 1
+        try:
+            size = len(json.dumps(doc, indent=2, allow_nan=False).encode())
+        except ValueError as exc:
+            raise HTTPException(400, 'Use a finite number.') from exc
+        if len(entries) > 5000 or size > 524288:
+            raise HTTPException(400, 'Limit of 5,000 overrides per table or 512 KiB per deployment profile exceeded.')
+        write_json(lookup_path(item), doc)
+        audit('deployment.lookup.' + payload.action, deployment_id,
+              detail=f"{payload.environment} / {payload.table} / revision {doc['revision']}",
+              actor=identity(request)['name'], team_id=item.get('teamId', TECHNOLOGY_TEAM_ID))
+        return {'revision':doc['revision']}
+
+
 def start_instance(item: dict, ordinal: int) -> dict:
     instance_id = f"{item['id'][:8]}-{ordinal}"
     log_path = LOGS_DIR / f"{instance_id}.log"
@@ -1808,6 +1953,12 @@ def start_instance(item: dict, ordinal: int) -> dict:
     environment.update({"MINA_DEPLOYMENT_ID": item["id"], "MINA_INSTANCE_ID": instance_id, "MINA_ENVIRONMENT": item["environment"], "MINA_APPLICATION_DIR": str(deployment_package_path(item) / "application"), "MINA_ENABLED_STARTERS": json.dumps(enabled_starters)})
     environment.update(application_environment({key: environment[key] for key in
         ('MINA_DEPLOYMENT_ID', 'MINA_INSTANCE_ID', 'MINA_ENVIRONMENT', 'MINA_APPLICATION_DIR', 'MINA_ENABLED_STARTERS')}))
+    if lookup_names(item):
+        with STATE_LOCK:
+            path = lookup_path(item)
+            if not path.exists():
+                write_json(path, lookup_document(item))
+            environment['MINA_LOOKUP_FILE'] = str(path.resolve())
     environment.update(prepare_worker_heartbeat(log_path))
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
     with log_path.open("ab") as log_handle:

@@ -611,16 +611,6 @@ details:not([open])>summary>.tree-disclosure:after {
 /* Expanded input mapper. It intentionally reuses the inline mapping workspace. */
 .mapping-editor-heading{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
 .mapping-editor-heading>div{min-width:0;flex:1;border-bottom:0!important;padding-bottom:10px}
-.activity-input-setup {
-  margin: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  min-width: 0;
-}
-.activity-input-setup > summary {
-  padding: 8px 10px;
-  cursor: pointer;
-}
 .activity-configuration-heading {
   display: flex;
   align-items: center;

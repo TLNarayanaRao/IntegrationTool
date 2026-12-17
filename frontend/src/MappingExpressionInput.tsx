@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { mapperFunctionCatalog } from "./mapper-functions";
 import { completeMapping, loopFocusSuggestions, mappingPathSuggestions } from "./mappingCompletion";
@@ -54,7 +54,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
     return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, [multiline]);
   const [caret, setCaret] = useState<number | null>(null);
-  const prefix = text.slice(0, caret ?? text.length), suffix = text.slice(caret ?? text.length);
+  const prefix = text.slice(0, caret ?? text.length);
   const token = prefix.match(/(?:\$\{?|)([\w:.@\[\]-]+)$/)?.[1] || "";
   const focusOptions = open ? loopFocusSuggestions(paths, prefix, completionSelected) : [];
   const pathOptions = open && token ? mappingPathSuggestions(paths, prefix)

@@ -459,7 +459,7 @@ def validate_parameters(cfg,parameters,query,headers,body,decoded=None):
 def serialize_parameter(parameter,value):
     """OpenAPI form/simple/label/matrix and Swagger collection serialization."""
     location=parameter.get('in');name=parameter.get('name');style=parameter.get('style') or ('form' if location in ('query','cookie') else 'simple')
-    explode=parameter.get('explode',style=='form');kind=(parameter.get('schema') or parameter).get('type')
+    explode=parameter.get('explode',style=='form')
     primitive=lambda item:'true' if item is True else 'false' if item is False else str(item)
     if isinstance(value,dict):
         if style=='deepObject':return {f'{name}[{key}]':primitive(item) for key,item in value.items()}

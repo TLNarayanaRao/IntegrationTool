@@ -691,6 +691,20 @@ def _pattern_function(key, text, args):
         raise ValueError(f'Invalid {key} pattern or replacement') from error
 
 
+class LookupIndex(dict):
+    """Job-local table snapshot with a lazily built reverse index for scalar translations."""
+    def matching_keys(self, value):
+        if isinstance(value, (dict, list)):
+            return [k for k, v in self.items() if v == value]
+        if not hasattr(self, '_reverse'):
+            index = {}
+            for key, entry in self.items():
+                if not isinstance(entry, (dict, list)):
+                    index.setdefault((type(entry), entry), []).append(key)
+            self._reverse = index
+        return self._reverse.get((type(value), value), ())
+
+
 def apply_function(name: str, value: Any = None, args: list[Any] | None = None, *, lookup_tables=None):
     """Execute the built-in integration-mapper function catalog."""
     args = list(args or []); key = str(name or '').lower().replace('-', '').replace('_', '')
@@ -746,7 +760,18 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         if not math.isfinite(total):
             raise ValueError('sumBy total exceeds the numeric range')
         return total
-    if key in ('lookuptable', 'requirelookup') and args and isinstance(args[0], str):
+    if key == 'lookupkey':
+        if not args or any(not isinstance(part, (str, int, float, bool)) for part in [value, *args]):
+            raise ValueError('lookupKey requires at least two non-null scalar parts')
+        return json.dumps([str(part) if not isinstance(part, bool) else str(part).lower() for part in [value, *args]],
+                          ensure_ascii=False, separators=(',', ':'))
+    if key == 'lookupif':
+        if len(args) not in (2, 3) or not isinstance(args[1], bool):
+            raise ValueError('lookupIf expects a table name, boolean condition and optional fallback')
+        if not args[1]:
+            return args[2] if len(args) > 2 else None
+        key, args = 'lookuptable', [args[0], *args[2:]]
+    if key in ('lookuptable', 'requirelookup', 'reverselookup') and args and isinstance(args[0], str):
         table_name = args[0]
         if table_name not in (lookup_tables or {}):
             raise ValueError(f'Lookup table {table_name!r} was not found')
@@ -755,6 +780,14 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
             raise ValueError(f'Lookup table {table_name!r} must be an object')
         if key == 'requirelookup' and str(value) not in args[0]:
             raise ValueError(f'Value is missing from the required lookup table {table_name!r}.')
+    if key == 'reverselookup':
+        if not args or not isinstance(args[0], dict):
+            raise ValueError('reverseLookup requires a table')
+        matches = (args[0].matching_keys(value) if isinstance(args[0], LookupIndex) else
+                   [k for k, v in args[0].items() if type(v) is type(value) and v == value])
+        if len(matches) > 1:
+            raise ValueError('Reverse lookup is ambiguous: multiple keys have this value')
+        return matches[0] if matches else args[1] if len(args) > 1 else None
     if key in ('lookup', 'lookuptable'):
         if not args or not isinstance(args[0], dict): raise ValueError('lookup requires a lookup table object')
         return args[0].get(str(value), args[1] if len(args) > 1 else None)

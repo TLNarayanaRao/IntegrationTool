@@ -180,3 +180,8 @@ body[data-delivery-readonly] [data-desk-package]:is([data-desk-package="deploy"]
 .desk-log-controls label { display: grid; gap: 4px; min-width: 0; }
 .desk-log-controls :is(input,select) { width: 100%; min-width: 0; }
 .desk-log-controls button { min-height: 34px; }
+
+#lookupRows {max-height: 36vh; overflow:auto; margin:12px 0;}
+#lookupRows>div {display:flex; align-items:center; gap:8px; padding:8px; border-bottom:1px solid var(--desk-edge); flex-wrap:wrap}
+#lookupRows :is(code,span) {flex:1 1 95px; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap}
+#lookupForm {margin-bottom:12px}

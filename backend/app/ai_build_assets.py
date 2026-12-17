@@ -209,17 +209,31 @@ def _closed_path_missing(schema, parts):
     return schema.get('additionalProperties') is False and not schema.get('patternProperties')
 
 
-def _check_rule_fields(condition, source_shape, location):
+def _check_rule_fields(condition, source_shape, location, *, infer=False):
+    from .mapper_assistant import fields
+    paths = None
+
+
     def check_request(reference):
+        nonlocal paths
         prefix = '${input.request.'
         if reference.startswith(prefix):
             path = reference[len(prefix):-1]
+            if infer and '.' not in path and path not in (source_shape.get('properties') or {}):
+                if paths is None:
+                    paths = {item['path'] for item in fields(source_shape)}
+                matches = sorted(key for key in paths if key.rsplit('.', 1)[-1] == path)
+                if len(matches) > 1:
+                    raise ValueError(f'{location}: ambiguous field {path}. Use a full path such as {matches[0]} or {matches[1]}.')
+                if matches:
+                    return prefix + matches[0] + '}'
             if _closed_path_missing(source_shape, path.split('.')):
                 raise ValueError(f'{location}: request field {path} is not in the source schema.')
         return reference
 
     if source_shape:
-        rewrite_references(condition, check_request)
+        return rewrite_references(condition, check_request)
+    return condition
 
 
 def _read_rule_sheet(sheet, source_shape):
@@ -256,7 +270,7 @@ def _read_rule_sheet(sheet, source_shape):
                 raise ValueError(f'{location}: {error}') from error
         compiled = compile_condition(expression, location)
 
-        _check_rule_fields(compiled, source_shape, location)
+        compiled = _check_rule_fields(compiled, source_shape, location, infer='${' not in condition.value)
         yield (compiled,
                str(message.value or '').strip()[:240] if message is not None else '')
 
@@ -538,6 +552,13 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         stage_rules[stage].append((condition, reason))
         if len(stage_rules[stage]) > 250:
             raise ValueError(f'{location}: use at most 250 rules per stage.')
+    def bind_rules(shape):
+        for stage in stage_rules:
+            stage_rules[stage].clear()
+        for stage, condition, reason, location in declared_rules:
+            bound = _check_rule_fields(condition, shape, location, infer=location.endswith('(inferred rule)'))
+            stage_rules[stage].append((bound, reason))
+
     mentioned = references(requirement)
     if not uploads and not mentioned and not file_roles and not inline_mappings:
         return {'stageRules': stage_rules} if declared_rules else None
@@ -694,8 +715,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         if not root and (match := re.search(r'\bsource root\s*[:=]?\s*["`\']?([\w.-]+)', requirement, re.I)):
             root = match[1]
         source = _contract(document, root, catalog)
-        for _, condition, _, location in declared_rules:
-            _check_rule_fields(condition, source[0], location)
+        bind_rules(source[0])
         for book in books:
             try:
                 if list(_workbook(load(book), '', stage_rules, source[0], delivery=delivery, destinations=destinations)):
@@ -732,8 +752,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
         if named_schemas[name][1] and contract[0].get('type') == 'array' and not contract[0].get('items'):
             raise ValueError(f'{schema_paths[name]}: use a JSON array sample with at least one representative item.')
     source_mapping, target_mapping = (_mapping_shape(contract[0]) for contract in (source, target))
-    for _, condition, _, location in declared_rules:
-        _check_rule_fields(condition, source[0], location)
+    bind_rules(source[0])
     existing_ids = {item['id'] for item in schemas}
     schemas.extend(catalog[key] for key in sorted(source[-1] | target[-1]) if catalog[key]['id'] not in existing_ids)
     choices, transforms, calculations, origins, recalculations, collections = {}, {}, {}, {}, {}, {}

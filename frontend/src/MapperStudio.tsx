@@ -3,12 +3,13 @@ import { hasXsdDependencies, isAvroSchemaAsset, projectSchemaContract } from "./
 import {selectXsdStructure, selectedSchemaText} from "./xsdSelection";
 import ModalLayer from "./ModalLayer";
 import FunctionHelpDialog from "./FunctionHelpDialog";
-import TransformationTools from "./TransformationTools";
+import {useLookups} from "./LookupResources";
+import TransformationTools, {mappingTestSettings} from "./TransformationTools";
 import MappingPlanReview from "./MappingPlanReview";
 import MapperTestCases, { mappingOutput } from "./MapperTestCases";
 import {schemaFromActivityFields} from "./mapper-assistant-ui";
 import { transformSchemaFields, AIMappingAssistance, mapperXmlSchemaDocuments } from "./ActivityEditor";
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FlaskConical, Plus, Power, Sparkles, Trash2, X } from "lucide-react";
 import { mapperFunctionCatalog, mapperFunctionCategories, type MapperFunctionDefinition } from "./mapper-functions";
 import { activeDataComposeRules, dataComposeRuleList, emptyRepeatOccurrence, removeRepeatOccurrence } from "./mapperLoopMappings";
@@ -151,6 +152,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     return typeof sample === "string" && sample.trimStart().startsWith("<") ? sample : JSON.stringify(sample, null, 2);
   });
   const [rules, setRules] = useState<Rule[]>(() => dataComposeRuleList(config.mappings)), [threshold, setThreshold] = useState(config.threshold ?? 70);
+  const lookupTables = useLookups();
   const [toolkitConfig, setToolkitConfig] = useState<any>(config);
   const [mappingPlan,setMappingPlan] = useState<any>(null), [undoPlan,setUndoPlan] = useState<any>(null);
   const [fieldSearch,setFieldSearch] = useState(""), [unmappedOnly,setUnmappedOnly] = useState(false), [rowLimit,setRowLimit] = useState(100);
@@ -335,7 +337,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
       const sampleInput = parseMapperSample(text);
       schemaObject(targetContractText);
       const input = text.trimStart().startsWith("<") ? {input: sampleInput} : {inputJson: text};
-      const {testCases, templateHistory, sampleInput:previousSample, sampleInputText, lastTestOutput, lastTestOutputText, mappings, ...settings} = previewConfig;
+      const {mappings, ...settings} = mappingTestSettings(previewConfig,lookupTables);
       const functions = [...new Map([...(settings.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()];
       const response = await fetch("/api/mapper/test", { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...input, mappings, options:{...settings, customFunctions:functions} }) });
       const output = await response.json(); if (!response.ok) throw new Error(output.detail || "Mapping test failed");
@@ -385,7 +387,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   const schemaPane = (side: "source" | "target", title: string, id: string, text: string, setText: (value: string) => void, fieldPaths: string[]) => <section className="schema-pane">
     <div className="mapper-schema-title"><span><h3>{side === "source" ? "SOURCE DATA" : "GENERATED TARGET OUTPUT"}</h3><small>{side === "source" ? `${fieldPaths.length} source fields` : schemas.find((item: any) => item.id === id)?.name || "Inline target schema"}</small></span></div>
     {side === "source" ? <><textarea aria-label="DataCompose test input" value={inputText} onChange={event => setInputText(event.target.value)} spellCheck={false}/><div className="path-list">{fieldPaths.filter(path=>!query || path.toLowerCase().includes(query)).slice(0,rowLimit).map(path => <code key={path}>{path}</code>)}{fieldPaths.length>rowLimit && <button type="button" onClick={()=>setRowLimit(value=>value+100)}>Show more source fields</button>}</div></> : <pre aria-label="DataCompose generated output" role="status" aria-live="polite" className={testValid === false ? "invalid" : testValid ? "valid" : ""}>{result || (resultStale ? "Mappings or test input changed. Run mapping test again." : "Run mapping test to generate output from the current mappings.")}</pre>}
-    <details className="mapper-schema-details"><summary>{title} schema</summary><select aria-label={`${title} project schema`} disabled={busy} value={id} onChange={event => chooseSchema(side, event.target.value)}><option value="inline">Inline schema…</option>{schemas.filter((asset: any) => !isAvroSchemaAsset(asset)).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select><XsdStructurePicker label={`${title} structure`} text={text} onChange={setText}/>{id === "inline" && <textarea aria-label={`${title} schema editor`} value={text} onChange={event => {setText(event.target.value);side === "source" ? setSourceId("inline") : setTargetId("inline");}} spellCheck={false}/>}</details>
+    <details className="mapper-schema-details"><summary>{title} schema</summary><select aria-label={`${title} project schema`} disabled={busy} value={id} onChange={event => chooseSchema(side, event.target.value)}><option value="inline">Inline schema…</option>{schemas.filter((asset: any) => !isAvroSchemaAsset(asset)).map((schema: any) => <option key={schema.id} value={schema.id}>{schema.name}</option>)}</select><XsdStructurePicker label={`${title} structure`} text={text} onChange={setText}/>{id === "inline" && <textarea aria-label={`${title} schema editor`} value={text} onChange={event => {setText(event.target.value);(side === "source" ? setSourceId : setTargetId)("inline");}} spellCheck={false}/>}</details>
   </section>;
   const updateToolkit = (patch:any) => {
     setToolkitConfig((previous:any)=>({...previous,...patch}));

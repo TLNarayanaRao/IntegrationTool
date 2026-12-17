@@ -1,5 +1,4 @@
 import asyncio, io, json, os, socket, sys, tarfile, traceback, zipfile
-from pprint import pformat
 import re
 import platform
 import logging
@@ -46,7 +45,7 @@ from .ai_build_service import build_design
 from .ai_flow_design import FlowDesignRequest, design_existing_flow
 from .jira_story import router as jira_story_router
 from .project_logging import append_project_logs, project_log_info, read_project_logs
-from .observability import telemetry_status, span
+from .observability import telemetry_status
 from .time_utils import log_timestamp
 from .studio_diagnostics import STUDIO_EVENTS, diagnostics
 
@@ -2141,6 +2140,12 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     if archive not in {'mpkg', 'ear', 'zip', 'tar.gz', 'python-engine'}:
         raise HTTPException(400, 'Archive must be mpkg, zip, ear, tar.gz, or python-engine')
     selected, root_tasks, included_tasks = packaging_task_closure(item, starter_ids, environments)
+    for attr in ('lookup_tables', 'library_lookup_tables'):
+        tables = getattr(selected, attr)
+        if tables:
+            setattr(selected, attr, {name: {env: rows for env, rows in layers.items()
+                                           if env == '*' or env in environments}
+                                     for name, layers in tables.items()})
     selected.packaging.pop('sourceFormat', None)
     python_export = archive == 'python-engine'
     if python_export:
@@ -2167,6 +2172,9 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     files = multi_environment_package_files(selected, target, environments, set() if python_export else artifacts)
     manifest = json.loads(files['manifest.json'])
     manifest['starterTaskIds'], manifest['includedTaskIds'] = root_tasks, included_tasks
+    if selected.lookup_tables:
+        manifest['runtimeLookupTables'] = sorted(selected.lookup_tables)
+        manifest['runtimeLookupVersion'] = 1
     if python_export:
         from .raw_python import engine_python_files, python_archive_requirements, python_archive_resource_ids
         # The standard package builder provides exactly the same secret
@@ -2549,6 +2557,25 @@ async def package_and_deploy_project(project_id: str, payload: ControlPlaneDeplo
     except httpx.RequestError as exc:
         raise HTTPException(502, f'Unable to reach Control Plane at {base_url}: {exc}') from exc
 
+@app.get('/api/lookups/status')
+async def lookup_status():
+    return {'projectTables': True}
+
+
+@app.post('/api/lookups/{action}')
+async def lookup_file(action: Literal['import', 'export'], file: UploadFile = File(...), fmt: str = 'json'):
+    from .lookup_files import read_table, write_table
+    data = await file.read(4 * 1024 * 1024 + 1)
+    try:
+        if action == 'import':
+            return await asyncio.to_thread(read_table, file.filename or '', data)
+        return Response(await asyncio.to_thread(write_table, fmt, data), media_type='application/octet-stream')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)[:300]) from exc
+    except Exception as exc:
+        raise HTTPException(400, 'Invalid lookup file. Check the format and cell values.') from exc
+
+
 @app.post('/api/projects/import')
 async def import_project(response: Response, file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[])):
     raw = await file.read(MAX_IMPORT_BYTES + 1)
@@ -2673,7 +2700,7 @@ async def test_connection(resource: SharedResource):
         import sqlite3
         conn = sqlite3.connect(cfg.get('url','sap-tid.db')); conn.execute('CREATE TABLE IF NOT EXISTS sap_tid (tid TEXT PRIMARY KEY, state TEXT, updated_at TEXT)'); conn.close(); return {'ok':True,'message':'SAP TID Manager database is ready'}
     if resource.type == 'http':
-        from .http_transport import request as send_http, tls_context, boolean
+        from .http_transport import request as send_http, tls_context
         from .http_server import listener_config, server_tls
         try:
             if cfg.get('connectorMode', 'both') in ('server','both'):
@@ -3425,7 +3452,7 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     if not listener: raise HTTPException(404, f'No listener configured for {request.method} {request_path}')
     properties = {prop.key: prop.value for prop in item.properties.get(environment, [])}
     listener_cfg = _resolved_resource_config(item, listener, properties)
-    from .http_transport import HTTPFault, authorize, number, boolean
+    from .http_transport import HTTPFault, authorize, number
     listener_cfg = {**listener_cfg, '_httpScope':item.id, **runtime.resolve(listener.config, {'properties': properties, 'input': {}, 'last': {}, 'vars': {}, 'context': {}})}
     if listener.type != 'soap':
         from .http_server import ListenerApp, listener_config,server_tls

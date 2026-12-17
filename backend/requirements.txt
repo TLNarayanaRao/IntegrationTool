@@ -33,6 +33,7 @@ python-qpid-proton-wheel==0.39.0; sys_platform == "win32" and python_version < "
 azure-servicebus>=7.14              # Azure Service Bus AMQP runtime
 azure-identity>=1.20                # Azure OAuth and managed identity
 openpyxl>=3.1.5                     # Excel workbook reader
+Jinja2>=3.1.6,<4                   # pandas formatting templates included by PyInstaller (also installs MarkupSafe)
 xlrd>=2.0.1                         # Legacy .xls workbook reader
 psycopg[binary]>=3.2                # PostgreSQL JDBC-equivalent runtime
 PyMySQL>=1.1                        # MySQL and MariaDB

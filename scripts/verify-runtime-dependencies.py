@@ -20,6 +20,8 @@ REQUIRED_MODULES = {
     "Azure Service Bus": "azure.servicebus",
     "Azure identity": "azure.identity",
     "Excel XLSX": "openpyxl",
+    "Pandas formatting templates": "jinja2.ext",
+    "Template escaping": "markupsafe",
     "Excel XLS": "xlrd",
     "PostgreSQL": "psycopg",
     "MySQL/MariaDB": "pymysql",

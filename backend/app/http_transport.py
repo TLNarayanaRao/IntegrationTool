@@ -1,6 +1,6 @@
 """Shared Python HTTP transport and authentication for Studio and both exports."""
 from __future__ import annotations
-import atexit, base64, hashlib, hmac, ipaddress, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
+import atexit, base64, hashlib, hmac, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
 from pathlib import Path
 import httpx
 from .rest_contract import encode_reserved_query, multipart_contract, multipart_form_bytes, operation_config, reserved_query_keys, validate_parameters, wire_parameters

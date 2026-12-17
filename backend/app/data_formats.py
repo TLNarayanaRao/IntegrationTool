@@ -6,7 +6,6 @@ from functools import lru_cache
 from pathlib import Path
 from lxml import etree
 from .faults import MinaFault
-from .mapper import validate_output
 from .xml_names import XML_ORDER, has_xml_order, legacy_name, ordered_xml_children, xml_mapping_field
 
 @lru_cache(maxsize=8)

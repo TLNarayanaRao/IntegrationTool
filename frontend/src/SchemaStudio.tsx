@@ -1,7 +1,7 @@
 import XsdStructurePicker from "./XsdStructurePicker";
 import {schemaObjectName} from "./studioObjectName";
 import ModalLayer from "./ModalLayer";
-import React,{useEffect,useMemo,useRef,useState}from'react';
+import {useEffect,useMemo,useRef,useState}from'react';
 import EditorNavigation from "./EditorNavigation";
 import type { NavigationActions } from "./studioNavigation";
 import{CheckCircle2,CodeXml,FileJson,Plus,Sparkles,Trash2,X}from'lucide-react';

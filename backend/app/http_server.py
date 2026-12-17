@@ -1,8 +1,8 @@
 """ASGI HTTP hosting shared by Direct and Engine exports."""
 from __future__ import annotations
-import asyncio, ipaddress, json, re, threading, urllib.parse
+import asyncio, re, threading
 from concurrent.futures import ThreadPoolExecutor
-from .http_transport import HTTPFault, authorize, boolean, number, tls_context, validate_authentication
+from .http_transport import HTTPFault, boolean, number, tls_context, validate_authentication
 from .rest_contract import compatible_security, listener_parameters, operation_config
 from .http_contracts import listener_media_types, media_schema, schema_for_media
 
@@ -90,7 +90,8 @@ def listener_config(connection,activity):
         cfg['_restSecurityAlternatives'] = compatible_security(cfg)
     except (ValueError, KeyError, TypeError) as error:
         raise HTTPFault(str(error), 'HTTP_CONFIGURATION', 400) from None
-    minimum=int(number(cfg,'minimumQtpThreads',10,1,10000));maximum=int(number(cfg,'maximumQtpThreads',75,minimum,10000))
+    minimum=int(number(cfg,'minimumQtpThreads',10,1,10000))
+    number(cfg,'maximumQtpThreads',75,minimum,10000)
     number(cfg,'port',8080,1,65535);number(cfg,'maxRequestBodyBytes',64*1024**2,1);number(cfg,'maxHeaderBytes',65536,1024)
     validate_listener_tls(cfg)
     return cfg

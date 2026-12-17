@@ -1,7 +1,17 @@
-import {useEffect, useMemo, useState} from 'react';
-import LookupTableEditor from './LookupTableEditor';
+import {useState} from 'react';
+import {useLookups} from './LookupResources';
 import { studioObjectName } from './studioObjectName';
 import './transformation-tools.css';
+
+// Keep saved test data and past outputs out of preview and suite requests.
+export function mappingTestSettings(config: Record<string, any>, tables: Record<string,unknown> = {}) {
+  const settings = {...config};
+  for (const key of ['testCases', 'templateHistory', 'sampleInput', 'sampleInputText', 'lastTestOutput', 'lastTestOutputText']) {
+    delete settings[key];
+  }
+  if(Object.keys(tables).length)settings.lookupTables={...tables,...config.lookupTables};
+  return settings;
+}
 
 async function post(path: string, body: any) {
   const response = await fetch(`/api/mapper/${path}`, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)});
@@ -18,9 +28,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
   const [name, setName] = useState('Regression-case'), [input, setInput] = useState(currentSample);
   const [expected, setExpected] = useState('');
   const [expectFailure, setExpectFailure] = useState(false), [expectedError, setExpectedError] = useState('');
-  const savedTables = useMemo(()=>JSON.stringify(config.lookupTables || {}, null, 2), [config.lookupTables]);
-  const [tables, setTables] = useState(savedTables);
-  useEffect(() => setTables(savedTables), [savedTables]);
+  const lookupTables = useLookups();
   const [templateName, setTemplateName] = useState(config.templateName || 'Transformation'), [version, setVersion] = useState(config.templateVersion || '1.0.0');
   const [report, setReport] = useState<any>(null), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const cases = config.testCases || [];
@@ -31,7 +39,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
     setReport(null);
     if (!indices.length || indices.some(index=>!cases[index])) throw new Error('The cases changed. Run the saved suite again.');
     const selected = indices.map(index=>({...cases[index],name:caseNameAt(index)}));
-    const {testCases, templateHistory, sampleInput, sampleInputText, lastTestOutput, lastTestOutputText, ...settings} = current();
+    const settings = mappingTestSettings(current(),lookupTables);
     const result = await post('suite',{config:settings,cases:selected});
     setReport({...result,failedIndices:indices.filter((_,index)=>!result.results[index]?.passed)});
   });
@@ -44,7 +52,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
     try {
       const caseName = studioObjectName(name);
       if (!caseName) throw new Error('Enter a case name');
-      const matches = cases.filter((item:any,index:number)=>studioObjectName(caseNameAt(index)) === caseName);
+      const matches = cases.filter((_:any,index:number)=>studioObjectName(caseNameAt(index)) === caseName);
       if (matches.length > 1 && !matches.includes(loadedCase)) throw new Error('Several cases share this name. Load the case to update or choose a unique name.');
       const replace = matches.includes(loadedCase) ? loadedCase : matches[0];
       if (cases.length >= 200 && !replace) throw new Error('A suite supports up to 200 cases');
@@ -73,13 +81,6 @@ export default function TransformationTools({config, sampleInputText, setConfig,
     setExpectFailure(typeof item.expectedError === 'string');
     setExpectedError(item.expectedError ?? '');
   };
-  const saveTables = () => {
-    try {
-      const value = JSON.parse(tables);
-      if (!value || Array.isArray(value) || typeof value !== 'object' || Object.values(value).some(item => !item || Array.isArray(item) || typeof item !== 'object')) throw new Error('Each named lookup table must be a JSON object');
-      setConfig({lookupTables:value}); setReport(null); setTables(JSON.stringify(value, null, 2)); setMessage('Lookup tables saved.');
-    } catch (error:any) {setMessage(error.message);}
-  };
   const exportTemplate = () => run(async () => {
     const asset = await post('template', {config:current(), name:studioObjectName(templateName), version});
     const existing = (config.templateHistory || []).find((item:any)=>item.name===asset.name && item.version===asset.version);
@@ -99,7 +100,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       const impact = await post('schema-impact', {previous:schemaOf(config), current:schemaOf(result.config), mappings:config.mappings});
       const importedName = studioObjectName(result.name);
       setConfig({...result.config, targetSchemaId:'', sourceSchemaId:'', templateName:importedName, templateVersion:result.version});
-      setTables(JSON.stringify(result.config.lookupTables || {}, null, 2)); setTemplateName(importedName); setVersion(result.version); setReport({schemaImpact:impact});
+      setTemplateName(importedName); setVersion(result.version); setReport({schemaImpact:impact});
       setMessage('Template imported. Review the schema impact and run its saved tests.');
     });
   };
@@ -120,14 +121,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       {report?.failedIndices?.length > 0 && <button type="button" disabled={busy} onClick={()=>runCases(report.failedIndices)}>Rerun failed cases</button>}
       {cases.map((item:any,index:number)=><div className="transformation-case" key={index}><b>{caseNameAt(index)}{item.expectedError ? ' · Expected error' : item.expectedXml ? ' · XML' : ''}</b><button type="button" disabled={busy} onClick={()=>runCases([index])}>Run case</button><button type="button" disabled={busy} onClick={()=>loadCase(item,index)}>Load</button><button type="button" disabled={busy} onClick={()=>{setConfig({testCases:cases.filter((_:any,i:number)=>i!==index)});setReport(null);}}>Delete</button></div>)}
     </details>
-    <details><summary>Lookup tables and execution limits</summary>
-      <LookupTableEditor tables={config.lookupTables || {}} disabled={tables !== savedTables}
-        onSave={lookupTables => {setConfig({lookupTables});setReport(null);setMessage('Lookup tables updated. Run the mapping again.');}}/>
-      <details><summary>Advanced JSON editor</summary>
-        <label>Named lookup tables JSON<textarea aria-label="Lookup tables JSON" value={tables} onChange={event=>setTables(event.target.value)}/></label><button type="button" onClick={saveTables}>Save tables</button>
-        <button type="button" disabled={tables === savedTables} onClick={()=>setTables(savedTables)}>Discard JSON edits</button>
-      </details>
-      <p>Use lookupTable(${'{'}input.code{'}'}, "countries", "Unknown") in a mapping. Keys are case-sensitive.</p>
+    <details><summary>Execution limits</summary>
       {[['maxIterations','Maximum evaluation steps',100000],['maxExecutionMs','Execution limit (ms)',30000],['maxOutputSizeKb','Output limit (KB)',0]].map(([key,label,fallback])=><label key={String(key)}>{label}<input type="number" min={key==='maxOutputSizeKb'?0:1} value={config[String(key)] ?? fallback} onChange={event=>{const value=Number(event.target.value); if(Number.isInteger(value)&&value>=(key==='maxOutputSizeKb'?0:1))setConfig({[String(key)]:value});}}/></label>)}
     </details>
     <details><summary>Versioned templates and schema changes</summary>
@@ -135,7 +129,7 @@ export default function TransformationTools({config, sampleInputText, setConfig,
       <button type="button" disabled={busy} onClick={exportTemplate}>Export template</button><label>Import template<input type="file" accept=".json" disabled={busy} onChange={event=>{void importTemplate(event.target.files?.[0]);event.target.value='';}}/></label>
       <button type="button" onClick={()=>{setConfig({contractBaseline:schemaOf(config)});setMessage('Contract baseline captured.');}}>Capture contract baseline</button>
       <button type="button" disabled={busy || !config.contractBaseline} onClick={()=>run(async()=>setReport({schemaImpact:await post('schema-impact',{previous:config.contractBaseline,current:schemaOf(config),mappings:config.mappings})}))}>Compare contract</button>
-      {(config.templateHistory || []).map((asset:any,index:number)=><div className="transformation-case" key={index}><b>{asset.name} · {asset.version}</b><button type="button" disabled={busy} onClick={()=>run(async()=>{const result=await post('template',{asset});setConfig({...result.config,targetSchemaId:'',sourceSchemaId:'',templateName:result.name,templateVersion:result.version});setTables(JSON.stringify(result.config.lookupTables || {},null,2));setTemplateName(result.name);setVersion(result.version);setMessage('Template version restored. Run saved tests before deployment.');})}>Restore</button></div>)}
+      {(config.templateHistory || []).map((asset:any,index:number)=><div className="transformation-case" key={index}><b>{asset.name} · {asset.version}</b><button type="button" disabled={busy} onClick={()=>run(async()=>{const result=await post('template',{asset});setConfig({...result.config,targetSchemaId:'',sourceSchemaId:'',templateName:result.name,templateVersion:result.version});setTemplateName(result.name);setVersion(result.version);setMessage('Template version restored. Run saved tests before deployment.');})}>Restore</button></div>)}
     </details>
     {message && <p role="status">{message}</p>}
     {report?.results && <div className="transformation-results" role="status"><b>{report.passed?'Selected tests passed':'Selected tests failed'} · {report.count} cases</b>{report.results.map((item:any,index:number)=><article className={item.passed?'valid':'invalid'} key={index}><b>{item.name} · {item.passed?'passed':'failed'}</b>{item.error && <p>{item.error}</p>}{item.validationErrors?.map((error:string)=><p key={error}>{error}</p>)}{item.differences?.map((difference:any,i:number)=><p key={i}><code>{difference.path}</code> · {difference.kind}: expected {JSON.stringify(difference.expected)}, received {JSON.stringify(difference.actual)}</p>)}{item.differencesTruncated && <small>Showing the first 100 differences.</small>}</article>)}</div>}

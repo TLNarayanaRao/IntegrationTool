@@ -15,14 +15,16 @@ from fastapi.testclient import TestClient
 from administrator.app import main
 
 
-def package_bytes(*, unsafe=False, target="on-prem", package_format="mina-deployment"):
+def package_bytes(*, unsafe=False, target="on-prem", package_format="mina-deployment", lookups=False, version="1.2.3", table="Countries"):
     manifest = {
         "format": package_format, "formatVersion": 1,
-        "artifact": "orders", "version": "1.2.3", "applicationName": "Orders",
+        "artifact": "orders", "version": version, "applicationName": "Orders",
         "target": target, "environments": ["dev", "production"],
         "secretKeysByEnvironment": {"dev": ["DB_PASSWORD"], "production": ["DB_PASSWORD", "API_KEY"]},
         "starterTaskIds": ["main"], "includedTaskIds": ["main", "shared"],
     }
+    if lookups:
+        manifest.update(applicationId="orders", runtimeLookupVersion=1, runtimeLookupTables=[table])
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
@@ -266,6 +268,92 @@ class AdministratorTests(unittest.TestCase):
         repeated = self.client.post(endpoint, json={**target, "configuredSecretNames": ["DB_PASSWORD"]}).json()
         self.assertTrue(any("already have" in warning for warning in repeated["warnings"]))
         self.assertEqual(len(self.client.get("/api/deployments").json()), 1)
+
+    def test_lookup_version_chain_and_conflicts(self):
+        for version in ('1.2.3','2.0.0','3.0.0'):
+            self.assertEqual(self.upload(package_bytes(lookups=True, version=version)).status_code, 200)
+        target = dict(environment='dev', secrets={'DB_PASSWORD':'test'})
+        def deploy(version, **options):
+            return self.client.post('/api/deployments', json={**target, 'packageId':'orders:'+version, **options})
+        def endpoint(item):
+            return '/api/deployments/'+item['id']+'/lookup-tables'
+        first = deploy('1.2.3').json()
+        edit = dict(environment='dev', packageId=first['packageId'], revision=0, table='Countries',
+                    key='CA', value=False, action='add')
+        self.assertEqual(self.client.put(endpoint(first),json=edit).status_code,200)
+        check = self.client.post('/api/deployments/preflight',json=dict(environment='dev',packageId='orders:2.0.0',
+                                 configuredSecretNames=['DB_PASSWORD'])).json()
+        self.assertEqual(check['lookupSource'],dict(lookupSourceId=first['id'],lookupSourceRevision=1))
+        edit.update(revision=1,value=0,action='update')
+        self.assertEqual(self.client.put(endpoint(first),json=edit).status_code,200)
+        self.assertEqual(deploy('2.0.0',**check['lookupSource']).status_code,409)
+        self.assertEqual(deploy('2.0.0',lookupSourceId=first['id'],environment='production',
+                                 secrets={'DB_PASSWORD':'x','API_KEY':'y'}).status_code,409)
+        self.assertEqual(self.client.post('/api/deployments/'+first['id']+'/undeploy').status_code,200)
+        second = deploy('2.0.0').json()
+        self.assertEqual(second['lookupSourceId'],first['id'])
+        self.assertEqual(self.client.get(endpoint(second)).json()['revision'],2)
+        edit.update(revision=2,packageId=second['packageId'],value='new')
+        self.assertEqual(self.client.put(endpoint(second),json=edit).status_code,200)
+        self.assertEqual(self.client.get(endpoint(first)).json()['tables']['Countries']['CA'],0)
+        third = deploy('3.0.0').json()
+        self.assertEqual(third['lookupSourceId'],second['id'])
+        self.assertEqual(self.client.get(endpoint(third)).json()['tables']['Countries']['CA'],'new')
+        parallel = deploy('3.0.0').json()
+        self.assertEqual(self.client.get(endpoint(parallel)).json()['tables'],{})
+        self.assertEqual(deploy('1.2.3').status_code,409)
+        rollback = deploy('1.2.3',lookupSourceId=third['id']).json()
+        self.assertEqual(self.client.get(endpoint(rollback)).json()['tables']['Countries']['CA'],'new')
+        clean = deploy('2.0.0',lookupSourceId='none').json()
+        self.assertEqual(self.client.get(endpoint(clean)).json()['tables'],{})
+
+    def test_inactive_lookup_survives_missing_table_and_rollback(self):
+        self.assertEqual(self.upload(package_bytes(lookups=True)).status_code,200)
+        self.assertEqual(self.upload(package_bytes(lookups=True, version='2.0.0', table='Regions')).status_code,200)
+        def deploy(version):
+            response = self.client.post('/api/deployments',json=dict(packageId='orders:'+version,
+                                        environment='dev', secrets={'DB_PASSWORD':'test'}))
+            self.assertEqual(response.status_code,200,response.text)
+            return '/api/deployments/'+response.json()['id']+'/lookup-tables'
+        first = deploy('1.2.3')
+        edit = dict(environment='dev', packageId='orders:1.2.3', revision=0, table='Countries',
+                    key='CA', value='Canada', action='add')
+        self.assertEqual(self.client.put(first,json=edit).status_code,200)
+        second = deploy('2.0.0')
+        self.assertEqual(self.client.get(second).json()['names'],['Regions'])
+        self.assertEqual(self.client.put(second,json={**edit,'packageId':'orders:2.0.0','revision':1}).status_code,400)
+        restored = self.client.get(deploy('1.2.3')).json()
+        self.assertEqual(restored['names'],['Countries'])
+        self.assertEqual(restored['tables']['Countries']['CA'],'Canada')
+
+    def test_lookup_source_scope(self):
+        source = dict(id='source', teamId='team', applicationId='app', target='on-prem',
+                      namespace='default', environment='dev', packageId='app:1', state='STOPPED')
+        target = main.DeploymentRequest(packageId='app:2', environment='dev', lookupSourceId='source')
+        for field in ('teamId','applicationId','target','namespace','environment'):
+            with self.subTest(field=field), self.assertRaises(main.HTTPException) as error:
+                main.previous_lookups(target, 'team', source, [{**source,field:'other'}])
+            self.assertEqual(error.exception.status_code,409)
+
+    def test_live_lookup_overrides_and_revisions(self):
+        self.assertEqual(self.upload(package_bytes(lookups=True)).status_code,200)
+        deployment = self.client.post('/api/deployments',json={'packageId':'orders:1.2.3','environment':'dev',
+            'secrets':{'DB_PASSWORD':'test'}}).json()
+        endpoint = f"/api/deployments/{deployment['id']}/lookup-tables"
+        self.assertEqual(self.client.get(endpoint).json()['names'],['Countries'])
+        edit = dict(environment='dev', packageId='orders:1.2.3', revision=0, table='Countries', key='CA',
+                    value='Canada', action='add')
+        self.assertEqual(self.client.put(endpoint,json={**edit,'environment':'production'}).status_code,409)
+        self.assertEqual(self.client.put(endpoint,json={**edit,'table':'other'}).status_code,400)
+        self.assertEqual(self.client.put(endpoint,json=edit).json(),{'revision':1})
+        self.assertEqual(self.client.put(endpoint,json=edit).status_code,409)
+        edit.update(revision=1,action='update',value=False)
+        self.assertEqual(self.client.put(endpoint,json=edit).json(),{'revision':2})
+        self.assertIs(self.client.get(endpoint).json()['tables']['Countries']['CA'],False)
+        self.assertNotIn('Canada',main.AUDIT_FILE.read_text())
+        edit.update(revision=2,action='remove')
+        self.assertEqual(self.client.put(endpoint,json=edit).json(),{'revision':3})
+        self.assertEqual(self.client.get(endpoint).json()['tables']['Countries'],{})
 
     def test_package_delete_blocks_deployments_then_removes_archive(self):
         package = self.upload().json()
@@ -532,6 +620,10 @@ class AdministratorTests(unittest.TestCase):
         deployed = self.client.post("/api/deployments", headers=headers_a, json={"packageId":"orders:1.2.3", "environment":"dev", "dataPlaneId":plane["id"], "namespace":"team-a", "secrets":{"DB_PASSWORD":"x"}})
         self.assertEqual(deployed.status_code, 200, deployed.text)
         deployment_id = deployed.json()["id"]
+        lookups = f"/api/deployments/{deployment_id}/lookup-tables"
+        self.assertEqual(self.client.get(lookups,headers=headers_b).status_code,404)
+        self.assertEqual(self.client.put(lookups,headers={'X-Control-Plane-Key':viewer},json={
+            'environment':'dev','packageId':'orders:1.2.3','revision':0,'table':'Codes','key':'A','value':1,'action':'add'}).status_code,403)
         self.assertEqual(self.client.get(f"/api/deployments/{deployment_id}", headers=headers_b).status_code, 404)
         main.sample_deployment_health()
         self.assertEqual(self.client.get(f"/api/deployments/{deployment_id}/health?history=true", headers=headers_b).status_code, 404)

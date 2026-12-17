@@ -82,8 +82,10 @@ function openTeam(team) {
 }
 function openPrincipal(){populatePlaneSelect(q('#principalResource'),true);q('#principalTeam').innerHTML=state.teams.filter(x=>x.status==='ACTIVE').map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');q('#principalDialog').showModal()}
 let deploymentFormVersion = 0;
+let checkedLookupSource = null;
 function invalidateDeploymentCheck() {
   deploymentFormVersion++;
+  checkedLookupSource = null;
   q('#deployPreflight').hidden = true;
   q('#deployPreflight').replaceChildren();
 }
@@ -91,6 +93,7 @@ function openDeploy(packageId, teamId) {
   const pkg=state.applications.find(item=>item.packageId===packageId && item.teamId===teamId);
   if(!pkg) return;
   invalidateDeploymentCheck();
+  q('#deployLookupSource').value='';
   q('#deployPackageId').value=packageId;
   q('#deployTeamId').value=teamId;
   q('#deployPackage').textContent=`${pkg.applicationName} · ${packageId} · ${teamName(teamId)}`;
@@ -102,6 +105,15 @@ function openDeploy(packageId, teamId) {
   const machineSelect=q('#deployDataPlane');
   const refreshCapabilities=()=>{
     const plane=q('#deployDataPlane').value, namespace=q('#deployNamespace').value;
+    const lookup=q('#deployLookupSource');
+    const options=state.deployments.filter(d=>pkg.applicationId && d.applicationId===pkg.applicationId &&
+      d.teamId===teamId && d.target===pkg.target && d.environment===q('#deployEnvironment').value &&
+      (d.namespace||'default')===namespace);
+    const selected=lookup.value;
+    lookup.innerHTML='<option value="">Automatic · carry forward on version change</option>'+
+      '<option value="none">Start with packaged values only</option>'+
+      options.map(d=>`<option value="${esc(d.id)}">Copy from ${esc(d.application)} · ${esc(d.packageId)} · ${esc(d.state)}</option>`).join('');
+    if (selected==='none'||options.some(d=>d.id===selected)) lookup.value=selected;
     q('#deployCapability').innerHTML=state.capabilities.filter(item=>item.dataPlaneId===plane && item.namespace===namespace && item.type==='integration-runtime')
       .map(item=>`<option value="${esc(item.id)}">${esc(item.name)} · ${esc(item.version)}</option>`).join('');
   };
@@ -147,6 +159,7 @@ function deploymentTargetFields() {
   return {
     packageId:q('#deployPackageId').value, teamId:q('#deployTeamId').value, environment:q('#deployEnvironment').value,
     dataPlaneId:q('#deployDataPlane').value, namespace:q('#deployNamespace').value, capabilityId:q('#deployCapability').value,
+    lookupSourceId:q('#deployLookupSource').value || null,
     instances:Number(q('#deployInstances').value),
   };
 }
@@ -236,6 +249,7 @@ q('#deploymentForm').addEventListener('input',invalidateDeploymentCheck);
 q('#deploymentForm').addEventListener('change',invalidateDeploymentCheck);
 q('#deploymentDialog').addEventListener('close',invalidateDeploymentCheck);
 q('#checkDeployment').onclick=async event=>{
+  checkedLookupSource=null;
   const button=event.currentTarget, version=++deploymentFormVersion;
   const data=deploymentTargetFields();
   if(!data.environment || !data.dataPlaneId || !data.namespace || !data.capabilityId) {
@@ -253,6 +267,7 @@ q('#checkDeployment').onclick=async event=>{
     const report=await api('/api/deployments/preflight',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({...data,configuredSecretNames})});
     if(version!==deploymentFormVersion || !q('#deploymentDialog').open) return;
+    checkedLookupSource=report.lookupSource || null;
     showDeploymentPreflight(report.ready?'Target settings passed':'Required secrets are missing',
       report.ready?'The selected package, environment and Integration Runtime are compatible.':'Enter the required values and check readiness again.',
       [...report.missingSecrets.map(name=>`Missing secret: ${name}`),...report.warnings]);
@@ -269,7 +284,7 @@ q('#deploymentForm').onsubmit=async event=>{
   const secrets=Object.fromEntries(deploymentSecretFields().map(input=>[input.dataset.key,input.value]));
   try {
     await api('/api/deployments',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({...deploymentTargetFields(),secrets})});
+      body:JSON.stringify({...deploymentTargetFields(),...checkedLookupSource,secrets})});
     q('#deploymentDialog').close();
     toast('Team-isolated application deployment created');
     await load();

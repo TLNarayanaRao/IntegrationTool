@@ -23,6 +23,70 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_filter_transaction_requires_unambiguous_paths_and_decisions(self):
+        _, rules = inline_rules('If order_status is paid then process the request, otherwise filter the transaction.')
+        self.assertEqual(rules[0][1], 'not (${input.request.order_status} = "paid")')
+        with self.assertRaisesRegex(ValueError, 'must be opposites'):
+            inline_rules('If status is paid then process the order and status is paid then filter the order.')
+        source = asset('orders.json', b'{"Order":{"order_status":"paid"},"Previous":{"order_status":"pending"}}')
+        with self.assertRaisesRegex(ValueError, 'ambiguous field order_status'):
+            prepare_assets('Parse JSON.', [source], declared_rules=rules)
+        _, qualified = inline_rules('If Order.order_status is not paid then filter the transaction.')
+        design = prepare_assets('Parse JSON.', [source], declared_rules=qualified)
+        self.assertEqual(design['stageRules']['Filters'][0][0], '${input.request.Order.order_status} != "paid"')
+
+    def test_pubsub_order_filter_log_and_confirm_in_run_and_debug(self):
+        from app.debugger import DebugManager
+        requirement = ('Receive from GCP Pub/Sub subscriber. Parse JSON. '
+                       'order_status is paid then process the request and order_status is not paid then filter the transaction. '
+                       'Send to Kafka topic orders.out.')
+        sample = {'Order': {'order_status': 'paid', 'order_id': '42', 'customer_id': 'C1'}}
+        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}), TestClient(app) as client:
+            response = client.post('/api/ai/generate', json={'scope': 'project', 'requirement': requirement,
+                'design_assets': [asset('orders.json', json.dumps(sample).encode()).model_dump()]})
+        self.assertEqual(response.status_code, 200, response.text)
+        proposal = response.json()
+        self.assertEqual(proposal['inferredRules'][0]['condition'], '${input.request.Order.order_status} != "paid"')
+        project = Project.model_validate({'id': 'pubsub-order-filter', **proposal['project']})
+        router = project.tasks[0]
+        resources = {item.id: item for item in project.resources}
+
+        async def verify():
+            runtime = WorkflowRuntime()
+            execute = runtime.execute
+            actions = []
+
+            async def observe(step, ctx):
+                if step.type == 'kafka':
+                    actions.append('published')
+                    return {'published': True}
+                if step.name == 'Log-Request':
+                    actions.append(runtime.resolve_activity_config(step, ctx)['payload'])
+                return await execute(step, ctx)
+
+            with patch.object(runtime, 'execute', side_effect=observe):
+                for debug in (False, True):
+                    for status in ('paid', 'pending'):
+                        actions.clear()
+                        sample['Order']['order_status'] = status
+                        handle = runtime.register_acknowledgement('pubsub', 'test', lambda: actions.append('confirmed'))
+                        event = {'Data': json.dumps(sample), 'AckID': handle, 'ackId': handle}
+                        if debug:
+                            debugger = DebugManager(runtime)
+                            session = debugger.start(project, router.id, {}, resources, {}, [])['sessionId']
+                            try:
+                                view = await debugger.trigger_event(session, event)
+                                self.assertEqual(view['status'], 'listening', view.get('logs'))
+                            finally:
+                                await debugger.stop(session)
+                        else:
+                            result = await runtime.run(router, event, resources=resources, project=project,
+                                                       entry_activity_id=router.activities[0].id, event_output=event)
+                            self.assertEqual(result.status, 'completed', result.logs)
+                        keys = {'Order.order_id': '42', 'Order.customer_id': 'C1'}
+                        self.assertEqual(actions, (['published'] if status == 'paid' else []) + [keys, 'confirmed'])
+        asyncio.run(verify())
+
     def test_plain_english_broker_names_and_generated_recovery_suite(self):
         requirement = ('Ingest orders from Kafka topic orders.in, parse JSON, then push the validated orders '
                        'to GCP Pub/Sub topic orders.out. Retry publication twice every 0 seconds.')

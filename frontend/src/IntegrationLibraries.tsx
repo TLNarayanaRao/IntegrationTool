@@ -14,7 +14,7 @@ type CatalogRelease = Release & {
   settings: { key: string; required: boolean }[];
 };
 type RemoteRelease = Release & { sha256: string; teamId: string };
-type LibraryProject = Record<Category, Asset[]> & { id: string; libraries?: LibraryPin[] };
+type LibraryProject = Record<Category, Asset[]> & { id: string; libraries?: LibraryPin[]; lookup_tables?: Record<string,unknown>; library_lookup_tables?: Record<string,unknown> };
 type VersionReview = { breakingChanges: string[]; blockedBy?: string };
 const categories: [Category, string][] = [["tasks", "Subtasks"], ["resources", "Connections"], ["schemas", "Schemas"]];
 const emptyExports = (): Record<Category, string[]> => ({ tasks: [], resources: [], schemas: [] });
@@ -47,6 +47,7 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
   const [version, setVersion] = useState("1.0.0");
   const [description, setDescription] = useState("");
   const [exports, setExports] = useState(emptyExports);
+  const [tables, setTables] = useState<string[]>([]);
   const [published, setPublished] = useState<CatalogRelease>();
   const [review, setReview] = useState<VersionReview>();
   const [busy, setBusy] = useState(false);
@@ -64,7 +65,7 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
   const installed = pins.find(pin => pin.alias === alias);
   const archivePin = pins.find(pin => `pin:${pin.alias}` === archiveSelection);
   const archiveRelease = catalog.find(entry => `catalog:${versionKey(entry)}` === archiveSelection);
-  const hasSelection = Object.values(exports).some(ids => ids.length);
+  const hasSelection = tables.length > 0 || Object.values(exports).some(ids => ids.length);
 
   useEffect(() => {
     mounted.current = true;
@@ -142,7 +143,7 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
 
   async function publish() {
     await perform(async () => {
-      const entry = await post<CatalogRelease>("/publish", { project, id: identity, name, version, description, exports });
+      const entry = await post<CatalogRelease>("/publish", { project, id: identity, name, version, description, exports: {...exports,lookup_tables:tables} });
       setPublished(entry);
       setCatalog(items => [...items.filter(item => versionKey(item) !== versionKey(entry)), entry]);
       setNotice(`${entry.name} ${entry.version} published.`);
@@ -165,6 +166,8 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
         {pins.length > 0 && <p>Use exported subtasks from Call Sub Task and map their public inputs and outputs.</p>}
         {pins.map(pin => <details key={pin.alias}>
           <summary>{pin.library.name} {pin.library.version} · {pin.alias}</summary>
+          {Object.keys(project.library_lookup_tables || {}).filter(key=>key.startsWith(pin.alias+":")).map(key=>
+            <p key={key}>Lookup table · <code>{key}</code></p>)}
           {categories.map(([category, label]) => {
             const assets = project[category].filter(item => item.library_origin?.alias === pin.alias && item.library_origin.public);
             return assets.length > 0 && <section key={category}><h4>{label}</h4><ul>{assets.map(item => <li key={item.id}>
@@ -257,6 +260,11 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
         <label>Library ID <input required pattern="[a-z][a-z0-9\-]{0,47}" value={identity} onChange={event => setIdentity(event.target.value)} /></label>
         <label>Version <input required value={version} onChange={event => setVersion(event.target.value)} /></label>
         <label>Description <textarea value={description} onChange={event => setDescription(event.target.value)} /></label>
+        {!!Object.keys(project.lookup_tables || {}).length && <fieldset><legend>Lookup tables to expose</legend>
+          <p>Select tables used by exported tasks. All environment layers are included.</p>
+          {Object.keys(project.lookup_tables || {}).map(name => <label key={name}><input type="checkbox" checked={tables.includes(name)}
+            onChange={event=>setTables(event.target.checked ? [...tables,name] : tables.filter(item=>item!==name))}/>{name}</label>)}
+        </fieldset>}
         {categories.map(([category, label]) => {
           const assets = project[category].filter(item => !item.library_origin && (category !== "tasks" || item.kind === "subtask"));
           return assets.length > 0 && <fieldset key={category}><legend>{label} to expose</legend>{assets.map(item => <label key={item.id}>

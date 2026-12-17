@@ -1,5 +1,5 @@
 import ModalLayer from "./ModalLayer";
-import React, { useState } from "react";
+import { useState } from "react";
 import { Database } from "lucide-react";
 import DebugActivityTree from "./DebugActivityTree";
 import DebugPayloadEditor from "./DebugPayloadEditor";

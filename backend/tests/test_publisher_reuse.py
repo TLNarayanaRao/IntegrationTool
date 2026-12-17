@@ -260,7 +260,7 @@ class PublisherReuseTests(unittest.TestCase):
         runtime = WorkflowRuntime()
         modules = {'google': google, 'google.cloud': cloud, 'google.cloud.pubsub_v1': pubsub,
                    'google.api_core.retry': retry}
-        with patch.dict(sys.modules, modules), patch('app.runtime.pubsub_client_configuration', return_value=({}, 'demo')), patch('app.runtime.create_pubsub_client', side_effect=lambda *_: Publisher()):
+        with patch.dict(sys.modules, modules), patch('app.google_pubsub.client_configuration', return_value=({}, 'demo')), patch('app.runtime.create_pubsub_client', side_effect=lambda *_: Publisher()):
             first = asyncio.run(runtime.messaging('pubsub', {'resourceId': 'p', 'topic': 'events', 'data': 'one', 'waitForDelivery': True}, context(resource)))
             second = asyncio.run(runtime.messaging('pubsub', {'resourceId': 'p', 'topic': 'events', 'data': 'two', 'waitForDelivery': True}, context(resource)))
         self.assertEqual(len(clients), 1)
@@ -289,7 +289,7 @@ class PublisherReuseTests(unittest.TestCase):
         def scoped(scope):
             value = context(resource); value['context']['executionId'] = scope; return value
         started = time.perf_counter()
-        with patch.dict(sys.modules, modules), patch('app.runtime.pubsub_client_configuration', return_value=({}, 'demo')), patch('app.runtime.create_pubsub_client', side_effect=lambda *_: Publisher()):
+        with patch.dict(sys.modules, modules), patch('app.google_pubsub.client_configuration', return_value=({}, 'demo')), patch('app.runtime.create_pubsub_client', side_effect=lambda *_: Publisher()):
             first = asyncio.run(runtime.messaging('pubsub', {'resourceId':'p', 'topic':'events', 'data':'one'}, scoped('run-1')))
             second = asyncio.run(runtime.messaging('pubsub', {'resourceId':'p', 'topic':'events', 'data':'two'}, scoped('run-2')))
         self.assertLess(time.perf_counter() - started, .1)

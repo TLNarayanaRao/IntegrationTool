@@ -25,11 +25,6 @@ test('every activity has all six reference tabs', () => {
    assert.equal(tabs[circuitBreaker - 1], 'Advanced', p.id);
    tabs.splice(circuitBreaker, 1);
   }
-  const inputSetup = tabs.indexOf('Input defaults and setup');
-  if (inputSetup !== -1) {
-   assert.equal(tabs[inputSetup + 1], 'Input', p.id);
-   tabs.splice(inputSetup, 1);
-  }
   assert.deepEqual(tabs, ['Overview','Configuration','Input','Output','Advanced','Errors'], p.id);
  }
 });
@@ -55,11 +50,11 @@ test('field reference tables contain authored guidance rather than missing-help 
  }
 });
 
-test('DataCompose Input setup documents its custom schema and policy controls', () => {
+test('DataCompose Configuration documents its custom schema and policy controls', () => {
  const mapper=model.pages.find(p=>p.type==='mapper');
  assert.equal(mapper.title,'DataCompose');
  assert.equal(mapper.id,'activity-mapper-map');
- const rows=mapper.sections.find(s=>s.title==='Input defaults and setup').blocks.find(b=>b.kind==='table').rows;
+ const rows=mapper.sections.find(s=>s.title==='Configuration').blocks.find(b=>b.kind==='table').rows;
  for (const key of ['targetSchemaId','targetSchemaText','nullPolicy','typeCoercion','onMappingError','maxOutputSizeKb','validateOutput','trimStrings','removeEmptyStructures','copyNil']) {
   assert.ok(rows.some(row=>row[0].endsWith(`\n${key}`)),key);
  }
@@ -68,7 +63,7 @@ test('DataCompose documents its XSD XML output as a single activity', () => {
  assert.ok(!model.pages.some(page => page.type === 'native_map'));
  const compose = model.pages.find(page => page.type === 'mapper');
  assert.equal(compose?.title, 'DataCompose');
- const rows = compose.sections.find(section => section.title === 'Input defaults and setup').blocks.find(block => block.kind === 'table').rows;
+ const rows = compose.sections.find(section => section.title === 'Configuration').blocks.find(block => block.kind === 'table').rows;
  assert.ok(rows.some(row => row[0].endsWith('\nnativeXmlOutput')));
  assert.ok(rows.some(row => row[0].endsWith('\ntargetSchemaId')));
 });

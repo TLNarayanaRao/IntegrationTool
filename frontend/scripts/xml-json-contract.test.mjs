@@ -64,6 +64,10 @@ test('XML/JSON activity controls retain dynamic format options in Input',()=>{
     const contract = activityContract({type:'json',config:{operation,schemaType:'XSD'}});
     assert.ok(contract.input.some(f=>f.key==='formatOptions.jsonStyle'));
     assert.ok(contract.input.some(f=>f.key==='formatOptions.'+(operation==='parse'?'validateOutput':'validateInput')));
-    assert.ok(contract.configuration.every(f=>f.type==='boolean'||['schemaType'].includes(f.key)));
+    assert.ok(contract.configuration.some(f=>f.key==='schemaType' && f.type==='select'));
+    assert.ok(contract.configuration.some(f=>f.key==='jsonStyle' && f.type==='select'));
+    for(const option of contract.configuration.filter(f=>f.key!=='schemaType')){
+      assert.ok(contract.input.some(f=>f.key==='formatOptions.'+option.key),option.key);
+    }
   }
 });

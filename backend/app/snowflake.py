@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import csv
-import json
-import re
 import tempfile
 import uuid
 from pathlib import Path

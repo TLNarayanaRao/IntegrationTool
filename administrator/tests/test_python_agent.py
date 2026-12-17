@@ -148,6 +148,7 @@ class PythonAgentTests(unittest.TestCase):
             item = {'id': '11111111-2222-3333-4444-555555555555', 'applicationId': 'orders',
                     'packageId': 'orders:1.0.0', 'state': 'RUNNING', 'environment': 'dev',
                     'starterStates': {'main': 'STARTED'}, 'desiredInstances': 1,
+                    'runtimeLookups': {'revision':0,'tables':{}},
                     'secrets': {'database.password': 'redacted-in-test'}}
             with patch('administrator.agent.main.subprocess.Popen', side_effect=lambda *args, **kwargs: (captured.append((args, kwargs)) or Process())):
                 asyncio.run(agent._reconcile_local(item))
@@ -166,6 +167,10 @@ class PythonAgentTests(unittest.TestCase):
             async def reconcile_changed():
                 await agent._reconcile_local(item)
                 self.assertEqual(reported[-1]['health'], 'UNRESPONSIVE')
+                item['runtimeLookups'] = {'revision':1,'tables':{'Codes':{'A':'One'}}}
+                await agent._reconcile_local(item)
+                self.assertEqual(json.loads(Path(options['env']['MINA_LOOKUP_FILE']).read_text()),item['runtimeLookups'])
+                self.assertEqual(len(captured),1)
                 item['starterStates']['main'] = 'STOPPED'
                 await agent._reconcile_local(item)
             with patch('administrator.agent.main.subprocess.Popen', side_effect=lambda *args, **kwargs: (captured.append((args, kwargs)) or Process())):

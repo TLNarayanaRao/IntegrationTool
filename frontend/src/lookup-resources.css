@@ -1,0 +1,19 @@
+.lookup-resources{width:min(900px,94vw);max-height:92dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--panel,#102333);color:var(--text);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.lookup-resources>header,.lookup-resources>footer{display:flex;gap:10px;align-items:center;padding:12px 16px;border-block:1px solid var(--line)}
+.lookup-resources>header strong,.lookup-resources>footer span{flex:1;overflow-wrap:anywhere;max-height:15vh;overflow:auto}
+.lookup-resources>main{grid-row:2;grid-column:1;display:block;min-height:0;overflow:auto;padding:14px;background:var(--surface)}
+.lookup-resources>footer{grid-row:3}
+.lookup-resources button,.lookup-resources input::file-selector-button{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:5px;padding:7px 10px}
+.lookup-resources button:hover,.lookup-resources button:focus-visible{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,var(--panel))}
+.lookup-resources button.primary{background:#10628a;color:white;border-color:#2881a8}
+.lookup-resources button:disabled{cursor:default;opacity:.6}
+.lookup-resources :is(input,select,textarea){box-sizing:border-box}
+.lookup-resources fieldset{border:0;min-width:0;padding:0}
+.lookup-resources .lookup-controls{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:10px 0}
+.lookup-resources label{display:grid;min-width:0;gap:4px;flex:1 1 155px}
+.lookup-resources :is(input,select,textarea){min-width:0;max-width:100%;padding:7px;color:inherit;background:var(--panel2,#193448);border:1px solid var(--line);border-radius:5px}
+.lookup-resources :is(summary,button){cursor:pointer;padding:7px}
+.lookup-resources pre,.lookup-resources p{white-space:pre-wrap;overflow-wrap:anywhere}
+.lookup-resources .lookup-entries>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:8px;border-bottom:1px solid var(--line);align-items:center;overflow-wrap:anywhere}
+.lookup-resources [role=alert]{color:var(--danger,#ef6464)}
+

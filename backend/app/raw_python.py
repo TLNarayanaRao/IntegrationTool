@@ -913,6 +913,17 @@ def _transformation_tools(project, package):
     if any('expectedXml' in case for config in assets.values() for case in config.get('testCases') or [] if isinstance(case, dict)):
         files[f'{package.replace(".", "/")}/ai_output_check.py'] = (root / 'ai_output_check.py').read_bytes()
     prefix = f'from {package}.transformation import run_cases, execute_batches\nASSETS = {assets!r}\n'
+    if project.get('lookup_tables') or project.get('library_lookup_tables'):
+        prefix += """from application.project import build_project
+from application.engine.runtime import WorkflowRuntime
+_project = build_project()
+for _task in _project.tasks:
+    _tables = WorkflowRuntime.lookup_scope({'project': _project, '_process': _task})
+    for _step in _task.activities:
+        _cfg = ASSETS.get(f'{_task.id}/{_step.id}')
+        if _cfg is not None:
+            _cfg['lookupTables'] = {**_tables, **(_cfg.get('lookupTables') or {})}
+"""
     files['run_tests.py'] = (prefix + """import json, sys
 results = {name: run_cases(config) for name, config in ASSETS.items() if config.get('testCases')}
 print(json.dumps(results, ensure_ascii=False, indent=2))
@@ -1078,7 +1089,12 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     Studio, including its SAP JCo and EMS/JMS bridges. Vendor runtimes/JARs
     remain external licensed dependencies of the target data plane.
     """
-    project = _normalize_transform_project(project)
+    project = dict(_normalize_transform_project(project))
+    for key in ('lookup_tables', 'library_lookup_tables'):
+        if project.get(key):
+            project[key] = {name: {env: entries for env, entries in layers.items()
+                                   if env == '*' or env in (profiles or {'local': []})}
+                            for name, layers in project[key].items()}
     validate_export_mappings(project)
     source_root = Path(__file__).parent
     support = source_root / 'raw_python_support'
@@ -1132,7 +1148,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     profile_lines = ',\n        '.join(
         f'{name!r}: [{", ".join(_python_call("EnvironmentProperty", value, ("key", "value", "data_type")) for value in values)}]'
         for name, values in profiles.items())
-    project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'active_environment', 'active_task_id', 'shared_variables'), 4).rsplit('\n', 1)[0] + '\n'
+    project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'active_environment', 'active_task_id', 'shared_variables', 'lookup_tables', 'library_lookup_tables'), 4).rsplit('\n', 1)[0] + '\n'
     files['application/project.py'] = (
         '"""Typed Python application assembly; no Mina descriptor is loaded."""\n'
         'from .engine.models import CustomFunction, EnvironmentProperty, Project, SchemaAsset, SharedResource\n'

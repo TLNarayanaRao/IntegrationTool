@@ -47,6 +47,8 @@ import ValidationReview, { type ValidationIssue } from "./ValidationReview";
 import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./projectSearch";
 import ExecutionAnalytics from "./ExecutionAnalytics";
 import { transitionLanes } from "./transitionIndex";
+import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
+import {Table2} from "lucide-react";
 import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
@@ -322,6 +324,8 @@ export type Project = {
   resources: Resource[];
   packaging: Record<string, any>;
   schemas: SchemaDoc[];
+  lookup_tables?: LookupTables;
+  library_lookup_tables?: LookupTables;
   shared_variables?: SharedVariable[];
   object_packages?: PackageCatalog;
   custom_functions: Array<{ id: string; name: string; parameters: string[]; expression: string; description?: string }>;
@@ -2011,6 +2015,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setOpen(current => ({...current, Resources: true, TaskVariables: true}));
     setTaskVariablesFor(owner.id);
   };
+  const [lookupOpen,setLookupOpen] = useState(false);
+  const lookups = useMemo(()=>resolvedTables(project.lookup_tables, project.library_lookup_tables,
+    project.active_environment, node?.config?.lookupTables),
+    [project.lookup_tables,project.library_lookup_tables,project.active_environment,node?.config?.lookupTables]);
   const [sharedVariablesOpen, setSharedVariablesOpen] = useState(false);
   const upsertSapIdocSchema = (idoc: any) => {
     if (!idoc?.schema || !idoc?.idocType) return "";
@@ -3290,13 +3298,34 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       throw new Error(`${action} blocked by ${count} ${scope ? "selected package" : "project"} validation error${count === 1 ? "" : "s"}.`);
     }
   };
+  // Connection credentials and workstation paths belong only to the current operation.
+  const deploymentProject = (settings: Record<string, any>, selectedFormat: string) => {
+    const persistedSettings = { ...settings };
+    for (const key of ["credential", "secretsText", "controlPlaneUrl", "caCertificatePath", "outputPath"]) {
+      delete persistedSettings[key];
+    }
+    return {
+      ...project,
+      tasks: project.tasks.map(task => ({
+        ...task,
+        activities: task.activities.map(node => ({
+          ...node,
+          config: {
+            ...node.config,
+            inputMappingTypes: activityInputMappingTypes(node, task, project.tasks, project.schemas, project.resources, project.shared_variables),
+          },
+        })),
+      })),
+      packaging: { ...project.packaging, ...persistedSettings, format: selectedFormat },
+    };
+  };
   const buildDeploymentPackage = async (settings: Record<string, any>) => {
     setWorkStatus("Validating and building deployment package…");
     try {
       await validatePackage(settings, "Package");
-      const { credential, secretsText, controlPlaneUrl, caCertificatePath, outputPath, format: requestedFormat, ...persistedSettings } = settings;
+      const { outputPath, format: requestedFormat } = settings;
       const selectedFormat = savedArchiveFormat(requestedFormat).id;
-      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: selectedFormat } };
+      const next = deploymentProject(settings, selectedFormat);
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(detail.detail || `Unable to save packaging configuration (HTTP ${saved.status}).`); }
       setProject(normalizeProject(await saved.json()));
@@ -3325,9 +3354,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       try { secrets = settings.secretsText?.trim() ? JSON.parse(settings.secretsText) : {}; }
       catch { throw new Error("Deployment secrets must be a JSON object of property names and values."); }
       if (!secrets || Array.isArray(secrets) || typeof secrets !== "object") throw new Error("Deployment secrets must be a JSON object.");
-      const { credential, secretsText, controlPlaneUrl, caCertificatePath, format: requestedFormat, ...persistedSettings } = settings;
+      const { credential, controlPlaneUrl, caCertificatePath, format: requestedFormat } = settings;
       const selectedFormat = savedArchiveFormat(requestedFormat).id;
-      const next = { ...project, tasks:project.tasks.map(task=>({...task,activities:task.activities.map(node=>({...node,config:{...node.config,inputMappingTypes:activityInputMappingTypes(node,task,project.tasks,project.schemas,project.resources,project.shared_variables)}}))})), packaging: { ...project.packaging, ...persistedSettings, format: selectedFormat } };
+      const next = deploymentProject(settings, selectedFormat);
       const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
       if (!saved.ok) throw new Error("Unable to save packaging configuration.");
       setProject(normalizeProject(await saved.json()));
@@ -4496,6 +4525,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <small>{r.type}</small>
                   </button>
                 )}/>}
+              <button type="button" className="tree-row indent2" onClick={()=>setLookupOpen(true)}>
+                <Table2/><span className="explorer-item-name">Lookup Tables</span>
+                <small>{Object.keys(project.lookup_tables || {}).length + Object.keys(project.library_lookup_tables || {}).length}</small>
+              </button>
               <button className="tree-row indent2" aria-expanded={!!open.SharedVariables}
                 onClick={() => setOpen(current => ({...current, SharedVariables: !current.SharedVariables}))}>
                 {open.SharedVariables ? <ChevronDown/> : <ChevronRight/>}<SharedVariableIcon/> Shared Variables
@@ -4975,7 +5008,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             {node && !task.library_origin && <button className="delete-selected-activity" title="Delete selected activity (Delete or Backspace)" onClick={deleteSelectedActivity}><Trash2/> Delete Activity</button>}
           </div>
           {node ? (
-            <ActivityEditor
+            <LookupContext.Provider value={lookups}><ActivityEditor
               projectId={project.id}
               node={node}
               builtInName={builtInActivityLabel(node, canvasDefinitions)}
@@ -5017,7 +5050,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               handleExceptions={(types: string[]) => createExceptionHandlers(node.id, types)}
               navigateTask={selectTask}
               createConnection={createConnectionForField}
-            />
+            /></LookupContext.Provider>
           ) : edge ? (
             <EdgeConfig
               key={JSON.stringify([project.id, task.id, edge.id])}
@@ -5326,6 +5359,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         referenceOwners={name => taskVariableReferenceOwners(taskVariableOwner, name)}
         onClose={() => setTaskVariablesFor(null)}
         onSave={variables => {saveTaskVariables(taskVariableOwner.id, variables); setTaskVariablesFor(null);}}/>}
+      {lookupOpen && <LookupResources project={project} close={()=>setLookupOpen(false)} save={(lookup_tables: LookupTables,tasks:Project["tasks"])=>{
+        setProject(current=>({...current,lookup_tables,tasks}));setLookupOpen(false);
+      }}/>}
       {sharedVariablesOpen && <TaskVariablesDialog shared taskName={project.name} variables={project.shared_variables || []}
         schemas={project.schemas.filter(asset => !asset.library_origin || asset.library_origin.public)} readOnly={executionActive}
         referenceOwners={(_name, _scope, id) => project.tasks.filter(task => !task.library_origin).flatMap(task => task.activities
@@ -7195,8 +7231,8 @@ function PropertyEditor({ environment, properties, initialProperty, onClose, onS
                 /^([^:=]+)(?::(string|integer|long|number|boolean|dateTime|password|json))?=(.*)$/,
               );
               if (!match) throw new Error(`Invalid line: ${line}`);
-              let value: any = match[3],
-                data_type = (match[2] || "string") as Property["data_type"];
+              let value: any = match[3];
+              const data_type = (match[2] || "string") as Property["data_type"];
               if (["integer", "long", "number"].includes(data_type))
                 value = Number(value);
               if (data_type === "boolean") value = value === "true";
@@ -8596,656 +8632,6 @@ function SharedConnectionDialog({ type, initial, initialRole, requireInitialRole
     </main>
     <footer><button onClick={test} disabled={testing}>{testing ? "Testing…" : "Test Connection"}</button><button onClick={onClose}>Cancel</button><button className="primary" disabled={!!nameError} onClick={save}>{initial ? "Save changes" : "Create connection"}</button></footer>
   </div></ModalLayer>;
-}
-function ConnectionDialog({ type, onClose, onCreate }: any) {
-  const [draft, setDraft] = useState<any>({
-      id: `${type}-${Date.now()}`,
-      type,
-      name: `${type.toUpperCase()} Connection`,
-      config: {
-        mode: ["ems", "jms", "kafka", "pubsub"].includes(type)
-          ? "memory"
-          : type === "sap"
-            ? "external"
-            : "external",
-        driver: "sqlite",
-        url: type === "jdbc" ? "${properties.connections.jdbc.url}" : "integration.db",
-        baseUrl: type === "http" ? "${properties.connections.http.baseUrl}" : undefined,
-        host:
-          type === "ftp"
-            ? "${properties.connections.ftp.host}"
-            : type === "sftp"
-              ? "${properties.connections.sftp.host}"
-              : type === "ems"
-                ? "${properties.connections.ems.host}"
-                : type === "jms"
-                  ? "${properties.connections.jms.host}"
-                : undefined,
-        port:
-          type === "sftp"
-            ? "${properties.connections.sftp.port}"
-            : type === "ftp"
-              ? "${properties.connections.ftp.port}"
-              : type === "ems"
-                ? "${properties.connections.ems.port}"
-                : type === "jms"
-                  ? "${properties.connections.jms.port}"
-                : undefined,
-        bootstrapServers:
-          type === "kafka" ? "${properties.connections.kafka.bootstrapServers}" : undefined,
-        projectId:
-          type === "pubsub" ? "${properties.connections.pubsub.projectId}" : undefined,
-        applicationServerHost:
-          type === "sap" ? "${properties.connections.sap.applicationServerHost}" : undefined,
-        driverDirectory:
-          type === "sap" ? "${properties.connections.sap.driverDirectory}" : undefined,
-        destinationName: type === "sap" ? "mina-sap" : undefined,
-        systemNumber:
-          type === "sap" ? "${properties.connections.sap.systemNumber}" : undefined,
-        client: type === "sap" ? "${properties.connections.sap.client}" : undefined,
-        language: "EN",
-        connectionType: "dedicated",
-        sncQop: "",
-        maxConnections: 8,
-      },
-    }),
-    [status, setStatus] = useState(""),
-    [statusOk, setStatusOk] = useState<boolean | null>(null),
-    [copied, setCopied] = useState(false);
-  const set = (k: string, v: any) =>
-      setDraft((d: any) => ({ ...d, config: { ...d.config, [k]: v } })),
-    test = async () => {
-      setStatus("Testing…");
-      setStatusOk(null);
-      setCopied(false);
-      try {
-        const r = await fetch("/api/connections/test", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(draft),
-        });
-        const out = await r.json();
-        setStatus(out.message || out.detail || JSON.stringify(out, null, 2));
-        setStatusOk(r.ok && out.ok !== false);
-      } catch (error: any) {
-        setStatus(error?.message || "Connection test failed");
-        setStatusOk(false);
-      }
-    },
-    copyStatus = () => {
-      const output = document.querySelector<HTMLTextAreaElement>(
-        ".connection-test-output textarea",
-      );
-      const fallbackCopy = () => {
-        output?.focus();
-        output?.select();
-        document.execCommand("copy");
-      };
-      setCopied(true);
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(status).catch(fallbackCopy);
-      } else {
-        fallbackCopy();
-      }
-    };
-  return (
-    <ModalLayer className="modal-backdrop">
-      <div className="runtime-modal connection-dialog">
-        <header>
-          <b>
-            Create {type === "sap" ? "SAP ECC" : type.toUpperCase()} shared
-            connection
-          </b>
-          <button onClick={onClose}>×</button>
-        </header>
-        <main>
-          <label>
-            Name
-            <input
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            />
-          </label>
-          {type === "jdbc" && (
-            <>
-              <label>
-                Database
-                <select
-                  value={draft.config.driver}
-                  onChange={(e) => set("driver", e.target.value)}
-                >
-                  {[
-                    "sqlite",
-                    "postgresql",
-                    "mysql",
-                    "mariadb",
-                    "sqlserver",
-                    "oracle",
-                    "db2",
-                    "snowflake",
-                  ].map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Connection URL
-                <input
-                  value={draft.config.url}
-                  onChange={(e) => set("url", e.target.value)}
-                />
-              </label>
-            </>
-          )}
-          {type === "http" && (
-            <label>
-              Base URL
-              <input
-                value={draft.config.baseUrl || ""}
-                onChange={(e) => set("baseUrl", e.target.value)}
-                placeholder="https://api.example.com"
-              />
-            </label>
-          )}
-          {["ftp", "sftp"].includes(type) && (
-            <>
-              <label>
-                Host
-                <input
-                  value={draft.config.host || ""}
-                  onChange={(e) => set("host", e.target.value)}
-                  placeholder="files.example.com"
-                />
-              </label>
-              <label>
-                Port
-                <input
-                  value={draft.config.port || ""}
-                  onChange={(e) => set("port", e.target.value)}
-                />
-              </label>
-              <label>
-                Working directory
-                <input
-                  onChange={(e) => set("workingDirectory", e.target.value)}
-                />
-              </label>
-              {type === "sftp" && (
-                <label>
-                  Private key file
-                  <input
-                    onChange={(e) => set("privateKeyFile", e.target.value)}
-                  />
-                </label>
-              )}
-            </>
-          )}
-          {type === "ems" && (
-            <>
-              <label>
-                EMS host
-                <input value={draft.config.host || ""} onChange={(e) => set("host", e.target.value)} />
-              </label>
-              <label>
-                Port
-                <input
-                  value={draft.config.port || ""}
-                  onChange={(e) => set("port", e.target.value)}
-                />
-              </label>
-              <label>
-                Factory
-                <select
-                  onChange={(e) => set("connectionFactoryType", e.target.value)}
-                >
-                  <option>QueueConnectionFactory</option>
-                  <option>TopicConnectionFactory</option>
-                  <option>ConnectionFactory</option>
-                </select>
-              </label>
-            </>
-          )}
-          {type === "kafka" && (
-            <>
-              <label>
-                Bootstrap servers
-                <input
-                  value={draft.config.bootstrapServers || ""}
-                  onChange={(e) => set("bootstrapServers", e.target.value)}
-                  placeholder="localhost:9092"
-                />
-              </label>
-              <label>
-                Security protocol
-                <select
-                  value={draft.config.securityProtocol || "SASL_SSL"}
-                  onChange={(e) => {
-                    const securityProtocol = e.target.value;
-                    setDraft((current: any) => ({
-                      ...current,
-                      config: {
-                        ...current.config,
-                        securityProtocol,
-                        ...(securityProtocol.includes("SASL") ? {} : { authenticationType: "None", saslMechanism: "" }),
-                      },
-                    }));
-                  }}
-                >
-                  <option>PLAINTEXT</option>
-                  <option>SASL_SSL</option>
-                  <option>SASL_PLAINTEXT</option>
-                  <option>SSL</option>
-                </select>
-              </label>
-              <label>
-                Authentication type
-                <select
-                  value={draft.config.authenticationType || "API Key / Secret"}
-                  onChange={(e) => {
-                    const authenticationType = e.target.value;
-                    setDraft((current: any) => {
-                      const config = { ...current.config, authenticationType };
-                      config.saslMechanism = authenticationType === "API Key / Secret" ? "PLAIN" : ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "GSSAPI", "OAUTHBEARER"].includes(authenticationType) ? authenticationType : "";
-                      if (authenticationType !== "None" && !String(config.securityProtocol || "").includes("SASL")) config.securityProtocol = "SASL_SSL";
-                      if (authenticationType === "None") config.securityProtocol = "PLAINTEXT";
-                      return { ...current, config };
-                    });
-                  }}
-                >
-                  <option>None</option>
-                  <option>API Key / Secret</option>
-                  <option>PLAIN</option>
-                  <option>SCRAM-SHA-256</option>
-                  <option>SCRAM-SHA-512</option>
-                  <option>GSSAPI</option>
-                  <option>OAUTHBEARER</option>
-                </select>
-              </label>
-              {["API Key / Secret", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"].includes(draft.config.authenticationType || "API Key / Secret") && <>
-                <label>
-                  API key / username
-                  <input value={draft.config.username || ""} onChange={(e) => set("username", e.target.value)} placeholder="Vendor-provided key" />
-                </label>
-                <label>
-                  API secret / password
-                  <input type="password" value={draft.config.password || ""} onChange={(e) => set("password", e.target.value)} placeholder="Vendor-provided secret" />
-                </label>
-              </>}
-              {draft.config.authenticationType === "GSSAPI" && <>
-                <label>Kerberos principal<input value={draft.config.principalName || ""} onChange={(e) => set("principalName", e.target.value)} /></label>
-                <label>Kerberos keytab file<input value={draft.config.keytabFile || ""} onChange={(e) => set("keytabFile", e.target.value)} /></label>
-                <label>Use Kerberos ticket cache<select value={draft.config.useTicketCache || "false"} onChange={(e) => set("useTicketCache", e.target.value)}><option>false</option><option>true</option></select></label>
-              </>}
-              {draft.config.authenticationType === "OAUTHBEARER" && <>
-                <label>OAuth JAAS config file<input value={draft.config.jaasConfigFile || ""} onChange={(e) => set("jaasConfigFile", e.target.value)} /></label>
-                <label>OAuth login callback handler<input value={draft.config.loginCallbackHandler || ""} onChange={(e) => set("loginCallbackHandler", e.target.value)} /></label>
-              </>}
-            </>
-          )}
-          {type === "pubsub" && (
-            <>
-              <label>
-                GCP project ID
-                <input value={draft.config.projectId || ""} onChange={(e) => set("projectId", e.target.value)} />
-              </label>
-              <label>
-                Credentials file
-                <input
-                  onChange={(e) => set("credentialsFile", e.target.value)}
-                />
-              </label>
-              <label>
-                Emulator host
-                <input
-                  onChange={(e) => set("emulatorHost", e.target.value)}
-                  placeholder="localhost:8085"
-                />
-              </label>
-            </>
-          )}
-          {type === "sap" && (
-            <>
-              <label>
-                Runtime adapter
-                <select
-                  value={draft.config.mode}
-                  onChange={(e) => set("mode", e.target.value)}
-                >
-                  <option value="mock">Local SAP design-time mock</option>
-                  <option value="external">SAP NetWeaver RFC SDK</option>
-                </select>
-              </label>
-              <label>
-                Connection type
-                <select
-                  value={draft.config.connectionType}
-                  onChange={(e) => set("connectionType", e.target.value)}
-                >
-                  <option value="dedicated">Application server</option>
-                  <option value="logongroup">
-                    Message server / logon group
-                  </option>
-                  <option value="snc">SNC secured</option>
-                  <option value="sncwithlogongroup">SNC + logon group</option>
-                  <option value="websocket">WebSocket</option>
-                </select>
-              </label>
-              <label>
-                Application server host
-                <input
-                  value={draft.config.applicationServerHost || ""}
-                  onChange={(e) => set("applicationServerHost", e.target.value)}
-                  placeholder="sap-ecc.example.com"
-                />
-              </label>
-              <label>
-                System number
-                <input
-                  value={draft.config.systemNumber || ""}
-                  onChange={(e) => set("systemNumber", e.target.value)}
-                  placeholder="00"
-                />
-              </label>
-              <label>
-                Client
-                <input
-                  value={draft.config.client || ""}
-                  onChange={(e) => set("client", e.target.value)}
-                  placeholder="100"
-                />
-              </label>
-              <label>
-                Language
-                <input
-                  value={draft.config.language}
-                  onChange={(e) => set("language", e.target.value)}
-                />
-              </label>
-              <label>
-                Message server host
-                <input
-                  onChange={(e) => set("messageServerHost", e.target.value)}
-                />
-              </label>
-              <label>
-                System ID
-                <input onChange={(e) => set("systemId", e.target.value)} />
-              </label>
-              <label>
-                Logon group
-                <input
-                  onChange={(e) => set("logonGroup", e.target.value)}
-                  placeholder="PUBLIC"
-                />
-              </label>
-              <label>
-                SAP Router
-                <input onChange={(e) => set("sapRouter", e.target.value)} />
-              </label>
-              <label>
-                Program ID (inbound)
-                <input onChange={(e) => set("programId", e.target.value)} />
-              </label>
-              <label>
-                Gateway host
-                <input onChange={(e) => set("gatewayHost", e.target.value)} />
-              </label>
-              <label>
-                Gateway service
-                <input
-                  onChange={(e) => set("gatewayService", e.target.value)}
-                />
-              </label>
-                <label>
-                  Maximum connections
-                  <input
-                    type="number"
-                    value={draft.config.maximumConnections ?? 8}
-                    onChange={(e) =>
-                    set("maximumConnections", Number(e.target.value))
-                  }
-                  />
-                </label>
-              <label>
-                <input
-                  type="checkbox"
-                  onChange={(e) => set("rfcTrace", e.target.checked)}
-                />{" "}
-                Enable RFC trace
-              </label>
-            </>
-          )}
-          <label>
-            Username
-            <input onChange={(e) => set("username", e.target.value)} />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              onChange={(e) => set("password", e.target.value)}
-            />
-          </label>
-          {status && (
-            <div
-              className={`connection-test-output ${statusOk === true ? "success" : statusOk === false ? "failure" : "pending"}`}
-            >
-              <header>
-                <b>
-                  {statusOk === true
-                    ? "CONNECTION SUCCEEDED"
-                    : statusOk === false
-                      ? "CONNECTION FAILED"
-                      : "CONNECTION TEST"}
-                </b>
-                <button onClick={copyStatus} type="button">
-                  <ClipboardCopy /> {copied ? "Copied" : "Copy output"}
-                </button>
-              </header>
-              <textarea
-                aria-label="Connection test output"
-                readOnly
-                value={status}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-            </div>
-          )}
-        </main>
-        <footer>
-          <button onClick={test}>Test Connection</button>
-          <button onClick={onClose}>Cancel</button>
-          <button className="primary" onClick={() => onCreate(draft)}>
-            Create
-          </button>
-        </footer>
-      </div>
-    </ModalLayer>
-  );
-}
-function ActivityConfig({ node, resources, tasks, update }: any) {
-  const c = node.config,
-    set = (k: string, v: any) => update({ config: { ...c, [k]: v } }),
-    field = (label: string, key: string) => (
-      <label>
-        {label}
-        <input
-          value={c[key] ?? ""}
-          onChange={(e) => set(key, e.target.value)}
-        />
-      </label>
-    ),
-    rt: any = {
-      jdbc: "jdbc",
-      snowflake: "snowflake",
-      amqp: "amqp",
-      ems: "ems",
-      kafka: "kafka",
-      pubsub: "pubsub",
-      http: "http",
-    };
-  return (
-    <div className="config-body">
-      <label>
-        Display name
-        <input
-          value={node.name}
-          onChange={(e) => update({ name: e.target.value })}
-        />
-      </label>
-      <label>
-        Activity type
-        <input disabled value={`${node.type} / ${c.operation || ""}`} />
-      </label>
-      {rt[node.type] && (
-        <label>
-          Shared connection
-          <select
-            value={c.resourceId || ""}
-            onChange={(e) => set("resourceId", e.target.value)}
-          >
-            <option value="">Select…</option>
-            {resources
-              .filter((r: Resource) => r.type === rt[node.type])
-              .map((r: Resource) => (
-                <option value={r.id} key={r.id}>
-                  {r.name}
-                </option>
-              ))}
-          </select>
-        </label>
-      )}
-      {node.type === "call_task" && (
-        <>
-          <label>
-            Sub Task
-            <select
-              value={c.taskId || ""}
-              onChange={(e) => set("taskId", e.target.value)}
-            >
-              <option value="">Select…</option>
-              {tasks
-                .filter((t: Task) => t.kind === "subtask")
-                .map((t: Task) => (
-                  <option value={t.id} key={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={!!c.spawn}
-              onChange={(e) => set("spawn", e.target.checked)}
-            />{" "}
-            Spawn without waiting
-          </label>
-          <Mappings
-            value={c.inputMappings || {}}
-            change={(v: any) => set("inputMappings", v)}
-          />
-        </>
-      )}
-      {node.type === "timer" && (
-        <>
-          {field("Start time", "startTime")}
-          {field("Interval", "interval")}
-          <label>
-            Unit
-            <select
-              value={c.unit || "minutes"}
-              onChange={(e) => set("unit", e.target.value)}
-            >
-              <option>seconds</option>
-              <option>minutes</option>
-              <option>hours</option>
-              <option>days</option>
-            </select>
-          </label>
-        </>
-      )}
-      {["ems", "kafka", "pubsub", "amqp"].includes(node.type) && (
-        <>
-          {field(
-            c.operation?.includes("queue")
-              ? "Queue"
-              : c.operation === "subscribe"
-                ? "Subscription"
-                : "Topic",
-            c.operation?.includes("queue")
-              ? "queue"
-              : c.operation === "subscribe"
-                ? "subscription"
-                : "topic",
-          )}
-          {field("Message / expression", "message")}
-          {[
-            "receive",
-            "get",
-            "subscribe",
-            "queue_receiver",
-            "topic_subscriber",
-          ].includes(c.operation) && field("Maximum messages", "maxMessages")}
-        </>
-      )}
-      {node.type === "jdbc" && (
-        <>
-          <label className="wide">
-            SQL
-            <textarea
-              value={c.sql || ""}
-              onChange={(e) => set("sql", e.target.value)}
-            />
-          </label>
-          <Mappings
-            value={c.parameters || {}}
-            change={(v: any) => set("parameters", v)}
-          />
-        </>
-      )}
-      {["file", "http", "http_listener", "rest", "soap"].includes(node.type) &&
-        field(
-          node.type === "file"
-            ? "Path"
-            : node.type.includes("listener")
-              ? "Listener path"
-              : "URL",
-          node.type === "file"
-            ? "path"
-            : node.type.includes("listener")
-              ? "path"
-              : "url",
-        )}
-      <div className="resource-note wide">
-        Every field accepts <code>{"${properties.key}"}</code>,{" "}
-        <code>{"${input.id}"}</code>, and <code>{"${last.value}"}</code>.
-      </div>
-    </div>
-  );
-}
-function Mappings({ value, change }: any) {
-  return (
-    <div className="mapping wide">
-      <b>Dynamic field mappings</b>
-      {Object.entries(value).map(([k, v]: any) => (
-        <div className="mapping-row" key={k}>
-          <input value={k} readOnly />
-          <span>←</span>
-          <input
-            value={v}
-            onChange={(e) => change({ ...value, [k]: e.target.value })}
-          />
-        </div>
-      ))}
-      <button
-        onClick={() =>
-          change({ ...value, [`field${Object.keys(value).length + 1}`]: "" })
-        }
-      >
-        <Plus /> Add mapping
-      </button>
-    </div>
-  );
 }
 function EdgeConfig({ edge, project, task, update, onDelete }: {
   edge: Edge; project: Project; task: Task; update: (patch: Partial<Edge>) => void; onDelete: () => void;

@@ -43,10 +43,16 @@ test('listeners expose request schema fields in Output and downstream Data sourc
   }
 });
 
-test('HTTP and REST requests expose a request tree without operational configuration fields',()=>{
+test('HTTP and REST requests expose a request tree alongside editable Configuration defaults',()=>{
   for(const node of [{type:'http',config:{operation:'request'}},{type:'rest',config:{operation:'invoke'}}]){
     const contract=context.activityContract(node);
-    assert.deepEqual(Array.from(contract.configuration.map(field=>field.key)).filter(key=>['method','url','bodyType','timeout','contentType','accept','openApiDocument','openApiBaseUrl','openApiReferenceDocuments','openApiAllowedRefOrigins','operationId','validateRequest','requestSchema','validateResponse','responseSchema'].includes(key)),[]);
+    for(const key of ['method','url','socketTimeoutMs','contentType','accept','openApiDocument','openApiBaseUrl','operationId','validateRequest','requestSchema','validateResponse','responseSchema'])
+      assert.ok(contract.configuration.some(field=>field.key===key),key);
+    const saved={url:'/orders',method:'POST',inputMappings:{'RestInputRequest.Config.Method':'${input.verb}'}};
+    const edit=context.httpInputMappings(saved,contract.configuration);
+    assert.equal(edit['RestInputRequest.Config.Method'],'${input.verb}');
+    assert.equal(edit['RestInputRequest.Config.requestURI'],undefined);
+    assert.equal(saved.url,'/orders');
     const input=context.runtimeMappableInputs(node,contract);
     for(const key of ['RestInputRequest.Config.host','RestInputRequest.Config.port','RestInputRequest.Config.Method','RestInputRequest.Config.requestURI','RestInputRequest.Config.RequestBody','RestInputRequest.Config.QueryParameters','RestInputRequest.Headers.accept','RestInputRequest.CustomHeaders.name','RestInputRequest.CustomHeaders.value','RestInputRequest.mimeEnvelopeElement.mimePart.fileName'])assert(input.some(field=>field.key===key),key);
     assert.equal(input.find(field=>field.key==='RestInputRequest.CustomHeaders').maxOccurs,'unbounded');

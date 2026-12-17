@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 from .transform_compat import normalize_transform_activity
 from .variable_state import matches_task_variable_type
-from .flow_intake import CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
+from .flow_intake import CONTINUOUS_EVENT_OPERATIONS as CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
 
 ActivityKind = Literal[
     'start', 'http', 'http_listener', 'http_response', 'rest', 'soap',
@@ -233,7 +233,36 @@ class LibraryPin(BaseModel):
     sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
     library: dict[str, Any]
 
+# Table -> profile ("*" is the common layer) -> typed entries.
+LookupResources = dict[str, dict[str, dict[str, JsonValue]]]
+
+
+def validate_lookup_resources(tables):
+    import re
+    for name, layers in tables.items():
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,119}', name) or '*' not in layers:
+            raise ValueError(f'Invalid lookup table name or missing common entries: {name}')
+        for entries in layers.values():
+            if len(entries) > 5000 or any(not key.strip() for key in entries):
+                raise ValueError(f'{name} needs nonempty keys and at most 5,000 entries per layer')
+    if len(json.dumps(tables, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) > 8 * 1024 * 1024:
+        raise ValueError('Lookup tables exceed 8 MiB')
+    return tables
+
+
 class Project(BaseModel):
+    lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
+    library_lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
+    _check_tables = field_validator('lookup_tables')(validate_lookup_resources)
+
+    @field_validator('library_lookup_tables')
+    @classmethod
+    def check_library_tables(cls, tables):
+        if any(':' not in name or '*' not in layers for name, layers in tables.items()):
+            raise ValueError('Library lookup tables require an alias and a common layer')
+        return tables
+
+
     id: str
     name: str
     description: str = ''

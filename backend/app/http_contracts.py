@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy, json, re, urllib.parse
 from email.message import Message
 from urllib.request import parse_http_list
-from .schema_validation import schema_errors
+from .schema_validation import schema_errors as schema_errors
 
 LIMIT = 8 * 1024**2
 

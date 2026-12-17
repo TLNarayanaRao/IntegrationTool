@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import ssl
 import threading
 import time
@@ -297,7 +296,6 @@ def test_connection(config: dict) -> dict:
         return {"ok": True, "message": "RabbitMQ AMQP 0.9.1 connection succeeded"}
     try:
         from proton.utils import BlockingConnection
-        from proton import SSLDomain
     except ImportError as exc:
         raise AmqpAdapterError("AMQP 1.0 brokers require python-qpid-proton", "AMQPConnectionException") from exc
     host, port = _host_port(config)

@@ -134,7 +134,7 @@ class MessagingThroughput(unittest.TestCase):
                     self.assertTrue(value['deliveryConfirmed'])
             finally: runtime.close_publishers()
         with patch('app.runtime.create_pubsub_client', return_value=client) as create, \
-                patch('app.runtime.pubsub_client_configuration', side_effect=AssertionError('Repeated credentials parsing')):
+                patch('app.google_pubsub.client_configuration', side_effect=AssertionError('Repeated credentials parsing')):
             asyncio.run(exercise())
         create.assert_called_once(); self.assertEqual(client.publish.call_count, 10)
 

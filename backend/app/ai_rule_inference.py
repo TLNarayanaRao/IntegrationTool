@@ -82,12 +82,29 @@ def _clause(text):
     raise ValueError('Use a field comparison such as “status is CANCELLED” or “amount is at most zero”.')
 
 
+_ITEM = r'(?:(?:this|that|the|entire|whole|incoming|input)\s+)*(?:request|message|order|record|document|transaction)s?'
+_PROCESS = rf'process\s+{_ITEM}'
+_FILTER = rf'(?:skip|drop|discard|filter(?: out)?|ignore)\s+{_ITEM}'
+
+
 def infer_rule(sentence):
     sentence = re.sub(r'^(?:\s*[-*]\s+|\s*\d+[.)]\s+)', '', sentence).strip()
+    # A positive branch followed by a filter is a single decision, not an AND.
+    pair = re.fullmatch(
+        rf'(?:(?:if|when)\s+)?(.+?)\s*,?\s+then\s+{_PROCESS}\s*[,;]?\s*(?:and\s+)?'
+        rf'(?:(?:else|otherwise)\s*[,]?\s*|(?:(?:if|when)\s+)?(.+?)\s*,?\s+then\s+){_FILTER}', sentence, re.I)
+    if pair:
+        accepted = _clause(pair[1].strip())
+        if not pair[2]:
+            return 'Filters', f'not ({accepted})'
+        rejected = _clause(pair[2].strip())
+        if not any(accepted.replace(f' {op} ', f' {inverse} ', 1) == rejected and f' {op} ' in accepted
+                   for op, inverse in (('=', '!='), ('!=', '='), ('>', '<='), ('<', '>='), ('>=', '<'), ('<=', '>'))):
+            raise ValueError('The process and filter conditions must be opposites. Specify a single Filter when rule.')
+        return 'Filters', rejected
     # Accept condition-first instructions, including compact workbook notation.
     condition_first = re.fullmatch(
-        r'(?:(?:if|when)\s+)?(.+?)\s*,?\s+(?:then\s+)?(?:skip|drop|discard|filter out|ignore)\s+'
-        r'(?:(?:this|that|the|entire|whole|incoming|input)\s+)*(?:request|message|order|record|document)'
+        rf'(?:(?:if|when)\s+)?(.+?)\s*,?\s+(?:then\s+)?{_FILTER}'
         r'(?:\s+and\s+(?:end|stop|terminate)\s+(?:(?:the|this)\s+)?(?:flow|process|processing))?', sentence, re.I)
     if condition_first:
         condition = re.sub(r'^(?:from (?:the )?input request[, ]+)?(?:if |when )?(?:any )?(?:element |field )?',

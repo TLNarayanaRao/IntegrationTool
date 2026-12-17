@@ -207,8 +207,76 @@ function deskHealthDetails(health) {
   <details class="desk-health-details"><summary>Health status history</summary>${history || '<p>No scheduled health checks recorded yet.</p>'}</details>`;
 }
 
+function deskLookupEditor(item, model) {
+  const inactive=Object.keys(model.tables).filter(name=>!model.names.includes(name) && Object.keys(model.tables[name]).length);
+  const retained=inactive.length ? `<p class="desk-help">Retained for other versions · ${esc(inactive.join(', '))}</p>` : '';
+  if (!model.names.length) return retained + deskEmpty('No editable lookup tables', 'Deploy a package built with runtime lookup support and project tables. Library and activity-local tables are read-only here.');
+  return retained + `<p class="desk-help">Runtime overrides · ${esc(item.environment)} · Revision ${model.revision}. Changes take priority over packaged entries for new jobs after worker synchronization. Removing an override restores the packaged behavior.</p>
+    <label>Lookup table<select id="lookupTable">${model.names.map(name=>`<option>${esc(name)}</option>`).join('')}</select></label>
+    <div id="lookupRows"></div>
+    ${deskCanWrite() && item.state!=='UNDEPLOYED' ? `<form id="lookupForm">
+      <label>Key<input required maxlength="1024" id="lookupKey" placeholder="US"></label>
+      <label>Value type<select id="lookupType"><option>Text</option><option>Number</option><option>Boolean</option></select></label>
+      <label>Value<input id="lookupValue" placeholder="United States"></label>
+      <div class="desk-form-actions"><button class="primary" type="submit">Add override</button>
+      <button type="reset">Clear</button></div></form>` : ''}
+    <button data-desk-refresh-tab>Refresh</button>`;
+}
+
+function deskBindLookups(id, model) {
+  const select=q('#lookupTable'), form=q('#lookupForm');
+  if (!select) return;
+  const rows=q('#lookupRows');
+  let editing=false;
+  async function save(action,key,value) {
+    const table=select.value;
+    if (!confirm(`${action} override for ${table} / ${key} in ${model.environment}?`)) return;
+    try {
+      await api(`/api/deployments/${deskId(id)}/lookup-tables`,{method:'PUT',headers:{'content-type':'application/json'},
+        body:JSON.stringify({environment:model.environment,packageId:model.packageId,revision:model.revision,table,key,value,action})});
+      toast('Lookup override saved. New jobs use it after synchronization.');
+      if (desk.selected===id && desk.tab==='lookups') {
+        await deskInspect(id);
+        const current=q('#lookupTable');
+        if (current) { current.value=table; current.onchange(); }
+      }
+    } catch(error) {toast(error.message,true);}
+  }
+  if (form) {
+    form.onreset=()=>{editing=false;q('#lookupKey').readOnly=false;form.querySelector('[type=submit]').textContent='Add override';};
+    form.onsubmit=event=>{
+      event.preventDefault();
+      const key=q('#lookupKey').value, type=q('#lookupType').value, raw=q('#lookupValue').value;
+      if (!key.trim()) return toast('Provide a nonblank key.',true);
+      if (type==='Number' && (!raw.trim() || !Number.isFinite(Number(raw)) ||
+          (Number.isInteger(Number(raw)) && !Number.isSafeInteger(Number(raw))))) return toast('Enter a finite number. Use text for large IDs.',true);
+      if (type==='Boolean' && !/^(true|false)$/i.test(raw)) return toast('Use true or false.',true);
+      void save(editing?'update':'add',key,type==='Boolean'?raw.toLowerCase()==='true':type==='Number'?Number(raw):raw);
+    };
+  }
+  select.onchange=()=>{
+    form?.reset();
+    const entries=Object.entries(model.tables[select.value]||{});
+    rows.innerHTML=entries.length ? entries.map(([key,value],i)=>`<div><code>${esc(key)}</code><span>${esc(JSON.stringify(value))}</span>
+      ${form?`<button data-edit="${i}">Edit</button><button data-remove="${i}">Remove</button>`:''}</div>`).join('') : '<p>No runtime overrides for this table.</p>';
+    rows.onclick=event=>{
+      const button=event.target.closest('button');
+      if (!button || !form) return;
+      const [key,value]=entries[Number(button.dataset.edit ?? button.dataset.remove)];
+      if (button.hasAttribute('data-remove')) return void save('remove',key);
+      editing=true;
+      q('#lookupKey').value=key;q('#lookupKey').readOnly=true;
+      q('#lookupType').value=typeof value==='boolean'?'Boolean':typeof value==='number'?'Number':'Text';
+      q('#lookupValue').value=String(value);
+      form.querySelector('[type=submit]').textContent='Update override';
+      q('#lookupValue').focus();
+    };
+  };
+  select.onchange();
+}
+
 function deskInspectorBody(item, extra) {
-  const tabs = [['overview','Overview'],['configuration','Configuration'],['starters','Starter tasks'],['logs','Logs'],['metrics','Metrics'],['revisions','History']];
+  const tabs = [['overview','Overview'],['configuration','Configuration'],['lookups','Lookup tables'],['starters','Starter tasks'],['logs','Logs'],['metrics','Metrics'],['revisions','History']];
   const pkg = state.applications.find(value => value.packageId === item.packageId && value.teamId === item.teamId);
   const starters = pkg?.starterTaskIds || [];
   let body = '';
@@ -218,6 +286,8 @@ function deskInspectorBody(item, extra) {
     body += deskHealthDetails(health);
     body += `<button data-fleet-worker-deployment="${esc(item.id)}">View PIDs and threads</button>`;
     body += '<h4>Administration tools</h4><div class="desk-tool-grid"><button data-desk-tool="compare">Compare configuration</button><button data-desk-tool="backup">Download backup</button><button data-desk-tool="restore">Restore backup</button><button data-desk-tool="actions">More actions</button></div>';
+  } else if (desk.tab === 'lookups') {
+    body = deskLookupEditor(item,extra.lookups);
   } else if (desk.tab === 'configuration') {
     const choices = pkg?.environments || [item.environment];
     const local = (item.dataPlaneId || item.machine) === 'localhost';
@@ -251,10 +321,12 @@ async function deskInspect(id) {
       const limit=deskLog.deployment===id?deskLog.limit:400;
       extra.logs=await api(`/api/deployments/${deskId(id)}/logs?lines=${limit}`);
     }
+    if (desk.tab === 'lookups') extra.lookups = await api(`/api/deployments/${deskId(id)}/lookup-tables`);
     if (desk.tab === 'metrics') extra.metrics = await api(`/api/deployments/${deskId(id)}/activity-metrics?${deskMetricsQuery()}`);
     if (desk.tab === 'revisions') extra.revisions = await api(`/api/revisions/deployment/${deskId(id)}`);
     if (serial !== desk.serial || desk.selected !== id || state.view !== 'applications') return;
     target.innerHTML = deskInspectorBody(item, extra);
+    if (desk.tab==='lookups') deskBindLookups(id,extra.lookups);
     if(desk.tab==='logs') {
       q('#deskLogSearch').oninput=event=>{deskLog.query=event.target.value;renderDeskLogs();};
       q('#deskLogLevel').onchange=event=>{deskLog.level=event.target.value;renderDeskLogs();};

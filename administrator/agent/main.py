@@ -157,6 +157,17 @@ class PythonAgent:
             if item.get('state') == 'STOPPED' and item.get('instances'):
                 await self._report(item, state='STOPPED', message='Workers stopped', health='PENDING')
             return
+        directory = self._deployment_dir(deployment_id)
+        lookup_path = directory / 'lookup-overrides.json'
+        if 'runtimeLookups' in item:
+            directory.mkdir(parents=True, exist_ok=True)
+            content = json.dumps(item['runtimeLookups']).encode()
+            if not lookup_path.exists() or lookup_path.read_bytes() != content:
+                temporary = lookup_path.with_suffix('.tmp')
+                temporary.write_bytes(content)
+                if os.name != 'nt':
+                    temporary.chmod(0o600)
+                temporary.replace(lookup_path)
         current = self.processes.get(deployment_id) or []
         revision = hashlib.sha256(json.dumps({
             'packageId': item.get('packageId'), 'environment': item.get('environment'),
@@ -185,6 +196,8 @@ class PythonAgent:
         environment = {**worker_environment(), 'MINA_DEPLOYMENT_ID': deployment_id,
                        'MINA_ENVIRONMENT': item['environment'], 'MINA_SECRET_FILE': str(secret_file),
                        'MINA_ENABLED_STARTERS': json.dumps(enabled), 'PYTHONUNBUFFERED': '1'}
+        if 'runtimeLookups' in item:
+            environment['MINA_LOOKUP_FILE'] = str(lookup_path)
         environment.update(application_environment({key: environment[key] for key in
             ('MINA_DEPLOYMENT_ID', 'MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_ENABLED_STARTERS')}))
         python = env_value('MINA_PYTHON_EXECUTABLE') or sys.executable
@@ -291,7 +304,10 @@ class PythonAgent:
                 if error.status != 409: raise
                 core.patch_namespaced_secret(secret_name, namespace, body)
         await asyncio.to_thread(apply_secret, agent_secret_name, {'agentKey': self.settings.key})
-        await asyncio.to_thread(apply_secret, runtime_secret_name, {'secrets.json': json.dumps(secret_values)})
+        runtime_files = {'secrets.json': json.dumps(secret_values)}
+        if 'runtimeLookups' in item:
+            runtime_files['lookup-overrides.json'] = json.dumps(item['runtimeLookups'])
+        await asyncio.to_thread(apply_secret, runtime_secret_name, runtime_files)
         enabled = [task for task, state in (item.get('starterStates') or {}).items() if state != 'STOPPED']
         common_env = [
             {'name': 'MINA_CONTROL_PLANE_URL', 'value': self.settings.control_plane_url},
@@ -301,6 +317,8 @@ class PythonAgent:
             {'name': 'MINA_ENVIRONMENT', 'value': item['environment']},
             {'name': 'MINA_ENABLED_STARTERS', 'value': json.dumps(enabled)},
         ]
+        if 'runtimeLookups' in item:
+            common_env.append({'name':'MINA_LOOKUP_FILE', 'value':'/run/mina/lookup-overrides.json'})
         common_env += [{'name': 'FABRIC_' + value['name'].removeprefix('MINA_'), 'value': value['value']} for value in common_env]
         shared_mount = {'name': 'application', 'mountPath': '/work'}
         auth_mount = {'name': 'agent-credential', 'mountPath': '/run/mina-agent', 'readOnly': True}

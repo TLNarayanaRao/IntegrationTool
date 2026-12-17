@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import ActivityIcon from "./ActivityIcon";
 import ViewportMenu from "./ViewportMenu";

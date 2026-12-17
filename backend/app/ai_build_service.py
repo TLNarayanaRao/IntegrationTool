@@ -185,8 +185,13 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         checked = _review_proposal(proposal, planned=bool(automation))
         if declared_rules:
             checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
-        inferred = [{'stage': stage, 'condition': condition, 'description': reason, 'location': location}
-                    for stage, condition, reason, location in declared_rules if location.endswith('(inferred rule)')]
+        # Inline rules precede workbook rules in each stage, including schema-qualified fields.
+        bound_rules = {stage: iter(entries) for stage, entries in stage_rules.items()}
+        inferred = []
+        for stage, condition, reason, location in declared_rules:
+            bound, _ = next(bound_rules[stage])
+            if location.endswith('(inferred rule)'):
+                inferred.append({'stage': stage, 'condition': bound, 'description': reason, 'location': location})
         if inferred:
             checked['inferredRules'] = inferred
         checked.setdefault('planningDecisions', []).append(graph_check)

@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, Field, model_validator
 
-from .models import CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask
+from .models import LookupResources, validate_lookup_resources, CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask
 
 FORMAT = 'mina-integration-library'
 PREFIX = 'mina-library-'
@@ -48,6 +48,7 @@ class LibraryRelease(BaseModel):
     tasks: list[TaskDefinition] = Field(default_factory=list, max_length=500)
     resources: list[SharedResource] = Field(default_factory=list, max_length=500)
     schemas: list[SchemaAsset] = Field(default_factory=list, max_length=500)
+    lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
     exports: dict[str, list[str]] = Field(default_factory=dict)
     settings: list[LibrarySetting] = Field(default_factory=list, max_length=500)
     dependencies: list[dict[str, str]] = Field(default_factory=list)
@@ -55,9 +56,12 @@ class LibraryRelease(BaseModel):
 
     @model_validator(mode='after')
     def validate_release(self):
-        if not any(self.exports.get(category) for category in ASSETS):
+        validate_lookup_resources(self.lookup_tables)
+        if set(self.exports.get('lookup_tables', [])) != set(self.lookup_tables):
+            raise ValueError('Library lookup selection does not match its tables.')
+        if not self.lookup_tables and not any(self.exports.get(category) for category in ASSETS):
             raise ValueError('Select at least one public task, connection, or schema.')
-        if self.exports.keys() - set(ASSETS):
+        if self.exports.keys() - set(ASSETS) - {'lookup_tables'}:
             raise ValueError('Invalid library export category.')
         for category in ASSETS:
             assets = getattr(self, category)
@@ -266,7 +270,8 @@ def summary(release: LibraryRelease) -> dict:
         'sha256': digest(release), 'dependencies': release.dependencies,
         'settings': [item.model_dump() for item in release.settings],
         'exports': {category: [{'id': asset.id, 'name': asset.name} for asset in getattr(release, category)
-                               if asset.id in release.exports.get(category, [])] for category in ASSETS},
+                               if asset.id in release.exports.get(category, [])] for category in ASSETS} | (
+            {'lookup_tables': [{'id': name, 'name': name} for name in release.lookup_tables]} if release.lookup_tables else {}),
     }
 
 
@@ -348,11 +353,16 @@ def read_archive(raw: bytes) -> LibraryRelease:
 
 
 def publish(project: Project, identity: str, name: str, version: str, description: str, exports: dict) -> LibraryRelease:
-    if exports.keys() - set(ASSETS):
+    names = sorted(set(exports.get('lookup_tables', [])))
+    if set(names) - project.lookup_tables.keys():
+        raise ValueError('Unknown project lookup table.')
+    if exports.keys() - set(ASSETS) - {'lookup_tables'}:
         raise ValueError('Invalid library export category.')
     selected = {category: set(exports.get(category, [])) for category in ASSETS}
     by_id = {category: {asset.id: asset for asset in getattr(project, category)} for category in ASSETS}
     public = {category: sorted(selected[category]) for category in ASSETS}
+    if names:
+        public['lookup_tables'] = names
     for category in ASSETS:
         if selected[category] - by_id[category].keys():
             raise ValueError(f'The selected {category} no longer exist in the project.')
@@ -452,6 +462,7 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
         asset.library_origin and asset.library_origin['alias'] == pin.alias for asset in [*tasks, *resources, *schemas]
     )]
     return LibraryRelease(id=identity, name=name, version=version, description=description, exports=public,
+                          lookup_tables={name: project.lookup_tables[name] for name in names},
                           tasks=[task.model_copy(update={'library_origin': None}) for task in tasks],
                           resources=[item.model_copy(update={'library_origin': None}) for item in resources],
                           schemas=[item.model_copy(update={'library_origin': None}) for item in schemas],
@@ -596,6 +607,7 @@ def pinned_project(project: Project, pins: list[LibraryPin]) -> Project:
     project = project.model_copy(deep=True)
     normalize_project_references(project)
     payload = project.model_dump()
+    payload.pop('library_lookup_tables', None)
     payload['libraries'] = [pin.model_dump() for pin in pins]
     for category in ASSETS:
         payload[category] = [asset for asset in payload[category] if not asset.get('library_origin')]
@@ -604,6 +616,7 @@ def pinned_project(project: Project, pins: list[LibraryPin]) -> Project:
 
 
 def materialize(project: Project) -> None:
+    project.library_lookup_tables = {}
     for category in ASSETS:
         setattr(project, category, [asset for asset in getattr(project, category) if not asset.library_origin])
     project.custom_functions = [function for function in project.custom_functions if not function.library_origin]
@@ -615,6 +628,8 @@ def materialize(project: Project) -> None:
         release = LibraryRelease.model_validate(pin.library)
         if digest(release) != pin.sha256:
             raise ValueError(f'Library {pin.alias!r} does not match its pinned checksum.')
+        for name, table in release.lookup_tables.items():
+            project.library_lookup_tables[f'{pin.alias}:{name}'] = table
         details = pin_info(pin)
         ids = {category: {asset.id: asset_id(pin.alias, asset.id) for asset in getattr(release, category)}
                for category in ASSETS}
@@ -776,7 +791,7 @@ def unbound_settings(project: Project, environment: str, task_id: str | None = N
 
 
 def broken_exports(previous: LibraryRelease, current: LibraryRelease) -> list[str]:
-    changes = []
+    changes = [f'Removed lookup table {name}' for name in previous.lookup_tables if name not in current.lookup_tables]
     def contracts(release):
         assets = {item.id: item for item in release.schemas}
         paths = {relative_schema_path(item.source_path or item.name): item.id for item in release.schemas}

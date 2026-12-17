@@ -1,8 +1,6 @@
 import {useMemo, useState} from 'react';
 
 type Table = Record<string, unknown>;
-type Tables = Record<string, Table>;
-type Props = {tables: Tables; disabled: boolean; onSave: (tables: Tables) => void};
 const hasKey = (table: Table, key: string) => Object.prototype.hasOwnProperty.call(table, key);
 
 function typedValue(raw: string, type: string) {
@@ -15,15 +13,16 @@ function typedValue(raw: string, type: string) {
   throw new Error(type === 'boolean' ? 'Enter true or false.' : 'Enter a valid number. Keep large identifiers as text.');
 }
 
-function Entries({name, table, save}: {name: string; table: Table; save: (table: Table) => void}) {
+export function Entries({name, table, save}: {name: string; table: Table; save: (table: Table) => void}) {
   const [filter, setFilter] = useState(''), [limit, setLimit] = useState(20);
   const [key, setKey] = useState(''), [value, setValue] = useState(''), [type, setType] = useState('text');
+  const [parts,setParts] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [paste, setPaste] = useState(''), [error, setError] = useState('');
   const rows = useMemo(() => Object.entries(table).filter(([k,v]) =>
     !filter || (k + ' ' + JSON.stringify(v)).toLowerCase().includes(filter.toLowerCase())), [table, filter]);
   function clear() {
-    setEditing(null); setKey(''); setValue(''); setError('');
+    setParts([]); setEditing(null); setKey(''); setValue(''); setError('');
   }
   function commit(bulk: boolean) {
     try {
@@ -39,13 +38,22 @@ function Entries({name, table, save}: {name: string; table: Table; save: (table:
           Object.defineProperty(next, code, {value: typedValue(text, type), enumerable: true, configurable: true, writable: true});
         } catch (e) { throw new Error(prefix + (e as Error).message); }
       });
+      if (Object.keys(next).length > 5000) throw new Error('A table layer supports up to 5,000 entries.');
       save(next); clear(); setFilter(''); if (bulk) setPaste('');
     } catch (e) { setError((e as Error).message); }
   }
   return <>
     <div className="lookup-controls">
-      <label>Key<input value={key} onChange={e=>setKey(e.target.value)}/></label>
-      <label>Value<input value={value} onChange={e=>setValue(e.target.value)}/></label>
+      <button type="button" onClick={()=>{setParts(parts.length ? [] : [key,'']);setKey('');}}>{parts.length?'Use a single key':'Use multiple keys'}</button>
+      {parts.map((part,i)=><label key={i}>Part {i+1}<input value={part} onChange={e=>{
+        const next=parts.map((p,index)=>i===index?e.target.value:p);
+        setParts(next);setKey(JSON.stringify(next));
+      }}/></label>)}
+      {!!parts.length && <button type="button" onClick={()=>{setParts([...parts,'']);setKey('');}}>Add key part</button>}
+    </div>
+    <div className="lookup-controls">
+      <label>Key<input readOnly={!!parts.length} value={key} onChange={e=>{setError('');setKey(e.target.value)}}/></label>
+      <label>Value<input value={value} onChange={e=>{setError('');setValue(e.target.value)}}/></label>
       <label>Value type<select value={type} onChange={e=>setType(e.target.value)}>
         <option value="text">Text</option><option value="number">Number</option><option value="boolean">Boolean</option>
       </select></label>
@@ -64,30 +72,9 @@ function Entries({name, table, save}: {name: string; table: Table; save: (table:
     <div className="lookup-entries">{rows.slice(0,limit).map(([code,v])=><div key={code}>
       <code>{code}</code><span>{JSON.stringify(v)}</span>
       <button type="button" disabled={!['string','number','boolean'].includes(typeof v) || /[\r\n]/.test(code+v)}
-        onClick={()=>{setKey(code);setValue(String(v));setType(typeof v === 'string'?'text':typeof v);setEditing(code);setError('');}}>Edit</button>
+        onClick={()=>{setParts([]);setKey(code);setValue(String(v));setType(typeof v === 'string'?'text':typeof v);setEditing(code);setError('');}}>Edit</button>
       <button type="button" onClick={()=>{const next={...table};delete next[code];save(next);if (editing===code) clear();}}>Remove</button>
     </div>)}</div>
     {rows.length > limit && <button type="button" onClick={()=>setLimit(limit+20)}>Show 20 more</button>}
   </>;
-}
-
-export default function LookupTableEditor({tables, disabled, onSave}: Props) {
-  const names = Object.keys(tables);
-  const [selected, setSelected] = useState(''), [draft, setDraft] = useState('');
-  const active = names.includes(selected) ? selected : names[0];
-  const name = draft.trim();
-  const valid = /^[a-z_][\w.-]*$/i.test(name) && !hasKey(tables,name);
-  return <fieldset className="lookup-editor" disabled={disabled}>
-    <legend>Code translations</legend>
-    {disabled && <p>Save or discard your JSON edits first.</p>}
-    <div className="lookup-controls">
-      {!!names.length && <label>Lookup table<select value={active} onChange={e=>setSelected(e.target.value)}>
-        {names.map(n=><option key={n} value={n}>{n}</option>)}
-      </select></label>}
-      <label>New table name<input placeholder="Countries" value={draft} onChange={e=>setDraft(e.target.value)}/></label>
-      <button type="button" disabled={!valid} onClick={()=>{onSave({...tables,[name]:{}});setSelected(name);setDraft('');}}>Create table</button>
-    </div>
-    {name && !valid && <p role="alert">{hasKey(tables,name) ? 'This table already exists.' : 'Start with a letter or underscore. Use letters, digits, underscores, dots or hyphens.'}</p>}
-    {active && <Entries key={active} name={active} table={tables[active]} save={table=>onSave({...tables,[active]:table})}/>}
-  </fieldset>;
 }

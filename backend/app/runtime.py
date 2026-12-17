@@ -1,15 +1,16 @@
 from __future__ import annotations
-import ast, asyncio, copy, csv, ftplib, gzip, hashlib, importlib.util, io, json, logging, math, os, re, shlex, shutil, sqlite3, sys, threading, traceback, uuid
-from datetime import datetime, timezone, timedelta
+import ast, asyncio, copy, hashlib, importlib.util, json, logging, math, os, re, shlex, sqlite3, sys, threading, traceback, uuid
+from datetime import datetime, timezone
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 from weakref import WeakValueDictionary
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
 from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
 from .flow_intake import next_cron_time
-from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, resolve_loop_focus, validate_output, execute_async as execute_mapping_async
+from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, resolve_loop_focus, execute_async as execute_mapping_async
 from .script_transform import ScriptTransformError
 from .transform_engine import execute_activity_async as execute_transform_activity
 from .sap import sap_adapter
@@ -18,13 +19,14 @@ from .jdbc import jdbc_adapter
 from .amqp import amqp_adapter, receive_message as receive_amqp_message
 from .java_bridge import JavaBridgeError, execute_jms, close_jms_senders, start_jms_listener, settle_jms_delivery
 from .mapping_literals import mapped_boundary, merge_mapped_input, parse_literal
-from .mapper import active_mapping_rules
+from .runtime_lookups import snapshot as lookup_snapshot
+from .mapper import LookupIndex, active_mapping_rules
 from .xml_names import translate_xml_order
 from .retry_policy import ActivityCircuits, CircuitPlan, RetryPlan, outbound_activity, payload_text, resolve_advanced_settings
 from .http_transport import request as http_request, merged as merge_http_config
 from .message_state import operate as mediation_operation
 from .observability import inject_messaging, instrument, messaging_carrier, trace_fields
-from .google_pubsub import client_configuration as pubsub_client_configuration, create_client as create_pubsub_client, project_id as pubsub_project_id, publisher_batch_delay
+from .google_pubsub import create_client as create_pubsub_client, project_id as pubsub_project_id, publisher_batch_delay
 from .time_utils import log_timestamp
 from .data_formats import DataFormats
 from .faults import MinaFault, configured_fault
@@ -507,7 +509,7 @@ class WorkflowRuntime(DataFormats):
             raise MinaFault(f'{group.name}: route timeout must be finite and nonnegative', fault_type='GROUP_VALIDATION')
 
         async def run_route(entry, body, payload, index, item=False):
-            branch = {**snapshot, 'vars': {**snapshot['vars']}, '_jobVariables': ctx.get('_jobVariables'),
+            branch = {**snapshot, '_lookupOverrides': ctx.get('_lookupOverrides'), 'vars': {**snapshot['vars']}, '_jobVariables': ctx.get('_jobVariables'),
                       '_applicationVariables': ctx.get('_applicationVariables'), '_variableEnvironment': ctx.get('_variableEnvironment')}
             branch['_iterationFocus'] = dict(ctx.get('_iterationFocus', {}))
             if item:
@@ -704,7 +706,7 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None, lookup_overrides=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
@@ -773,6 +775,10 @@ class WorkflowRuntime(DataFormats):
             entry = activity_by_id.get(entry_activity_id)
             self.track_delivery(delivery_scope, event_output, managed=bool(entry and entry.config.get('confirmOnSuccess')))
         try:
+            if lookup_overrides is None:
+                lookup_overrides = (branch_context or {}).get('_lookupOverrides')
+            context['_lookupOverrides'] = (lookup_snapshot(project, context['context']['environment'])
+                                           if lookup_overrides is None else lookup_overrides)
             if branch_context is None:
                 context['vars'] = initial_task_variables(process, getattr(project, 'schemas', ()))
             group_plans = self.compile_groups(process)
@@ -1187,14 +1193,40 @@ class WorkflowRuntime(DataFormats):
         return {key: value if key in {'idocCatalog', 'selectedIdoc'} and isinstance(value, (list, dict))
                 else self.resolve(value, ctx) for key, value in settings.items()}
 
+    @staticmethod
+    def lookup_scope(ctx):
+        if '_lookupTables' in ctx:
+            return ctx['_lookupTables']
+        project = ctx.get('project')
+        environment = (ctx.get('context') or {}).get('environment') or getattr(project, 'active_environment', 'local')
+        origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
+        tables = {}
+        for name, layers in getattr(project, 'lookup_tables', {}).items():
+            tables[name] = LookupIndex(layers['*'])
+            tables[name].update(layers.get(environment, {}))
+            tables[name].update(copy.deepcopy(ctx.get('_lookupOverrides', {}).get(name, {})))
+        for name, layers in getattr(project, 'library_lookup_tables', {}).items():
+            tables[name] = LookupIndex(layers['*'])
+            tables[name].update(layers.get(environment, {}))
+            alias, _, short = name.partition(':')
+            if alias == origin.get('alias'):
+                tables[short] = tables[name]
+        # A job owns its snapshot. Concurrent jobs, profiles and projects never share mutable state.
+        ctx['_lookupTables'] = tables
+        return tables
+
     def resolve_activity_config(self, activity: Activity, ctx: dict):
         # Resolve environment, input, variable, and previous-output expressions in every activity field.
         literal_keys = {'script', 'libraries', 'outputs', 'sourceSchema', 'mappings', 'inputMappings', 'targetSchema', 'targetSchemaText', 'sourceSchemaText', 'schemaText', 'interfaceSchemaText', 'lookupTables', 'testCases', 'templateHistory', 'customFunctions', 'contractBaseline', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'sourceCoercions'}
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
-        # Keep tables private to this activity, including nested input mappings.
-        local = {**ctx, '_lookupTables': activity.config['lookupTables']} if activity.config.get('lookupTables') else ctx
+        tables = self.lookup_scope(ctx)
+        if activity.config.get('lookupTables'):
+            tables = {**tables, **activity.config['lookupTables']}
+        local = {**ctx, '_lookupTables': tables}
         cfg = resolve_settings({key: value for key, value in activity.config.items() if key not in literal_keys | {'advanced', 'errorPolicy'}}, local)
         cfg.update({key: value for key, value in activity.config.items() if key in literal_keys})
+        if tables and activity.type in ('mapper', 'transform', 'ai_transform'):
+            cfg['lookupTables'] = tables
         if activity.type == 'http' and cfg.get('operation') == 'write_precondition':
             # HTTP entity tags include their quotes. The expression resolver
             # otherwise treats a strong tag as a quoted string literal.
@@ -1687,6 +1719,7 @@ class WorkflowRuntime(DataFormats):
                                   jms_sender_scope=metadata.get('debugSessionId') or metadata.get('jmsSenderScope'),
                                   environment=metadata.get('environment'), debug_session_id=metadata.get('debugSessionId'),
                                   delivery_scope=None if cfg.get('spawn') else ctx.get('_deliveryScope'),
+                                  lookup_overrides=ctx.get('_lookupOverrides'),
                                   job_variables=None if cfg.get('spawn') else ctx.setdefault('_jobVariables', {}),
                                   application_variables=ctx.get('_applicationVariables'), variable_environment=ctx.get('_variableEnvironment'))
             if cfg.get('spawn'):
@@ -2643,7 +2676,7 @@ class WorkflowRuntime(DataFormats):
             if len(args) != len(definition.parameters): raise RuntimeError(f'Custom function {function_name!r} expects {len(definition.parameters)} arguments, received {len(args)}')
             bindings = dict(zip(('$' + parameter for parameter in definition.parameters), args))
             return self.evaluate_function_expression(definition.expression, ctx, bindings, depth + 1, condition_paths=condition_paths)
-        try: return apply_function(name, args[0] if args else None, args[1:], lookup_tables=ctx.get('_lookupTables'))
+        try: return apply_function(name, args[0] if args else None, args[1:], lookup_tables=self.lookup_scope(ctx))
         except (TypeError, ValueError, IndexError) as exc: raise RuntimeError(str(exc)) from exc
 
     def resolve(self, value, ctx):

@@ -372,7 +372,7 @@ class HostedAPIDocs:
     async def handle(self,scope,send):
         path=scope['path']
         if not self.enabled or path not in (DOCS_PATH,DOCS_PATH+'/',SPEC_PATH,POSTMAN_PATH) and not path.startswith(DOC_PREFIX+'/assets/'):return False
-        from .http_transport import authorize,HTTPFault,boolean
+        from .http_transport import authorize,HTTPFault
         import asyncio
         headers=[(b'cache-control',b'no-store'),(b'x-content-type-options',b'nosniff')]
         status=200;content_type='application/json';body=b''

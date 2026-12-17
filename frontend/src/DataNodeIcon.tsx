@@ -1,4 +1,3 @@
-import React from "react";
 import { Waypoints } from "lucide-react";
 
 export default function DataNodeIcon({ className = "" }: { className?: string }) {

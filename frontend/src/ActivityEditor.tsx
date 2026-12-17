@@ -14,7 +14,7 @@ import type { SharedVariable, TaskVariable } from "./TaskVariablesDialog";
 import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { synchronousGroupDataEdges } from "./groupDesigner";
 import { bindSharedVariableConfig, isSharedVariableActivity, legacySharedVariableScope, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
-import TransformationTools from "./TransformationTools";
+import TransformationTools, {mappingTestSettings} from "./TransformationTools";
 import TransformerFeatures, {TransformStreamEditor} from "./TransformerFeatures";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -54,7 +54,7 @@ import DataNodeIcon from "./DataNodeIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityReferenceName, newStudioId, resolveWorkspaceSubtask } from "./studioObjectName";
 import { functionExpression, mapperFunctionCatalog, mapperFunctionCategories } from "./mapper-functions";
-import LookupTableEditor from "./LookupTableEditor";
+import {useLookups} from "./LookupResources";
 const Braces = DataNodeIcon;
 
 export { activityReferenceName };
@@ -168,7 +168,12 @@ function httpRequestFields(output = false): DataField[] {
     ...["requestEntityProcessing","sendBodyMode","successStatusCodes"].map(name => field(`Config.${name}`))]),...headers,...mime];
 }
 
-function httpInputMappings(config: any): any {
+function httpInputMappings(config: any, defaults: Field[] = []): any {
+  // Keep configured defaults separate from explicit mappings when editing the request tree.
+  if (defaults.length) {
+    config = {...config};
+    for (const field of defaults) delete config[field.key];
+  }
   const customRoot = "RestInputRequest.CustomHeaders";
   const legacyRoot = "RestInputRequest.Headers.DynamicHeaders";
   const saved = Object.entries(config.inputMappings || {});
@@ -553,7 +558,8 @@ export function activityContract(n: any): Contract {
         settings.push({ ...f("jsonLayout", "JSON file layout", "select"), options: ["Array", "JSON Lines"] });
       }
       return {
-        configuration: [path, ...settings],
+        configuration: [path, ...settings, f("batchSize", "Maximum records per batch", "number"),
+          f("maxBatchBytes", "Maximum record bytes per batch", "number"), f("maxRecordBytes", "Maximum bytes per record", "number")],
         input: [d("path", "Filename", "string", true), d("batchSize", "Maximum records per batch", "integer"),
           d("maxBatchBytes", "Maximum record bytes per batch", "integer"),
           d("maxRecordBytes", "Maximum bytes per record", "integer"), d("restartReader", "Restart from beginning", "boolean")],
@@ -577,7 +583,7 @@ export function activityContract(n: any): Contract {
       delete: [path, f("recursive", "Remove non-empty directory recursively", "boolean"), f("ignoreMissing", "Ignore missing file", "boolean")],
       rename: [...common, f("destination", "To filename"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean")],
       copy: [...common, f("destination", "Destination filename / directory"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean"), f("preserveAttributes", "Preserve file attributes", "boolean")],
-      compare_content: [path],
+      compare_content: [path, f("comparisonPath", "Comparison file path")],
       checksum: [path, { ...f("checksumAlgorithm", "Checksum algorithm", "select"), options: ["SHA-256", "SHA-384", "SHA-512"] },
         f("failOnChecksumMismatch", "Fail on checksum mismatch", "boolean", "Requires an expected checksum on the Input tab. Routes mismatches through the error transition.")],
       mkdir: [...common, f("createDirectories", "Create missing parent directories", "boolean"),
@@ -768,11 +774,28 @@ export function activityContract(n: any): Contract {
     };
   if (n.type === "http" || (n.type === "rest" && op === "invoke"))
     return {
-      configuration: op === "write_precondition" ? [] : [
+      configuration: op === "write_precondition" ? [
+        f("currentETag", "Current ETag"), f("currentLastModified", "Current Last-Modified"),
+        f("representationExists", "Representation exists", "boolean"),
+        f("requireWritePrecondition", "Require a write precondition", "boolean"),
+      ] : [
         {
           ...f("resourceId", "HTTP shared connection", "resource"),
           resourceType: "http",
         },
+        f("url", "Request URI"), f("socketTimeoutMs", "Socket timeout (ms)", "number"),
+        f("activityTimeoutSeconds", "Activity timeout (seconds)", "number"),
+        ...(["sse_read", "websocket_exchange"].includes(op) ? [
+          f("maxEvents", "Maximum events", "number"), ...(op === "sse_read" ? [f("lastEventId", "Last event ID")] : []),
+        ] : [
+          f("method", "HTTP method"), f("accept", "Accept"), f("contentType", "Content type", "mediaType"),
+          f("followRedirects", "Follow redirects", "boolean"), f("raiseForStatus", "Fail on unsuccessful status", "boolean"),
+          f("successStatusCodes", "Successful status codes"),
+          f("openApiDocument", "OpenAPI document", "textarea"), f("operationId", "Operation ID"),
+          f("openApiBaseUrl", "OpenAPI base URL"),
+          f("requestSchema", "Request schema", "schema"), f("validateRequest", "Validate request", "boolean"),
+          f("responseSchema", "Response schema", "schema"), f("validateResponse", "Validate response", "boolean"),
+        ]),
       ],
       input: ["sse_read","websocket_exchange","write_precondition"].includes(op) ? [
         ...httpRequestFields().filter(field => {
@@ -965,7 +988,7 @@ export function activityContract(n: any): Contract {
     ],
   };
   if (n.type === "jdbc" && op === "metadata") return {
-    configuration: [{...f("resourceId", "JDBC shared connection", "resource"), resourceType:"jdbc", required:true}],
+    configuration: [{...f("resourceId", "JDBC shared connection", "resource"), resourceType:"jdbc", required:true}, f("schema", "Schema override")],
     input: [d("schema", "Schema override (defaults to the shared connection)")],
     output: [d("driver","Database driver"),d("tables","Tables and views","array"),
       d("tables.schema","Database schema"),d("tables.name","Table name"),d("tables.type","Object type"),
@@ -1061,7 +1084,7 @@ export function activityContract(n: any): Contract {
   if (n.type === "avro") {
     const parsing = op === "parse";
     return {
-      configuration: [],
+      configuration: parsing ? [] : [{...f("avroCodec", "Container compression", "select", "Use deflate for compressed containers or null for uncompressed containers and single values."), options:["null", "deflate"]}],
       input: [
         ...(parsing ? [d("avroBytes", "Avro data", "base64", false, "Map base64 data or a binary output from a previous activity. If omitted, reads the previous output.")]
           : [d("value", "Value or records", "json", false, "Map a value for datum mode or an array of records for container mode. If omitted, uses the previous output.")]),
@@ -1177,7 +1200,7 @@ export function activityContract(n: any): Contract {
       : n.type === "flat" ? [f("lineEnding", "Custom line ending", "text", "Map a custom line ending when no line separator is selected."), f("skipBlankLines", "Skip blank records", "boolean")] : [];
     const runtime = [...fields.filter(field => !design.has(field.key)), ...extra];
     return {
-      configuration: fields.filter(field => design.has(field.key) || field.type === "boolean"),
+      configuration: [...fields, ...extra],
       input: [...input, ...runtime.map(field => d(`formatOptions.${field.key}`, field.label,
         field.type === "number" ? "integer" : field.type === "boolean" ? "boolean" : ["fieldPaths","recordLayouts","wholeFileRules"].includes(field.key) ? "object" : "string", false,
         field.options ? `Allowed values: ${field.options.join(", ")}.` : field.help))],
@@ -1258,8 +1281,8 @@ export function activityContract(n: any): Contract {
       registry = [f("useRegistry", "Use Schema Registry", "boolean"), f("schemaRegistryUrl", "Schema Registry URL"), f("keySchemaSubject", "Key schema subject : version"), f("valueSchemaSubject", "Value schema subject : version")],
       serialization = [{ ...f("keySerializer", "Key serializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, { ...f("valueSerializer", "Value serializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, ...registry],
       consumerSerialization = [{ ...f("keyDeserializer", "Key deserializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, { ...f("valueDeserializer", "Value deserializer", "select"), options: ["String", "Byte Array", "Avro Schema", "JSON"] }, ...registry],
-      consumer = [resource, { ...f("groupId", "Consumer group ID"), propertyBrowse: true }, { ...f("topic", "Topic names", "text", "Separate multiple topic names with semicolons."), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partitions", "boolean"), f("partitionIds", "Partition IDs / ranges"), f("consumerCount", "Consumer count", "number"), ...consumerSerialization, { ...f("acknowledgeMode", "Acknowledgement mode", "select"), options: ["Auto", "Manual"] }, f("enableAutoCommit", "Enable auto commit", "boolean"), f("autoOffsetReset", "Auto offset reset", "select"), f("fetchMinBytes", "Fetch minimum bytes", "number"), f("maxPollRecords", "Maximum poll records", "number"), f("sessionTimeoutMs", "Session timeout (ms)", "number"), f("heartbeatIntervalMs", "Heartbeat interval (ms)", "number"), f("additionalProperties", "Additional consumer properties (JSON)", "textarea")],
-      producer = [resource, { ...f("topic", "Topic name"), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partition", "boolean"), f("partitionId", "Partition ID", "number"), ...serialization, f("waitForDelivery", "Wait for broker confirmation", "boolean", "Off uses Kafka's persistent buffered producer for maximum throughput. Enable only when this activity must return the broker partition and offset."), { ...f("acks", "Acknowledgements", "select"), options: ["0", "1", "all"] }, { ...f("compressionType", "Compression type", "select"), options: ["none", "gzip", "snappy", "lz4", "zstd"] }, f("retries", "Producer retries", "number"), f("bufferMemory", "Buffer memory (bytes)", "number"), f("batchSize", "Batch size", "number"), f("lingerMs", "Linger (ms)", "number"), f("maxRequestSize", "Maximum request size", "number"), f("transactionalId", "Transactional ID"), f("enableIdempotence", "Enable idempotence", "boolean"), f("additionalProperties", "Additional producer properties (JSON)", "textarea")];
+      consumer = [resource, { ...f("groupId", "Consumer group ID"), propertyBrowse: true }, { ...f("topic", "Topic names", "text", "Separate multiple topic names with semicolons."), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partitions", "boolean"), f("partitionIds", "Partition IDs / ranges"), f("consumerCount", "Consumer count", "number"), ...consumerSerialization, { ...f("acknowledgeMode", "Acknowledgement mode", "select"), options: ["Auto", "Manual"] }, f("enableAutoCommit", "Enable auto commit", "boolean"), { ...f("autoOffsetReset", "Auto offset reset", "select"), options: ["earliest", "latest", "error"] }, f("fetchMinBytes", "Fetch minimum bytes", "number"), f("maxPollRecords", "Maximum poll records", "number"), f("sessionTimeoutMs", "Session timeout (ms)", "number"), f("heartbeatIntervalMs", "Heartbeat interval (ms)", "number"), f("additionalProperties", "Additional consumer properties (JSON)", "textarea")],
+      producer = [resource, { ...f("topic", "Topic name"), propertyBrowse: true }, f("assignCustomPartition", "Assign custom partition", "boolean"), f("partitionId", "Partition ID", "number"), ...serialization, f("waitForDelivery", "Wait for broker confirmation", "boolean", "Off uses Kafka's persistent buffered producer for maximum throughput. Enable only when this activity must return the broker partition and offset."), { ...f("acks", "Acknowledgements", "select"), options: ["all", "1", "0"] }, { ...f("compressionType", "Compression type", "select"), options: ["none", "gzip", "snappy", "lz4", "zstd"] }, f("retries", "Producer retries", "number"), f("bufferMemory", "Buffer memory (bytes)", "number"), f("batchSize", "Batch size", "number"), f("lingerMs", "Linger (ms)", "number"), f("maxRequestSize", "Maximum request size", "number"), f("transactionalId", "Transactional ID"), f("enableIdempotence", "Enable idempotence", "boolean"), f("additionalProperties", "Additional producer properties (JSON)", "textarea")];
     const configs: Record<string, Field[]> = {
       send: producer,
       publish: producer,
@@ -1286,7 +1309,7 @@ export function activityContract(n: any): Contract {
     return {
       configuration: receiving ? [resource, f("projectId", "Project ID override"), f("subscription", "Subscription ID"), f("maxMessages", "Maximum message fetch count", "number"), { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: ["Auto", "Client"] }, f("receiveTimeout", "Receive timeout (seconds)", "number"), f("sequenceKey", "Sequence key expression"), f("customJobId", "Custom job ID expression")] : [resource, f("projectId", "Project ID override"), f("topic", "Topic ID"), f("orderingKey", "Ordering key"), f("waitForDelivery", "Wait for Google confirmation", "boolean", "Off queues through the persistent batched gRPC publisher for maximum throughput. Enable only when the flow requires Google's message ID."), f("publishTimeout", "Publish timeout (seconds)", "number"), f("batchMaxMessages", "Batch maximum messages", "number"), f("batchMaxBytes", "Batch maximum bytes", "number"), f("batchDelayThresholdMilliseconds", "Batch delay threshold (ms)", "number")],
       input: receiving ? [] : [d("data", "Message data", "string|binary", true, "Data or at least one attribute is required."), d("attributes", "Message attributes", "object"), d("topic", "Dynamic Topic ID")],
-      output: receiving ? [d("MessageID", "Google message ID"), d("PublishTime", "Publish time", "dateTime"), d("Data", "Message data"), d("Attributes", "Message attributes", "object"), d("AckID", "Client acknowledgement handle")] : [d("TopicName", "Published topic name"), d("MessageID", "Google or local queued message ID"), d("providerMessageId", "Google message ID when confirmation is enabled"), d("queued", "Accepted by local publisher", "boolean"), d("deliveryConfirmed", "Confirmed by Google", "boolean"), d("publishLatencyMs", "Activity enqueue latency (ms)", "number")],
+      output: receiving ? [d("MessageID", "Google message ID"), d("PublishTime", "Publish time", "dateTime"), d("Data", "Message data"), d("Attributes", "Message attributes", "object"), d("AckID", "Client acknowledgement handle"), d("ackId", "Acknowledgement handle"), d("messages", "Received messages", "array"), d("count", "Message count", "integer")] : [d("TopicName", "Published topic name"), d("MessageID", "Google or local queued message ID"), d("providerMessageId", "Google message ID when confirmation is enabled"), d("queued", "Accepted by local publisher", "boolean"), d("deliveryConfirmed", "Confirmed by Google", "boolean"), d("publishLatencyMs", "Activity enqueue latency (ms)", "number")],
       errors: receiving ? [{ type: "GooglePubSubPluginException", description: "The subscriber could not receive or acknowledge the message." }, { type: "GooglePubSubConnectionException", description: "The Google Pub/Sub connection is unavailable." }] : [{ type: "GooglePublisherException", description: "The message could not be published." }, { type: "GooglePubSubConnectionException", description: "The Google Pub/Sub connection is unavailable." }, { type: "PublisherInvalidInputException", description: "Publisher requires message data or at least one attribute." }],
     };
   }
@@ -1325,13 +1348,15 @@ export function activityContract(n: any): Contract {
       ],
       idoc_acknowledgment: [
         resource,
+        f("functionName", "Acknowledgment RFC"),
         f("status", "SAP IDoc status"),
         f("successMessage", "Success message"),
         f("errorMessage", "Error message"),
       ],
       idoc_confirmation: [
         resource,
-        f("confirmationMode", "Confirmation mode", "select"),
+        f("confirmationMode", "Confirmation mode"),
+        f("status", "SAP IDoc status"),
         f("destination", "Confirmation destination"),
         f("functionName", "Confirmation RFC"),
       ],
@@ -1599,7 +1624,7 @@ export function activityContract(n: any): Contract {
       ],
       input: [
         d("message", "Message expression"),
-        d("payload", "Payload text", "string", false, "Map a value or enter a text/expression; objects are rendered into the log as structured JSON."),
+        d("payload", "Payload", "any", false, "Map a value or enter a text/expression; objects are rendered into the log as structured JSON."),
       ],
       output: [d("payload", "Unchanged payload", "object")],
       errors: [
@@ -1680,7 +1705,11 @@ export function activityContract(n: any): Contract {
     const entryPath = d("entries.entryPath", "Relative entry path", "string", pack, "Use forward slashes for nested paths.");
     const entryBytes = d("entries.binaryContent", "Base64 file content", "base64", false, "Map Base64 bytes. When packing, map either text or Base64 for each entry.");
     return {
-      configuration: [],
+      configuration: [
+        ...(pack ? [f("payloadCompressionLevel", "Compression level (0–9)", "number")] : []),
+        f("maxArchiveEntries", "Maximum archive entries", "number"),
+        f("maxPayloadInputBytes", "Maximum input bytes", "number"), f("maxPayloadOutputBytes", "Maximum output bytes", "number"),
+      ],
       input: [
         ...(pack ? [entries, entryPath, d("entries.textContent", "UTF-8 text content", "string"), entryBytes,
           d("payloadCompressionLevel", "Compression level (0–9)", "integer", false, "Zero stores files without compression. The default is six.")]
@@ -1717,7 +1746,8 @@ export function activityContract(n: any): Contract {
     ];
     const base64 = !compress || n.config.payloadSourceFormat === "Base64";
     return {
-      configuration,
+      configuration: [...configuration, ...(compress ? [f("payloadCompressionLevel", "Compression level (0–9)", "number")] : []),
+        f("maxPayloadInputBytes", "Maximum input bytes", "number"), f("maxPayloadOutputBytes", "Maximum output bytes", "number")],
       input: [
         d("payload", base64 ? "Payload (Base64)" : "Payload text", base64 ? "base64" : "string", true),
         d("maxPayloadInputBytes", "Maximum input bytes", "integer"),
@@ -2174,11 +2204,6 @@ function runtimeMappableInputs(node: any, contract: Contract): DataField[] {
   return [...inputs, ...jdbcParameters, ...dynamic];
 }
 
-function isActivityInputSetupField(type: string, field: Field) {
-  return (type !== "catch" || field.key !== "errorType") &&
-    ["text", "textarea", "number", "artifact", "schema", "requestParameters", "mediaType", "mediaTypes"].includes(field.type || "text");
-}
-
 const isParseRender = (node: any) => ["xml", "json", "flat"].includes(node.type);
 
 function formatInputMappings(config: any, contract: Contract) {
@@ -2256,18 +2281,20 @@ function DocumentationStructure({ title, fields }: { title: string; fields: Data
 
 function ActivityDocumentation({ node, contract }: { node: any; contract: Contract }) {
   const [help,setHelp] = useState<(typeof mapperFunctionCatalog)[number]>();
-  const setupFields = contract.configuration.filter(field => isActivityInputSetupField(node.type, field));
-  const configurationFields = contract.configuration.filter(field => !isActivityInputSetupField(node.type, field));
+  const configurationFields = contract.configuration;
   const doc = activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : ["http", "basic"].includes(node.type) && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
     summary: `Executes the ${node.name} activity on the current task path.`,
-    behavior: "Choose resources and operation options in Configuration. Edit defaults or supply runtime field mappings in Input.",
+    behavior: "Choose resources, schemas and defaults in Configuration. Use Input to map runtime values.",
   };
   return <div className="activity-tab activity-documentation">
     <header><BookOpen/><span><h2>{node.name}</h2><small>{node.type} / {node.config?.operation || "default"}</small></span><a href={`/help/index.html#activity-${String(node.type).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${String(node.config?.operation || "default").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`} target="_blank" rel="noreferrer"><BookOpen/> Full activity reference and PDF</a></header>
     <section><h3>Purpose</h3><p>{doc.summary}</p><p>{doc.behavior}</p></section>
     {node.type === "jdbc" && <section className="jdbc-documentation"><h3>Prepared SQL examples</h3><p>Use named parameters in the SQL editor. Each <code>:name</code> is automatically created as a typed field under <b>Input → parameters</b>.</p><pre>{`SELECT id, customer_name, status\nFROM orders\nWHERE status = :status AND created_at >= :fromDate;\n\nUPDATE orders SET status = :status WHERE id = :orderId;`}</pre><p>Choose the JDBC datatype beside every derived parameter. Runtime mappings and constants are converted to that datatype before the prepared statement is executed.</p></section>}
-    {([["Configuration reference", configurationFields], ["Input defaults and setup", setupFields]] as const).map(([title, fields]) =>
-      fields.length > 0 && <section key={title}><h3>{title}</h3><div className="documentation-fields">{fields.map(field => <article key={field.key}><b>{field.label}{field.required && " *"}</b><code>{field.type || "text"}</code><p>{field.help || `Sets the ${field.label.toLowerCase()} used by this activity.`}</p></article>)}</div></section>)}
+    {configurationFields.length > 0 && <section><h3>Configuration reference</h3>
+      <div className="documentation-fields">{configurationFields.map(field =>
+        <article key={field.key}><b>{field.label}{field.required && " *"}</b><code>{field.key}</code>
+          <p>{field.help || `Sets the ${field.label.toLowerCase()} used by this activity.`}</p></article>)}</div>
+    </section>}
     <DocumentationStructure title="Input contract" fields={runtimeMappableInputs(node, contract)}/>
     <DocumentationStructure title="Output contract" fields={contract.output}/>
     <section><h3>Errors and runtime policy</h3><div className="documentation-errors">{contract.errors.map((error) => <article key={error.type}><code>{error.type}</code><span>{error.description}</span></article>)}</div><p>Use the Errors tab to choose propagate, continue, or transition handling. The Advanced tab controls automatic payload logging and retry behavior for outbound calls.</p></section>
@@ -2513,7 +2540,6 @@ export default function ActivityEditor({
   const nameField = <ActivityNameField key={node.id} node={node} task={task} update={update}/>;
   const configurationFields = node.type === "timer" ? [] : contract.configuration.filter(field =>
     (!(node.type === "call_task" && field.key === "dynamicTaskId")) && (!field.when || field.when(derivedConfiguration)));
-  const usesInputSetup = (field: Field) => isActivityInputSetupField(node.type, field);
   const renderConfigurationFields = (fields: Field[]) => fields.map((field) => field.type === "dataFormat" ? (
             <label key={field.key}>{field.label}
               <select value={cfg.dataFormatId || ""} onChange={event => {
@@ -2598,7 +2624,7 @@ export default function ActivityEditor({
               key={field.key}
               field={node.type === "catch" && field.key === "errorType" ? { ...field, type: "select", options: ["", ...exceptionTypes] } : field}
               value={derivedConfiguration[field.key] ?? (field.type === "methods" ? cfg.method || "POST" :
-                ((["validateRequest", "validateResponse"].includes(field.key) && derivedConfiguration.openApiDocument)
+                (["representationExists", "raiseForStatus"].includes(field.key) || (["validateRequest", "validateResponse"].includes(field.key) && derivedConfiguration.openApiDocument)
                   || (node.type === "json" && cfg.schemaType === "XSD" && ["validateOutput", "validateInput"].includes(field.key))) ? true
                   : field.key === "blankLinePolicy" ? (cfg.skipBlankLines === false ? "Stop" : "Skip") : undefined)}
               set={set}
@@ -2611,14 +2637,8 @@ export default function ActivityEditor({
               httpRole={node.type === "http_listener" || (node.type === "rest" && cfg.operation !== "invoke") || (node.type === "soap" && cfg.operation === "service") ? "http_server" : "http_client"}
             />
           ));
-  const inputSetupFields = configurationFields.filter(usesInputSetup);
-  const inputSetup = node.type === "basic" && cfg.operation === "get_shared_variable" ? null :
-    <details className="activity-input-setup">
-      <summary>Input defaults and setup</summary>
-      <div className="contract-grid">
-        {nameField}
-        {renderConfigurationFields(inputSetupFields)}
-      </div>
+  const setupEditors = (
+    <>
         {node.type === "jdbc" && !["metadata", "health_check"].includes(cfg.operation) && <JdbcDesigner config={cfg} resource={resources.find((resource: any) => resource.id === cfg.resourceId)} properties={properties} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
         {node.type === "timer" && <SchedulerEditor config={cfg} set={set}/>}
         {node.type === "call_task" && <CallTaskRoutingEditor config={cfg} tasks={tasks} properties={properties} set={set}/>}
@@ -2634,9 +2654,8 @@ export default function ActivityEditor({
         {(node.type === "start" || node.type === "end") && (
           <TaskBoundarySchemaEditor node={node} task={task} config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>
         )}
-
-    </details>;
-
+    </>
+  );
   if (tab === "documentation") return <ActivityDocumentation node={node} contract={contract} />;
   if (tab === "configuration")
     return (
@@ -2671,14 +2690,35 @@ export default function ActivityEditor({
               <small>Existing binding · {cfg.inputMappings?.name || cfg.name} · {cfg.inputMappings?.scope || cfg.scope || "application"}</small>}
             {manageSharedVariables && <button type="button" onClick={manageSharedVariables}>Manage shared variables</button>}
           </label>}
-          {renderConfigurationFields(configurationFields.filter(field => !usesInputSetup(field)))}
+          {!(node.type === "basic" && cfg.operation === "get_shared_variable") && nameField}
+          {renderConfigurationFields(configurationFields)}
         </div>
+        {setupEditors}
+        {node.type === "basic" && cfg.operation === "cloudevent_encode" && (
+          <div className="contract-grid">
+            {["source", "type", "subject", "datacontenttype"].map(key => <label key={key}>CloudEvent {key}
+              <input value={cfg.eventAttributes?.[key] ?? ""} disabled={!!cfg.inputMappings?.eventAttributes || typeof cfg.eventAttributes === "string"}
+                onChange={event => {
+                  const attributes = {...cfg.eventAttributes};
+                  if (event.target.value) attributes[key] = event.target.value;
+                  else delete attributes[key];
+                  set("eventAttributes", attributes);
+                }}/>
+            </label>)}
+            {(cfg.inputMappings?.eventAttributes || typeof cfg.eventAttributes === "string") && <small>Event attributes are supplied by a mapping.</small>}
+          </div>
+        )}
+        {node.type === "rethrow" && <p>Rethrows the current exception from its handler. No additional settings are required.</p>}
+        {node.type === "basic" && ["edi_ack_read", "cloudevent_decode"].includes(cfg.operation) &&
+          <p>Map the document in Input. The parser reads the format from the document.</p>}
+        {node.type === "avro" && <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
+        {isParseRender(node) && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction={cfg.operation === "parse" ? "output" : "input"} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
 
       </div>
     );
   if (tab === "input")
     return isMapperActivity(node.type) ? (
-      <TransformInputEditor key={`${task?.id}:${node.id}`} before={<>{inputSetup}{cfg.streamEnabled && <details className="mapper-xpath-builder">
+      <TransformInputEditor key={`${task?.id}:${node.id}`} before={<>{cfg.streamEnabled && <details className="mapper-xpath-builder">
         <summary>Map streaming file paths</summary><InputEditor key={`stream:${task?.id}:${node.id}`} node={node} fields={contract.input}
           mappings={cfg.inputMappings || {}} set={(inputMappings: any) => update({config: {...cfg, inputMappings}})}
           properties={properties} sources={upstreamSources} runtimeVariables={groupVariables} customFunctions={customFunctions}
@@ -2709,12 +2749,12 @@ export default function ActivityEditor({
         inputTargetRequest={inputTargetRequest}
         removedInputTargets={removedInputTargets}
         fields={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? contract.input : runtimeMappableInputs(node, contract)}
-        mappings={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? httpInputMappings(cfg) : isParseRender(node) ? formatInputMappings(cfg, contract).values : cfg.inputMappings || {}}
+        mappings={node.type === "http" || (node.type === "rest" && cfg.operation === "invoke") ? httpInputMappings(cfg, contract.configuration) : isParseRender(node) ? formatInputMappings(cfg, contract).values : cfg.inputMappings || {}}
         set={(v: any) => {
           const config = {...cfg,inputMappings:v,inputMappingTypes:activityInputMappingTypes({...node,config:{...cfg,inputMappings:v}},task,tasks,schemas || [],resources || [],sharedVariables)};
           if (isParseRender(node)) for (const [key] of formatInputMappings(cfg, contract).legacy) delete config[key];
           if (node.type === "http" || (node.type === "rest" && cfg.operation === "invoke")) {
-            for (const key of ["host","port","scheme","url","method","body","bodyType","query","pathParameters","headers","accept","contentType","timeout","socketTimeoutMs","activityTimeoutSeconds","followRedirects","requestEntityProcessing","sendBodyMode","successStatusCodes","raiseForStatus"]) delete config[key];
+            for (const key of ["host","port","scheme","url","method","body","bodyType","query","pathParameters","headers","accept","contentType","timeout","socketTimeoutMs","activityTimeoutSeconds","followRedirects","requestEntityProcessing","sendBodyMode","successStatusCodes","raiseForStatus"]) if (!contract.configuration.some(field => field.key === key)) delete config[key];
             config.requestModel="tree";config.responseMode="envelope";
           }
           update({config});
@@ -2725,20 +2765,10 @@ export default function ActivityEditor({
         runtimeVariables={groupVariables}
         customFunctions={customFunctions}
         updateCustomFunctions={updateCustomFunctions}
-        before={<>
-          {inputSetup}
-          <details className="transformation-tools activity-lookups">
-            <summary>Lookup tables ({Object.keys(cfg.lookupTables || {}).length})</summary>
-            <p>These tables belong to this activity. Use lookupTable for a fallback or requireLookup to fail on an unknown key.</p>
-            <LookupTableEditor tables={cfg.lookupTables || {}} disabled={false} onSave={tables => set("lookupTables", tables)}/>
-          </details>
-          {node.type === "avro" && <AvroSchemaEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
-          {isParseRender(node) && cfg.operation !== "parse" && <DataContractSchemaEditor key={node.id} node={node} config={cfg} schemas={schemas || []} direction="input" setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>}
-        </>}
       />
     );
   if (tab === "map_test" && isMapperActivity(node.type))
-    return <TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} node={node} task={task} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
+    return <TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} task={task} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "map_test" && node.type === "script_transform")
     return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
@@ -3244,7 +3274,7 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
       {field.required && <b>*</b>}
       {field.type === "textarea" ? (
         <textarea
-          value={value || ""}
+          value={typeof value === "object" && value !== null ? JSON.stringify(value, null, 2) : value || ""}
           readOnly={field.readOnly}
           onChange={(e) => change(e.target.value)}
         />
@@ -3290,10 +3320,11 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
         </span>
       ) : field.type === "select" ? (
         <select
-          value={value || field.options?.[0] || ""}
+          value={value ?? field.options?.[0] ?? ""}
           onChange={(e) => change(e.target.value)}
         >
-          {(field.options || ["local", "xa"]).map((x: string) => (
+          {value != null && !field.options?.includes(String(value)) && <option value={value}>{value || "Default"}</option>}
+          {(field.options || []).map((x: string) => (
             <option key={x} value={x}>
               {x}
             </option>
@@ -3355,7 +3386,7 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
         type={field.type === "number" ? "number" : "text"}
         value={value ?? ""}
         readOnly={field.readOnly}
-        onChange={(e) => change(field.type === "number" ? Number(e.target.value) : e.target.value)}
+        onChange={(e) => change(field.type === "number" ? (e.target.value === "" ? undefined : Number(e.target.value)) : e.target.value)}
         />
       )}{" "}
 
@@ -3518,6 +3549,16 @@ function CreateFunctionDialog({ names, close, create }: {
     <footer><button type="button" onClick={close}>Cancel</button><button type="submit" className="primary" disabled={!ready}>Create function</button></footer>
   </form></ModalLayer>;
 }
+function LookupSources({query,source,item}:any) {
+  const names=Object.keys(useLookups()).filter(name=>name.toLowerCase().includes(query)).sort();
+  if(!names.length)return null;
+  const key = source || "${input.code}";
+  return <><h4>LOOKUP TABLES</h4>
+    <small>Select a source key, then drag a table to a target.</small>
+    {names.map(name=>item(name, `requireLookup(${key}, ${JSON.stringify(name)})`, "any"))}
+  </>;
+}
+
 export function DataSourcePane({ properties, sources = [], customFunctions = [], updateCustomFunctions, runtimeVariables = [], mappingIterationPaths = [], coercions = {}, xpathFunctions = true, onInsert, initialInputFields }: any) {
   customFunctions = customFunctions.length ? customFunctions : properties?.customFunctions || [];
   updateCustomFunctions = updateCustomFunctions || properties?.updateCustomFunctions;
@@ -3593,6 +3634,7 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
   const propertyFields = properties.filter((property: any) => property.key.toLowerCase().includes(query)).map((property: any) => d(property.key, property.key.split(".").pop() || property.key, property.data_type));
   const renderData = () => <div className="source-list">
     {iterationSources.length > 0 && <><h4>ITERATION CONTEXT</h4>{iterationSources.map(({ label, expression }) => item(label, expression, "any"))}</>}
+    <LookupSources query={query} source={selectedSource} item={item}/>
     <h4>EXECUTION PATH OUTPUTS · {visibleSources.length}</h4>
     {!query && item("Initial task input", "${input}", "object", false, 0, !!inputRows.length, true, "input")}
     {inputRows.filter(field => query ? field.path.toLowerCase().includes(query) || field.label.toLowerCase().includes(query)
@@ -3637,31 +3679,6 @@ export function DataSourcePane({ properties, sources = [], customFunctions = [],
       <ProjectFunctionExample definition={projectHelp} functions={customFunctions}/>
     </FunctionHelpDialog>}
   </aside>;
-}
-function describeMapping(expression: any, sources: ActivitySource[]): string {
-  if (expression === undefined || expression === null || expression === "") return "Drop a source field or enter a constant";
-  if (typeof expression === "object" && expression?.$rule) return `${expression.$rule} › ${describeMapping(expression.source, sources)}`;
-  if (typeof expression !== "string") return `Constant › ${JSON.stringify(expression)}`;
-  if (expression.startsWith("__mina_constant__:")) return `Constant › ${expression.slice(20)}`;
-  if (expression === "${input}") return "Initial task input";
-  const activityPath = expression.match(/^\$\{(?:activities\.([^.}]+)\.output|([^.}]+))(?:\.([^}]+))?\}$/);
-  if (activityPath) {
-    const source = sources.find((item) => item.activity.id === activityPath[1] || activityReferenceName(item.activity.name) === activityPath[2]);
-    if (source) {
-      const fieldPath = activityPath[3];
-      if (!fieldPath) return `${source.activity.name} › Output`;
-      const field = source.fields.find((item) => item.key === fieldPath);
-      const parts = fieldPath.split(".");
-      return `${source.activity.name} › ${field?.label || parts[parts.length - 1]}`;
-    }
-  }
-  const property = expression.match(/^\$\{properties\.([^}]+)\}$/);
-  if (property) return `Project property › ${property[1]}`;
-  const context = expression.match(/^\$\{context\.([^}]+)\}$/);
-  if (context) return `Process context › ${context[1]}`;
-  if (expression.endsWith("()")) return `Function › ${expression.slice(0, -2)}`;
-  if (!expression.includes("${") && !expression.startsWith("$") && !expression.includes("(")) return `Constant › ${expression}`;
-  return "Advanced expression";
 }
 function isComplexSchemaType(fieldType: any): boolean {
   const type = String(fieldType || "").toLowerCase();
@@ -4918,7 +4935,7 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
 
 type MappingTestDiagnostic = { target?: string; source?: string; message: string; functions?: string[] };
 
-function TransformMapTestEditor({ node, task, config, schemas = [], customFunctions = [], setConfig }: any) {
+function TransformMapTestEditor({ task, config, schemas = [], customFunctions = [], setConfig }: any) {
   const selectedTarget = schemas.find((schema: any) => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
   const selectedSource = schemas.find((schema: any) => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
   const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content, config.targetSchemaText)
@@ -4950,6 +4967,7 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
   const interfaceFields = task?.input_schema?.properties;
   const stageInput = interfaceFields && typeof interfaceFields === "object" &&
     ["request", "value", "original", "transactionId"].every(key => key in interfaceFields);
+  const lookupTables = useLookups();
   const previewConfig = {...config, sourceSchemaText, xmlSchemaDocuments, xmlTargetSchemaPath,
     sampleSource: stageInput ? { ...config.sampleSource, stageInput: true } : config.sampleSource,
     xmlSourceSchemaPath: selectedSource?.source_path || selectedSource?.name || config.xmlSourceSchemaPath,
@@ -4973,7 +4991,7 @@ function TransformMapTestEditor({ node, task, config, schemas = [], customFuncti
     try {
       const xml = inputText.trimStart().startsWith("<");
       const sample = xml ? {input: inputText} : {inputJson: inputText};
-      const {testCases, templateHistory, sampleInput, sampleInputText, lastTestOutput, lastTestOutputText, ...settings} = previewConfig;
+      const settings = mappingTestSettings(previewConfig,lookupTables);
       const functions = [...new Map([...(config.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()];
       const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...sample, mappings, options: {...settings, customFunctions:functions} }) });
       const result = await response.json();

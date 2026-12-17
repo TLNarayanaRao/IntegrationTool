@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy, hashlib, json, os, shutil, tempfile
 from pathlib import Path
 from .api_blueprint import METHODS, blueprint_plan, callback_tasks, validate_blueprint
-from .models import Project
 
 
 class UpdateConflict(ValueError):pass

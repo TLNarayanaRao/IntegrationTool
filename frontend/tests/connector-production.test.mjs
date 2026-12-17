@@ -12,6 +12,47 @@ for(const name of ['activityContract','runtimeMappableInputs','JdbcDesigner','Fi
  vm.runInContext(ts.transpileModule(node.getText(ast).replace(/^export /,''),{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText,context);
 }
 const all=node=>node&&typeof node==='object'?[node,...(node.children||[]).flatMap(all)]:[];
+test('AI Router accepts structured business keys and both Pub/Sub acknowledgement names',async()=>{
+ context.isMapperActivity=()=>false;
+ const validation=await readFile(new URL('../src/mappingValidation.ts',import.meta.url),'utf8');
+ const {validateMapping}=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(validation,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
+ const subscriber=context.activityContract({type:'pubsub',config:{operation:'subscribe'}});
+ const paths=subscriber.output.map(field=>'Pub-Sub-Subscriber.'+field.key);
+ for(const name of ['AckID','ackId'])assert.equal(validateMapping('${Pub-Sub-Subscriber.'+name+'}','string',paths),'');
+ assert.match(validateMapping('${Pub-Sub-Subscriber.invalid}','string',paths),/Source field not found/);
+ const payload=context.activityContract({type:'log',config:{operation:'write'}}).input.find(field=>field.key==='payload');
+ assert.equal(validateMapping(JSON.stringify({'Order.order_id':'${Parse-Source-AI.structuredDocument.Order.order_id}'}),payload.type,paths),'');
+ assert.ok(validateMapping('unquoted text',payload.type,paths));
+});
+test('parse and render defaults are configurable alongside dynamic Input overrides',()=>{
+ for(const [type,operation,key] of [
+  ['xml','parse','forceEncoding'],['xml','render','cdataElements'],
+  ['json','parse','duplicateKeyPolicy'],['json','render','indent'],
+  ['flat','parse','delimiter'],['flat','render','delimiter']
+ ]){
+  const node={type,config:{operation}};
+  const contract=context.activityContract(node);
+  assert.ok(contract.configuration.some(field=>field.key===key),key);
+  assert.ok(context.runtimeMappableInputs(node,contract).some(field=>field.key==='formatOptions.'+key),key);
+ }
+});
+test('Configuration owns setup and connector selects have activity-specific choices',()=>{
+ assert.doesNotMatch(source,/activity-input-setup|Input defaults and setup/);
+ const config=source.slice(source.indexOf('if (tab === "configuration")'),source.indexOf('if (tab === "input")'));
+ for(const control of ['setupEditors','renderConfigurationFields(configurationFields)','AvroSchemaEditor','DataContractSchemaEditor']){
+  assert.ok(config.includes(control),control);
+ }
+ const fields=(type,operation)=>context.activityContract({type,config:{operation}}).configuration;
+ for(const operation of ['get','receive']){
+  const offset=fields('kafka',operation).find(field=>field.key==='autoOffsetReset');
+  assert.deepEqual(Array.from(offset.options),['earliest','latest','error']);
+ }
+ for(const operation of ['idoc_acknowledgment','idoc_confirmation']){
+  const settings=fields('sap',operation);
+  assert.ok(settings.some(field=>field.key==='functionName'));
+  assert.ok(settings.every(field=>field.type!=='select'||field.options?.length));
+ }
+});
 test('legacy listener methods have a visible repair action preserving valid methods',()=>{
  let changed;
  const nodes=all(context.FieldEditor({field:{key:'methods',label:'Methods',type:'methods'},value:'GET,POST,CONNECT',set:(key,value)=>{changed={key,value};}}));

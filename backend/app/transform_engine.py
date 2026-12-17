@@ -4,7 +4,7 @@ import json
 import asyncio
 import threading
 
-from .script_transform import ScriptTransformError, _decode_payload, execute_details, _xml
+from .script_transform import ScriptTransformError, _decode_payload, execute_details
 from .schema_validation import project_json_schema_catalog, schema_errors
 from .retry_policy import retry_boolean
 
