@@ -1,0 +1,982 @@
+--- /dev/null
++++ b/backend/app/ai_automation.py
+@@ -0,0 +1,550 @@
++"""Compile explicit business steps and scoped state before testing a Router design."""
++from __future__ import annotations
++
++import asyncio
++import json
++import re
++from urllib.parse import urlsplit
++
++from .models import Project
++from .mypyunit import check_case, run_case, validate_suite
++
++NAME = r'[A-Za-z_][A-Za-z0-9_]*'
++PATH = r'[A-Za-z_][\w-]*(?:\.[\w-]+)*'
++METHOD = r'GET|POST|PATCH|PUT|DELETE|HEAD'
++URL = r'https://[^\s,;]+'
++SETTING = re.compile(
++    rf'(?:set|assign|store|save|create|initialize|remember)\s+(?:an?\s+)?'
++    rf'(?:(task|process|job|application|shared)(?:\s+shared)?\s+)?variable\s+(?:named\s+)?({NAME})'
++    rf'(?:\s+(?:as|of type)\s+(string|integer|number|boolean|object|array))?'
++    rf'\s*(?:=|from\b|to\b|with\b)\s*(?:the\s+)?(?:parsed\s+)?(.+)', re.I)
++
++
++def endpoint(url):
++    parts = urlsplit(url)
++    if (parts.scheme != 'https' or not parts.hostname or parts.username is not None or parts.fragment
++            or parts.query or '{' in parts.netloc or '$' in url or '\\' in url or '"' in url):
++        raise ValueError('Provide an HTTPS endpoint without credentials, query strings or fragments.')
++    return url
++
++
++def extract(text):
++    plan = dict(variables=[], steps={}, issues=[], fixes=[], settings={}, security=set(), reads=[], headers={})
++    # Keep examples, inline contracts and formulas out of the directive parser.
++    parts = re.split(r'(^[ \t]*(?:```|~~~)[^\n]*)', text, flags=re.M)
++    for i in range(0, len(parts), 4):
++        keep = []
++        for line in parts[i].splitlines():
++            for sentence in re.split(r'(?<=[.!?])\s+(?=[A-Za-z])', line):
++                s = sentence.strip().rstrip('.').strip()
++                if not s:
++                    continue
++                if re.search(r'\b(?:client[_ ]?secret|password|bearer token|api[- ]?key)\s*[:=]\s*\S', s, re.I):
++                    raise ValueError('Leave credentials out of the prompt. Supply password properties after generation.')
++                implicit = re.fullmatch(rf'(?:set|create|initialize) (?:an? )?(job|application|shared|task|process)(?: shared)? variable (?:named )?({NAME})', s, re.I)
++                if implicit:
++                    name = implicit[2]
++                    source = next((v[3] for v in plan['variables'] if v[1] == name), name)
++                    s += ' from ' + source
++                    plan['fixes'].append(f'Inferred {source} as the initial source for {name}.')
++                if m := SETTING.fullmatch(s):
++                    scope, name, kind, source = m.groups()
++                    if source.lower().endswith(' and log it'):
++                        source = source[:-11].rstrip()
++                        plan['reads'].append((scope or 'task',name,None,'log'))
++                    if re.search('password|secret|token|api_?key', name, re.I):
++                        raise ValueError('Use managed authentication instead of storing secrets in variables.')
++                    if triage := re.fullmatch(r'(.+?) (?:across|between) (?:all )?(jobs|tasks|subtasks)', source, re.I):
++                        source = triage[1]
++                        scope = scope or ('application' if triage[2].lower() == 'jobs' else 'job')
++                    plan['variables'].append(((scope or '').lower(), name, (kind or '').lower(), source))
++                    continue
++                if re.fullmatch(r'(?:create|generate) (?:a )?correlation id', s, re.I):
++                    plan['variables'].append(('job','correlationId','string','transactionId'))
++                    continue
++                header = re.fullmatch(rf'(?:set|add) (?:the )?(?:HTTP )?header ([A-Za-z][\w-]*) from '
++                                      rf'(?:(job|application)(?: shared)? variable ({NAME})|request\.({PATH}))', s, re.I)
++                if header:
++                    field = header[1].lower()
++                    if field in ('authorization','proxy-authorization','cookie','host','content-length','transfer-encoding','connection'):
++                        raise ValueError('Use authentication settings and leave transport headers to the HTTP client.')
++                    if field in plan['headers']:
++                        raise ValueError(f'Duplicate HTTP header {field}.')
++                    plan['headers'][field] = header.groups()[1:]
++                    continue
++                if m := re.fullmatch(rf'(?:read|get)(?: the)? (task|job|application|shared|process)(?: shared)? variable(?: ({NAME}))?(?: in ({NAME}))?( and log it)?', s, re.I):
++                    plan['reads'].append(m.groups())
++                    continue
++                if m := re.fullmatch(r'(?:create|add|use) (?:separate |named )?sub[ -]?tasks?(?: named| called)? (.+)', s, re.I):
++                    names = re.split(r',\s*(?:and\s+)?|\s+and\s+', m[1])
++                    if all(re.fullmatch(r'[\w-]+', n) for n in names):
++                        for name in names:
++                            plan['steps'].setdefault(name, None)
++                        continue
++                if plan['steps'] and re.fullmatch('call them in order', s, re.I):
++                    continue
++                branch = re.fullmatch(r'(?:if|when) (.+?),? (?:then )?call ([\w-]+)[,;]? (?:else|otherwise) call ([\w-]+)', s, re.I)
++                if branch:
++                    from .ai_rule_inference import infer_rule
++                    from .ai_build_stages import compile_condition
++                    if plan.get('branch') or branch[2] == branch[3]:
++                        raise ValueError('Use one decision with two distinct named subtasks.')
++                    inferred = None if '${' in branch[1] else infer_rule('Skip when ' + branch[1])
++                    condition = compile_condition(inferred[1] if inferred else branch[1], 'Subtask decision')
++                    plan['branch'] = (condition, branch[2], branch[3])
++                    for name in branch.group(2,3):
++                        plan['steps'].setdefault(name, None)
++                    continue
++                step = re.fullmatch(r'(?:sub[ -]?task\s+)?([\w-]+)\s*:\s*(.+)', s, re.I)
++                action = step[2] if step else s
++                if step and re.match(r'SELECT\s', action, re.I):
++                    if re.search(r";|--|/\*|['$]|\b(?:into|update|delete|insert|drop|alter|execute)\b", action, re.I):
++                        raise ValueError('Use a single SELECT with named request bindings such as :sku.')
++                    plan['steps'][step[1]] = ('SELECT', action)
++                    continue
++                if re.fullmatch(r'(?:check|look up|retrieve|get) (?:the )?inventory (?:from|in|using) (?:postgresql|postgres|a database)', s, re.I):
++                    plan['steps'].setdefault('CheckInventory', None)
++                    plan['issues'].append('Supply CheckInventory: SELECT ... with the table, columns and named parameters.')
++                    continue
++                if re.fullmatch(r'(?:check|validate) (?:the )?customer eligibility', s, re.I):
++                    plan['steps'].setdefault('ValidateEligibility', None)
++                    continue
++                if re.fullmatch(r'(?:get|fetch|retrieve) (?:the )?customer (?:details|data) from (?:a |the )?(?:rest |https? )?api(?: using oauth\s*2(?:\.0)?)?', s, re.I):
++                    plan['steps']['FetchCustomer'] = ('GET','')
++                    if 'oauth' in s.lower():
++                        plan['security'].add('oauth2')
++                        plan['authTarget'] = 'FetchCustomer'
++                    continue
++                lookup = re.fullmatch(rf'(?:get|fetch|retrieve|look up) (?:the )?([\w ]+?) from (?:the )?(?:REST API |API )?({URL})', s, re.I)
++                if lookup:
++                    title = 'Fetch' + ''.join(word.capitalize() for word in lookup[1].split())
++                    plan['steps'][title] = ('GET', endpoint(lookup[2]))
++                    continue
++                if step and (m := re.fullmatch(rf'({METHOD})\s+({URL})', action, re.I)):
++                    plan['steps'][step[1]] = (m[1].upper(), endpoint(m[2]))
++                    continue
++                if re.search(r'\b(?:oauth\s*2(?:\.0)?|client credentials)\b', s, re.I) and not re.match(r'(?:host|listen|receive|never|do not)\b', s, re.I):
++                    plan['security'].add('oauth2')
++                    if target := re.search(r'\bfor (?:subtask )?([\w-]+)$', s, re.I):
++                        plan['authTarget'] = target[1]
++                    if m := re.search(rf'(?:from|at|token (?:endpoint|url)\s*[:=]?)\s+({URL})', s, re.I):
++                        plan['token'] = endpoint(m[1])
++                    if m := re.search(r'\bscope\s*[:=]?\s+([\w:./-]+)', s, re.I):
++                        plan['scope'] = m[1]
++                    if re.search('refresh.token|authorization.code', s, re.I):
++                        raise ValueError('This planner supports OAuth2 client credentials. Configure other grants in the HTTP connection.')
++                    if not re.search(rf'\b(?:{METHOD})\b.*https://', s, re.I):
++                        continue
++                if re.match(r'(cache|save|store|reuse) (the )?(access |bearer )?token\b', s, re.I):
++                    plan['fixes'].append('Use the HTTP token cache instead of persisting access tokens in variables.')
++                    plan['security'].add('oauth2')
++                    continue
++                for pattern, mode in [(r'\b(?:mutual TLS|mTLS)\b','mtls'), (r'\bbasic auth(?:entication)?\b','basic'),
++                                      (r'\bAPI[- ]key\b','apikey'), (r'\bJWT\b','jwt'), (r'\bbearer token\b','bearer')]:
++                    if re.search(pattern, s, re.I) and not re.match(r'(?:receive|host|listen|do not|never)\b', s, re.I):
++                        plan['security'].add(mode)
++                        if mode == 'apikey' and (header := re.search(r'\bheader\s+([A-Za-z][\w-]*)', s, re.I)):
++                            plan['header'] = header[1]
++                if (m := re.search(rf'\b({METHOD})\s+(?:(?:the )?(?:order|payload|message|data|result|request) to\s+)?({URL})', s, re.I)) and not re.search(r'\b(?:never|not|if|when|unless)\b', s[:m.start()], re.I):
++                    if 'endpoint' in plan:
++                        raise ValueError('Give additional HTTP calls a subtask name, for example FetchCustomer: GET https://example.org/customers/{id}')
++                    plan['endpoint'] = (m[1].upper(), endpoint(m[2]))
++                    if re.search(r'\b(?:receive|consume|listen|host)\b', s[:m.start()], re.I):
++                        keep.append(re.sub(r'\s*(?:and|then|,)\s*$', '', s[:m.start()], flags=re.I))
++                    keep.append('Send an HTTP request.')
++                    continue
++                if plan['security'] and re.fullmatch(r'(?:use|enable|configure) (?:basic authentication|basic auth|a bearer token|bearer token|JWT|mTLS|mutual TLS|an? API[- ]key(?: in header [\w-]+)?)', s, re.I):
++                    continue
++                keep.append(sentence)
++        parts[i] = '\n'.join(keep) + '\n'
++    if len(plan['steps']) > 24 or len(plan['variables']) > 64:
++        raise ValueError('Split the design into smaller requests of up to 24 named steps and 64 variables.')
++    if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers')):
++        return text, None
++    prompt = ''.join(parts)
++    if (plan['variables'] or plan['steps'] or plan.get('endpoint')) and not re.search(r'\bparse (?:the )?(?:json|xml)\b', prompt, re.I):
++        if m := re.search(r'\breceive (json|xml) from\b', prompt, re.I):
++            end = prompt.find('\n', m.end())
++            if end == -1:
++                end = len(prompt)
++            prompt = prompt[:end] + '\nParse ' + m[1] + '.' + prompt[end:]
++            plan['fixes'].append('Inserted a parser before accessing request fields.')
++    return prompt, plan
++
++
++def prop(plan, name, value='', dtype='string'):
++    name = 'integration.' + name
++    plan['settings'][name] = dict(key=name, value=value, data_type=dtype)
++    if value == '':
++        plan['issues'].append('Configure ' + name + ' in each deployment environment.')
++    return '${properties.' + name + '}'
++
++
++def configure_http(plan, resource, activity, method, url, prefix, secure):
++    cfg = activity['config']
++    cfg.update(method=method, url=prop(plan, prefix + '.url', url))
++    bindings = cfg.setdefault('inputMappings', {})
++    if method in ('GET','HEAD','DELETE'):
++        bindings.pop('body', None)
++        cfg.pop('body', None)
++    else:
++        bindings['body'] = '${input.value}' if prefix == 'publication' else '${input.request}'
++    for key in re.findall(r'\{([\w.-]+)\}', url):
++        bindings['pathParameters.' + key] = '${input.request.' + key + '}'
++    conn = resource['config']
++    conn.update(connectorMode='client', tlsEnabled=True, verifyTls=True, confidentiality=True)
++    cfg.update(followRedirects=False, verifyTls=True)
++    if not secure:
++        return
++    modes = plan['security'].copy()
++    if 'oauth2' in modes:
++        modes.discard('bearer')
++    if 'mtls' in modes:
++        modes.remove('mtls')
++        conn.update(clientCertificateFile=prop(plan,'auth.certificateFile'), clientKeyFile=prop(plan,'auth.keyFile'))
++    if len(modes) > 1:
++        raise ValueError('Choose one outbound authentication method, optionally with mutual TLS.')
++    mode = next(iter(modes), '')
++    def secret(key):
++        return prop(plan,'auth.' + key, '', 'password')
++    if mode == 'oauth2':
++        conn.update(authentication='OAuth2', oauthGrantType='client_credentials',
++                    oauthClientId=prop(plan,'auth.clientId'), oauthClientSecret=secret('clientSecret'),
++                    oauthTokenUrl=prop(plan,'auth.tokenUrl', plan.get('token','')), oauthClientAuthentication='basic')
++        if plan.get('scope'):
++            conn['oauthScope'] = prop(plan,'auth.scope', plan['scope'])
++    elif mode == 'basic':
++        conn.update(authentication='Basic', username=prop(plan,'auth.username'), password=secret('password'))
++    elif mode in ('bearer','jwt'):
++        conn.update(authentication='Bearer', bearerToken=secret('bearerToken'))
++    elif mode == 'apikey':
++        header = plan.get('header','X-API-Key')
++        if header.lower() in ('host','content-length','transfer-encoding','connection'):
++            raise ValueError('Choose an API key header other than a transport header.')
++        cfg.setdefault('headers', {})[header] = secret('apiKey')
++    if mode:
++        # A generated activity must not override the selected connection with a default.
++        cfg.pop('authentication', None)
++        plan['fixes'].append(f'Bound {mode} authentication to {prefix} only and kept credentials in password properties.')
++
++
++def splice(task, after, nodes):
++    if not nodes:
++        return
++    edges = [e for e in task['transitions'] if e['source'] == after['id'] and e['type'] == 'success']
++    if len(edges) != 1:
++        raise ValueError('Cannot insert generated activities on an ambiguous path in ' + task['name'])
++    link = edges[0]
++    end = link['target']
++    link['target'] = nodes[0]['id']
++    for a, b in zip(nodes, [*nodes[1:], {'id':end}]):
++        task['transitions'].append(dict(id='after-'+a['id'], source=a['id'], target=b['id'], type='success'))
++    index = task['activities'].index(after)+1
++    task['activities'][index:index] = nodes
++    for i, step in enumerate(task['activities']):
++        step['position']['x'] = 80 + 195*i
++
++
++def add_variables(plan, project, tasks, assets):
++    from .ai_build_stages import _step, _ref
++    from .ai_build_assets import _check_rule_fields
++    main = tasks['Main']
++    changes = {}
++    declared = {}
++    for scope, name, dtype, source in plan['variables']:
++        if scope == 'process':
++            scope = 'task'
++        if scope == 'shared':
++            scope = 'job'
++        if not scope:
++            scope = 'job' if any(row[2] and row[1] == name for row in plan['reads']) else 'task'
++        if (scope, name) in declared:
++            raise ValueError(f'Duplicate {scope} variable {name}.')
++        field = re.sub(r'^(?:input\.request\.|request\.|input\.)', '', source)
++        if source.lower() in ('transactionid','transaction id','correlation id','correlationid'):
++            expression, inferred = '${input.transactionId}', 'string'
++        elif source.lower() in ('true','false') or re.fullmatch(r'-?\d+(?:\.\d+)?', source) or source.startswith('"'):
++            value = json.loads(source.lower() if not source.startswith('"') else source)
++            expression, inferred = json.dumps(value), {bool:'boolean', str:'string',int:'integer',float:'number'}[type(value)]
++        elif re.fullmatch(PATH, field):
++            expression = '${input.request.'+field+'}'
++            shape = assets['source'][0] if assets and assets.get('source') else {}
++            _check_rule_fields(expression, shape, f'Variable {name}')
++            for part in field.split('.'):
++                if shape.get('type') == 'array':
++                    raise ValueError('Assign the whole collection or select a scalar outside the repeat.')
++                shape = (shape.get('properties') or {}).get(part, {})
++            inferred = shape.get('type','any')
++        else:
++            raise ValueError(f'Use a request path, number, Boolean or quoted string to initialize {name}.')
++        defaults = dict(string='', integer=0, number=0, boolean=False, object={}, array=[], any=None)
++        dtype = dtype or (inferred if isinstance(inferred, str) and inferred in defaults else 'any')
++        declaration = dict(name=name, value=defaults[dtype], data_type=dtype)
++        if scope == 'task':
++            main.setdefault('task_variables', []).append(declaration)
++            cfg = dict(variable=name)
++        else:
++            identifier = scope + ':' + name
++            project.setdefault('shared_variables', []).append(dict(declaration, scope=scope, id=identifier))
++            cfg = dict(name=name, scope=scope, sharedVariableId=identifier)
++            if scope == 'application':
++                plan['issues'].append(f'Confirm that {name} may be overwritten across jobs in this environment.')
++        declared[scope, name] = cfg
++        cfg = dict(cfg, operation='assign' if scope == 'task' else 'set_shared_variable', inputMappings={'value':expression})
++        changes.setdefault('Main', []).append(_step(f'Set-{scope}-{name}', 'basic', cfg))
++        plan['fixes'].append(f'Declared {scope} variable {name} ({dtype}) and initialized it in Main.')
++    reads = list(plan['reads'])
++    for scope, name, _ in plan['headers'].values():
++        if scope and not any(s.lower() == scope.lower() and n == name and (t or '').lower() == 'publication'
++                             for s,n,t,_ in reads):
++            reads.append((scope,name,'Publication',False))
++            plan['fixes'].append(f'Inserted a read of {name} before the outbound HTTP request.')
++    read_ids = {}
++    for kind, name, stage, log in reads:
++        kind = kind.lower()
++        matches = [(s,n) for s,n in declared if (not name or n == name) and
++                   (kind == s or kind == 'process' and s == 'task' or kind == 'shared' and s != 'task')]
++        if len(matches) != 1:
++            raise ValueError('Choose a declared variable and scope for Get Variable.')
++        scope, name = matches[0]
++        owner = next((t for t in tasks if t.lower() == (stage or 'Main').lower()), None)
++        if not owner or owner == 'Router' or scope == 'task' and owner != 'Main':
++            raise ValueError(f'{name} cannot be read in {stage}. Use a job variable for downstream tasks.')
++        config = dict(declared[scope,name], operation='get_process_variable' if scope == 'task' else 'get_shared_variable')
++        steps = changes.setdefault(owner, [])
++        identifier = f'Get-{scope}-{name}-{len(steps)}'
++        read_ids[owner,scope,name] = identifier
++        steps.append(_step(identifier, 'basic', config))
++        if log:
++            steps.append(_step('Log-'+identifier, 'log', dict(operation='write', inputMappings={'message':_ref(identifier,'value')})))
++    if plan['headers']:
++        senders = [a for a in tasks['Publication']['activities'] if a['type'] in ('http','rest')]
++        if len(senders) != 1:
++            raise ValueError('Name one publication HTTP endpoint for dynamic headers.')
++        config = senders[0]['config']
++        for header, (scope,name,path) in plan['headers'].items():
++            if header in {key.lower() for key in config.get('headers', {})}:
++                raise ValueError(f'Header {header} conflicts with a configured header.')
++            expression = (_ref(read_ids['Publication',scope.lower(),name], 'value') if scope
++                          else '${input.request.' + path + '}')
++            config.setdefault('inputMappings', {})['headers.' + header] = expression
++    for owner, nodes in changes.items():
++        task = tasks[owner]
++        start = task['activities'][0]
++        # A read must not replace the stage's previous-output binding.
++        if owner != 'Main':
++            from .ai_build_stages import _replace
++            successor = next(e['target'] for e in task['transitions'] if e['source'] == start['id'] and e['type']=='success')
++            step = next(a for a in task['activities'] if a['id'] == successor)
++            step['config'] = _replace(step['config'], 'last', _ref(start['id'])[2:-1])
++        splice(task, start, nodes)
++
++
++def apply(plan, proposal, assets):
++    from .ai_build_stages import _step, _ref
++    project = proposal['project']
++    tasks = {t['name']:t for t in project['tasks']}
++    if 'Main' not in tasks or 'Enrichment' not in tasks:
++        raise ValueError('Use one Router entry for automatic variable and subtask planning.')
++    resources = project['resources']
++    def resource(name, kind):
++        item = dict(id='ai-step-'+name, name=name+'-Connection', type=kind, config={})
++        resources.append(item)
++        return item
++
++    http_steps = [name for name, action in plan['steps'].items() if action and action[0] != 'SELECT']
++    auth_target = plan.get('authTarget', 'Publication' if plan.get('endpoint') or not http_steps else http_steps[0])
++    if plan.get('authTarget') and auth_target not in ['Publication', *http_steps]:
++        raise ValueError('Specify an existing HTTPS subtask for OAuth2.')
++    if plan['security'] and not plan.get('endpoint') and len(http_steps) > 1 and not plan.get('authTarget'):
++        raise ValueError('Specify one OAuth2 subtask using “for TaskName” so credentials stay on the intended connection.')
++    if plan.get('endpoint') or plan['security'] and auth_target == 'Publication':
++        calls = [a for a in tasks['Publication']['activities'] if a['type'] in ('http','rest')]
++        if len(calls) != 1:
++            raise ValueError('Specify one publication HTTP request.')
++        step = calls[0]
++        conn = next(r for r in resources if r['id'] == step['config']['resourceId'])
++        configure_http(plan, conn, step, *plan.get('endpoint', ('POST','')), 'publication', auth_target == 'Publication')
++    calls = []
++    enrichment = tasks['Enrichment']
++    for name, action in plan['steps'].items():
++        if name.casefold() in {n.casefold() for n in tasks}:
++            raise ValueError('Conflicting subtask name: '+name)
++        start = _step('Start','start')
++        result = '${input.request}'
++        body = []
++        if not action:
++            plan['issues'].append(f'{name} has no implementation. Supply a method and URL or SELECT query.')
++            body.append(_step('Define-'+name, 'throw', dict(operation='throw', message='Configure '+name+' before running.')))
++        elif action[0] == 'SELECT':
++            conn = resource(name,'jdbc')
++            bindings = {'parameters.'+field:'${input.request.'+field+'}' for field in re.findall(r'(?<!:):(\w+)', action[1])}
++            body.append(_step('Query-'+name, 'jdbc',dict(operation='query', sql=action[1],
++                                resourceId=conn['id'],inputMappings=bindings)))
++            result = '${last}'
++        else:
++            conn = resource(name,'http')
++            step = _step('Request-'+name, 'http',dict(operation='request',resourceId=conn['id']))
++            configure_http(plan,conn,step,*action,name,auth_target == name)
++            body.append(step)
++            result = '${last}'
++        end = _step('End','end',dict(inputMappings={'result':result}))
++        child = dict(id='ai-step-'+name, name=name, kind='subtask', package_path=enrichment.get('package_path','Default'),
++                     activities=[start,end], transitions=[dict(id='start',source='Start',target='End',type='success')])
++        if action:
++            splice(child,start,body)
++        else:
++            child.update(activities=[start,*body], transitions=[dict(id='start',source='Start',target=body[0]['id'],type='success')])
++            body[0]['position']['x'] = 275
++        project['tasks'].append(child)
++        tasks[name] = child
++        calls.append(_step('Call-'+name,'call_task',dict(taskId=child['id'], inputMappings={'payload':'${input}'})))
++    if calls:
++        if len(enrichment['activities']) != 2:
++            raise ValueError('Name each enrichment step explicitly when combining multiple lookups.')
++        branch = plan.get('branch')
++        if branch:
++            from .ai_build_assets import _check_rule_fields
++            condition, yes, no = branch
++            if assets and assets.get('source'):
++                _check_rule_fields(condition, assets['source'][0], 'Subtask decision')
++            alternatives = {a['name'][5:]: a for a in calls if a['name'][5:] in (yes,no)}
++            calls = [a for a in calls if a['name'][5:] not in alternatives]
++            if '${input.enrichment.' in condition:
++                for a in calls:
++                    condition = condition.replace('${input.enrichment.' + a['name'][5:] + '.',
++                                                  '${activities.' + a['id'] + '.output.')
++                if '${input.enrichment.' in condition:
++                    raise ValueError('Use an earlier named lookup in the subtask decision.')
++        splice(enrichment, enrichment['activities'][0], calls)
++        output = enrichment['activities'][-1]['config']['inputMappings']
++        output.update(value='${input.request}',data={a['name'][5:]:_ref(a['id']) for a in calls})
++        if branch:
++            anchor, finish = enrichment['activities'][-2:]
++            enrichment['transitions'].pop()
++            for i, name in enumerate((yes,no)):
++                node = alternatives[name]
++                node['position'] = {'x': anchor['position']['x'] + 195, 'y': 80 + 180*i}
++                enrichment['activities'].insert(-1, node)
++                enrichment['transitions'].extend([
++                    dict(id='choose-'+name,source=anchor['id'],target=node['id'],
++                         type='success_condition' if i == 0 else 'success_no_match',condition=condition if i == 0 else ''),
++                    dict(id='finish-'+name,source=node['id'],target=finish['id'],type='success')])
++            finish['position']['x'] += 195
++            output['data']['selectedResult'] = '${last}'
++        for a in tasks['Main']['activities']:
++            if a['name'] in ('Transformation','Publication'):
++                inputs = a['config']['inputMappings']
++                inputs.pop('payload', None)
++                inputs.update(request='${input.request}',original='${input.original}',transactionId='${input.transactionId}',
++                              enrichment='${activities.Enrichment.output.data}')
++        plan['fixes'].append('Connected named subtasks in Enrichment and passed their results to Transformation and Publication.')
++    add_variables(plan, project, tasks, assets)
++    # Resolve a sole declared target for legacy Get/Assign suggestions. Do
++    # not guess between multiple resources or override dynamic selections.
++    for task in tasks.values():
++        for item in task['activities']:
++            cfg = item['config']
++            if item['type'] != 'basic':
++                continue
++            inputs = cfg.get('inputMappings', {})
++            if cfg.get('operation') in ('get_process_variable','assign') and not (cfg.get('variable') or inputs.get('variable')):
++                choices = task.get('task_variables', [])
++                if len(choices) == 1:
++                    cfg['variable'] = choices[0]['name']
++                    plan['fixes'].append(f"Bound {item['name']} to the only declared task variable.")
++            if cfg.get('operation') in ('get_shared_variable','set_shared_variable') and not (
++                    cfg.get('sharedVariableId') or cfg.get('name') or inputs.get('name')):
++                choices = project.get('shared_variables', [])
++                if len(choices) == 1:
++                    cfg.update(sharedVariableId=choices[0]['id'],name=choices[0]['name'],scope=choices[0]['scope'])
++                    plan['fixes'].append(f"Bound {item['name']} to the only declared shared variable.")
++                else:
++                    plan['issues'].append(f"Select a shared variable for {item['name']}.")
++    if plan['settings']:
++        settings = project.setdefault('properties',Project(id='draft',name='Draft').model_dump()['properties'])
++        for rows in settings.values():
++            rows.extend(plan['settings'].values())
++    proposal.setdefault('planningDecisions',[]).extend(plan['fixes'])
++
++
++def branch_tests(project, plan):
++    from .ai_rule_inference import generate_policy_samples
++    from .ai_build_tests import mock_response
++    if not plan or not plan.get('branch'):
++        return
++    condition, yes, no = plan['branch']
++    tasks = {t['name']:t for t in project['tasks']}
++    stage = tasks['Enrichment']
++    # The policy fixture generator handles scalar paths. Use a temporary
++    # scalar alias for a first-row JDBC lookup and restore the real row shape
++    # in its mock before executing either path.
++    row_paths = {}
++    for name, action in plan['steps'].items():
++        if action and action[0] == 'SELECT':
++            prefix = '${input.enrichment.' + name + '.rows.0.'
++            if prefix in condition:
++                row_paths[name] = 'row_' + name
++                condition = condition.replace(prefix, '${input.enrichment.' + row_paths[name] + '.')
++    cases = []
++    for expected, reject in ((yes, f'not ({condition})'), (no, condition)):
++        samples, _ = generate_policy_samples({'Filters':[(reject, 'Decision fixture')]})
++        accepted = next((s for s in samples if s.expected_outcome == 'accepted'), None)
++        if not accepted:
++            plan['issues'].append(f'Supply an input to verify the {expected} branch.')
++            continue
++        fixture = json.loads(accepted.content)
++        mocks = []
++        for name in plan['steps']:
++            task = tasks[name]
++            for step in task['activities']:
++                if step['type'] in ('jdbc','http'):
++                    enrichment = fixture.get('enrichment') or {}
++                    value = enrichment.get(name)
++                    if name in row_paths and row_paths[name] in enrichment:
++                        value = {'rows':[enrichment[row_paths[name]]], 'rowCount':1}
++                    mocks.append(dict(task=task['id'],activity=step['id'],
++                                      output=mock_response(step, fixture['request'], value)))
++        cases.append(dict(name='Route to '+expected, task=stage['id'], input=fixture, mocks=mocks,
++                          verify=[dict(task=stage['id'],activity='Call-'+name,times=int(name==expected))
++                                  for name in (yes,no)]))
++    if cases:
++        project.setdefault('test_suites', {})['AI Subtask decisions'] = {'cases':cases}
++
++async def verify(proposal, plan):
++    """Only run generated isolated tests. Never contact a user's connections."""
++    project = Project.model_validate({**proposal['project'], 'id':'ai-preview'})
++    issues = list(plan['issues']) if plan else []
++    corrections = list(plan['fixes']) if plan else []
++    review = proposal['activityReview']
++    for item in review['setup']:
++        issues.append(f"{item['task']} / {item['activity']} needs " + ', '.join(item['fields']))
++    for test in [*proposal.get('sampleResults', []), *proposal.get('generatedRuleTests', []),
++                 proposal.get('automaticSampleResult'), proposal.get('sampleVerification')]:
++        if test and test.get('status') == 'failed':
++            issues.append(f"Sample failed: {test.get('name', 'mapping')}")
++    for item in proposal.get('ruleCoverageGaps', []):
++        issues.append(str(item.get('message', 'Incomplete rule coverage')))
++    props = {v.key:v.value for v in project.properties.get('local',[]) if v.data_type != 'password'}
++    total = sum(len(s['cases']) for s in project.test_suites.values())
++    passed = attempted = 0
++    try:
++        async with asyncio.timeout(6):
++            for name, suite in project.test_suites.items():
++                for case in validate_suite(project, suite):
++                    if attempted >= 40:
++                        break
++                    attempted += 1
++                    result = await run_case(project, case, 'local', props, 'Run', 2, mock_only=True)
++                    if check_case(case,result)['errors']:
++                        issues.append(f"Check {name} / {case['name']} in MYPYUnit.")
++                    else:
++                        passed += 1
++    except (ValueError, KeyError, TypeError, RuntimeError, TimeoutError):
++        issues.append('Isolated verification stopped early. Inspect generated tests in MYPYUnit.')
++    if not total or passed + sum(s.startswith('Check ') for s in issues) < total:
++        issues.append('Review unverified cases in MYPYUnit before running.')
++    proposal['verification'] = dict(status='partial' if issues else 'isolated checks passed',
++                                    total=total, passed=passed, attempted=attempted,
++                                    issues=list(dict.fromkeys(issues)), adjustments=corrections)
++
+--- a/backend/app/ai_build_service.py
++++ b/backend/app/ai_build_service.py
+@@ -3,6 +3,7 @@
+ 
+ import asyncio
+ import re
++from . import ai_automation
+ 
+ from .ai_activity_catalog import activity_review
+ from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, inline_field_mappings, prepare_assets, references, test_mapping_samples
+@@ -18,7 +19,8 @@
+ 
+ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
+     staged = request.scope == 'project' or request.router_framework
+-    prompt, recovery = extract_recovery(request.requirement)
++    prompt, automation = ai_automation.extract(request.requirement) if staged else (request.requirement, None)
++    prompt, recovery = extract_recovery(prompt)
+     prompt, delivery, automatic = extract_delivery(prompt)
+     handler = None
+     use_properties = False
+@@ -143,9 +145,11 @@
+             if handler:
+                 from .ai_delivery import add_router_handler
+                 add_router_handler(proposal, handler)
+-            if delivery or automatic or request.router_framework or fanout or recovery:
++            if automation:
++                ai_automation.apply(automation, proposal, assets)
++            if delivery or automatic or request.router_framework or fanout or recovery or automation:
+                 guard_routers(proposal)
+-        checked = _review_proposal(proposal)
++        checked = _review_proposal(proposal, planned=bool(automation))
+         if declared_rules:
+             checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
+         inferred = [{'stage': stage, 'condition': condition, 'description': reason, 'location': location}
+@@ -180,7 +184,11 @@
+         checked = await generate('Transform the source document into the target document.\n' + prompt,
+                                  request.scope, request.current_task, design_context=context, finalize=finalize)
+     checked['activityReview'] = activity_review(checked['project'])
+-    if fanout:
++    if automation:
++        tasks = checked['project']['tasks']
++        checked['summary'] = (f'Generated {len(tasks)} tasks and {sum(len(t["activities"]) for t in tasks)} activities. '
++                              'Review the verification results and environment settings before running.')
++    elif fanout:
+         tasks = checked['project']['tasks']
+         checked['summary'] = (f'Generated {len(tasks)} tasks with {sum(len(t["activities"]) for t in tasks)} activities '
+                               f'and {len(fanout)} ordered destinations. Review the connections before running.')
+@@ -208,4 +216,6 @@
+             from .ai_resilience import configure_retry_options
+             configure_retry_options(checked, use_properties, deadline)
+         add_routing_suite(checked, stage_rules, route[1] if route else None)
++        ai_automation.branch_tests(checked['project'], automation)
++        await ai_automation.verify(checked, automation)
+     return checked
+--- a/backend/app/ai_builder.py
++++ b/backend/app/ai_builder.py
+@@ -296,13 +296,15 @@
+         raise ValueError('The proposed design has cyclic subtask calls. Use a bounded iteration group for repetition.')
+ 
+ 
+-def _review_proposal(proposal, *, model_generated=False):
++def _review_proposal(proposal, *, model_generated=False, planned=False):
+     raw = proposal.get('project')
+     if not isinstance(raw, dict):
+         raise ValueError('The provider returned no project to review')
+     if not isinstance(raw.get('tasks'), list) or not raw['tasks'] or (proposal['scope'] == 'task' and len(raw['tasks']) != 1):
+         raise ValueError('The proposed design must contain a task for the selected scope')
+     sections = ('name', 'description', 'tasks', 'resources', 'schemas', 'packaging')
++    if planned and not model_generated:
++        sections += ('shared_variables', 'properties')
+     project = Project.model_validate({**{key: raw[key] for key in sections if key in raw}, 'id': 'ai-preview'})
+     if model_generated:
+         review_activities(project.tasks, model_generated=True, resources=project.resources if proposal['scope'] == 'project' else None)
+--- a/backend/app/ai_resilience.py
++++ b/backend/app/ai_resilience.py
+@@ -34,7 +34,7 @@
+     if not rows:
+         raise ValueError('Specify a publication retry count and an outbound activity before setting retry options.')
+     if use_properties:
+-        project['properties'] = Project(id='preview', name='preview').model_dump()['properties']
++        project.setdefault('properties', Project(id='preview', name='preview').model_dump()['properties'])
+         for values in project['properties'].values():
+             values.extend(rows.values())
+         proposal['planningDecisions'].append('Publication uses publication.retry properties. Tests assert the generated defaults.')
+--- /dev/null
++++ b/backend/tests/test_ai_automation.py
+@@ -0,0 +1,195 @@
++"""End-to-end local checks of generated variables, named steps and OAuth."""
++import asyncio
++import ipaddress
++import json
++import os
++from pathlib import Path
++import sqlite3
++import ssl
++import tempfile
++import threading
++import unittest
++from datetime import datetime, timedelta, timezone
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from unittest.mock import patch
++
++from app.ai_build_service import build_design
++from app.debugger import DebugManager
++from app.models import Project, AIBuildRequest
++from app.runtime import WorkflowRuntime
++
++
++def generate(text):
++    with patch.dict(os.environ, {'OPENAI_API_KEY':''}):
++        return asyncio.run(build_design(AIBuildRequest(scope='project', requirement=text, router_framework=True)))
++
++
++PROMPT = """Receive JSON from Kafka topic orders.in. Parse JSON.
++Set a task variable named orderId from the parsed order.id.
++Set a job shared variable named orderId.
++Set application shared variable region to "West".
++Get task variable orderId and log it.
++Set HTTP header X-Order-ID from job variable orderId.
++FetchCustomer: GET https://127.0.0.1:PORT/customers/{id}
++CheckInventory: SELECT qty FROM inventory WHERE sku = :sku
++ReserveStock: POST https://127.0.0.1:PORT/reserve
++Obtain an OAuth2 client credentials token from https://127.0.0.1:PORT/token.
++Cache the access token until expiry.
++Use the bearer token to POST the order to https://127.0.0.1:PORT/orders."""
++
++
++def serve(root, calls):
++    from cryptography import x509
++    from cryptography.hazmat.primitives import hashes, serialization
++    from cryptography.hazmat.primitives.asymmetric import rsa
++    key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
++    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, 'localhost')])
++    now = datetime.now(timezone.utc)
++    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
++            .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
++            .not_valid_after(now + timedelta(days=1))
++            .add_extension(x509.BasicConstraints(ca=True,path_length=None),critical=True)
++            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
++            .sign(key, hashes.SHA256()))
++    (root/'cert.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
++    (root/'key.pem').write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
++    class Handler(BaseHTTPRequestHandler):
++        def log_message(self,*args):
++            pass
++        def do_POST(self):
++            raw = self.rfile.read(int(self.headers.get('content-length', '0')))
++            auth = self.headers.get('Authorization')
++            calls.append((self.path,auth,raw))
++            code = 200
++            if self.path == '/token':
++                code = 200 if auth == 'Basic ZGVtbzpxYQ==' and b'grant_type=client_credentials' in raw else 400
++                token = str(sum(path=='/token' for path,_,_ in calls))
++                result = {'access_token':'test-'+token,'expires_in':3600}
++            else:
++                if self.path == '/orders' and (not auth or b'reject-test' in raw):
++                    code = 401
++                if self.path == '/orders' and self.headers.get('X-Order-ID') != json.loads(raw)['order']['id']:
++                    code = 422
++                result = {'ok':True}
++            body = json.dumps(result).encode()
++            self.send_response(code)
++            self.send_header('Content-Type','application/json')
++            self.send_header('Content-Length',str(len(body)))
++            self.end_headers()
++            self.wfile.write(body)
++        do_GET = do_POST
++    server = ThreadingHTTPServer(('127.0.0.1',0), Handler)
++    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++    ctx.load_cert_chain(root/'cert.pem',root/'key.pem')
++    server.socket = ctx.wrap_socket(server.socket, server_side=True)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    return server
++
++
++def prepare(root, port):
++    draft = generate(PROMPT.replace('PORT',str(port)))
++    project = Project.model_validate({**draft['project'],'id':'auto-qa'})
++    db = root/'qa.db'
++    with sqlite3.connect(db) as conn:
++        conn.execute('create table inventory(sku text, qty int)')
++        conn.execute("insert into inventory values ('A',42)")
++    conn.close()
++    for r in project.resources:
++        if r.type=='http':
++            r.config['certificateAuthorityFile']=str(root/'cert.pem')
++        if r.type=='kafka':
++            r.config['mode']='memory'
++        if r.type=='jdbc':
++            r.config.update(driver='sqlite',url=str(db))
++    values={'integration.auth.clientId':'demo','integration.auth.clientSecret':'qa'}
++    props={v.key:values.get(v.key,v.value) for v in project.properties['qa']}
++    return project, props, draft
++
++
++class AutomationTests(unittest.TestCase):
++    def test_conditional_subtasks_and_decision_fixtures(self):
++        draft = generate('Receive JSON from Kafka topic orders.in. '
++                         'ReserveStock: POST https://example.org/reserve. '
++                         'Notify: POST https://example.org/notify. '
++                         'If qty > 0 call ReserveStock otherwise call Notify. Send to Kafka topic out.')
++        cases = draft['project']['test_suites']['AI Subtask decisions']['cases']
++        self.assertEqual([c['name'] for c in cases], ['Route to ReserveStock','Route to Notify'])
++        self.assertEqual(draft['verification']['passed'],draft['verification']['total'])
++
++    def test_variable_scope_inference_and_partial_design(self):
++        draft = generate('Receive JSON from Kafka topic orders.in. '
++                         'Set variable region to "West" across jobs. '
++                         'Set variable orderNumber from order.id across tasks. '
++                         'Create separate subtasks named FetchCustomer, CheckInventory and ReserveStock. '
++                         'Call them in order. Publish to Kafka topic orders.out.')
++        variables = {v['name']:v['scope'] for v in draft['project']['shared_variables']}
++        self.assertEqual(variables, {'region':'application','orderNumber':'job'})
++        self.assertEqual(draft['verification']['status'],'partial')
++        self.assertTrue(any('no implementation' in s for s in draft['verification']['issues']))
++
++    def test_authentication_modes_and_secret_handling(self):
++        for instruction, mode in [('Use basic authentication.', 'Basic'), ('Use a bearer token.', 'Bearer'),
++                                  ('Use JWT.', 'Bearer'), ('Use an API key in header X-Client-Key.', None),
++                                  ('Use mutual TLS.', None)]:
++            with self.subTest(mode=instruction):
++                draft = generate('Receive JSON from Kafka topic orders.in. '+instruction+' POST https://example.org/orders.')
++                p = draft['project']
++                cfg = next(r['config'] for r in p['resources'] if r['type']=='http')
++                self.assertTrue(cfg['verifyTls'])
++                self.assertEqual(cfg.get('authentication'), mode)
++                if 'TLS' in instruction:
++                    self.assertIn('clientCertificateFile', cfg)
++                else:
++                    self.assertTrue(any(row['data_type']=='password' and row['key'].startswith('integration.')
++                                        for row in p['properties']['local']))
++        with self.assertRaisesRegex(ValueError,'credentials'):
++            generate('Receive JSON from Kafka topic orders.in. Client secret: private-test-value. POST https://example.org/orders.')
++        with self.assertRaisesRegex(ValueError,'HTTPS endpoint'):
++            generate('Receive JSON from Kafka topic orders.in. POST https://demo:password@example.org/orders.')
++
++    def test_generated_flow(self):
++        calls=[]
++        with tempfile.TemporaryDirectory() as folder:
++            root=Path(folder)
++            server=serve(root,calls)
++            try:
++                p,props,draft=prepare(root,server.server_port)
++                self.assertEqual(len(p.tasks),10)
++                self.assertEqual(draft['verification']['status'],'partial')
++                self.assertEqual(draft['verification']['passed'],draft['verification']['total'])
++                self.assertEqual({v.scope for v in p.shared_variables},{'job','application'})
++                self.assertEqual(p.tasks[1].task_variables[0].name,'orderId')
++                resources={r.id:r for r in p.resources}
++                router=p.tasks[0]
++                async def exercise():
++                    runtime=WorkflowRuntime()
++                    debug=DebugManager(runtime)
++                    for i,identifier in enumerate(['A','B','reject-test','C']):
++                        order={'id':i,'sku':'A','order':{'id':identifier}}
++                        event={'messages':[{'data':json.dumps(order)}],
++                               'ackId':runtime.register_acknowledgement('kafka','fixture')}
++                        if i==3:
++                            session=debug.start(p,router.id,{},resources,props,[],environment='qa',pause_on_error=False)['sessionId']
++                            try:
++                                view=await debug.trigger_event(session,event)
++                                self.assertEqual(view['status'],'listening',str(view['logs'])[-650:])
++                            finally:
++                                await debug.stop(session)
++                        else:
++                            run=await runtime.run(router, {}, resources,props,project=p,environment='qa',
++                                                  entry_activity_id=router.activities[0].id,event_output=event)
++                            self.assertEqual(run.status,'failed' if i==2 else 'completed',
++                                             [l['message'] for l in run.logs if l.get('level')=='ERROR'][:3])
++                            if i < 2:
++                                data = run.task_outputs['ai-main-task-enrichment']['output']['data']
++                                self.assertEqual(data['CheckInventory']['rows'], [{'qty':42}])
++                                self.assertEqual(data['FetchCustomer'], {'ok':True})
++                                self.assertEqual(run.activity_outputs['Get-job-orderId-0']['output']['value'],identifier)
++                        self.assertEqual(json.loads(calls[-1][2]), order)
++                asyncio.run(exercise())
++                self.assertEqual([path for path,_,_ in calls if path.startswith('/customers/')],['/customers/'+str(n) for n in range(4)])
++                self.assertTrue(all(not auth for path,auth,_ in calls if path.startswith('/customers/') or path=='/reserve'))
++                self.assertEqual([auth for path,auth,_ in calls if path=='/orders'],['Bearer test-1']*3+['Bearer test-2'])
++            finally:
++                server.shutdown()
++                server.server_close()
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -5846,6 +5846,7 @@
+   { status: "failed"; message: string; actual?: AISampleOutput; outcome?: AIRuleOutcome; reason?: string };
+ 
+ type AIProposal = {
++  verification?: {status: string; passed: number; attempted: number; total: number; issues: string[]; adjustments: string[]};
+   scope: "task" | "project";
+   provider: string;
+   summary: string;
+@@ -5967,14 +5968,24 @@
+     if (added[0].id !== task.id) throw new Error("An existing task conflicts with the Router identity. Choose Add Tasks instead.");
+     added[0].name = task.name;
+   }
+-  const nextTasks = normalizeProject({ ...current, tasks: added, active_task_id: added[0].id }).tasks;
++  const shared_variables = [...(current.shared_variables || [])];
++  for (const variable of generated.shared_variables || []) {
++    const prior = shared_variables.find(v => v.id === variable.id || (v.scope === variable.scope && v.name === variable.name));
++    if (!prior) shared_variables.push(variable);
++    else if (prior.id !== variable.id || prior.name !== variable.name || prior.scope !== variable.scope ||
++      (prior.data_type || "any") !== (variable.data_type || "any") || prior.schema_id) {
++      throw new Error(`Resolve the conflicting shared variable ${variable.name} before applying this design.`);
++    }
++  }
++  const nextTasks = normalizeProject({ ...current, shared_variables, tasks: added, active_task_id: added[0].id }).tasks;
+   const properties = Object.fromEntries(Object.entries(current.properties).map(([env, existing]) => {
+     const rows = [...existing];
+     for (const row of generated.properties?.[env] ?? generated.properties?.local ?? []) {
+-      if (!row.key.startsWith("publication.retry")) continue;
++      if (!row.key.startsWith("publication.retry") && !row.key.startsWith("integration.")) continue;
+       const previous = existing.find(item => item.key === row.key);
++      if (previous && row.key.startsWith("integration.") && row.value === "" && previous.data_type === row.data_type) continue;
+       if (previous && (previous.value !== row.value || previous.data_type !== row.data_type)) {
+-        throw new Error(`Review the existing ${row.key} property in ${env} before applying different retry defaults.`);
++        throw new Error(`Review the existing ${row.key} property in ${env} before applying different defaults.`);
+       }
+       if (!previous) rows.push(row);
+     }
+@@ -5982,6 +5993,7 @@
+   }));
+   const candidate: Project = {
+     ...current,
++    shared_variables,
+     properties,
+     ...(replacingProject ? {
+       name: activityReferenceName(generated.name || current.name),
+@@ -6398,6 +6410,23 @@
+               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
+               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
+           </label>
++          <details>
++            <summary>Plan variables, lookups and authenticated HTTPS calls</summary>
++            <p>Describe each step on its own line. Use Main for task variables, job scope for values shared between tasks and application scope only for values shared across jobs.</p>
++            <p>Supply credentials in environment properties after generation. OAuth uses the HTTP token cache. Never paste a client secret or token into the prompt.</p>
++            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
++              setRequirement([
++                "Receive JSON from Kafka topic orders.in. Parse JSON.",
++                "Set task variable orderId from request.orderId.",
++                "Set job shared variable trackingId from correlationId.",
++                "Get job variable trackingId in Publication.",
++                "FetchCustomer: GET https://customers.example.org/customers/{customerId}",
++                "CheckInventory: SELECT qty FROM inventory WHERE sku = :sku",
++                "Obtain an OAuth2 client credentials token from https://auth.example.org/token.",
++                "POST https://orders.example.org/orders"
++              ].join("\n")); setPreview(null); setError("");
++            }}>Use example in empty prompt</button>
++          </details>
+           <PublicationBuilder busy={busy} text={requirement} update={value => {
+             setRequirement(value); setPreview(null); setError("");
+           }}/>
+@@ -6584,6 +6613,11 @@
+         {!templateMode && <section className="ai-preview" aria-live="polite">
+           {preview ? <>
+             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
++            {preview.proposal.verification && <details open>
++              <summary>Verification · {preview.proposal.verification.status}</summary>
++              <p>{preview.proposal.verification.passed} of {preview.proposal.verification.total} generated tests passed · {preview.proposal.verification.attempted} attempted with isolated dependencies. Live connections require separate checks.</p>
++              {!!preview.proposal.verification.issues.length && <ul>{preview.proposal.verification.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
++            </details>}
+             {!!preview.proposal.mappingReview?.length && <MappingReview rows={preview.proposal.mappingReview}/>}
+             {preview.proposal.project.test_suites && <details open>
+               <summary>Generated MYPYUnit tests</summary>
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -1,4 +1,30 @@
+ # Build or review an integration from a Jira story
++
++## Generate scoped variables, lookups and authenticated requests
++
++Open **AI Build** or start a new project from a Jira story. Expand **Plan variables, lookups and authenticated HTTPS calls** to load an example into an empty requirement. Give each step its own line. For example, use this order processing design.
++
++```text
++Receive JSON from Kafka topic orders.in.
++Set task variable orderId from request.orderId.
++Set job shared variable trackingId from correlationId.
++Get job variable trackingId in Publication.
++FetchCustomer: GET https://customers.example.org/customers/{customerId}
++CheckInventory: SELECT qty FROM inventory WHERE sku = :sku
++ReserveStock: POST https://inventory.example.org/reserve
++Notify: POST https://notifications.example.org/out-of-stock
++If qty > 0 call ReserveStock otherwise call Notify.
++Obtain an OAuth2 client credentials token from https://auth.example.org/token.
++POST https://orders.example.org/orders
++```
++
++The condition in this example checks the **request** quantity. To check a lookup result instead, use a reference such as `${enrichment.CheckInventory.rows.0.qty} > 0` in the decision. Review the empty-result path for your database. The Publication request runs after either successful branch. Add filter or validation rules when a business outcome should prevent publication.
++
++- **Variables.** AI Build initializes declared variables in Main. For example, `Set variable amount as number from request.amount.` creates a task variable. Use `across tasks` for job scope, or `across jobs` for application scope. Explicit scopes take precedence. Application assignments can overwrite a concurrent job's value. Never use application variables to hold access tokens or per-order state. Use a source schema or an explicit data type when the field type matters.
++- **Named tasks.** Each named lookup becomes an editable subtask called from Enrichment. Path fields and SQL parameters come from the request. SQL uses named bindings. A name without implementation details produces a partial task that stops with an error until configured. Keep SQL to a single parameterized SELECT and provide the JDBC connection in Studio. Review results under the enrichment data passed to Transformation and Publication.
++- **Authentication.** Configure `integration.auth.clientId` and the password property `integration.auth.clientSecret` in the correct environment. The HTTP client obtains and caches the bearer token, renews expired tokens and invalidates a rejected token on HTTP 401. A 401 does not automatically replay a write. The next permitted request obtains a fresh token. Credentials apply to the publication endpoint by default. Use `Obtain an OAuth2 client credentials token from https://auth.example.org/token for FetchCustomer.` to target a named HTTP lookup instead.
++- **Other authentication options.** Use one of `Use Basic authentication.`, `Use a bearer token.`, `Use JWT.` for a supplied signed token, or `Use an API key in header X-API-Key.` Add `Use mutual TLS.` for client certificate and key file properties. Keep secrets out of prompts, URLs, spreadsheets and Jira. Supply the indicated values through environment settings and configure trusted certificate authorities for private endpoints.
++- **Verification.** Preview checks the graph and runs up to 40 generated isolated MYPYUnit cases within a six-second budget. Synthetic mocks replace external systems, parsing, mappings and other operations requiring isolation. Review any partial results, missing properties, connection settings and failed or untested cases. Use Map & Test for actual transformations and verify against your QA services before deployment. An isolated pass cannot establish live connectivity or complete coverage of a free-form requirement.
+ 
+ ## Deliver one transformed message to several destinations
+ 
+--- a/backend/app/http_transport.py
++++ b/backend/app/http_transport.py
+@@ -341,9 +341,13 @@
+     return None
+ 
+ 
++def _oauth_key(cfg):
++    return hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId')},sort_keys=True)).encode()).hexdigest()
++
++
+ def _oauth(cfg,client):
+     token_url=secure_url(str(cfg.get('oauthTokenUrl') or ''),{**cfg,'confidentiality':True})
+-    key=hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId')},sort_keys=True)).encode()).hexdigest()
++    key=_oauth_key(cfg)
+     # Lock prevents simultaneous refreshes and authorization-code re-use.
+     with _SECURITY_LOCK:
+         cached=_TOKENS.get(key)
+@@ -594,6 +598,14 @@
+                 else:
+                     response=cached
+                 try:
++                    if response.status_code == 401 and scheme == 'oauth2':
++                        # Force renewal on the next call without replaying a write or
++                        # discarding the refresh token or a newer concurrent token.
++                        with _SECURITY_LOCK:
++                            key = _oauth_key(cfg)
++                            rejected = _TOKENS.get(key)
++                            if rejected and rejected[0] == token:
++                                _TOKENS[key] = (token, 0, rejected[2])
+                     if operation == 'sse_read':
+                         from .http_streams import read_sse
+                         if response.status_code >= 400:

@@ -18,6 +18,7 @@ from jsonschema.exceptions import SchemaError
 from .ai_activity_catalog import SOURCE_OUTPUTS
 from .ai_builder import QUEUE_RECEIVERS
 from .ai_delivery import worksheet_plan
+from .ai_publication_route import worksheet_destinations
 from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
 from .ai_workbook_rules import (lookup_sheet_name, pipeline_expression, read_lookup_sheet, recalculate_expression,
                                 repeating_rule, transformation_pipeline, workbook_expression)
@@ -281,7 +282,7 @@ def _open_workbook(content):
 
 def _mapping_sheets(book):
     return [sheet.title for sheet in book.worksheets
-            if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan') and not lookup_sheet_name(sheet.title)]
+            if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan', 'destinations') and not lookup_sheet_name(sheet.title)]
 
 
 def inspect_assets(uploads, workspace_schemas=()):
@@ -307,7 +308,8 @@ def inspect_assets(uploads, workspace_schemas=()):
             elif key.endswith('.xlsx'):
                 with closing(_open_workbook(files[key])) as book:
                     result[path] = {'worksheets': _mapping_sheets(book)}
-                    rules = [s.title for s in book.worksheets if s.title.strip().casefold() in RULE_SHEETS]
+                    rules = [s.title for s in book.worksheets
+                             if s.title.strip().casefold() in (*RULE_SHEETS, 'delivery plan', 'destinations')]
                     if rules:
                         result[path]['ruleSheets'] = rules
         except (ValueError, etree.Error) as exc:
@@ -315,12 +317,16 @@ def inspect_assets(uploads, workspace_schemas=()):
     return result
 
 
-def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, tables=None, infer=None):
+def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, destinations=None, tables=None, infer=None):
     with closing(_open_workbook(content)) as book:
         mapping_sheets = _mapping_sheets(book)
         if sheet_name and (mapping_sheets or selected_sheet) and sheet_name not in mapping_sheets:
             raise ValueError(f'Mapping worksheet {sheet_name} was not found.')
         for sheet in book.worksheets:
+            if sheet.title.strip().casefold() == 'destinations' and destinations is not None:
+                if destinations:
+                    raise ValueError('Use only one Destinations sheet across the selected workbooks.')
+                destinations.extend(worksheet_destinations(sheet))
             if lookup_sheet_name(sheet.title):
                 if tables is None:
                     raise ValueError('Attach source and target schemas to use lookup tables.')
@@ -527,6 +533,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                    inline_mappings=()):
     stage_rules = {name: [] for name in RULE_SHEETS.values()}
     delivery = []
+    destinations = []
     for stage, condition, reason, location in declared_rules:
         stage_rules[stage].append((condition, reason))
         if len(stage_rules[stage]) > 250:
@@ -659,13 +666,13 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             raise ValueError(f'Attach source and target schemas to use mapping worksheet {sheet[1]}.')
         for book in books:
             try:
-                if list(_workbook(load(book), '', stage_rules, delivery=delivery)):
+                if list(_workbook(load(book), '', stage_rules, delivery=delivery, destinations=destinations)):
                     raise ValueError('Attach the source and target schemas when the workbook contains field mappings.')
             except ValueError as exc:
                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
-        if not any(stage_rules.values()) and not delivery:
+        if not any(stage_rules.values()) and not delivery and not destinations:
             raise ValueError('The attached workbook has no filter or validation rules.')
-        return {'stageRules': stage_rules, 'delivery': next(iter(delivery), None)}
+        return {'stageRules': stage_rules, 'delivery': next(iter(delivery), None), 'destinations': destinations}
     if not roles:
         # Treat unmistakable filenames as role hints when the requirement
         # and UI left both roles open. Preserve attachment order otherwise.
@@ -679,7 +686,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                 candidates['source' if source_hint else 'target'].append(schema_name)
         if all(len(matches) == 1 for matches in candidates.values()):
             roles = {role: matches[0] for role, matches in candidates.items()}
-    if len(schema_names) == 1 and 'target' not in roles and not inline_mappings and (declared_rules or books):
+    if len(schema_names) == 1 and 'target' not in roles and not inline_mappings:
         name = schema_names[0]
         document, _ = _design_contract(schema_paths[name], load(name), sample=name in saved_samples)
         catalog = _xsd_catalog([document], workspace_schemas)
@@ -691,14 +698,15 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             _check_rule_fields(condition, source[0], location)
         for book in books:
             try:
-                if list(_workbook(load(book), '', stage_rules, source[0], delivery=delivery)):
+                if list(_workbook(load(book), '', stage_rules, source[0], delivery=delivery, destinations=destinations)):
                     raise ValueError('Attach a target schema to use field mappings.')
             except ValueError as exc:
                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
-        if not any(stage_rules.values()):
+        if books and not any(stage_rules.values()) and not destinations and not delivery:
             raise ValueError('Attach a target schema or provide a filter or validation rule.')
         schemas = [document] + [catalog[k] for k in sorted(source[-1]) if catalog[k]['id'] != document['id']]
-        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas, 'delivery': next(iter(delivery), None)}
+        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas,
+                'delivery': next(iter(delivery), None), 'destinations': destinations}
     if len(roles) == 2:
         primary = [roles['source'], roles['target']]
     elif len(schema_names) == 2:
@@ -796,7 +804,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
             try:
                 rows = list(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets,
-                                      delivery=delivery, tables=tables))
+                                      delivery=delivery, destinations=destinations, tables=tables))
             except ValueError as exc:
                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
             total += len(rows)
@@ -918,6 +926,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
             'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
             'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings, 'mappingReview': mapping_review,
             'stageRules': stage_rules, 'sourceSample': source_sample, 'delivery': next(iter(delivery), None),
+            'destinations': destinations,
             'lookupTables': used_tables}
 
 

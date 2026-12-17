@@ -1,0 +1,11 @@
+Receive JSON from Kafka topic orders.in.
+Set task variable orderId from request.orderId.
+Set job shared variable trackingId from correlationId.
+Set HTTP header X-Correlation-ID from job variable trackingId.
+FetchCustomer: GET https://customers.example.org/customers/{customerId}
+CheckInventory: SELECT qty FROM inventory WHERE sku = :sku
+ReserveStock: POST https://inventory.example.org/reserve
+Notify: POST https://notifications.example.org/out-of-stock
+If ${enrichment.CheckInventory.rows.0.qty} > 0 call ReserveStock otherwise call Notify.
+Obtain an OAuth2 client credentials token from https://auth.example.org/token.
+POST https://orders.example.org/orders

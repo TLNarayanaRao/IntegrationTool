@@ -1,0 +1,544 @@
+--- a/backend/app/ai_build_service.py
++++ b/backend/app/ai_build_service.py
+@@ -10,7 +10,7 @@
+ from .ai_builder import QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
+ from .ai_rule_inference import generate_policy_samples
+ from .ai_build_tests import add_routing_suite
+-from .ai_delivery import compile_delivery, extract_delivery, guard_routers
++from .ai_delivery import compile_delivery, extract_delivery, extract_recovery, guard_routers, protect_delivery
+ from .ai_publication_route import apply_fanout, apply_route, extract_fanout, extract_route, merge_destinations
+ from .models import AIBuildRequest, AIBuildSample
+ from .store import get_project, project_dir
+@@ -18,7 +18,8 @@
+ 
+ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
+     staged = request.scope == 'project' or request.router_framework
+-    prompt, delivery, automatic = extract_delivery(request.requirement)
++    prompt, recovery = extract_recovery(request.requirement)
++    prompt, delivery, automatic = extract_delivery(prompt)
+     handler = None
+     use_properties = False
+     deadline = None
+@@ -41,6 +42,8 @@
+         parts = prompt.split('```')
+         prompt = '```'.join(re.sub(directive, option, part) if i % 2 == 0 else part for i, part in enumerate(parts))
+     prompt, route = extract_route(prompt)
++    if recovery and (not staged or route):
++        raise ValueError('Duplicate prevention requires an ordered Router publication without conditional routes.')
+     fanout = []
+     if staged and not route:
+         prompt, fanout = extract_fanout(prompt)
+@@ -87,7 +90,7 @@
+     requirement, fanout = merge_destinations(requirement, fanout, workbook_targets)
+     if delivery and route:
+         raise ValueError('Use a single destination for per-item delivery.')
+-    if delivery and not has_mapping and not re.search(r'\bparse\s+(?:the\s+)?(?:json|xml)\b', requirement, re.I):
++    if (delivery or recovery) and not has_mapping and not re.search(r'\bparse\s+(?:the\s+)?(?:json|xml)\b', requirement, re.I):
+         match = re.search(r'\b(?:receive|consume|ingest)\s+(json|xml)\s+from\b', requirement, re.I)
+         if match:
+             requirement += '\nParse ' + match[1] + '.'
+@@ -132,13 +135,15 @@
+             if route:
+                 apply_route(proposal, route, assets)
+             if fanout:
+-                apply_fanout(proposal, fanout)
++                apply_fanout(proposal, fanout, protected=bool(recovery))
+             if delivery:
+-                compile_delivery(proposal, delivery, assets)
++                compile_delivery(proposal, delivery, assets, protected=bool(recovery))
++            if recovery:
++                protect_delivery(proposal, recovery, assets)
+             if handler:
+                 from .ai_delivery import add_router_handler
+                 add_router_handler(proposal, handler)
+-            if delivery or automatic or request.router_framework or fanout:
++            if delivery or automatic or request.router_framework or fanout or recovery:
+                 guard_routers(proposal)
+         checked = _review_proposal(proposal)
+         if declared_rules:
+--- a/backend/app/ai_publication_route.py
++++ b/backend/app/ai_publication_route.py
+@@ -110,7 +110,7 @@
+     return '```'.join(parts), plan
+ 
+ 
+-def apply_fanout(proposal, plan):
++def apply_fanout(proposal, plan, *, protected=False):
+     tasks = [t for t in proposal['project']['tasks'] if t['name'] == 'Publication']
+     if len(tasks) != 1:
+         raise ValueError('Ordered delivery needs a single Router entry.')
+@@ -148,7 +148,7 @@
+     project['description'] = (project.get('description', '') + '\nOrdered delivery: ' + destinations).strip()
+     proposal.setdefault('planningDecisions', []).append(
+         'Send the same transformed payload in order to ' + destinations +
+-        '. Failure stops later sends. Earlier deliveries can repeat on redelivery.')
++        '. Failure stops later sends.' + ('' if protected else ' Earlier deliveries can repeat on redelivery.'))
+     for t in project['tasks']:
+         if t['name'] != 'Router':
+             continue
+--- a/backend/app/ai_delivery.py
++++ b/backend/app/ai_delivery.py
+@@ -12,6 +12,65 @@
+     rf'|{SEND} (?:each|every) {ITEM}(?: (?:in|of|from) ({PATH}))?)'
+     r'(?: in batches of (\d+))? to\b', re.I)
+ HANDLER = re.compile(r'\b(?:add|enable|include|use) automatic (?:error|exception) handling\b', re.I)
++
++_RECOVERY = re.compile(
++    rf'(?im)(?:^|(?<=[.!?]))[ \t]*(?:prevent duplicates?|deduplicate(?: messages)?|avoid duplicate deliveries)'
++    rf'\s+(?:by|using|on)\s+(?:\$\.)?({PATH})(?:\s+for\s+(\d+)\s+days?)?'
++    r'(?:\s+using\s+(postgresql|sqlite))?[ \t]*(?:[.](?=\s|$)|$)')
++
++
++def extract_recovery(text):
++    options = []
++
++    def read(match):
++        days = int(match[2] or 7)
++        if not 1 <= days <= 365:
++            raise ValueError('Choose duplicate prevention retention from 1 to 365 days.')
++        options.append(dict(requestKey=match[1], retentionSeconds=days * 86400,
++                            stateBackend=(match[3] or 'sqlite').lower()))
++        return ''
++
++    chunks = re.split(r'(^[ \t]*(?:```|~~~)[^\n]*)', text, flags=re.M)
++    for i in range(0, len(chunks), 4):
++        chunks[i] = _RECOVERY.sub(read, chunks[i])
++        if re.search(r'(?im)(?:^|(?<=[.!?]))[ \t]*(?:prevent duplicates?|deduplicate|avoid duplicate deliveries)\b', chunks[i]):
++            raise ValueError('Specify a stable request field, for example “Prevent duplicates by orderId for 7 days.”')
++    if len(options) > 1:
++        raise ValueError('Specify one duplicate prevention rule per integration.')
++    return ''.join(chunks), next(iter(options), None)
++
++
++def protect_delivery(proposal, policy, assets):
++    from .ai_build_assets import _check_rule_fields
++    key = policy['requestKey']
++    if assets and assets.get('source'):
++        shape = assets['source'][0]
++        _check_rule_fields('${input.request.' + key + '}', shape, 'Duplicate prevention')
++        for part in key.split('.'):
++            if shape.get('type') == 'array':
++                raise ValueError('Use a request-level duplicate key outside repeating records.')
++            shape = (shape.get('properties') or {}).get(part, {})
++        if shape.get('type') in ('array', 'object', 'boolean'):
++            raise ValueError('The duplicate key must be a string or number.')
++    publications = [t for t in proposal['project']['tasks'] if t['name'] == 'Publication']
++    if len(publications) != 1:
++        raise ValueError('Duplicate prevention needs one Publication task.')
++    task = publications[0]
++    steps = task['activities'][1:-1]
++    if steps and steps[0]['type'] == 'xml':
++        steps = steps[1:]
++    if not steps or any(s['type'] not in ('kafka', 'pubsub', 'jms', 'ems', 'amqp') for s in steps):
++        raise ValueError('Duplicate prevention needs ordered queue or topic publishers.')
++    for index, step in enumerate(steps):
++        cfg = step['config']
++        if (cfg.get('errorPolicy') or {}).get('action') in ('ignore', 'continue'):
++            raise ValueError('A protected publisher must propagate failures.')
++        cfg['deliveryRecovery'] = dict(policy, ordinal=index, count=len(steps),
++                                       batched=any(g['id'] == 'Deliver-Items' for g in task.get('groups', [])))
++    proposal.setdefault('planningDecisions', []).append(
++        f'Prevent duplicate sends by request field {key} for {policy["retentionSeconds"] // 86400} days '
++        f'using {policy["stateBackend"]}. Resume at the first unfinished send on redelivery. '
++        'A missing key or conflicting payload stops delivery. Keep receivers idempotent for uncertain broker outcomes.')
+ 
+ 
+ def delivery_spec(path, size):
+@@ -64,7 +123,7 @@
+     return '\n'.join(prompt), next(iter(plans), None), automatic
+ 
+ 
+-def compile_delivery(proposal, spec, assets):
++def compile_delivery(proposal, spec, assets, *, protected=False):
+     path, size = spec
+     if assets and 'targetMapping' in assets:
+         candidates = [f['path'] for f in fields(assets['targetMapping'], include_structures=True)
+@@ -107,7 +166,7 @@
+                        'config': {'source': source, 'batchSize': size, 'requireArray': True}}]
+     proposal.setdefault('planningDecisions', []).append(
+         f'Iterate {path} sequentially in Publication, {size} record(s) per send. Empty arrays skip delivery. '
+-        'Missing arrays fail. Earlier sends can be replayed after a failure, so use an idempotent consumer.')
++        'Missing arrays fail.' + ('' if protected else ' Earlier sends can be replayed after a failure, so use an idempotent consumer.'))
+ 
+ 
+ def add_router_handler(proposal, outcome):
+--- a/backend/app/runtime.py
++++ b/backend/app/runtime.py
+@@ -1263,6 +1263,12 @@
+         return cfg
+ 
+     async def execute(self, activity: Activity, ctx: dict):
++        if activity.type in ('kafka', 'pubsub', 'ems', 'jms', 'amqp') and activity.config.get('deliveryRecovery'):
++            from .delivery_recovery import deliver
++            return await deliver(activity, ctx, self._execute_activity)
++        return await self._execute_activity(activity, ctx)
++
++    async def _execute_activity(self, activity: Activity, ctx: dict):
+         if message := transport_placeholder_message(activity.config):
+             raise ValueError(message)
+         cfg = await self.resolve_execution_config(activity, ctx)
+--- a/backend/app/raw_python.py
++++ b/backend/app/raw_python.py
+@@ -473,8 +473,9 @@
+     if any('postgresql' in setting_values(config.get('reconciliationBackend')) for config in resources.get('trading_partner', [])):
+         add('AS2 shared reconciliation', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
+     if any(kind == 'basic' and operation.startswith('cdc_') for kind, operation in activity_pairs) or any(
+-        'postgresql' in setting_values(activity.get('config', {}).get('stateBackend'))
+-        for task in project.get('tasks', []) for activity in task.get('activities', []) if activity.get('type') == 'basic'
++        (activity.get('type') == 'basic' and 'postgresql' in setting_values(activity.get('config', {}).get('stateBackend')))
++        or (activity.get('config', {}).get('deliveryRecovery') or {}).get('stateBackend') == 'postgresql'
++        for task in project.get('tasks', []) for activity in task.get('activities', [])
+     ):
+         add('PostgreSQL state and change capture', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
+     if any(kind in {'xml','json'} for kind,_ in activity_pairs):add('Data schema validation',['jsonschema','regex'],'python -m pip install jsonschema regex')
+@@ -785,6 +786,9 @@
+     # still links its policy module transitively for every real HTTP client.
+     optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'http_policy', 'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state'}
+     pending = {'runtime', 'models', 'mapper', 'time_utils'}
++    optional.add('delivery_recovery')
++    if any(a.get('config', {}).get('deliveryRecovery') for t in project.get('tasks', []) for a in t.get('activities', [])):
++        pending.add('delivery_recovery')
+     pending.update(module for kind, module in ENGINE_CAPABILITY_MODULES.items() if kind in kinds)
+     if any(activity['type'] == 'file' and (activity.get('config', {}).get('operation') or '').startswith('read_batch_')
+            for task in project.get('tasks', []) for activity in task.get('activities', [])):
+--- a/backend/tests/test_ai_delivery.py
++++ b/backend/tests/test_ai_delivery.py
+@@ -1,6 +1,8 @@
+ import asyncio
+ from io import BytesIO
+ import json
++import os
++import tempfile
+ import unittest
+ from unittest.mock import patch
+ 
+@@ -104,6 +106,115 @@
+         self.assertEqual(pub.groups[0].config['batchSize'], 2)
+         self.assertEqual(len(pub.groups[0].member_activity_ids), 2)
+ 
++    def test_recovery_resumes_incomplete_batch_and_confirms_only_after_success(self):
++        project = self.design('Parse JSON. Publish each item in lines in batches of 2 to Kafka topic first '
++                              'and GCP Pub/Sub topic second. Prevent duplicates by event.id for 3 days.')
++        router = project.tasks[0]
++        resources = {r.id: r for r in project.resources}
++        sent = []
++
++        async def run(data, fail=False):
++            runtime = WorkflowRuntime()
++            execute = runtime._execute_activity
++            event = {'messages': [{'data': json.dumps(data)}],
++                     'ackId': runtime.register_acknowledgement('kafka', 'fixture')}
++
++            async def broker(a, ctx):
++                if a.id == router.activities[0].id:
++                    return event
++                if a.type in ('pubsub', 'kafka'):
++                    cfg = runtime.resolve_activity_config(a, ctx)
++                    sent.append((cfg['topic'], cfg.get('data', cfg.get('message'))))
++                    if fail and len(sent) == 4:
++                        raise ValueError('Unavailable')
++                    return {'sent': True}
++                if a.type == 'confirm':
++                    sent.append('confirm')
++                return await execute(a, ctx)
++
++            with patch.object(runtime, '_execute_activity', side_effect=broker):
++                return (await runtime.run(router, event, resources=resources, project=project)).status
++
++        data = {'event': {'id': 0}, 'lines': [1, 2, 3]}
++        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'MINA_MESSAGE_STATE_FILE': td+'/test.db'}):
++            self.assertEqual(asyncio.run(run(data, True)), 'failed')
++            self.assertEqual(sent, [('first', [1, 2]), ('second', [1, 2]), ('first', [3]), ('second', [3])])
++            sent.clear()
++            self.assertEqual(asyncio.run(run({**data, 'lines': [4]})), 'failed')
++            self.assertEqual(asyncio.run(run({'lines': [1]})), 'failed')
++            self.assertEqual(sent, [])
++            self.assertEqual(asyncio.run(run(data)), 'completed')
++            self.assertEqual(sent, [('second', [3]), 'confirm'])
++            sent.clear()
++            self.assertEqual(asyncio.run(run(data)), 'completed')
++            self.assertEqual(sent, ['confirm'])
++
++    def test_debug_recovery_after_restarting_the_runtime(self):
++        from app.debugger import DebugManager
++        project = self.design('Parse JSON. Send to Kafka topic first and Kafka topic second. Prevent duplicates by orderId.')
++        router = project.tasks[0]
++        resources = {r.id: r for r in project.resources}
++        for resource in resources.values():
++            resource.config['mode'] = 'memory'
++
++        async def exercise():
++            for i, expected in enumerate((['first', 'second'], ['second'], [])):
++                runtime = WorkflowRuntime()
++                debug = DebugManager(runtime)
++                session = debug.start(project, router.id, {}, resources, {}, [], pause_on_error=False)['sessionId']
++                event = {'messages': [{'data': '{"orderId":"A"}'}],
++                         'ackId': runtime.register_acknowledgement('kafka', 'fixture')}
++                sent = []
++                original = runtime.messaging
++
++                async def broker(kind, cfg, ctx):
++                    sent.append(cfg['topic'])
++                    if i == 0 and len(sent) == 2:
++                        raise ValueError('Unavailable')
++                    return await original(kind, cfg, ctx)
++
++                with patch.object(runtime, 'messaging', side_effect=broker):
++                    view = await debug.trigger_event(session, event)
++                    self.assertEqual(view['status'], 'failed' if i == 0 else 'listening')
++                    self.assertEqual(sent, expected)
++                await debug.stop(session)
++
++        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'MINA_MESSAGE_STATE_FILE': td+'/test.db'}):
++            asyncio.run(exercise())
++
++    def test_recovery_claims_are_exclusive_fenced_and_expire(self):
++        from app.delivery_recovery import _transition, MessageStateException
++        from concurrent.futures import ThreadPoolExecutor
++        from uuid import uuid4
++        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'MINA_MESSAGE_STATE_FILE': td+'/test.db'}):
++            for backend in ['sqlite'] + (['postgresql'] if os.getenv('MINA_QA_POSTGRES_DSN') else []):
++                identity = (uuid4().hex, 'digest')
++                def claim(owner):
++                    try:
++                        return _transition('claim', backend, identity, 0, str(owner), 86400)
++                    except MessageStateException as exc:
++                        self.assertIn('in progress', str(exc))
++                        return False
++                with patch.dict(os.environ, {'MINA_MESSAGE_STATE_POSTGRES_DSN': os.getenv('MINA_QA_POSTGRES_DSN', '')}):
++                    with ThreadPoolExecutor(max_workers=8) as pool:
++                        results = list(pool.map(claim, range(8)))
++                    self.assertEqual(sum(results), 1)
++                    owner = str(results.index(True))
++                    with self.assertRaises(MessageStateException):
++                        _transition('complete', backend, identity, 0, 'stale', 86400)
++                    _transition('renew', backend, identity, 0, owner, 86400)
++                    _transition('complete', backend, identity, 0, owner, 86400)
++                    self.assertFalse(claim('duplicate'))
++                    if backend == 'sqlite':
++                        with patch('app.delivery_recovery.time.time', return_value=4102444800):
++                            self.assertTrue(claim('expired'))
++
++    def test_key_required_for_recovery_and_retention_validated(self):
++        for instruction in ('Prevent duplicates.', 'Deduplicate by id for 0 days.', 'Deduplicate by id for 366 days.',
++                            'Prevent duplicates by event.id for one month.'):
++            with self.subTest(instruction=instruction), self.assertRaises(ValueError):
++                self.design('Send to Kafka topic out. ' + instruction)
++
+     def test_batch_mapping_and_order(self):
+         for instruction, plan in [('Send to GCP Pub/Sub topic orders.out.', ['shipment.items', 2]),
+                                   ('Publish each record in batches of 2 to GCP Pub/Sub topic orders.out.', [])]:
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -6074,10 +6074,17 @@
+ function PublicationBuilder({busy, text, update}: {busy: boolean; text: string; update: (value: string) => void}) {
+   const [broker, setBroker] = useState("Kafka topic");
+   const [address, setAddress] = useState("");
++  const [key, setKey] = useState("");
++  const [days, setDays] = useState("7");
++  const [store, setStore] = useState("SQLite");
++  const directive = `Prevent duplicates by ${key.trim()} for ${days} days using ${store}.`;
++  const protectedText = [text.trimEnd(), directive].filter(Boolean).join("\n");
++  const validPolicy = /^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*$/.test(key.trim()) &&
++    /^[1-9]\d{0,2}$/.test(days) && Number(days) <= 365;
+   const name = address.trim();
+   const next = [text.trimEnd(), `Send to ${broker} ${name}.`].filter(Boolean).join("\n");
+   const invalid = !/^[\w-]+(?:\.[\w-]+)*$/.test(name);
+-  return <details>
++  return <><details>
+     <summary>Send to multiple queues or topics</summary>
+     <p>Add destinations in delivery order or include a <b>Destinations</b> sheet in the selected workbook. Put the destination type shown below in <b>Transport</b> and its name in <b>Destination</b>. If you specify both lists, their order must match.</p>
+     <label>Destination type
+@@ -6097,8 +6104,22 @@
+     <button type="button" disabled={busy || !!text.trim()} onClick={() => update(
+       "Receive JSON from Kafka topic orders.in. Parse JSON.\nSend to Kafka topic orders.out.\nSend to GCP Pub/Sub topic audit.\nSend to Kafka topic archive.\nRetry publication twice."
+     )}>Use example in empty prompt</button>
+-    <p>Each destination receives the transformed message. A failed send stops later sends. Earlier deliveries may repeat if the source retries.</p>
+-  </details>;
++    <p>A failed send stops later sends. To skip completed sends on redelivery, add duplicate prevention below.</p>
++  </details>
++  <details>
++    <summary>Prevent duplicates and resume delivery</summary>
++    <p>Use a stable ID from the parsed request. Choose a different ID for each legitimate event. All ordered queue or topic sends share one progress record.</p>
++    <label>Request field<input disabled={busy} placeholder="order.id" value={key} onChange={e => setKey(e.target.value)}/></label>
++    <label>Keep progress for 1–365 days<input disabled={busy} type="number" min={1} max={365} value={days} onChange={e => setDays(e.target.value)}/></label>
++    <label>Progress storage<select disabled={busy} value={store} onChange={e => setStore(e.target.value)}>
++      <option value="SQLite">SQLite · one machine</option>
++      <option value="PostgreSQL">PostgreSQL · shared workers</option>
++    </select></label>
++    {store === "PostgreSQL" && <p>Set MINA_MESSAGE_STATE_POSTGRES_DSN on each worker before running.</p>}
++    <button type="button" disabled={busy || !validPolicy || protectedText.length > 20000 || /\bprevent duplicates? by\b/i.test(text)}
++      onClick={() => update(protectedText)}>Add recovery to requirement</button>
++    <p>After adding the rule, edit it in the requirement. A broker may accept a message before progress is saved, so receivers should also check for duplicates.</p>
++  </details></>;
+ }
+ 
+ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply, createTemplate, jiraSeed, onReviewFlow }: {
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -13,6 +13,25 @@
+ ```
+ 
+ One sentence also works. Try “Send to Kafka topic orders.out, GCP Pub/Sub topic audit and Kafka topic archive.” Choose up to 32 distinct destinations from Kafka and Pub/Sub topics, EMS queues or topics, JMS queues and RabbitMQ queues. Use a broker name for each destination. Use letters, numbers, hyphens and underscores with dots between segments. Use a separate design for conditional routing.
++
++### Prevent duplicates and resume unfinished deliveries
++
++Expand **Prevent duplicates and resume delivery** in AI Build, enter a stable request field such as `event.id`, set the retention and storage options, and click **Add recovery to requirement**. You can also add a sentence to AI Build or a Jira story.
++
++```text
++Receive JSON from Kafka topic orders.in. Parse JSON.
++Send to Kafka topic orders.out and GCP Pub/Sub topic audit.
++Retry publication twice.
++Prevent duplicates by event.id for 7 days using SQLite.
++```
++
++Use a unique string or number for each event, outside repeating records. The key comes from the parsed source, even if the transformation omits it. Recovery is opt-in and applies to ordered broker sends, including the Delivery Plan worksheet. Conditional destinations are excluded. Existing flows keep their original behavior.
++
++MINA records progress after each successful send. If the audit publish fails after Kafka succeeds, a retry or source redelivery resumes at the audit publish. For batches, completed batches and completed destinations in the current batch are skipped. The normal Router confirmation follows success. A complete replay skips every recorded send. A missing key, changed transformed value or conflicting plan stops publication. Concurrent work on an active send fails for retry rather than acknowledging unfinished delivery.
++
++Progress is scoped to project, environment, Publication task and key. Use separate test environments for Debug. SQLite uses the message state file under MINA_DATA_DIR or MINA_MESSAGE_STATE_FILE. Keep that file on persistent local storage. For replicas use `Prevent duplicates by event.id for 7 days using PostgreSQL.` Install psycopg and set MINA_MESSAGE_STATE_POSTGRES_DSN to the same protected database connection on every worker. The account needs permission to initialize the mina_message_state schema and tables.
++
++The default retention is seven days, selectable from 1 to 365 days. After expiration the same key can publish again. An interrupted worker's lease expires after five minutes without renewal. Recovery needs source redelivery or explicit replay. It does not undo earlier sends or protect enrichment side effects. If a broker accepted a send but its acknowledgment or the progress write was lost, the message may be sent again. Use idempotent consumers for this case. Isolated MYPYUnit mocks bypass broker delivery and durable state.
+ 
+ ### Build an ordered batch integration from Excel
+ 
+--- /dev/null
++++ b/backend/app/delivery_recovery.py
+@@ -0,0 +1,137 @@
++"""Durable cursor for strictly ordered AI Build publications."""
++import asyncio
++import hashlib
++import json
++import time
++import uuid
++from decimal import Decimal
++
++from .message_state import _connection, MessageStateException
++
++
++_LEASE = 300
++
++
++def _digest(value):
++    def encode(obj):
++        if isinstance(obj, Decimal) and obj.is_finite():
++            return str(obj)
++        if isinstance(obj, bytes):
++            return {'bytesSha256': hashlib.sha256(obj).hexdigest()}
++        raise MessageStateException('Delivery recovery requires a serializable document.')
++
++    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
++                                     default=encode, allow_nan=False).encode()).hexdigest()
++
++
++def _identity(ctx, policy):
++    data = ctx['input']
++    key = data.get('request')
++    for part in policy['requestKey'].split('.'):
++        key = key.get(part) if isinstance(key, dict) else None
++    if type(key) not in (str, int, float, Decimal) or not str(key).strip():
++        raise MessageStateException('Missing or invalid duplicate prevention key: ' + policy['requestKey'])
++    task = ctx['_process']
++    environment = ctx['context'].get('environment') or 'local'
++    scope = [ctx['project'].id, environment, task.id, policy['requestKey'], key]
++    # Keep batch boundaries and target order in the fingerprint. Reusing an
++    # identifier with a different plan must never suppress a new destination.
++    protected = [a for a in task.activities if a.config.get('deliveryRecovery')]
++    if (len(protected) != policy['count'] or
++            any(a.config['deliveryRecovery'] != {**policy, 'ordinal': i} for i, a in enumerate(protected))):
++        raise MessageStateException('The protected delivery order changed. Regenerate the Publication task.')
++    destinations = [[a.id, a.type, a.config] for a in protected]
++    groups = [g.config for g in task.groups if g.id == 'Deliver-Items']
++    return _digest(scope), _digest([data['value'], destinations, groups])
++
++
++def _transition(action, backend, identity, position, owner, retention):
++    key, fingerprint = identity
++    db, shared = _connection({'stateBackend': backend})
++    try:
++        if shared:
++            db.execute('SELECT pg_advisory_xact_lock(1296649793, 1)')
++            db.execute('CREATE SCHEMA IF NOT EXISTS mina_message_state')
++            now = db.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision').fetchone()[0]
++        else:
++            db.execute('BEGIN IMMEDIATE')
++            now = time.time()
++        db.execute('CREATE TABLE IF NOT EXISTS delivery_progress (id TEXT PRIMARY KEY, fingerprint TEXT, '
++                   'cursor_pos INTEGER, owner TEXT, lease DOUBLE PRECISION, expires DOUBLE PRECISION)')
++        db.execute('CREATE INDEX IF NOT EXISTS delivery_expiry ON delivery_progress(expires)')
++        if action == 'claim':
++            if position == 0:
++                db.execute('DELETE FROM delivery_progress WHERE id IN (SELECT id FROM delivery_progress '
++                           'WHERE expires<=? AND lease<=? LIMIT 128)', (now, now))
++            row = db.execute('SELECT fingerprint,cursor_pos,owner,lease,expires FROM delivery_progress WHERE id=?',
++                             (key,)).fetchone()
++            if not row or max(row[3], row[4]) <= now:
++                if position:
++                    raise MessageStateException('Delivery progress expired. Restart from the first destination.')
++                db.execute('INSERT INTO delivery_progress VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
++                           'fingerprint=excluded.fingerprint,cursor_pos=0,owner=excluded.owner,'
++                           'lease=excluded.lease,expires=excluded.expires',
++                           (key, fingerprint, 0, owner, now + _LEASE, now + retention))
++            elif row[0] != fingerprint:
++                raise MessageStateException('Duplicate key conflicts with the saved document or delivery plan.')
++            elif position < row[1]:
++                db.commit()
++                return False
++            elif position != row[1] or row[3] > now:
++                raise MessageStateException('Delivery is in progress or an earlier send is unfinished.')
++            else:
++                db.execute('UPDATE delivery_progress SET owner=?,lease=?,expires=? WHERE id=?',
++                           (owner, now + _LEASE, now + retention, key))
++        else:
++            renew = action == 'renew'
++            changed = db.execute('UPDATE delivery_progress SET cursor_pos=?,owner=?,lease=?,expires=? '
++                                 'WHERE id=? AND owner=? AND cursor_pos=? AND lease>?',
++                                 (position + int(action == 'complete'), owner if renew else '',
++                                  now + _LEASE if renew else 0, now + retention, key, owner, position, now))
++            if changed.rowcount != 1:
++                raise MessageStateException('Delivery lease lost. Check the broker before replaying.')
++        db.commit()
++        return True
++    finally:
++        db.close()
++
++
++async def deliver(activity, ctx, send):
++    policy = activity.config['deliveryRecovery']
++    retention = policy['retentionSeconds']
++    if type(retention) is not int or not 86400 <= retention <= 31536000:
++        raise MessageStateException('Invalid delivery retention.')
++    if '_deliveryIdentity' not in ctx:
++        ctx['_deliveryIdentity'] = await asyncio.to_thread(_identity, ctx, policy)
++    batch = ctx['vars']['currentIndex'] if policy['batched'] else 1
++    position = (batch - 1) * policy['count'] + policy['ordinal']
++    if (activity.config.get('errorPolicy') or {}).get('action') in ('ignore', 'continue'):
++        raise MessageStateException('A protected delivery cannot ignore a failed send.')
++    owner = uuid.uuid4().hex
++
++    async def transition(action):
++        return await asyncio.to_thread(_transition, action, policy['stateBackend'],
++                                       ctx['_deliveryIdentity'], position, owner, retention)
++
++    if not await transition('claim'):
++        ctx['runtime'].log(ctx['logs'], 'INFO', f'{activity.name} already delivered, skipping batch {batch}',
++                           activity.id, kind='deliveryRecovery')
++        return {'alreadyDelivered': True, 'batch': batch}
++
++    async def renew():
++        while True:
++            await asyncio.sleep(_LEASE / 3)
++            await transition('renew')
++
++    heartbeat = asyncio.create_task(renew())
++    try:
++        try:
++            result = await send(activity, ctx)
++        finally:
++            heartbeat.cancel()
++            await asyncio.gather(heartbeat, return_exceptions=True)
++    except Exception:
++        await transition('release')
++        raise
++    await transition('complete')
++    return result

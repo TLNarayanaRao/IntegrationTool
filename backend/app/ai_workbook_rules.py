@@ -97,6 +97,24 @@ def workbook_expression(text, resolve, primary, target_type, *, tables=None, use
             name, args = operators[type(node.ops[0])], [node.left, node.comparators[0]]
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
             key = node.func.id.lower()
+            if key in ('ifs', 'switch'):
+                args = node.args
+                if not 4 <= len(args) <= 18 or len(args) % 2:
+                    raise ValueError(f'{key.upper()} needs pairs of tests and results with a final fallback.')
+                if key == 'switch':
+                    if not isinstance(args[0], ast.Name) or args[0].id not in refs:
+                        raise ValueError('SWITCH requires a source field as its first argument.')
+                    pairs = [(ast.Compare(args[0], [ast.Eq()], [case]), result)
+                             for case, result in zip(args[1:-1:2], args[2:-1:2])]
+                else:
+                    if not isinstance(args[-2], ast.Constant) or args[-2].value is not True:
+                        raise ValueError('End IFS with TRUE and a fallback value.')
+                    pairs = list(zip(args[:-2:2], args[1:-2:2]))
+                # Reuse IF type checks and lazy evaluation. Never evaluate Excel code.
+                branch = args[-1]
+                for condition, result in reversed(pairs):
+                    branch = ast.Call(ast.Name('choose', ast.Load()), [condition, result, branch], [])
+                return compile_node(branch, depth)
             if key in ('lookup', 'lookuptable', 'requirelookup'):
                 args = node.args
                 if len(args) not in (2, 3) or (key == 'requirelookup' and len(args) != 2) or not isinstance(args[1], ast.Constant) or not isinstance(args[1].value, str):

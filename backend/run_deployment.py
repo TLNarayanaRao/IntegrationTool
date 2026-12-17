@@ -55,21 +55,15 @@ def load_project(application: Path):
 
 def apply_deployment_values(project, environment: str) -> None:
     """Overlay packaged properties and config fields with deployment values."""
+    from app.raw_python_support.deployment_values import deployment_overrides, typed_override
     overrides = dict(os.environ)
-    for variable in ('MINA_SECRET_FILE', 'MINA_SECRET_VALUES'):
-        source = os.environ.get(variable)
-        if not source:
-            continue
-        try:
-            values = json.loads(Path(source).read_text(encoding='utf-8') if variable == 'MINA_SECRET_FILE' else source)
-        except (OSError, ValueError):
-            raise ValueError(f'{variable} must provide a readable JSON object') from None
-        if not isinstance(values, dict):
-            raise ValueError(f'{variable} must provide a readable JSON object')
-        overrides.update(values)
+    overrides.update(deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES')))
     for prop in project.properties[environment]:
         if prop.key in overrides:
-            prop.value = overrides[prop.key]
+            try:
+                prop.value = typed_override(prop.data_type, overrides[prop.key])
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError(f'Invalid {prop.data_type} override for property {prop.key}') from None
 
     def apply_config(value, paths):
         for path in paths:

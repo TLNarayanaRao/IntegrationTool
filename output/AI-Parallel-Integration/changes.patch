@@ -1,0 +1,745 @@
+--- a/backend/app/ai_automation.py
++++ b/backend/app/ai_automation.py
+@@ -8,11 +8,13 @@
+ 
+ from .models import Project
+ from .mypyunit import check_case, run_case, validate_suite
++from .ai_query_plan import query_plan
+ 
+ NAME = r'[A-Za-z_][A-Za-z0-9_]*'
+ PATH = r'[A-Za-z_][\w-]*(?:\.[\w-]+)*'
+ METHOD = r'GET|POST|PATCH|PUT|DELETE|HEAD'
+ URL = r'https://[^\s,;]+'
++DATABASE = {'SELECT':'query', 'INSERT':'insert', 'UPDATE':'update', 'SQL_DELETE':'delete'}
+ SETTING = re.compile(
+     rf'(?:set|assign|store|save|create|initialize|remember)\s+(?:an?\s+)?'
+     rf'(?:(task|process|job|application|shared)(?:\s+shared)?\s+)?variable\s+(?:named\s+)?({NAME})'
+@@ -95,12 +97,45 @@
+                     for name in branch.group(2,3):
+                         plan['steps'].setdefault(name, None)
+                     continue
++                parallel = re.fullmatch(r'(?:run|execute|call) (.+?) (?:in parallel|concurrently)(?: with concurrency (\d+))?',s,re.I)
++                if parallel:
++                    names = re.split(r',\s*(?:and\s+)?|\s+and\s+', parallel[1],flags=re.I)
++                    limit = int(parallel[2] or min(4,len(names)))
++                    if ('parallel' in plan or len(set(names)) != len(names) or not 2 <= len(names) <= 24
++                            or not 2 <= limit <= 24 or any(not re.fullmatch(r'[\w-]+', n) for n in names)):
++                        raise ValueError('Choose one parallel block of 2–24 distinct named reads and concurrency from 2 to 24.')
++                    plan['parallel'] = (names,limit)
++                    continue
++                if re.fullmatch(r'(?:automatically )?(?:recover|correct|retry)(?: from)? transient (?:read |runtime )?(?:errors|failures)',s,re.I):
++                    plan['recover'] = True
++                    continue
++                custom = re.fullmatch(
++                    rf'(?:use )?custom authentication(?: using)?[: ]+POST ({URL}) (?:with|using) JSON fields ({NAME}) and ({NAME}),? '
++                    rf'(?:read )?token (?:from|at) ({PATH})(?:,? (?:expiry|expires in) (?:from |at )?({PATH}))?'
++                    rf'(?:,? (?:send )?in (?:header )?([\w-]+))?(?: for ([\w-]+))?', s,re.I)
++                if custom:
++                    url, client, secret, token, expiry, header, target = custom.groups()
++                    if client == secret or (header and not re.fullmatch(r'X-[a-z0-9_-]+',header,re.I)):
++                        raise ValueError('Use different login fields and an X- header, or omit the header for Bearer.')
++                    if plan.get('custom'):
++                        raise ValueError('Specify one custom token service.')
++                    plan.update(token=endpoint(url),custom=dict(clientField=client,secondField=secret,
++                                tokenPath=token,expiryPath=expiry or '',header=header or ''))
++                    plan['security'].add('oauth2')
++                    if target:
++                        plan['authTarget'] = target
++                    continue
++                if re.match(r'(?:use )?custom authentication\b',s,re.I):
++                    raise ValueError('Use Custom authentication: POST https://host/login with JSON fields user and password, token from data.token.')
+                 step = re.fullmatch(r'(?:sub[ -]?task\s+)?([\w-]+)\s*:\s*(.+)', s, re.I)
+                 action = step[2] if step else s
+-                if step and re.match(r'SELECT\s', action, re.I):
+-                    if re.search(r";|--|/\*|['$]|\b(?:into|update|delete|insert|drop|alter|execute)\b", action, re.I):
+-                        raise ValueError('Use a single SELECT with named request bindings such as :sku.')
+-                    plan['steps'][step[1]] = ('SELECT', action)
++                if step and (sql := query_plan(action)):
++                    if plan['steps'].get(step[1]):
++                        raise ValueError('Duplicate subtask name: '+step[1])
++                    # Keep HTTP DELETE distinct from a database write.
++                    plan['steps'][step[1]] = ('SQL_DELETE', sql[1]) if sql[0]=='DELETE' else sql
++                    if sql[0] != 'SELECT':
++                        plan['issues'].append(f'Review the {sql[0]} in {step[1]} before enabling database writes.')
+                     continue
+                 if re.fullmatch(r'(?:check|look up|retrieve|get) (?:the )?inventory (?:from|in|using) (?:postgresql|postgres|a database)', s, re.I):
+                     plan['steps'].setdefault('CheckInventory', None)
+@@ -121,6 +156,8 @@
+                     plan['steps'][title] = ('GET', endpoint(lookup[2]))
+                     continue
+                 if step and (m := re.fullmatch(rf'({METHOD})\s+({URL})', action, re.I)):
++                    if plan['steps'].get(step[1]):
++                        raise ValueError('Duplicate subtask name: '+step[1])
+                     plan['steps'][step[1]] = (m[1].upper(), endpoint(m[2]))
+                     continue
+                 if re.search(r'\b(?:oauth\s*2(?:\.0)?|client credentials)\b', s, re.I) and not re.match(r'(?:host|listen|receive|never|do not)\b', s, re.I):
+@@ -132,7 +169,7 @@
+                     if m := re.search(r'\bscope\s*[:=]?\s+([\w:./-]+)', s, re.I):
+                         plan['scope'] = m[1]
+                     if re.search('refresh.token|authorization.code', s, re.I):
+-                        raise ValueError('This planner supports OAuth2 client credentials. Configure other grants in the HTTP connection.')
++                        plan['grant'] = 'authorization_code' if re.search('authorization.code',s,re.I) else 'refresh_token'
+                     if not re.search(rf'\b(?:{METHOD})\b.*https://', s, re.I):
+                         continue
+                 if re.match(r'(cache|save|store|reuse) (the )?(access |bearer )?token\b', s, re.I):
+@@ -159,7 +196,7 @@
+         parts[i] = '\n'.join(keep) + '\n'
+     if len(plan['steps']) > 24 or len(plan['variables']) > 64:
+         raise ValueError('Split the design into smaller requests of up to 24 named steps and 64 variables.')
+-    if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers')):
++    if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers','parallel','recover')):
+         return text, None
+     prompt = ''.join(parts)
+     if (plan['variables'] or plan['steps'] or plan.get('endpoint')) and not re.search(r'\bparse (?:the )?(?:json|xml)\b', prompt, re.I):
+@@ -194,6 +231,11 @@
+     conn = resource['config']
+     conn.update(connectorMode='client', tlsEnabled=True, verifyTls=True, confidentiality=True)
+     cfg.update(followRedirects=False, verifyTls=True)
++    if plan.get('recover') and method in ('GET','HEAD'):
++        cfg.setdefault('advanced',{}).update(retryEnabled=True,retryCount=2,retryIntervalSeconds=1,
++            retryBackoff='exponential',retryMaxElapsedSeconds=30,retryRespectRetryAfter=True,
++            retryFaultTypes='408,429,502,503,504,HTTP_TIMEOUT,HTTP_CONNECTIVITY')
++        plan['fixes'].append(f'{prefix} retries transient reads twice with exponential backoff and a 30 second budget.')
+     if not secure:
+         return
+     modes = plan['security'].copy()
+@@ -208,9 +250,21 @@
+     def secret(key):
+         return prop(plan,'auth.' + key, '', 'password')
+     if mode == 'oauth2':
+-        conn.update(authentication='OAuth2', oauthGrantType='client_credentials',
++        grant = plan.get('grant','client_credentials')
++        conn.update(authentication='OAuth2', oauthGrantType=grant,
+                     oauthClientId=prop(plan,'auth.clientId'), oauthClientSecret=secret('clientSecret'),
+                     oauthTokenUrl=prop(plan,'auth.tokenUrl', plan.get('token','')), oauthClientAuthentication='basic')
++        if grant == 'authorization_code':
++            conn.update(oauthAuthorizationCode=secret('authorizationCode'),oauthRedirectUri=prop(plan,'auth.redirectUri'),
++                        oauthCodeVerifier=secret('codeVerifier'))
++        elif grant == 'refresh_token':
++            conn['oauthRefreshToken'] = secret('refreshToken')
++        if plan.get('custom'):
++            if grant != 'client_credentials':
++                raise ValueError('Use a custom login or a standard OAuth grant, not both.')
++            conn['sessionExchange'] = plan['custom']
++        if method in ('GET','HEAD'):
++            cfg['renewRejectedSession'] = True
+         if plan.get('scope'):
+             conn['oauthScope'] = prop(plan,'auth.scope', plan['scope'])
+     elif mode == 'basic':
+@@ -340,6 +394,42 @@
+         splice(task, start, nodes)
+ 
+ 
++def parallel_reads(plan, tasks, project, enrichment, calls):
++    """Keep group outputs in route declaration order, then expose named fields."""
++    from .ai_build_stages import _step
++    names, limit = plan['parallel']
++    by_name = {item['name'][5:]:item for item in calls}
++    if any(name not in by_name or not plan['steps'].get(name)
++           or plan['steps'][name][0] not in ('GET','HEAD','SELECT') for name in names):
++        raise ValueError('Parallel branches must name independent GET, HEAD or SELECT subtasks outside conditional paths.')
++    indices = sorted(calls.index(by_name[name]) for name in names)
++    if indices[-1]-indices[0]+1 != len(indices):
++        raise ValueError('List the parallel reads together so other steps remain in their requested order.')
++    name = 'Parallel-Lookups'
++    if name in tasks:
++        raise ValueError('Choose a subtask name other than Parallel-Lookups.')
++    routes = [by_name[n] for n in names]
++    start = _step('Start','start')
++    end = _step('End','end',dict(inputMappings={'result.'+n:'${last.'+str(i)+'}' for i,n in enumerate(names)}))
++    end['position']['x'] = 620
++    edges = []
++    for i, route in enumerate(routes):
++        route['position'].update(x=345,y=120+135*i)
++        edges.extend([dict(id='run-'+str(i),source='Start',target=route['id'],type='success'),
++                      dict(id='join-'+str(i),source=route['id'],target='End',type='success')])
++    group = dict(id='Gather',name='Gather',type='scatter_gather',
++                 member_activity_ids=[a['id'] for a in routes], position=dict(x=235,y=40),
++                 size=dict(width=260,height=180+135*(len(routes)-1)),
++                 config=dict(maxConcurrency=limit,routeTimeoutSeconds=60))
++    task = dict(id='ai-parallel-lookups',name=name,kind='subtask',package_path=enrichment.get('package_path','Default'),
++                activities=[start,*routes,end],transitions=edges,groups=[group])
++    project['tasks'].append(task)
++    tasks[name]=task
++    calls[indices[0]:indices[-1]+1] = [_step('Call-'+name,'call_task',
++        dict(taskId=task['id'],inputMappings={'payload':'${input}'}))]
++    plan['fixes'].append(f'Gather {", ".join(names)} with concurrency {limit}. A failed route stops publication.')
++
++
+ def apply(plan, proposal, assets):
+     from .ai_build_stages import _step, _ref
+     project = proposal['project']
+@@ -352,7 +442,10 @@
+         resources.append(item)
+         return item
+ 
+-    http_steps = [name for name, action in plan['steps'].items() if action and action[0] != 'SELECT']
++    http_steps = [name for name, action in plan['steps'].items() if action and action[0] not in DATABASE]
++    if plan.get('recover') and not any(action and action[0] in ('GET','HEAD')
++                                      for action in [*plan['steps'].values(),plan.get('endpoint')]):
++        plan['issues'].append('Automatic read recovery requires an HTTP GET or HEAD. No write retry was added.')
+     auth_target = plan.get('authTarget', 'Publication' if plan.get('endpoint') or not http_steps else http_steps[0])
+     if plan.get('authTarget') and auth_target not in ['Publication', *http_steps]:
+         raise ValueError('Specify an existing HTTPS subtask for OAuth2.')
+@@ -376,10 +469,10 @@
+         if not action:
+             plan['issues'].append(f'{name} has no implementation. Supply a method and URL or SELECT query.')
+             body.append(_step('Define-'+name, 'throw', dict(operation='throw', message='Configure '+name+' before running.')))
+-        elif action[0] == 'SELECT':
++        elif action[0] in DATABASE:
+             conn = resource(name,'jdbc')
+             bindings = {'parameters.'+field:'${input.request.'+field+'}' for field in re.findall(r'(?<!:):(\w+)', action[1])}
+-            body.append(_step('Query-'+name, 'jdbc',dict(operation='query', sql=action[1],
++            body.append(_step('Query-'+name, 'jdbc',dict(operation=DATABASE[action[0]], sql=action[1],
+                                 resourceId=conn['id'],inputMappings=bindings)))
+             result = '${last}'
+         else:
+@@ -399,6 +492,8 @@
+         project['tasks'].append(child)
+         tasks[name] = child
+         calls.append(_step('Call-'+name,'call_task',dict(taskId=child['id'], inputMappings={'payload':'${input}'})))
++    if plan.get('parallel') and not calls:
++        raise ValueError('Define the named HTTP or SQL reads before requesting parallel execution.')
+     if calls:
+         if len(enrichment['activities']) != 2:
+             raise ValueError('Name each enrichment step explicitly when combining multiple lookups.')
+@@ -416,9 +511,17 @@
+                                                   '${activities.' + a['id'] + '.output.')
+                 if '${input.enrichment.' in condition:
+                     raise ValueError('Use an earlier named lookup in the subtask decision.')
++        outputs = {a['name'][5:]:_ref(a['id']) for a in calls}
++        if plan.get('parallel'):
++            parallel_reads(plan,tasks,project,enrichment,calls)
++            for name in plan['parallel'][0]:
++                outputs[name] = _ref('Call-Parallel-Lookups', name)
++                if branch:
++                    condition = condition.replace('${activities.Call-'+name+'.output.',
++                                                  '${activities.Call-Parallel-Lookups.output.'+name+'.')
+         splice(enrichment, enrichment['activities'][0], calls)
+         output = enrichment['activities'][-1]['config']['inputMappings']
+-        output.update(value='${input.request}',data={a['name'][5:]:_ref(a['id']) for a in calls})
++        output.update(value='${input.request}',data=outputs)
+         if branch:
+             anchor, finish = enrichment['activities'][-2:]
+             enrichment['transitions'].pop()
+@@ -468,9 +571,35 @@
+     proposal.setdefault('planningDecisions',[]).extend(plan['fixes'])
+ 
+ 
++def parallel_tests(project, plan):
++    tasks = {t['name']: t for t in project['tasks']}
++    names = plan['parallel'][0]
++    mocks = []
++    for name in names:
++        activity = next(a for a in tasks[name]['activities'] if a['type'] in ('http','jdbc'))
++        mocks.append(dict(task=tasks[name]['id'],activity=activity['id'],output={'branch':name}))
++    healthy = dict(name='Gather all named results', task=tasks['Parallel-Lookups']['id'],
++                   input={'request':{}}, mocks=mocks,
++                   assertions=[{'path':'/'+n+'/branch','equals':n} for n in names])
++    cases = [healthy]
++    for index, name in enumerate(names):
++        mock = mocks[index]
++        target = dict(task=mock['task'],activity=mock['activity'])
++        if plan.get('recover') and plan['steps'][name][0] in ('GET','HEAD'):
++            retry = dict(**target,sequence=[{'fault':dict(type='HTTPFault',code='503',message='Busy')},
++                                           {'output':mock['output']}])
++            cases.append({**healthy, 'name':'Recover '+name, 'simulateRetryDelays':True,
++                          'mocks':[*mocks[:index], retry, *mocks[index+1:]],
++                          'verify':[dict(**target,times=2)]})
++            break
++    project.setdefault('test_suites', {})['AI Parallel checks'] = {'cases':cases}
++
++
+ def branch_tests(project, plan):
+     from .ai_rule_inference import generate_policy_samples
+     from .ai_build_tests import mock_response
++    if plan and plan.get('parallel'):
++        parallel_tests(project, plan)
+     if not plan or not plan.get('branch'):
+         return
+     condition, yes, no = plan['branch']
+--- /dev/null
++++ b/backend/app/ai_query_plan.py
+@@ -0,0 +1,92 @@
++"""Bounded SQL planning for named AI Build database steps."""
++import re
++
++IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
++FIELD = rf'{IDENT}(?:\.{IDENT}){{0,2}}'
++AGGREGATES = {'total':'SUM', 'sum':'SUM', 'average':'AVG', 'count':'COUNT', 'minimum':'MIN', 'maximum':'MAX'}
++OPS = {'equals':'=', 'is':'=', 'is not':'<>', 'at least':'>=', 'at most':'<=',
++       'greater than':'>', 'less than':'<', 'is greater than':'>', 'is less than':'<',
++       'is at least':'>=', 'is at most':'<='}
++
++
++def _list(text):
++    return re.split(r'\s*,\s*|\s+and\s+', text.strip(), flags=re.I)
++
++
++def _projection(text):
++    agg = re.fullmatch(rf'({"|".join(AGGREGATES)}) (?:of )?({FIELD}|rows)(?: as ({IDENT}))?', text, re.I)
++    if agg:
++        op = AGGREGATES[agg[1].lower()]
++        field = '*' if op == 'COUNT' and agg[2].lower() == 'rows' else agg[2]
++        return f'{op}({field}) AS {agg[3] or agg[1].lower()}'
++    if not re.fullmatch(rf'{FIELD}(?: as {IDENT})?', text, re.I):
++        raise ValueError('Choose named columns or an aggregate such as total of amount as revenue.')
++    return text
++
++
++def _predicate(text):
++    match = re.fullmatch(rf'({FIELD})\s*({"|".join(sorted(OPS,key=len,reverse=True))}|>=|<=|<>|!=|=|>|<)\s*'
++                         rf'(?:request\.|:|input\.)({IDENT})', text, re.I)
++    if not match:
++        raise ValueError('Compare a column to a request field, for example orders.sku equals request.sku.')
++    return f'{match[1]} {OPS.get(match[2].lower(),match[2])} :{match[3]}'
++
++
++def query_plan(action):
++    """Keep values out of SQL. Only generate writes from explicit, bounded forms."""
++    if not re.match(r'^(?:select|with|find|fetch|retrieve|insert into|update|delete from)\b', action, re.I):
++        return None
++    if len(action) > 8192 or re.search(r";|--|/\*|['$]|[\x00-\x08]", action):
++        raise ValueError('Use one SQL statement and named request bindings instead of inline literals.')
++    if re.match(r'(?:select|with)\s', action, re.I):
++        if re.search(r'\b(?:into|update|delete|insert|drop|alter|execute|merge|create|truncate|replace|call|attach|detach|pragma)\b', action, re.I):
++            raise ValueError('Use a read-only SELECT or WITH query. Specify writes separately.')
++        if not re.search(r'\bselect\b',action,re.I):
++            raise ValueError('A common table expression needs a SELECT result.')
++        return 'SELECT', action
++    insert = re.fullmatch(rf'insert into ({FIELD}) (?:fields |columns )?(.+)', action, re.I)
++    if insert:
++        names = _list(insert[2])
++        if len(set(names)) != len(names) or not all(re.fullmatch(IDENT, n) for n in names):
++            raise ValueError('List unique INSERT column names matching request fields.')
++        return 'INSERT', f'INSERT INTO {insert[1]} ({", ".join(names)}) VALUES ({", ".join(":"+n for n in names)})'
++    write = re.fullmatch(rf'(?:update ({FIELD}) set (.+?)|delete from ({FIELD})) where (.+)',action,re.I)
++    if write:
++        where = [_predicate(x) for x in _list(write[4])]
++        if any(' = ' not in clause for clause in where):
++            raise ValueError('Generated writes require equality predicates on request keys.')
++        if write[3]:
++            return 'DELETE', f'DELETE FROM {write[3]} WHERE ' + ' AND '.join(where)
++        changes = [_predicate(x) for x in _list(write[2])]
++        if any(' = ' not in clause for clause in changes):
++            raise ValueError('Assign each updated column to a request field.')
++        return 'UPDATE', f'UPDATE {write[1]} SET ' + ', '.join(changes) + ' WHERE ' + ' AND '.join(where)
++    select = re.fullmatch(rf'(?:find|fetch|retrieve) (.+?) from ({FIELD})(.*)',action,re.I)
++    if not select:
++        raise ValueError('Provide a SELECT or a structured query. UPDATE and DELETE need a WHERE key.')
++    sql = 'SELECT ' + ', '.join(_projection(x) for x in _list(select[1])) + ' FROM ' + select[2]
++    tail = select[3]
++    while join := re.match(rf' (left join|inner join|join) ({FIELD}) on ({FIELD})\s*(?:=|equals)\s*({FIELD})(?= |$)',tail,re.I):
++        sql += f' {join[1].upper()} {join[2]} ON {join[3]} = {join[4]}'
++        tail = tail[join.end():]
++    for clause in ('where','group by','having','order by','limit'):
++        found = re.match(rf' {clause} (.+?)(?= (?:group by|having|order by|limit) |$)',tail,re.I)
++        if not found:
++            continue
++        tail = tail[found.end():]
++        fields = _list(found[1])
++        if clause in ('where','having'):
++            fragment = ' AND '.join(_predicate(x) for x in fields)
++        elif clause == 'limit':
++            if not re.fullmatch('[1-9][0-9]{0,3}',found[1]):
++                raise ValueError('Choose a limit between 1 and 9999.')
++            fragment = found[1]
++        else:
++            suffix = r'(?: (?:asc|desc|ascending|descending))?' if clause == 'order by' else ''
++            if not all(re.fullmatch(FIELD+suffix,x,re.I) for x in fields):
++                raise ValueError(f'Use column names for {clause}.')
++            fragment = ', '.join(re.sub(r' (asc|desc)ending$',r' \1', x, flags=re.I) for x in fields)
++        sql += ' ' + clause.upper() + ' ' + fragment
++    if tail:
++        raise ValueError('Unrecognized query clause. Check JOIN, WHERE, GROUP BY, HAVING, ORDER BY and LIMIT order.')
++    return 'SELECT',sql
+--- a/backend/app/http_transport.py
++++ b/backend/app/http_transport.py
+@@ -341,7 +341,27 @@
+     return None
+ 
+ 
++def _session_value(document, path):
++    for key in path.split('.'):
++        if not isinstance(document,dict) or key not in document:
++            raise ValueError('Missing authentication response field')
++        document = document[key]
++    return document
++
++
++def _session_header(cfg, token):
++    header = (cfg.get('sessionExchange') or {}).get('header')
++    if header:
++        if not re.fullmatch(r'X-[a-z0-9_-]+',header,re.I):
++            raise HTTPFault('Invalid custom authentication header','HTTP_CONFIGURATION',400)
++        return header.lower(),token
++    return 'authorization','Bearer '+token
++
++
+ def _oauth_key(cfg):
++    if cfg.get('sessionExchange'):
++        # Both the response path and the receiving origin are part of token identity.
++        cfg = {**cfg, 'oauthScope': json.dumps([cfg['sessionExchange'],cfg.get('url')],sort_keys=True)}
+     return hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId')},sort_keys=True)).encode()).hexdigest()
+ 
+ 
+@@ -363,11 +383,28 @@
+         if cfg.get('oauthCodeVerifier'):data['code_verifier']=cfg['oauthCodeVerifier']
+         cid=str(cfg.get('oauthClientId') or '')
+         if not cid:raise HTTPFault('OAuth client ID is required','HTTP_CONFIGURATION',400)
+-        auth=oauth_client_auth(cfg, token_url, data)
++        exchange = cfg.get('sessionExchange')
++        if exchange:
++            if (not isinstance(exchange,dict) or grant!='client_credentials' or not cfg.get('oauthClientSecret')
++                    or not all(isinstance(exchange.get(k),str) and exchange[k] for k in ('clientField','secondField','tokenPath'))
++                    or exchange['clientField']==exchange['secondField']):
++                raise HTTPFault('Configure custom authentication fields and credentials','HTTP_CONFIGURATION',400)
++            kwargs={'json':{exchange['clientField']:cid,exchange['secondField']:cfg['oauthClientSecret']}}
++        else:
++            kwargs={'data':data,'auth':oauth_client_auth(cfg, token_url, data)}
+         try:
+-            response=client.post(token_url,data=data,auth=auth,timeout=number(cfg,'oauthTimeoutSeconds',30,1,300),follow_redirects=False);response.raise_for_status();body=response.json()
+-            token=body['access_token'];expires=float(body.get('expires_in',60))
+-            if not token or str(body.get('token_type','Bearer')).lower()!='bearer' or not math.isfinite(expires) or expires<=0:raise ValueError()
++            response=client.post(token_url,**kwargs,timeout=number(cfg,'oauthTimeoutSeconds',30,1,300),follow_redirects=False)
++            response.raise_for_status()
++            body=response.json()
++            if exchange:
++                token=_session_value(body,exchange['tokenPath'])
++                expires=float(_session_value(body,exchange['expiryPath'])) if exchange.get('expiryPath') else 60
++                body={}
++            else:
++                token=body['access_token'];expires=float(body.get('expires_in',60))
++            if (not isinstance(token,str) or not token.strip() or not token.isascii() or not token.isprintable()
++                    or str(body.get('token_type','Bearer')).lower()!='bearer' or not math.isfinite(expires) or expires<=0):
++                raise ValueError()
+         except Exception:raise HTTPFault('OAuth token exchange failed','HTTP_SECURITY',401) from None
+         if len(_TOKENS)>=1024:_TOKENS.clear();_TOKEN_SCOPES.clear()
+         _TOKEN_SCOPES[key]=cfg.get('_httpScope');_TOKENS[key]=(str(token),time.time()+expires,body.get('refresh_token') or (cached[2] if cached else cfg.get('oauthRefreshToken')));return str(token)
+@@ -538,7 +575,8 @@
+     elif scheme in ('bearer','jwt','oauth2'):
+         token=_oauth(cfg,client) if scheme=='oauth2' else jwt_token(cfg) if scheme=='jwt' else str(cfg.get('bearerToken') or '')
+         if not token:raise HTTPFault('Bearer token is required','HTTP_CONFIGURATION',400)
+-        headers['authorization']='Bearer '+token
++        auth_field,auth_value = _session_header(cfg if scheme=='oauth2' else {},token)
++        headers[auth_field]=auth_value
+     elif scheme=='ntlm':
+         from httpx_ntlm import HttpNtlmAuth
+         auth=HttpNtlmAuth(str(cfg.get('username') or ''),str(cfg.get('password') or ''))
+@@ -553,12 +591,13 @@
+         if value is None or value>activity_limit:setattr(timeout,phase,activity_limit)
+     started=time.monotonic();maximum=int(number(cfg,'maxResponseBodyBytes',64*1024**2,1));retries=int(number(cfg,'retryCount',0,0,10))
+     deadline=started+activity_limit
++    renew_once = scheme=='oauth2' and method in ('GET','HEAD') and boolean(cfg.get('renewRejectedSession'))
+     # Per-route gates complement HTTPX's global connection limit.
+     route=urllib.parse.urlsplit(url).netloc
+     gate=_acquire_route(client,route,timeout.pool)
+     circuit=None;failed=False
+     try:
+-        for attempt in range(retries+1):
++        for attempt in range(retries+1+int(renew_once)):
+             try:
+                 if time.monotonic()>=deadline:raise HTTPFault('HTTP activity timeout','HTTP_TIMEOUT',504)
+                 pairs=[(key,item) for key,value in headers.items() for item in (value if isinstance(value,list) else [value])]
+@@ -606,6 +645,12 @@
+                             rejected = _TOKENS.get(key)
+                             if rejected and rejected[0] == token:
+                                 _TOKENS[key] = (token, 0, rejected[2])
++                        if renew_once and attempt <= retries:
++                            renew_once = False
++                            response.close()
++                            token = _oauth(cfg,client)
++                            headers[auth_field] = _session_header(cfg,token)[1]
++                            continue
+                     if operation == 'sse_read':
+                         from .http_streams import read_sse
+                         if response.status_code >= 400:
+--- /dev/null
++++ b/backend/tests/test_ai_advanced.py
+@@ -0,0 +1,215 @@
++"""Exercise generated SQL, custom sessions and parallel lookups with real local dependencies."""
++import asyncio
++import json
++import os
++from pathlib import Path
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import unittest
++import zipfile
++from unittest.mock import patch
++
++from app.ai_query_plan import query_plan
++from app.debugger import DebugManager
++from app.models import Project
++from app.runtime import WorkflowRuntime
++from backend.tests.test_ai_automation import serve, generate
++
++PROMPT = """Receive JSON from Kafka topic orders.in.
++FetchCustomer: GET https://127.0.0.1:PORT/customers/{customerId}
++CheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5
++Run FetchCustomer and CheckInventory in parallel.
++Custom authentication: POST https://127.0.0.1:PORT/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.
++Automatically recover transient read errors.
++ReserveStock: POST https://127.0.0.1:PORT/reserve
++Notify: POST https://127.0.0.1:PORT/notify
++If ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.
++POST https://127.0.0.1:PORT/orders"""
++ORDER = {'customerId': 18, 'sku': 'A', 'region': 'west'}
++
++
++def fixture(root, calls, seen):
++    def respond(path, headers, body):
++        seen.append(headers.get('X-Session'))
++        if path == '/login':
++            if json.loads(body) != {'user':'fixture','password':'synthetic'}:
++                return 403, {}
++            count = sum(row[0]=='/login' for row in calls)
++            return 200, {'data':{'session':'session-'+str(count),'ttl':600}}
++        if path.startswith('/customers/'):
++            n = sum(row[0]==path for row in calls)
++            if n == 1:
++                return 401, {}
++            if n == 2:
++                return 503, {}
++            if headers.get('X-Session') != 'session-2':
++                return 403, {}
++        return 200, {'ok':True}
++    return serve(root,calls,respond)
++
++
++def prepare(root, port):
++    draft=generate(PROMPT.replace('PORT',str(port)))
++    project=Project.model_validate({**draft['project'],'id':'advanced-qa'})
++    db=root/'inventory.db'
++    connection=sqlite3.connect(db)
++    with connection:
++        connection.executescript("""
++            CREATE TABLE sites(id integer,region text);
++            CREATE TABLE inventory(sku text, site_id integer, qty integer);
++            INSERT INTO sites VALUES (1,'west'),(2,'east');
++            INSERT INTO inventory VALUES ('A',1,3),('A',1,4),('A',2,1);
++        """)
++    connection.close()
++    for resource in project.resources:
++        if resource.type=='http':
++            resource.config['certificateAuthorityFile']=str(root/'cert.pem')
++        if resource.type=='kafka':
++            resource.config['mode']='memory'
++        if resource.type=='jdbc':
++            resource.config.update(driver='sqlite',url=str(db))
++    return project,draft
++
++
++class AdvancedAutomationTests(unittest.TestCase):
++    def test_engine_archive_preserves_custom_login_fields(self):
++        from app.main import build_deployment_archive
++
++        script = """
++import asyncio, json, sys
++sys.path.insert(0, sys.argv[1])
++from application.main import RUNTIME, prepare
++p = prepare('qa')
++router = p.tasks[0]
++async def exercise():
++    for region in ['west', 'east']:
++        order = {'customerId':18, 'sku':'A', 'region':region}
++        event = {'messages':[{'data':json.dumps(order)}],
++                 'ackId':RUNTIME.register_acknowledgement('kafka','fixture')}
++        result = await RUNTIME.run(router, {}, {r.id:r for r in p.resources},
++            {v.key:v.value for v in p.properties['qa']}, project=p, environment='qa',
++            entry_activity_id=router.activities[0].id, event_output=event)
++        assert result.status == 'completed', result.status
++asyncio.run(exercise())
++"""
++        with tempfile.TemporaryDirectory() as folder:
++            root = Path(folder)
++            calls, seen = [], []
++            server = fixture(root, calls, seen)
++            try:
++                project, _ = prepare(root, server.server_port)
++                archive = root/'flow.pympkg'
++                archive.write_bytes(build_deployment_archive(project,'on-prem',['qa'],None,'python-engine',set())[0])
++                with zipfile.ZipFile(archive) as package:
++                    package.extractall(root/'extracted')
++                credentials = {'integration.auth.clientId':'fixture','integration.auth.clientSecret':'synthetic'}
++                env = dict(os.environ, MINA_SECRET_VALUES=json.dumps(credentials), MINA_SECRET_FILE='')
++                for source in (archive, root/'extracted'):
++                    calls.clear()
++                    seen.clear()
++                    result = subprocess.run([sys.executable,'-I','-c',script,str(source)], env=env,
++                                            cwd=root, timeout=45, capture_output=True, text=True)
++                    self.assertEqual(result.returncode, 0, result.stderr[-800:])
++                    self.assertEqual([row[0] for row in calls], ['/login','/customers/18','/login',
++                        '/customers/18','/customers/18','/reserve','/orders','/customers/18','/notify','/orders'])
++                    self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None,'session-2',None,None])
++            finally:
++                server.shutdown()
++                server.server_close()
++
++    def test_named_writes_and_http_delete(self):
++        draft = generate("""Receive JSON from Kafka topic orders.in.
++SaveOrder: Insert into orders fields id, amount
++SetAmount: Update orders set amount equals request.amount where id equals request.id
++Lookup: WITH recent AS (SELECT id, amount FROM orders WHERE id = :id) SELECT amount FROM recent
++RemoveOrder: Delete from orders where id equals request.id
++Purge: DELETE https://integration.example.org/items/{id}
++POST https://integration.example.org/orders""")
++        project = Project.model_validate({**draft['project'], 'id':'write-qa'})
++        tasks = {t.name:t for t in project.tasks}
++        purge = tasks['Purge'].activities[1]
++        self.assertEqual((purge.type, purge.config['method']), ('http', 'DELETE'))
++        with tempfile.TemporaryDirectory() as folder:
++            db = Path(folder)/'orders.db'
++            connection = sqlite3.connect(db)
++            try:
++                connection.executescript('CREATE TABLE orders(id integer,amount integer); INSERT INTO orders VALUES(9,40);')
++                resources = {r.id:r for r in project.resources}
++                for r in resources.values():
++                    if r.type=='jdbc':
++                        r.config.update(driver='sqlite',url=str(db))
++                async def exercise():
++                    runtime = WorkflowRuntime()
++                    for name, amount in [('SaveOrder',2),('SetAmount',4),('Lookup',4),('RemoveOrder',None)]:
++                        payload = {'request':{'id':1,'amount':amount}}
++                        run = await runtime.run(tasks[name],payload,resources,project=project)
++                        self.assertEqual(run.status,'completed',name)
++                        rows = connection.execute('SELECT * FROM orders ORDER BY id').fetchall()
++                        self.assertEqual(rows, ([(1,amount)] if amount else []) + [(9,40)])
++                asyncio.run(exercise())
++            finally:
++                connection.close()
++
++    def test_parallel_recovery(self):
++        with tempfile.TemporaryDirectory() as folder:
++            root=Path(folder)
++            calls,seen=[],[]
++            server=fixture(root,calls,seen)
++            try:
++                project,draft=prepare(root,server.server_port)
++                self.assertIn('AI Parallel checks',project.test_suites)
++                self.assertEqual(draft['verification']['passed'],draft['verification']['total'],draft['verification'])
++                task=project.tasks[0]
++                resources={r.id:r for r in project.resources}
++                properties={v.key:v.value for v in project.properties['qa']}
++                properties.update({'integration.auth.clientId':'fixture','integration.auth.clientSecret':'synthetic'})
++                async def run():
++                    runtime=WorkflowRuntime()
++                    original=runtime.execute
++                    started=set()
++                    gate=asyncio.Event()
++                    async def observe(a,ctx):
++                        if a.id in ('Request-FetchCustomer','Query-CheckInventory'):
++                            started.add(a.id)
++                            if len(started)==2:
++                                gate.set()
++                            await asyncio.wait_for(gate.wait(),3)
++                        return await original(a,ctx)
++                    def event(region):
++                        return {'messages':[{'data':json.dumps({**ORDER,'region':region})}],
++                                'ackId':runtime.register_acknowledgement('kafka','fixture')}
++                    with patch.object(runtime,'execute',side_effect=observe):
++                        result=await runtime.run(task,{},resources,properties,project=project,environment='qa',
++                            entry_activity_id=task.activities[0].id,event_output=event('west'))
++                    self.assertEqual(result.status,'completed',[l['message'] for l in result.logs if l['level']=='ERROR'][:5])
++                    self.assertEqual(len(started),2)
++                    data=result.task_outputs['ai-main-task-enrichment']['output']['data']
++                    self.assertEqual(data['CheckInventory']['rows'],[{'sku':'A','qty':7}])
++                    self.assertEqual(data['FetchCustomer'],{'ok':True})
++                    self.assertEqual([x[0] for x in calls],['/login','/customers/18','/login','/customers/18','/customers/18','/reserve','/orders'])
++                    self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None])
++                    debugger=DebugManager(runtime)
++                    session=debugger.start(project,task.id,{},resources,properties,[],environment='qa',pause_on_error=False)['sessionId']
++                    try:
++                        view=await debugger.trigger_event(session,event('east'))
++                        self.assertEqual(view['status'],'listening',str(view.get('logs'))[-700:])
++                        self.assertEqual([x[0] for x in calls[-3:]],['/customers/18','/notify','/orders'])
++                    finally:
++                        await debugger.stop(session)
++                asyncio.run(run())
++            finally:
++                server.shutdown()
++                server.server_close()
++
++    def test_refuse_ambiguous_or_unsafe_plans(self):
++        for statement in ('update inventory set qty = :qty','delete from inventory',
++                          'delete from inventory where id > :limit','select * from t; delete from t',
++                          'with d as (delete from t returning *) select * from d'):
++            with self.subTest(statement=statement),self.assertRaises(ValueError):
++                query_plan(statement)
++        with self.assertRaisesRegex(ValueError,'independent'):
++            generate(PROMPT.replace('PORT','9999').replace('Run FetchCustomer','Run ReserveStock'))
++        with self.assertRaisesRegex(ValueError,'X-'):
++            generate(PROMPT.replace('PORT','9999').replace('X-Session','Host'))
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -6427,6 +6427,14 @@
+               ].join("\n")); setPreview(null); setError("");
+             }}>Use example in empty prompt</button>
+           </details>
++          <details>
++            <summary>Run parallel lookups with custom login and recovery</summary>
++            <p>Use independent GET, HEAD or SELECT steps. Review the generated SQL and supply the login credentials in environment properties before running.</p>
++            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
++              setRequirement("Receive JSON from Kafka topic orders.in.\nFetchCustomer: GET https://integration.example.org/customers/{customerId}\nCheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5\nRun FetchCustomer and CheckInventory in parallel.\nCustom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.\nAutomatically recover transient read errors.\nReserveStock: POST https://integration.example.org/reserve\nNotify: POST https://integration.example.org/notify\nIf ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.\nPOST https://integration.example.org/orders");
++              setPreview(null); setError("");
++            }}>Use parallel lookup example</button>
++          </details>
+           <PublicationBuilder busy={busy} text={requirement} update={value => {
+             setRequirement(value); setPreview(null); setError("");
+           }}/>
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -1,4 +1,29 @@
+ # Build or review an integration from a Jira story
++
++## Run independent lookups with custom authentication
++
++In AI Build, expand **Run parallel lookups with custom login and recovery** and use the example in an empty prompt. Replace example hosts and configure Kafka and JDBC before running.
++
++```text
++Receive JSON from Kafka topic orders.in.
++FetchCustomer: GET https://integration.example.org/customers/{customerId}
++CheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5
++Run FetchCustomer and CheckInventory in parallel.
++Custom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.
++Automatically recover transient read errors.
++ReserveStock: POST https://integration.example.org/reserve
++Notify: POST https://integration.example.org/notify
++If ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.
++POST https://integration.example.org/orders
++```
++
++Set `integration.auth.clientId` and the password property `integration.auth.clientSecret` in the selected environment. Keep credentials out of stories and prompts. The HTTPS login sends these values as JSON under the two field names. The response supplies a token and a lifetime in seconds. Only FetchCustomer receives the X-Session header. For standard OAuth, refresh token and authorization code grants require externally supplied credentials and grant values.
++
++One parallel block groups consecutive independent GET, HEAD or SELECT lookups. The group waits for their named results before routing. With the recovery instruction, GET and HEAD can renew a rejected session once on 401 and retry temporary errors up to twice with backoff. Failed writes are never automatically replayed by this policy. Permanent errors still require handling.
++
++Use named request bindings such as `:sku` for explicit SELECT or WITH queries. The structured query syntax supports joins, aggregates, WHERE, GROUP BY, HAVING, ORDER BY and LIMIT. Review SQL against the actual database dialect and use a read-only account for lookups. The parser cannot verify database permissions or side effects of SQL functions.
++
++For separate writes use steps such as `SaveOrder: Insert into orders fields id, amount`, `SetAmount: Update orders set amount equals request.amount where id equals request.id` or `RemoveOrder: Delete from orders where id equals request.id`. Check target keys and permissions before executing.
+ 
+ ## Generate scoped variables, lookups and authenticated requests
+ 
+--- a/backend/tests/test_ai_automation.py
++++ b/backend/tests/test_ai_automation.py
+@@ -38,7 +38,7 @@
+ Use the bearer token to POST the order to https://127.0.0.1:PORT/orders."""
+ 
+ 
+-def serve(root, calls):
++def serve(root, calls, responder=None):
+     from cryptography import x509
+     from cryptography.hazmat.primitives import hashes, serialization
+     from cryptography.hazmat.primitives.asymmetric import rsa
+@@ -61,7 +61,9 @@
+             auth = self.headers.get('Authorization')
+             calls.append((self.path,auth,raw))
+             code = 200
+-            if self.path == '/token':
++            if responder is not None:
++                code, result = responder(self.path, self.headers, raw)
++            elif self.path == '/token':
+                 code = 200 if auth == 'Basic ZGVtbzpxYQ==' and b'grant_type=client_credentials' in raw else 400
+                 token = str(sum(path=='/token' for path,_,_ in calls))
+                 result = {'access_token':'test-'+token,'expires_in':3600}

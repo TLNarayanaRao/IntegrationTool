@@ -1,0 +1,390 @@
+--- a/backend/app/ai_automation.py
++++ b/backend/app/ai_automation.py
+@@ -246,7 +246,8 @@
+     if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers','recover')):
+         return text, None
+     prompt = ''.join(parts)
+-    if (plan['variables'] or plan['steps'] or plan.get('endpoint')) and not re.search(r'\bparse (?:the )?(?:json|xml)\b', prompt, re.I):
++    if (plan['variables'] or plan['steps'] or plan.get('endpoint')) and not re.search(
++            r'\b(?:parse (?:the )?(?:json|xml)|(?:do not|never|without)\s+pars(?:e|ing))\b',prompt,re.I):
+         if m := re.search(r'\breceive (json|xml) from\b', prompt, re.I):
+             end = prompt.find('\n', m.end())
+             if end == -1:
+@@ -286,8 +287,12 @@
+     if method in ('GET','HEAD','DELETE'):
+         bindings.pop('body', None)
+         cfg.pop('body', None)
++    elif prefix == 'publication':
++        # The stage compiler may already have selected a mapped document or
++        # renderer output. Endpoint and authentication planning must preserve it.
++        bindings.setdefault('body', '${input.value}')
+     else:
+-        bindings['body'] = '${input.value}' if prefix == 'publication' else '${input.request}'
++        bindings['body'] = '${input.request}'
+     for key in re.findall(r'\{([\w.-]+)\}', url):
+         bindings['pathParameters.' + key] = '${input.request.' + key + '}'
+     for key, wire in paths.items():
+--- a/backend/app/ai_build_stages.py
++++ b/backend/app/ai_build_stages.py
+@@ -489,12 +489,14 @@
+         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
+         # A transport may return text even when the requirement names the format.
+         # A mapping contract supplies its own parser below.
++        inferred_parser = False
+         if not parsed and not contract_call and len(roots)==1 and source_field:
+             inbound = re.search(
+                 r'\b(?:receive|consume|ingest|read|accept|listen for)\s+(?:(?:an?|the|incoming|inbound)\s+)*'
+                 r'(json|xml)\b',requirement,re.I)
+             if inbound and not re.search(r'\b(?:do not|never|without)\s+pars(?:e|ing)\b',requirement,re.I):
+                 kind = inbound[1].lower()
++                inferred_parser = True
+                 parsed = node('Parse-'+kind.upper(),kind,{'operation':'parse'})
+                 router_steps.append(parsed)
+                 proposal.setdefault('planningDecisions',[]).append(f'Parse the inbound {kind.upper()} once in Router.')
+@@ -602,7 +604,7 @@
+ 
+         producing = next((item for item in reversed(transform_nodes) if item['type'] != 'log'), None)
+         document_wrapper = bool(contract_call and producing is contract_call)
+-        publication_path = '${input.value.document}' if document_wrapper else '${input.value}'
++        publication_path = '${input.value}'
+         render_formats = {('json', 'render'): ('content', 'application/json'), ('xml', 'render'): ('content', 'application/xml'),
+                           ('flat', 'render'): ('content', 'text/plain'), ('avro', 'render'): ('avroBytes', 'application/avro')}
+         rendered = render_formats.get((producing['type'], producing['config'].get('operation'))) if producing else None
+@@ -645,7 +647,7 @@
+                     **({'outputSchemaId': asset_id} if asset_id else {})}
+ 
+         for name, call in zip(STAGES, calls):
+-            working = working_target if name == 'Publication' else source_contract
++            working = (target_contract if document_wrapper else working_target) if name == 'Publication' else source_contract
+             schema_id = source_asset
+             if name == 'Publication' and not passthrough and producing:
+                 schema_id = target_asset if document_wrapper else None
+@@ -715,7 +717,7 @@
+                 bindings = {'request': '${input.request}', 'original': '${input.original}',
+                             'transactionId': '${input.transactionId}'}
+             if name == 'Publication':
+-                bindings['value'] = _ref(transformation['id'], 'value')
++                bindings['value'] = _ref(transformation['id'], 'value.document' if document_wrapper else 'value')
+             if with_enrichment:
+                 stage_task['input_schema']['properties']['enrichment'] = {'description': 'Result of the enrichment lookup.'}
+                 bindings['enrichment'] = _ref(enrichment['id'], 'data')
+@@ -760,15 +762,21 @@
+         main_value = f'activities.{main["id"]}.output.value'
+         result = '${' + main_value + '}'
+         if terminal['type'] == 'http_response':
++            if (inferred_parser and not producing and not stages['Publication']
++                    and terminal['config'].get('inputMappings',{}).get('body') == '${last.body}'):
++                terminal['config']['inputMappings']['body'] = '${last}'
++            if document_wrapper and automatic_response and not destinations:
++                terminal['config'].setdefault('inputMappings',{})['body'] = '${last}'
+             terminal['config'] = _replace(terminal['config'], 'last', main_value)
+             if xml_renderer and automatic_response:
+                 _wire_document(terminal, _ref(main['id'], 'wireBody'), terminal['config'].get('contentType') or 'application/xml')
+             elif 'body' not in terminal['config'] and 'body' not in terminal['config'].get('inputMappings', {}):
+                 media = 'application/xml' if assets and assets.get('target', ({}, '', '', 'json'))[3] == 'xml' else 'application/json'
+-                body = 'document' if assets and 'contracts' in assets else ''
+-                _wire_document(terminal, _ref(transformation['id'], 'value' + ('.' + body if body else '')),
++                _wire_document(terminal, _ref(main['id'], 'value'),
+                                terminal['config'].get('contentType') or media)
+         elif not confirms or automatic_ack:
++            if document_wrapper and not destinations:
++                terminal['config'] = _replace(terminal['config'], 'last.document', 'last')
+             terminal['config'] = _replace(terminal['config'], 'last', main_value)
+             terminal['config'].setdefault('inputMappings', {'result': result})
+         router_flow = [entry, *router_steps, main, *router_logs, *confirms, terminal]
+--- a/backend/app/ai_build_service.py
++++ b/backend/app/ai_build_service.py
+@@ -15,6 +15,37 @@
+ from .ai_publication_route import apply_fanout, apply_route, extract_fanout, extract_route, merge_destinations
+ from .models import AIBuildRequest, AIBuildSample
+ from .store import get_project, project_dir
++
++
++def _publication_inputs(project):
++    """Keep the transformed value and only the context used by the final design."""
++    tasks = {t['id']:t for t in project['tasks']}
++    def references_in(value):
++        if isinstance(value,dict):
++            if 'deliveryRecovery' in value:
++                yield 'request'
++            for child in value.values():
++                yield from references_in(child)
++        elif isinstance(value,list):
++            for child in value:
++                yield from references_in(child)
++        elif isinstance(value,str):
++            yield from re.findall(r'\$\{input\.(request|original|enrichment)\b',value)
++
++    for main in tasks.values():
++        for call in main['activities']:
++            if call['type'] != 'call_task':
++                continue
++            publication = tasks.get(call['config'].get('taskId'))
++            if not publication or publication['name'] != 'Publication':
++                continue
++            bindings = call['config'].get('inputMappings',{})
++            if 'value' not in bindings:
++                continue
++            used = set(references_in([publication.get(k) for k in ('activities','transitions','groups')]))
++            for field in {'request','original','enrichment'} - used:
++                bindings.pop(field,None)
++                publication['input_schema']['properties'].pop(field,None)
+ 
+ 
+ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
+@@ -92,7 +123,8 @@
+     requirement, fanout = merge_destinations(requirement, fanout, workbook_targets)
+     if delivery and route:
+         raise ValueError('Use a single destination for per-item delivery.')
+-    if (delivery or recovery) and not has_mapping and not re.search(r'\bparse\s+(?:the\s+)?(?:json|xml)\b', requirement, re.I):
++    if (delivery or recovery) and not has_mapping and not re.search(
++            r'\b(?:parse\s+(?:the\s+)?(?:json|xml)|(?:do not|never|without)\s+pars(?:e|ing))\b',requirement,re.I):
+         match = re.search(r'\b(?:receive|consume|ingest)\s+(json|xml)\s+from\b', requirement, re.I)
+         if match:
+             requirement += '\nParse ' + match[1] + '.'
+@@ -147,6 +179,7 @@
+                 add_router_handler(proposal, handler)
+             if automation:
+                 ai_automation.apply(automation, proposal, assets)
++            _publication_inputs(proposal['project'])
+             if delivery or automatic or request.router_framework or fanout or recovery or automation:
+                 guard_routers(proposal)
+         checked = _review_proposal(proposal, planned=bool(automation))
+--- a/backend/tests/test_ai_advanced.py
++++ b/backend/tests/test_ai_advanced.py
+@@ -96,6 +96,87 @@
+ 
+ 
+ class AdvancedAutomationTests(unittest.TestCase):
++    def test_transformed_target_at_publication_and_on_wire(self):
++        from backend.tests.test_ai_request_filters import asset
++        from backend.tests.test_ai_build_assets import workbook
++        from app.main import build_deployment_archive
++
++        received = []
++        def response(path, headers, body):
++            received.append((headers.get('Content-Type','').split(';')[0],body))
++            return 200, {'ok':True}
++        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{'OPENAI_API_KEY':''}):
++            root = Path(folder)
++            server = serve(root,[],response)
++            try:
++                for ext, field, target in [('json','orderId',b'{"orderId":"A"}'),
++                                           ('xml','result.orderId',b'<result><orderId>A</orderId></result>')]:
++                    received.clear()
++                    files = [asset('source.json',b'{"id":"A"}'),asset('target.'+ext,target),
++                             asset('mapping.xlsx',workbook('id',field))]
++                    prompt = f'Receive JSON from Kafka topic orders.in.\nPOST https://127.0.0.1:{server.server_port}/orders'
++                    draft = asyncio.run(build_design(AIBuildRequest(scope='project',router_framework=True,
++                                                                   requirement=prompt,design_assets=files)))
++                    p = Project.model_validate({**draft['project'],'id':'publication-'+ext})
++                    resources = {r.id:r for r in p.resources}
++                    for r in p.resources:
++                        if r.type=='http':
++                            r.config['certificateAuthorityFile']=str(root/'cert.pem')
++                        if r.type=='kafka':
++                            r.config['mode']='memory'
++                    router = p.tasks[0]
++                    publication = next(t for t in p.tasks if t.name=='Publication')
++                    props = {v.key:v.value for v in p.properties['qa']}
++                    async def run():
++                        runtime = WorkflowRuntime()
++                        def event():
++                            return {'messages':[{'data':'{"id":"ORD42"}'}],
++                                    'ackId':runtime.register_acknowledgement('kafka','fixture')}
++                        result = await runtime.run(router,{},resources,props,project=p,environment='qa',
++                            entry_activity_id=router.activities[0].id,event_output=event())
++                        self.assertEqual(result.status,'completed')
++                        trace = result.task_outputs[publication.id]
++                        expected = {'orderId':'ORD42'}
++                        if ext=='xml':
++                            expected = {'result':expected}
++                        self.assertNotIn('request',trace['input'])
++                        self.assertEqual(trace['input']['value'],expected)
++                        self.assertEqual(trace['activities'][publication.activities[0].id]['output'],expected)
++                        debugger = DebugManager(runtime)
++                        session = debugger.start(p,router.id,{},resources,props,[],environment='qa',pause_on_error=False)['sessionId']
++                        try:
++                            view = await debugger.trigger_event(session,event())
++                            self.assertEqual(view['status'],'listening')
++                        finally:
++                            await debugger.stop(session)
++                    asyncio.run(run())
++                    archive = root/(ext+'.pympkg')
++                    archive.write_bytes(build_deployment_archive(p,'on-prem',['qa'],None,'python-engine',set())[0])
++                    script = """
++import sys,asyncio
++sys.path.insert(0,sys.argv[1])
++from application.main import RUNTIME,prepare
++p=prepare('qa')
++t=p.tasks[0]
++event={'messages':[{'data':'{"id":"ORD42"}'}],'ackId':RUNTIME.register_acknowledgement('kafka','test')}
++r=asyncio.run(RUNTIME.run(t,{}, {v.id:v for v in p.resources},{v.key:v.value for v in p.properties['qa']},
++    project=p,environment='qa',entry_activity_id=t.activities[0].id,event_output=event))
++assert r.status=='completed',r.status
++"""
++                    result = subprocess.run([sys.executable,'-I','-c',script,str(archive)],cwd=root,timeout=45,
++                        env=dict(os.environ,MINA_SECRET_FILE='',MINA_SECRET_VALUES=''),capture_output=True,text=True)
++                    self.assertEqual(result.returncode,0,result.stderr[-500:])
++                    self.assertEqual(len(received),3)
++                    for media,body in received:
++                        self.assertEqual(media,'application/'+ext)
++                        if ext=='json':
++                            self.assertEqual(json.loads(body),{'orderId':'ORD42'})
++                        else:
++                            self.assertEqual(body,b'<result><orderId>ORD42</orderId></result>')
++            finally:
++                server.shutdown()
++                server.server_close()
++
+     def test_router_parses_once_and_forwards_typed_documents(self):
+         from backend.tests.test_ai_request_filters import asset, RequestFilters
+         from app.main import build_deployment_archive
+@@ -117,7 +198,7 @@
+                     self.assertEqual([(t.name,a.type) for t in project.tasks for a in t.activities
+                                       if a.config.get('operation')=='parse'],[('Router',kind.lower())])
+                     for t in project.tasks[1:]:
+-                        shape = t.input_schema['properties']['request']
++                        shape = t.input_schema['properties']['value' if t.name=='Publication' else 'request']
+                         self.assertEqual(shape['type'],'object')
+                         if attached:
+                             self.assertIn('orders',shape['properties'])
+@@ -133,7 +214,7 @@
+                         self.assertEqual(result.status,'completed',result.logs[-2:])
+                         for task in project.tasks[1:]:
+                             trace = result.task_outputs[task.id]
+-                            self.assertEqual(trace['input']['request'],expected,task.name)
++                            self.assertEqual(trace['input']['value' if task.name=='Publication' else 'request'],expected,task.name)
+                             self.assertEqual(trace['activities'][task.activities[0].id]['output'],expected,task.name)
+                         if not attached:
+                             return
+@@ -161,7 +242,7 @@
+     project=p,environment='qa',entry_activity_id=t.activities[0].id,event_output=event))
+ assert r.status=='completed', r.status
+ for task in p.tasks[1:]:
+-    assert r.task_outputs[task.id]['input']['request']==json.loads(sys.argv[3]),task.name
++    assert r.task_outputs[task.id]['input']['value' if task.name=='Publication' else 'request']==json.loads(sys.argv[3]),task.name
+ """
+                         result=subprocess.run([sys.executable,'-I','-c',script,str(path),body,json.dumps(expected)],
+                             cwd=folder,timeout=45,env=dict(os.environ,MINA_SECRET_FILE='',MINA_SECRET_VALUES=''),
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -6,7 +6,7 @@
+ 
+ Router parses the incoming document once. Inspect **Call Main → Input → request** for the parser output. XML uses the structured document with its root preserved. Native JSON keeps the original object or array. Each generated stage receives the parsed request under `input.request`, alongside the original Router input and transaction ID. Generated lookup and parallel tasks inherit the request structure. Drag the document from Start or reference `${input.request.orders.orderitem}` directly. Do not add another parser for the same request.
+ 
+-Publication receives the transformed result in `input.value` and exposes it through Start. The original parsed document remains accessible through `input.request`. Without a contract, object contents depend on the actual message. Use an XSD to specify XML types and repeating fields even when only one item arrives. Regenerate older designs in a separate project to review the mappings before replacing customized tasks.
++Publication receives the transformed target in `input.value`. Its Start exposes the target fields directly. Main passes source context only when required for routing, headers, URI parameters or duplicate prevention. JSON publishers send the target document and XML publishers use the rendered XML. Without a contract, object contents depend on the actual message. Use an XSD to specify XML types and repeating fields even when only one item arrives. Regenerate older designs in a separate project to review the mappings before replacing customized tasks.
+ 
+ ## Automatically schedule dependent reads and recover specific errors
+ 
+--- a/backend/app/ai_build_tests.py
++++ b/backend/app/ai_build_tests.py
+@@ -73,7 +73,7 @@
+                 transform = tasks[stages[-2]['config']['taskId']]
+                 if 'value.document' in transform['activities'][-1]['config'].get('inputMappings', {}):
+                     # Transformation-End adds the envelope around the mapper result.
+-                    mapped = with_collection({}, path[1:], [{'id': 1}])
++                    mapped = with_collection({}, path, [{'id': 1}])
+                 else:
+                     request = with_collection(request, path, [{'id': 1}])
+             mocks = []
+--- a/backend/tests/test_ai_build_assets.py
++++ b/backend/tests/test_ai_build_assets.py
+@@ -303,7 +303,7 @@
+                 'design_assets': [item.model_dump() for item in files]})
+             self.assertEqual(generated.status_code, 200, generated.text)
+             tasks = {task['name']: task for task in generated.json()['project']['tasks']}
+-            self.assertEqual(schema_errors({'request': value, 'value': {'document': value}}, tasks['Publication']['input_schema']), [])
++            self.assertEqual(schema_errors({'value': value}, tasks['Publication']['input_schema']), [])
+             config = next(item['config'] for item in tasks['Transformation']['activities'] if item['type'] == 'mapper')
+             options = {'mappings': config['mappings'], 'options': config}
+             preview = client.post('/api/mapper/test', json={**options, 'inputJson': json.dumps(value)})
+@@ -685,8 +685,8 @@
+                 self.assertTrue(result.output['confirmed'])
+                 publication = result.activity_outputs['Publication']['input']
+                 router_input = result.activity_outputs['Call-Main']['input']
+-                self.assertEqual(publication['request'], json.loads(event['body']))
+-                self.assertEqual(publication['value']['document'], expected)
++                self.assertNotIn('request', publication)
++                self.assertEqual(publication['value'], expected)
+                 self.assertEqual(publication['transactionId'], router_input['transactionId'])
+             self.assertFalse(runtime.acknowledgements)
+             self.assertEqual([message['data'] for queue in runtime.messages.values() for message in queue], [expected])
+@@ -944,7 +944,7 @@
+         kafka, pubsub = (item for item in publication['activities'] if item['type'] in ('kafka', 'pubsub'))
+         renderer = next(item for item in publication['activities'] if item['type'] == 'xml')
+         self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
+-        self.assertEqual(renderer['config']['inputMappings']['value'], '${input.value.document}')
++        self.assertEqual(renderer['config']['inputMappings']['value'], '${input.value}')
+         wire = '${activities.' + renderer['id'] + '.output.content}'
+         self.assertEqual(kafka['config']['inputMappings']['message'], wire)
+         self.assertEqual(pubsub['config']['inputMappings']['data'], wire)
+@@ -1034,7 +1034,7 @@
+         expected = {'__httpResponse': True, 'headers': {'content-type': 'application/xml'}, 'statusCode': 200, 'body': output}
+         publication = next(task for task in project['tasks'] if task['name'] == 'Publication')
+         self.assertEqual([step['type'] for step in publication['activities']], ['start', 'xml', 'end'])
+-        self.assertEqual(publication['input_schema']['properties']['value']['properties']['document']
++        self.assertEqual(publication['input_schema']['properties']['value']
+                          ['properties']['Delivery']['properties']['product']['type'], 'string')
+         self.assertEqual(sum(step['config'].get('operation') == 'parse'
+                              for task in project['tasks'] for step in task['activities']), 1)
+@@ -1047,13 +1047,13 @@
+             resources = {resource.id: resource for resource in model.resources}
+             result = await runtime.run(model.tasks[0], payload, resources=resources, project=model)
+             self.assertEqual(result.status, 'completed', result.logs)
+-            requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication')
++            requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation')
+             for name in requests:
+                 mapped = result.activity_outputs[name]['input']
+                 self.assertIn('request', mapped, name)
+                 self.assertEqual(mapped['request'], {'Order': {'item': ' bolts '}}, name)
+             self.assertEqual(result.activity_outputs['Publication']['input']['value'],
+-                             {'document': {'Delivery': {'product': 'bolts'}}})
++                             {'Delivery': {'product': 'bolts'}})
+             source_id = next(item.id for item in model.schemas if item.name == 'order.xsd')
+             target_id = next(item.id for item in model.schemas if item.name == 'delivery.xsd')
+             self.assertEqual([task.activities[0].config['outputSchemaId'] for task in model.tasks[1:]],
+--- a/backend/tests/test_ai_build_stages.py
++++ b/backend/tests/test_ai_build_stages.py
+@@ -276,10 +276,15 @@
+                 for task in project.tasks[1:]:
+                     entry = task.activities[0]
+                     stage_input, emitted = starts[entry.id]
+-                    self.assertEqual(stage_input['request'], {'Order': sample}, task.name)
+-                    self.assertEqual(stage_input['original'], event, task.name)
+-                    self.assertEqual(emitted if task.name == 'Publication' else emitted['Order'],
+-                                     output if task.name == 'Publication' else sample, task.name)
++                    if task.name == 'Publication':
++                        self.assertNotIn('request', stage_input)
++                        self.assertNotIn('original', stage_input)
++                        self.assertEqual(stage_input['value'], output['document'])
++                        self.assertEqual(emitted, output['document'])
++                    else:
++                        self.assertEqual(stage_input['request'], {'Order': sample}, task.name)
++                        self.assertEqual(stage_input['original'], event, task.name)
++                        self.assertEqual(emitted['Order'], sample, task.name)
+                     schema_id = entry.config['outputSchemaId']
+                     linked = next(item for item in project.schemas if item.id == schema_id)
+                     self.assertEqual(linked.name, 'target.json' if task.name == 'Publication' else 'source.xsd')
+@@ -506,7 +511,8 @@
+                         if activity.id == router.activities[0].id:
+                             return event
+                         if activity.id == publisher.id:
+-                            captured.append((ctx['input']['request'], runtime.resolve_activity_config(activity, ctx)[field]))
++                            self.assertNotIn('request',ctx['input'])
++                            captured.append((ctx['input']['value'], runtime.resolve_activity_config(activity, ctx)[field]))
+                             return {'receipt': True}
+                         return await execute(activity, ctx)
+ 
+--- a/docs/DOCUMENTATION.md
++++ b/docs/DOCUMENTATION.md
+@@ -522,7 +522,7 @@
+ **Router**, **Main**, and five stage subtasks. Router owns the listener or Start,
+ parses the request, calls Main, and handles confirmation or the response at the
+ transport boundary. Main calls **Filters → Validation → Enrichment →
+-Transformation → Publication**. Each stage receives the original parsed request.
++Transformation → Publication**. Publication starts with the output of Transformation.
+ With source and target schemas attached, **Start → Configuration → Payload
+ schema** shows the linked project schema and the fields exposed to mappings.
+ Main, Filters, Validation, Enrichment, and Transformation receive the source

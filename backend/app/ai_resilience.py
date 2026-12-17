@@ -34,7 +34,7 @@ def configure_retry_options(proposal, use_properties, deadline):
     if not rows:
         raise ValueError('Specify a publication retry count and an outbound activity before setting retry options.')
     if use_properties:
-        project['properties'] = Project(id='preview', name='preview').model_dump()['properties']
+        project.setdefault('properties', Project(id='preview', name='preview').model_dump()['properties'])
         for values in project['properties'].values():
             values.extend(rows.values())
         proposal['planningDecisions'].append('Publication uses publication.retry properties. Tests assert the generated defaults.')

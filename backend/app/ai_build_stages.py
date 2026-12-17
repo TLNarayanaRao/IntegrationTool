@@ -487,6 +487,19 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)
         source_field = SOURCES.get((source['type'], source['config'].get('operation')))
         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
+        # A transport may return text even when the requirement names the format.
+        # A mapping contract supplies its own parser below.
+        inferred_parser = False
+        if not parsed and not contract_call and len(roots)==1 and source_field:
+            inbound = re.search(
+                r'\b(?:receive|consume|ingest|read|accept|listen for)\s+(?:(?:an?|the|incoming|inbound)\s+)*'
+                r'(json|xml)\b',requirement,re.I)
+            if inbound and not re.search(r'\b(?:do not|never|without)\s+pars(?:e|ing)\b',requirement,re.I):
+                kind = inbound[1].lower()
+                inferred_parser = True
+                parsed = node('Parse-'+kind.upper(),kind,{'operation':'parse'})
+                router_steps.append(parsed)
+                proposal.setdefault('planningDecisions',[]).append(f'Parse the inbound {kind.upper()} once in Router.')
         if assets and assets.get('filterSchemas'):
             shape, xsd, root, kind, _ = assets['source']
             project.setdefault('schemas', []).extend(assets['filterSchemas'])
@@ -574,6 +587,8 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                                     'inputMappings': {'message': message, **({'payload': business_keys} if keys else {})}}))
 
         source_contract = assets['source'][0] if assets and assets.get('filterSchemas') else {}
+        if not source_contract and parsed and parsed['type'] in ('xml','json'):
+            source_contract = {'type':'object','additionalProperties':True}
         target_contract = {}
         source_asset = (parsed or {}).get('config', {}).get('schemaId')
         target_asset = None
@@ -589,7 +604,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
 
         producing = next((item for item in reversed(transform_nodes) if item['type'] != 'log'), None)
         document_wrapper = bool(contract_call and producing is contract_call)
-        publication_path = '${input.value.document}' if document_wrapper else '${input.value}'
+        publication_path = '${input.value}'
         render_formats = {('json', 'render'): ('content', 'application/json'), ('xml', 'render'): ('content', 'application/xml'),
                           ('flat', 'render'): ('content', 'text/plain'), ('avro', 'render'): ('avroBytes', 'application/avro')}
         rendered = render_formats.get((producing['type'], producing['config'].get('operation'))) if producing else None
@@ -632,7 +647,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                     **({'outputSchemaId': asset_id} if asset_id else {})}
 
         for name, call in zip(STAGES, calls):
-            working = working_target if name == 'Publication' else source_contract
+            working = (target_contract if document_wrapper else working_target) if name == 'Publication' else source_contract
             schema_id = source_asset
             if name == 'Publication' and not passthrough and producing:
                 schema_id = target_asset if document_wrapper else None
@@ -698,11 +713,11 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                 policy_tasks.append(stage_task)
             with_enrichment = name in ('Transformation', 'Publication') and bool(stages['Enrichment'])
             bindings = {'payload': '${input}'}
-            if name == 'Publication' or with_enrichment:
+            if name == 'Publication' or with_enrichment or (parsed and parsed['type'] in ('xml','json')):
                 bindings = {'request': '${input.request}', 'original': '${input.original}',
                             'transactionId': '${input.transactionId}'}
             if name == 'Publication':
-                bindings['value'] = _ref(transformation['id'], 'value')
+                bindings['value'] = _ref(transformation['id'], 'value.document' if document_wrapper else 'value')
             if with_enrichment:
                 stage_task['input_schema']['properties']['enrichment'] = {'description': 'Result of the enrichment lookup.'}
                 bindings['enrichment'] = _ref(enrichment['id'], 'data')
@@ -747,15 +762,21 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         main_value = f'activities.{main["id"]}.output.value'
         result = '${' + main_value + '}'
         if terminal['type'] == 'http_response':
+            if (inferred_parser and not producing and not stages['Publication']
+                    and terminal['config'].get('inputMappings',{}).get('body') == '${last.body}'):
+                terminal['config']['inputMappings']['body'] = '${last}'
+            if document_wrapper and automatic_response and not destinations:
+                terminal['config'].setdefault('inputMappings',{})['body'] = '${last}'
             terminal['config'] = _replace(terminal['config'], 'last', main_value)
             if xml_renderer and automatic_response:
                 _wire_document(terminal, _ref(main['id'], 'wireBody'), terminal['config'].get('contentType') or 'application/xml')
             elif 'body' not in terminal['config'] and 'body' not in terminal['config'].get('inputMappings', {}):
                 media = 'application/xml' if assets and assets.get('target', ({}, '', '', 'json'))[3] == 'xml' else 'application/json'
-                body = 'document' if assets and 'contracts' in assets else ''
-                _wire_document(terminal, _ref(transformation['id'], 'value' + ('.' + body if body else '')),
+                _wire_document(terminal, _ref(main['id'], 'value'),
                                terminal['config'].get('contentType') or media)
         elif not confirms or automatic_ack:
+            if document_wrapper and not destinations:
+                terminal['config'] = _replace(terminal['config'], 'last.document', 'last')
             terminal['config'] = _replace(terminal['config'], 'last', main_value)
             terminal['config'].setdefault('inputMappings', {'result': result})
         router_flow = [entry, *router_steps, main, *router_logs, *confirms, terminal]

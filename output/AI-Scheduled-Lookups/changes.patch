@@ -1,0 +1,508 @@
+--- a/backend/app/ai_automation.py
++++ b/backend/app/ai_automation.py
+@@ -37,6 +37,22 @@
+     for i in range(0, len(parts), 4):
+         keep = []
+         for line in parts[i].splitlines():
++            fallback = re.fullmatch(r'\s*(?:on|if) ([\w-]+) (?:returns )?HTTP (\d{3})[,:]? (?:return|use) (?:JSON )?(.+?)\.?\s*',line,re.I)
++            if fallback:
++                name, status, literal = fallback.groups()
++                if status not in ('404','410','429','500','502','503','504'):
++                    raise ValueError('Choose a missing record or temporary service error for lookup recovery.')
++                try:
++                    value = json.loads(literal)
++                    encoded = json.dumps(value,allow_nan=False)
++                except (ValueError,RecursionError):
++                    raise ValueError('Provide a valid JSON object for the lookup fallback.') from None
++                if not isinstance(value,dict) or '$' in encoded or len(encoded)>4096:
++                    raise ValueError('Use a small literal JSON object without expressions for the fallback.')
++                plan.setdefault('handlers',[]).append((name,status,value))
++                continue
++            if re.match(r'^\s*(?:on|if) [\w-]+ (?:returns )?HTTP \d',line,re.I):
++                raise ValueError('Use On LookupName HTTP 404 return JSON {"found":false} on its own line.')
+             for sentence in re.split(r'(?<=[.!?])\s+(?=[A-Za-z])', line):
+                 s = sentence.strip().rstrip('.').strip()
+                 if not s:
+@@ -101,14 +117,20 @@
+                 if binding:
+                     plan.setdefault('links',[]).append(binding.groups())
+                     continue
++                auto = re.fullmatch(r'(?:automatically )?(?:parallelize (?:independent )?(?:reads|lookups)|run independent (?:reads|lookups) in parallel)(?: with concurrency (\d+))?',s,re.I)
++                if auto:
++                    plan['autoParallel'] = int(auto[1] or 4)
++                    if not 2 <= plan['autoParallel'] <= 24:
++                        raise ValueError('Use concurrency from 2 to 24.')
++                    continue
+                 parallel = re.fullmatch(r'(?:run|execute|call) (.+?) (?:in parallel|concurrently)(?: with concurrency (\d+))?',s,re.I)
+                 if parallel:
+                     names = re.split(r',\s*(?:and\s+)?|\s+and\s+', parallel[1],flags=re.I)
+                     limit = int(parallel[2] or min(4,len(names)))
+-                    if ('parallel' in plan or len(set(names)) != len(names) or not 2 <= len(names) <= 24
++                    if (len(set(names)) != len(names) or not 2 <= len(names) <= 24
+                             or not 2 <= limit <= 24 or any(not re.fullmatch(r'[\w-]+', n) for n in names)):
+-                        raise ValueError('Choose one parallel block of 2–24 distinct named reads and concurrency from 2 to 24.')
+-                    plan['parallel'] = (names,limit)
++                        raise ValueError('Choose 2–24 distinct named reads and concurrency from 2 to 24.')
++                    plan.setdefault('blocks',[]).append((names,limit))
+                     continue
+                 if re.fullmatch(r'(?:automatically )?(?:recover|correct|retry)(?: from)? transient (?:read |runtime )?(?:errors|failures)',s,re.I):
+                     plan['recover'] = True
+@@ -206,7 +228,9 @@
+                     continue
+                 keep.append(sentence)
+         parts[i] = '\n'.join(keep) + '\n'
+-    if plan.get('links') and not plan['steps']:
++    if plan.get('autoParallel') and plan.get('blocks'):
++        raise ValueError('Choose automatic scheduling or explicitly named parallel groups.')
++    if any(plan.get(k) for k in ('links','handlers','autoParallel','blocks')) and not plan['steps']:
+         raise ValueError('Define named lookup steps before binding their results.')
+     if 'script' in plan:
+         if not plan.get('custom'):
+@@ -219,7 +243,7 @@
+         plan['fixes'].append(f'Checked SQL identifiers against {len(tables)} discovered tables and views.')
+     if len(plan['steps']) > 24 or len(plan['variables']) > 64:
+         raise ValueError('Split the design into smaller requests of up to 24 named steps and 64 variables.')
+-    if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers','parallel','recover')):
++    if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers','recover')):
+         return text, None
+     prompt = ''.join(parts)
+     if (plan['variables'] or plan['steps'] or plan.get('endpoint')) and not re.search(r'\bparse (?:the )?(?:json|xml)\b', prompt, re.I):
+@@ -441,10 +465,83 @@
+         splice(task, start, nodes)
+ 
+ 
+-def parallel_reads(plan, tasks, project, enrichment, calls):
++def named_step(plan, name):
++    matches = [n for n in plan['steps'] if n.casefold()==name.casefold()]
++    if not matches:
++        def normalized(n):
++            return re.sub('[-_]','',n.casefold())
++        matches = [n for n in plan['steps'] if normalized(n)==normalized(name)]
++    if len(matches)!=1:
++        raise ValueError('Unknown lookup step: '+name)
++    if name!=matches[0]:
++        correction = f'Resolved {name} to {matches[0]}.'
++        if correction not in plan['fixes']:
++            plan['fixes'].append(correction)
++    return matches[0]
++
++
++def checked_fallback(plan, name, code, literal):
++    """Check required lookup paths without changing the supplied business values."""
++    from copy import deepcopy
++    value = deepcopy(literal)
++    for source,path,_,_ in plan.get('links',[]):
++        if named_step(plan,source)!=name:
++            continue
++        node = value
++        for key in path.split('.'):
++            if isinstance(node,list) and key.isdecimal() and len(key)<8 and int(key)<len(node):
++                node = node[int(key)]
++            elif isinstance(node,dict):
++                if key not in node:
++                    candidates = [k for k in node if k.casefold()==key.casefold()]
++                    if len(candidates)!=1:
++                        raise ValueError(f'{name} HTTP {code} fallback needs the downstream field {path}.')
++                    node[key] = node[candidates[0]]
++                    plan['fixes'].append(f'Added {key} from {candidates[0]} in the {name} HTTP {code} fallback.')
++                node = node[key]
++            else:
++                raise ValueError(f'{name} HTTP {code} fallback needs the downstream field {path}.')
++        if node is None or isinstance(node,(dict,list)):
++            raise ValueError(f'Provide a scalar {path} for the {name} HTTP {code} fallback.')
++    return value
++
++
++def schedule_reads(plan, calls):
++    """Schedule ready reads in layers, retaining all write barriers."""
++    if not plan.get('autoParallel'):
++        return [([named_step(plan,n) for n in names],limit) for names,limit in plan.get('blocks',[])]
++    nodes = {a['name'][5:]:a for a in calls}
++    dependencies = {name:set() for name in nodes}
++    for source, _, target, _ in plan.get('links',[]):
++        target = named_step(plan,target)
++        if target in nodes:
++            dependencies[target].add(named_step(plan,source))
++    ordered, blocks, pending = [], [], []
++    def flush():
++        while pending:
++            ready = [n for n in pending if dependencies[n].issubset(ordered)]
++            if not ready:
++                raise ValueError('Circular dependencies, unavailable result or a lookup would cross a write: '+', '.join(pending))
++            if len(ready)>1:
++                blocks.append((ready,min(plan['autoParallel'],len(ready))))
++            ordered.extend(ready)
++            pending[:] = [n for n in pending if n not in ready]
++    for name in nodes:
++        if (plan['steps'][name] or ('',))[0] in ('GET','HEAD','SELECT'):
++            pending.append(name)
++        else:
++            flush()
++            ordered.append(name)
++    flush()
++    if ordered != list(nodes):
++        plan['fixes'].append('Reordered dependent reads: '+' → '.join(ordered))
++    calls[:] = [nodes[n] for n in ordered]
++    return blocks
++
++
++def parallel_reads(plan, tasks, project, enrichment, calls, names, limit, suffix):
+     """Keep group outputs in route declaration order, then expose named fields."""
+     from .ai_build_stages import _step
+-    names, limit = plan['parallel']
+     by_name = {item['name'][5:]:item for item in calls}
+     if any(name not in by_name or not plan['steps'].get(name)
+            or plan['steps'][name][0] not in ('GET','HEAD','SELECT') for name in names):
+@@ -452,8 +549,8 @@
+     indices = sorted(calls.index(by_name[name]) for name in names)
+     if indices[-1]-indices[0]+1 != len(indices):
+         raise ValueError('List the parallel reads together so other steps remain in their requested order.')
+-    name = 'Parallel-Lookups'
+-    if name in tasks:
++    name = 'Parallel-Lookups'+suffix
++    if name.casefold() in {n.casefold() for n in tasks}:
+         raise ValueError('Choose a subtask name other than Parallel-Lookups.')
+     routes = [by_name[n] for n in names]
+     start = _step('Start','start')
+@@ -468,13 +565,15 @@
+                  member_activity_ids=[a['id'] for a in routes], position=dict(x=235,y=40),
+                  size=dict(width=260,height=180+135*(len(routes)-1)),
+                  config=dict(maxConcurrency=limit,routeTimeoutSeconds=60))
+-    task = dict(id='ai-parallel-lookups',name=name,kind='subtask',package_path=enrichment.get('package_path','Default'),
++    task = dict(id='ai-parallel-lookups'+suffix,name=name,kind='subtask',package_path=enrichment.get('package_path','Default'),
+                 activities=[start,*routes,end],transitions=edges,groups=[group])
+     project['tasks'].append(task)
+     tasks[name]=task
+     calls[indices[0]:indices[-1]+1] = [_step('Call-'+name,'call_task',
+         dict(taskId=task['id'],inputMappings={'payload':'${input}'}))]
+     plan['fixes'].append(f'Gather {", ".join(names)} with concurrency {limit}. A failed route stops publication.')
++    plan['waves'][name] = names
++    return name
+ 
+ 
+ def connect_lookups(plan, tasks, calls, alternatives, outputs):
+@@ -482,21 +581,14 @@
+     if not plan.get('links'):
+         return
+     from .ai_build_stages import _ref
+-    parallel = set(plan.get('parallel', ([],))[0])
++    parallel = {n:wave for wave,names in plan['waves'].items() for n in names}
+     def unit(name):
+-        return 'Parallel-Lookups' if name in parallel else name
+-    def resolve(name):
+-        matches = [n for n in plan['steps'] if n.casefold()==name.casefold()]
+-        if len(matches)!=1:
+-            raise ValueError('Unknown lookup step: '+name)
+-        if name!=matches[0]:
+-            plan['fixes'].append(f'Resolved {name} to {matches[0]}.')
+-        return matches[0]
++        return parallel.get(name,name)
+     nodes = {a['name'][5:]:a for a in calls}
+     deps = {n:set() for n in nodes}
+     used = set()
+     for source, path, target, field in plan['links']:
+-        source, target = resolve(source), resolve(target)
++        source, target = named_step(plan,source), named_step(plan,target)
+         if source not in outputs or not plan['steps'][source] or plan['steps'][source][0] not in ('GET','SELECT'):
+             raise ValueError('Choose an unconditional GET or SELECT result for '+source)
+         if unit(source)==unit(target):
+@@ -523,7 +615,7 @@
+     # A write (or an incomplete step) is an ordering barrier.
+     names = list(nodes)
+     for i,name in enumerate(names):
+-        if name=='Parallel-Lookups' or (plan['steps'][name] or ('',))[0] in ('GET','HEAD','SELECT'):
++        if name in plan['waves'] or (plan['steps'][name] or ('',))[0] in ('GET','HEAD','SELECT'):
+             continue
+         deps[name].update(names[:i])
+         for later in names[i+1:]:
+@@ -546,6 +638,8 @@
+     from .ai_build_stages import _step, _ref
+     # A provider may retry finalization. Keep inferred URI links local to this attempt.
+     plan['dependencies'] = {}
++    plan['waves'] = {}
++    plan['recoveries'] = {}
+     plan = {**plan,'links':list(plan.get('links',[]))}
+     project = proposal['project']
+     tasks = {t['name']:t for t in project['tasks']}
+@@ -607,8 +701,25 @@
+         project['tasks'].append(child)
+         tasks[name] = child
+         calls.append(_step('Call-'+name,'call_task',dict(taskId=child['id'], inputMappings={'payload':'${input}'})))
+-    if plan.get('parallel') and not calls:
+-        raise ValueError('Define the named HTTP or SQL reads before requesting parallel execution.')
++    for reference, code, value in plan.get('handlers',[]):
++        name = named_step(plan,reference)
++        if (plan['steps'][name] or ('',))[0]!='GET':
++            raise ValueError('HTTP fallback requires a named GET lookup.')
++        if (name,code) in plan['recoveries']:
++            raise ValueError('Duplicate fallback for '+name+' HTTP '+code)
++        value = checked_fallback(plan,name,code,value)
++        plan['recoveries'][name,code] = value
++        task = tasks[name]
++        y = 120 + 150 * sum(n==name for n,c in plan['recoveries'])
++        catch = _step('Catch-'+code,'catch',dict(operation='catch',catchAll=False,errorCode=code))
++        log = _step('Log-'+code,'log',dict(level='WARN',message=f'{name} returned HTTP {code}. Using the configured fallback.'))
++        end = _step('Fallback-'+code,'end',dict(inputMappings={'result':'__mina_constant__:'+json.dumps(value)}))
++        for i,node in enumerate((catch,log,end)):
++            node['position'].update(x=80+i*195,y=y)
++            task['activities'].append(node)
++        for a,b in ((catch,log),(log,end)):
++            task['transitions'].append(dict(id='handle-'+a['id'],source=a['id'],target=b['id'],type='success'))
++        plan['fixes'].append(f'{name} recovers HTTP {code} after retries. Other errors propagate.')
+     if calls:
+         if len(enrichment['activities']) != 2:
+             raise ValueError('Name each enrichment step explicitly when combining multiple lookups.')
+@@ -627,13 +738,13 @@
+                 if '${input.enrichment.' in condition:
+                     raise ValueError('Use an earlier named lookup in the subtask decision.')
+         outputs = {a['name'][5:]:_ref(a['id']) for a in calls}
+-        if plan.get('parallel'):
+-            parallel_reads(plan,tasks,project,enrichment,calls)
+-            for name in plan['parallel'][0]:
+-                outputs[name] = _ref('Call-Parallel-Lookups', name)
++        for number,(names,limit) in enumerate(schedule_reads(plan,calls),1):
++            wave = parallel_reads(plan,tasks,project,enrichment,calls,names,limit,'' if number==1 else '-'+str(number))
++            for name in names:
++                outputs[name] = _ref('Call-'+wave, name)
+                 if branch:
+                     condition = condition.replace('${activities.Call-'+name+'.output.',
+-                                                  '${activities.Call-Parallel-Lookups.output.'+name+'.')
++                                                  '${activities.Call-'+wave+'.output.'+name+'.')
+         connect_lookups(plan,tasks,calls,alternatives if branch else {},outputs)
+         splice(enrichment, enrichment['activities'][0], calls)
+         output = enrichment['activities'][-1]['config']['inputMappings']
+@@ -687,14 +798,13 @@
+     proposal.setdefault('planningDecisions',[]).extend(plan['fixes'])
+ 
+ 
+-def parallel_tests(project, plan):
++def parallel_tests(project, plan, wave, names):
+     tasks = {t['name']: t for t in project['tasks']}
+-    names = plan['parallel'][0]
+     mocks = []
+     for name in names:
+         activity = next(a for a in tasks[name]['activities'] if a['type'] in ('http','jdbc'))
+         mocks.append(dict(task=tasks[name]['id'],activity=activity['id'],output={'branch':name}))
+-    healthy = dict(name='Gather all named results', task=tasks['Parallel-Lookups']['id'],
++    healthy = dict(name='Gather all named results', task=tasks[wave]['id'],
+                    input={'request':{}}, mocks=mocks,
+                    assertions=[{'path':'/'+n+'/branch','equals':n} for n in names])
+     cases = [healthy]
+@@ -708,7 +818,7 @@
+                           'mocks':[*mocks[:index], retry, *mocks[index+1:]],
+                           'verify':[dict(**target,times=2)]})
+             break
+-    project.setdefault('test_suites', {})['AI Parallel checks'] = {'cases':cases}
++    project.setdefault('test_suites', {})['AI Parallel checks'+wave[len('Parallel-Lookups'):]] = {'cases':cases}
+ 
+ 
+ def dependency_tests(project, plan):
+@@ -737,8 +847,26 @@
+ def branch_tests(project, plan):
+     from .ai_rule_inference import generate_policy_samples
+     from .ai_build_tests import mock_response
+-    if plan and plan.get('parallel'):
+-        parallel_tests(project, plan)
++    if plan and plan.get('recoveries'):
++        tasks = {t['name']:t for t in project['tasks']}
++        cases = []
++        for (name,code),value in plan['recoveries'].items():
++            task = tasks[name]['id']
++            target = dict(task=task,activity='Request-'+name)
++            for status in (code,'403'):
++                fault = dict(code=status,type='HTTP_CLIENT_ERROR' if status.startswith('4') else 'HTTP_SERVER_ERROR',
++                             message='Simulated HTTP status '+status)
++                case = dict(name=f'{name} HTTP {code} handler · test {status}',task=task,input={'request':{}},
++                            simulateRetryDelays=True,mocks=[dict(**target,fault=fault)],
++                            verify=[dict(task=task,activity='Fallback-'+code,times=int(status==code))])
++                if status==code:
++                    case['expected'] = value
++                else:
++                    case['expectedStatus'] = 'failed'
++                cases.append(case)
++        project.setdefault('test_suites',{})['AI Lookup recovery'] = {'cases':cases}
++    for wave,names in (plan or {}).get('waves',{}).items():
++        parallel_tests(project,plan,wave,names)
+     if plan and plan.get('dependencies'):
+         dependency_tests(project,plan)
+     if not plan or not plan.get('branch'):
+--- a/backend/tests/test_ai_advanced.py
++++ b/backend/tests/test_ai_advanced.py
+@@ -34,6 +34,14 @@
+ If ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.
+ POST https://127.0.0.1:PORT/orders"""
+ ORDER = {'customerId': 18, 'sku': 'A', 'region': 'west'}
++WAVES = """Receive JSON from Kafka topic orders.in.
++GetQuote: GET https://integration.example.org/quote/{enrichment.Inventory.qty}
++GetTax: GET https://integration.example.org/tax/{enrichment.Customer.state}
++Customer: GET https://integration.example.org/customers/{customerId}
++Inventory: GET https://integration.example.org/inventory/{sku}
++Automatically parallelize independent lookups with concurrency 2.
++On Customer HTTP 404 return JSON {"state":"AZ"}
++POST https://integration.example.org/orders"""
+ 
+ 
+ def fixture(root, calls, seen):
+@@ -88,6 +96,98 @@
+ 
+ 
+ class AdvancedAutomationTests(unittest.TestCase):
++    def test_automatic_scheduling_and_scoped_fallback(self):
++        from app.main import build_deployment_archive
++        calls = []
++        def respond(path, headers, body):
++            if path.startswith('/customers/'):
++                return (404 if path.endswith('/18') else 403), {}
++            return 200, {'qty':7} if path.startswith('/inventory/') else {'ok':True}
++
++        def check_delivery():
++            paths = [row[0] for row in calls]
++            self.assertCountEqual(paths[:2],['/customers/18','/inventory/A'])
++            self.assertCountEqual(paths[2:4],['/quote/7','/tax/AZ'])
++            self.assertEqual(paths[4:],['/orders'])
++            calls.clear()
++
++        with tempfile.TemporaryDirectory() as folder:
++            root = Path(folder)
++            server = serve(root,calls,respond)
++            try:
++                draft = generate(WAVES.replace('integration.example.org',f'127.0.0.1:{server.server_port}'))
++                project = Project.model_validate({**draft['project'],'id':'waves'})
++                self.assertIn('AI Lookup recovery',project.test_suites)
++                self.assertIn('AI Parallel checks-2',project.test_suites)
++                self.assertEqual(draft['verification']['passed'],draft['verification']['total'])
++                resources = {r.id:r for r in project.resources}
++                for r in resources.values():
++                    if r.type=='http':
++                        r.config['certificateAuthorityFile']=str(root/'cert.pem')
++                    if r.type=='kafka':
++                        r.config['mode']='memory'
++                router=project.tasks[0]
++                props={p.key:p.value for p in project.properties['qa']}
++                async def exercise():
++                    runtime=WorkflowRuntime()
++                    def event(customer):
++                        return {'messages':[{'data':json.dumps({**ORDER,'customerId':customer})}],
++                                'ackId':runtime.register_acknowledgement('kafka','fixture')}
++                    for customer,status in ((18,'completed'),(19,'failed')):
++                        result=await runtime.run(router,{},resources,props,project=project,environment='qa',
++                            entry_activity_id=router.activities[0].id,event_output=event(customer))
++                        self.assertEqual(result.status,status)
++                        if customer==18:
++                            check_delivery()
++                        else:
++                            self.assertCountEqual([c[0] for c in calls],['/customers/19','/inventory/A'])
++                            calls.clear()
++                    debugger=DebugManager(runtime)
++                    session=debugger.start(project,router.id,{},resources,props,[],environment='qa',pause_on_error=False)['sessionId']
++                    try:
++                        view=await debugger.trigger_event(session,event(18))
++                        self.assertEqual(view['status'],'listening')
++                        check_delivery()
++                    finally:
++                        await debugger.stop(session)
++                asyncio.run(exercise())
++                archive=root/'waves.pympkg'
++                archive.write_bytes(build_deployment_archive(project,'on-prem',['qa'],None,'python-engine',set())[0])
++                script="""
++import sys,asyncio,json
++sys.path.insert(0,sys.argv[1])
++from application.main import RUNTIME,prepare
++p=prepare('qa')
++t=p.tasks[0]
++event={'messages':[{'data':json.dumps({'customerId':18,'sku':'A'})}],
++       'ackId':RUNTIME.register_acknowledgement('kafka','test')}
++r=asyncio.run(RUNTIME.run(t,{}, {v.id:v for v in p.resources},{v.key:v.value for v in p.properties['qa']},
++    project=p,environment='qa',entry_activity_id=t.activities[0].id,event_output=event))
++assert r.status=='completed', r.status
++"""
++                result=subprocess.run([sys.executable,'-I','-c',script,str(archive)],cwd=root,timeout=45,
++                                      env=dict(os.environ,MINA_SECRET_FILE='',MINA_SECRET_VALUES=''),
++                                      capture_output=True,text=True)
++                self.assertEqual(result.returncode,0,result.stderr[-500:])
++                check_delivery()
++            finally:
++                server.shutdown()
++                server.server_close()
++
++    def test_manual_waves_and_unsafe_recovery(self):
++        manual = WAVES.replace('Automatically parallelize independent lookups with concurrency 2.',
++                               'Run customer and Inventory in parallel.\nRun GetQuote and GetTax in parallel.')
++        draft = generate(manual.replace('{"state":"AZ"}','{"State":"AZ"}').replace('GetQuote and','get_quote and'))
++        self.assertIn('AI Parallel checks-2', draft['project']['test_suites'])
++        self.assertIn('Added state from State',str(draft['verification']['adjustments']))
++        self.assertEqual(draft['verification']['passed'],draft['verification']['total'])
++        with self.assertRaisesRegex(ValueError,'downstream field state'):
++            generate(WAVES.replace('{"state":"AZ"}','{"region":"AZ"}'))
++        for prompt in (WAVES.replace('HTTP 404','HTTP 401'),WAVES.replace('Customer: GET','Customer: POST'),
++                       WAVES.replace('Customer HTTP','Unknown HTTP'), WAVES+'\nRun Customer and Inventory in parallel.'):
++            with self.assertRaises(ValueError):
++                generate(prompt)
++
+     def test_dependent_queries(self):
+         draft = generate("""Receive JSON from Kafka topic orders.in.
+ Prices: Find price from prices where sku equals request.product and retired is null or sku equals request.fallback
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -6467,6 +6467,14 @@
+             <small>When you generate, Studio reads table and column names and reuses this connection for named database steps. Use Find for lookups.</small>
+           </label>}
+           <details>
++            <summary>Schedule dependent lookups and handle missing records</summary>
++            <p>Let AI Build group independent reads. Only the specified HTTP status uses the sample fallback. Review the business value before running.</p>
++            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
++              setRequirement("Receive JSON from Kafka topic orders.in.\nGetQuote: GET https://integration.example.org/quote/{enrichment.Inventory.qty}\nGetTax: GET https://integration.example.org/tax/{enrichment.Customer.state}\nCustomer: GET https://integration.example.org/customers/{customerId}\nInventory: GET https://integration.example.org/inventory/{sku}\nAutomatically parallelize independent lookups with concurrency 2.\nOn Customer HTTP 404 return JSON {\"state\":\"AZ\"}\nPOST https://integration.example.org/orders");
++              setPreview(null); setError("");
++            }}>Use automatic scheduling example</button>
++          </details>
++          <details>
+             <summary>Run parallel lookups with custom login and recovery</summary>
+             <p>Pass an earlier result into a URI or SQL parameter with <code>Use CheckInventory.rows.0.qty as GetQuote.quantity</code>. Review the generated order under Planning decisions.</p>
+             <p>For alternate login responses add <code>Authentication script: fallback data.alternate | trim | remove-prefix Session</code> on a separate line.</p>
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -1,4 +1,25 @@
+ # Build or review an integration from a Jira story
++
++## Automatically schedule dependent reads and recover specific errors
++
++In AI Build expand **Schedule dependent lookups and handle missing records** and click **Use automatic scheduling example**. Replace the example hosts, configure Kafka and choose the fallback that your business rules allow.
++
++```text
++Receive JSON from Kafka topic orders.in.
++GetQuote: GET https://integration.example.org/quote/{enrichment.Inventory.qty}
++GetTax: GET https://integration.example.org/tax/{enrichment.Customer.state}
++Customer: GET https://integration.example.org/customers/{customerId}
++Inventory: GET https://integration.example.org/inventory/{sku}
++Automatically parallelize independent lookups with concurrency 2.
++On Customer HTTP 404 return JSON {"state":"AZ"}
++POST https://integration.example.org/orders
++```
++
++For input `{"customerId":18,"sku":"A"}`, Customer and Inventory run together. Once both finish, GetQuote uses Inventory.qty and GetTax uses Customer.state. The two dependent requests can run together. The generated flow waits for them before publishing. A Customer 404 logs a warning and supplies the declared object. A 403 still fails the flow. Arizona is only a sample business default.
++
++Use **Planning decisions** to review reordered calls and parallel groups. Automatic scheduling applies to named GET, HEAD and SELECT steps with explicitly mapped dependencies. Use side-effect-free queries. The planner respects write boundaries and rejects cycles. For manual scheduling specify separate lines such as `Run Customer and Inventory in parallel.` and `Run GetQuote and GetTax in parallel.` instead of the automatic instruction.
++
++Use one line per GET fallback, with HTTP 404, 410, 429, 500, 502, 503 or 504 and a literal JSON object. Keep credentials out of fallback values. The handler runs after configured retries. Use **MYPYUnit → AI Lookup recovery** to check recovered and unhandled faults, then test live responses for shape and permissions.
+ 
+ ## Chain lookup results across subtasks
+ 
+--- a/backend/app/http_transport.py
++++ b/backend/app/http_transport.py
+@@ -22,12 +22,15 @@
+         except LookupError:
+             # An ambiguous multi-value header cannot provide a retry time.
+             pass
+-    return HTTPFault(
++    fault = HTTPFault(
+         f'HTTP response status {status}',
+         'HTTP_CLIENT_ERROR' if status < 500 else 'HTTP_SERVER_ERROR',
+         status,
+         retry_after=retry_after,
+     )
++    # Catch-by-code must distinguish upstream responses from local transport errors.
++    fault.code = str(status)
++    return fault
+ 
+ def boolean(value, default=False):
+     if value is None or value == '': return default

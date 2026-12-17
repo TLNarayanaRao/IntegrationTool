@@ -1,0 +1,244 @@
+--- a/backend/app/ai_automation.py
++++ b/backend/app/ai_automation.py
+@@ -632,6 +632,36 @@
+     if ordered!=names:
+         calls[:] = [nodes[n] for n in ordered]
+         plan['fixes'].append('Reordered dependent reads: '+' → '.join(ordered))
++
++
++def propagate_request(plan, tasks):
++    """Give generated lookup and gather tasks the same document as Enrichment."""
++    from copy import deepcopy
++    parent = tasks['Enrichment']
++    start = parent['activities'][0]['config']
++    if not start.get('outputSchema'):
++        return
++    children = {tasks[n]['id']:tasks[n] for n in [*plan['steps'],*plan['waves']]}
++    # Process gather calls before their branches so each branch can reference
++    # the extra lookup slots received by the gather task.
++    for caller in [parent, *(tasks[n] for n in plan['waves'])]:
++        for call in caller['activities']:
++            if call['type']!='call_task':
++                continue
++            cfg = call['config']
++            child = children.get(cfg['taskId'])
++            if not child:
++                continue
++            bindings = cfg['inputMappings']
++            if bindings == {'payload':'${input}'}:
++                bindings = {key:'${input.'+key+'}' for key in caller['input_schema']['properties']}
++                cfg['inputMappings'] = bindings
++            schema = deepcopy(parent['input_schema'])
++            for key in bindings:
++                schema['properties'].setdefault(key,{'description':'Result from an earlier lookup.'})
++            child['input_schema'] = schema
++            child['activities'][0]['config'] = deepcopy(start)
++    plan['fixes'].append('Forwarded the parsed request to each lookup Start, including parallel branches.')
+ 
+ 
+ def apply(plan, proposal, assets):
+@@ -769,6 +799,8 @@
+                 inputs.update(request='${input.request}',original='${input.original}',transactionId='${input.transactionId}',
+                               enrichment='${activities.Enrichment.output.data}')
+         plan['fixes'].append('Connected named subtasks in Enrichment and passed their results to Transformation and Publication.')
++    if calls:
++        propagate_request(plan,tasks)
+     add_variables(plan, project, tasks, assets)
+     # Resolve a sole declared target for legacy Get/Assign suggestions. Do
+     # not guess between multiple resources or override dynamic selections.
+--- a/backend/app/ai_build_stages.py
++++ b/backend/app/ai_build_stages.py
+@@ -487,6 +487,17 @@
+                        if (item['type'], item['config'].get('operation')) in SOURCES), entry)
+         source_field = SOURCES.get((source['type'], source['config'].get('operation')))
+         parsed = next((item for item in reversed(router_steps) if item['config'].get('operation') in ('parse', 'idoc_parser')), None)
++        # A transport may return text even when the requirement names the format.
++        # A mapping contract supplies its own parser below.
++        if not parsed and not contract_call and len(roots)==1 and source_field:
++            inbound = re.search(
++                r'\b(?:receive|consume|ingest|read|accept|listen for)\s+(?:(?:an?|the|incoming|inbound)\s+)*'
++                r'(json|xml)\b',requirement,re.I)
++            if inbound and not re.search(r'\b(?:do not|never|without)\s+pars(?:e|ing)\b',requirement,re.I):
++                kind = inbound[1].lower()
++                parsed = node('Parse-'+kind.upper(),kind,{'operation':'parse'})
++                router_steps.append(parsed)
++                proposal.setdefault('planningDecisions',[]).append(f'Parse the inbound {kind.upper()} once in Router.')
+         if assets and assets.get('filterSchemas'):
+             shape, xsd, root, kind, _ = assets['source']
+             project.setdefault('schemas', []).extend(assets['filterSchemas'])
+@@ -574,6 +585,8 @@
+                                     'inputMappings': {'message': message, **({'payload': business_keys} if keys else {})}}))
+ 
+         source_contract = assets['source'][0] if assets and assets.get('filterSchemas') else {}
++        if not source_contract and parsed and parsed['type'] in ('xml','json'):
++            source_contract = {'type':'object','additionalProperties':True}
+         target_contract = {}
+         source_asset = (parsed or {}).get('config', {}).get('schemaId')
+         target_asset = None
+@@ -698,7 +711,7 @@
+                 policy_tasks.append(stage_task)
+             with_enrichment = name in ('Transformation', 'Publication') and bool(stages['Enrichment'])
+             bindings = {'payload': '${input}'}
+-            if name == 'Publication' or with_enrichment:
++            if name == 'Publication' or with_enrichment or (parsed and parsed['type'] in ('xml','json')):
+                 bindings = {'request': '${input.request}', 'original': '${input.original}',
+                             'transactionId': '${input.transactionId}'}
+             if name == 'Publication':
+--- a/backend/app/ai_build_assets.py
++++ b/backend/app/ai_build_assets.py
+@@ -686,7 +686,7 @@
+                 candidates['source' if source_hint else 'target'].append(schema_name)
+         if all(len(matches) == 1 for matches in candidates.values()):
+             roles = {role: matches[0] for role, matches in candidates.items()}
+-    if len(schema_names) == 1 and 'target' not in roles and not inline_mappings and (declared_rules or books):
++    if len(schema_names) == 1 and 'target' not in roles and not inline_mappings:
+         name = schema_names[0]
+         document, _ = _design_contract(schema_paths[name], load(name), sample=name in saved_samples)
+         catalog = _xsd_catalog([document], workspace_schemas)
+@@ -702,7 +702,7 @@
+                     raise ValueError('Attach a target schema to use field mappings.')
+             except ValueError as exc:
+                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+-        if not any(stage_rules.values()) and not destinations and not delivery:
++        if books and not any(stage_rules.values()) and not destinations and not delivery:
+             raise ValueError('Attach a target schema or provide a filter or validation rule.')
+         schemas = [document] + [catalog[k] for k in sorted(source[-1]) if catalog[k]['id'] != document['id']]
+         return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas,
+--- a/backend/tests/test_ai_build_assets.py
++++ b/backend/tests/test_ai_build_assets.py
+@@ -636,7 +636,7 @@
+             child = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
+             self.assertEqual([item['type'] for item in router['activities']], ['ems', 'json', 'call_task', 'confirm', 'end'])
+             self.assertEqual([item['type'] for item in main['activities']], ['start', *['call_task'] * 5, 'end'])
+-            self.assertEqual(main['activities'][4]['config']['inputMappings'], {'payload': '${input}'})
++            self.assertEqual(main['activities'][4]['config']['inputMappings']['request'], '${input.request}')
+             self.assertEqual([item['type'] for item in child['activities']], ['start', 'mapper', 'end'])
+             parsers = [(task['name'], activity) for task in draft['project']['tasks'] for activity in task['activities']
+                        if activity['config'].get('operation') == 'parse']
+@@ -793,7 +793,7 @@
+         transformation = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
+         mapping = next(item for item in calls if item['config']['taskId'] == transformation['id'])
+         self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
+-        self.assertEqual(mapping['config']['inputMappings'], {'payload': '${input}'})
++        self.assertEqual(mapping['config']['inputMappings']['request'], '${input.request}')
+         self.assertTrue(publisher['config']['waitForDelivery'])
+         self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
+         self.assertEqual(confirm['type'], 'confirm')
+@@ -1050,9 +1050,7 @@
+             requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication')
+             for name in requests:
+                 mapped = result.activity_outputs[name]['input']
+-                if name in ('Filters', 'Validation', 'Enrichment', 'Transformation'):
+-                    self.assertEqual(set(mapped), {'payload'}, name)
+-                    mapped = mapped['payload']
++                self.assertIn('request', mapped, name)
+                 self.assertEqual(mapped['request'], {'Order': {'item': ' bolts '}}, name)
+             self.assertEqual(result.activity_outputs['Publication']['input']['value'],
+                              {'document': {'Delivery': {'product': 'bolts'}}})
+--- a/backend/tests/test_ai_advanced.py
++++ b/backend/tests/test_ai_advanced.py
+@@ -96,6 +96,78 @@
+ 
+ 
+ class AdvancedAutomationTests(unittest.TestCase):
++    def test_router_parses_once_and_forwards_typed_documents(self):
++        from backend.tests.test_ai_request_filters import asset, RequestFilters
++        from app.main import build_deployment_archive
++        document = {'orders':{'orderitem':[{'qty':4},{'qty':0}]}}
++        xml = '<orders><orderitem><qty>4</qty></orderitem><orderitem><qty>0</qty></orderitem></orders>'
++        for kind, body, source in [('XML',xml,asset('orders.xsd',RequestFilters.xsd)),
++                                   ('JSON',json.dumps(document),asset('orders.json',json.dumps(document).encode()))]:
++            prompt = f'Receive {kind} from Kafka topic orders.in. Send to Kafka topic orders.out.'
++            for attached in (False,True):
++                with self.subTest(kind=kind,attached=attached),patch.dict(os.environ,{'OPENAI_API_KEY':''}):
++                    request = AIBuildRequest(scope='project',requirement=prompt,router_framework=True,
++                        design_assets=[source] if attached else [])
++                    draft = asyncio.run(build_design(request))
++                    project = Project.model_validate({**draft['project'],'id':'typed-request'})
++                    expected = document if attached or kind=='JSON' else {'orders':{'orderitem':[{'qty':'4'},{'qty':'0'}]}}
++                    for resource in project.resources:
++                        resource.config['mode']='memory'
++                    router = project.tasks[0]
++                    self.assertEqual([(t.name,a.type) for t in project.tasks for a in t.activities
++                                      if a.config.get('operation')=='parse'],[('Router',kind.lower())])
++                    for t in project.tasks[1:]:
++                        shape = t.input_schema['properties']['request']
++                        self.assertEqual(shape['type'],'object')
++                        if attached:
++                            self.assertIn('orders',shape['properties'])
++                            self.assertTrue(t.activities[0].config['outputSchemaId'])
++                    runtime = WorkflowRuntime()
++                    props = {v.key:v.value for v in project.properties['qa']}
++                    resources = {r.id:r for r in project.resources}
++                    def event():
++                        return {'messages':[{'data':body}],'ackId':runtime.register_acknowledgement('kafka','fixture')}
++                    async def exercise():
++                        result = await runtime.run(router,{},resources,props,project=project,environment='qa',
++                            entry_activity_id=router.activities[0].id,event_output=event())
++                        self.assertEqual(result.status,'completed',result.logs[-2:])
++                        for task in project.tasks[1:]:
++                            trace = result.task_outputs[task.id]
++                            self.assertEqual(trace['input']['request'],expected,task.name)
++                            self.assertEqual(trace['activities'][task.activities[0].id]['output'],expected,task.name)
++                        if not attached:
++                            return
++                        debugger = DebugManager(runtime)
++                        session = debugger.start(project,router.id,{},resources,props,[],environment='qa',pause_on_error=False)['sessionId']
++                        try:
++                            view = await debugger.trigger_event(session,event())
++                            self.assertEqual(view['status'],'listening',str(view.get('logs'))[-500:])
++                        finally:
++                            await debugger.stop(session)
++                    asyncio.run(exercise())
++                    if not attached:
++                        continue
++                    with tempfile.TemporaryDirectory() as folder:
++                        path = Path(folder)/'typed.pympkg'
++                        path.write_bytes(build_deployment_archive(project,'on-prem',['qa'],None,'python-engine',set())[0])
++                        script = """
++import sys,json,asyncio
++sys.path.insert(0,sys.argv[1])
++from application.main import RUNTIME,prepare
++p=prepare('qa')
++t=p.tasks[0]
++event={'messages':[{'data':sys.argv[2]}],'ackId':RUNTIME.register_acknowledgement('kafka','test')}
++r=asyncio.run(RUNTIME.run(t,{}, {v.id:v for v in p.resources},{v.key:v.value for v in p.properties['qa']},
++    project=p,environment='qa',entry_activity_id=t.activities[0].id,event_output=event))
++assert r.status=='completed', r.status
++for task in p.tasks[1:]:
++    assert r.task_outputs[task.id]['input']['request']==json.loads(sys.argv[3]),task.name
++"""
++                        result=subprocess.run([sys.executable,'-I','-c',script,str(path),body,json.dumps(expected)],
++                            cwd=folder,timeout=45,env=dict(os.environ,MINA_SECRET_FILE='',MINA_SECRET_VALUES=''),
++                            capture_output=True,text=True)
++                        self.assertEqual(result.returncode,0,result.stderr[-500:])
++
+     def test_automatic_scheduling_and_scoped_fallback(self):
+         from app.main import build_deployment_archive
+         calls = []
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -1,4 +1,12 @@
+ # Build or review an integration from a Jira story
++
++## Parse a request once and reuse it
++
++In AI Build, describe the inbound format, for example “Receive XML from Kafka topic orders.in. Send to Kafka topic orders.out.” Attach a source XSD, XML sample or JSON sample under **Add design files** to expose nested fields in Studio. A source contract can be used without a target or workbook.
++
++Router parses the incoming document once. Inspect **Call Main → Input → request** for the parser output. XML uses the structured document with its root preserved. Native JSON keeps the original object or array. Each generated stage receives the parsed request under `input.request`, alongside the original Router input and transaction ID. Generated lookup and parallel tasks inherit the request structure. Drag the document from Start or reference `${input.request.orders.orderitem}` directly. Do not add another parser for the same request.
++
++Publication receives the transformed result in `input.value` and exposes it through Start. The original parsed document remains accessible through `input.request`. Without a contract, object contents depend on the actual message. Use an XSD to specify XML types and repeating fields even when only one item arrives. Regenerate older designs in a separate project to review the mappings before replacing customized tasks.
+ 
+ ## Automatically schedule dependent reads and recover specific errors
+ 
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -6537,7 +6537,7 @@
+             <a href="/samples/ai-build-orders.xlsx" download>Download order mapping and filters</a>
+           </details>}
+           <label>Add design files
+-            <small>Use JSON or XML examples, schemas, or Excel mapping workbooks.</small>
++            <small>Attach a source JSON, XML or XSD file to show parsed fields in subtasks. Add a target schema and workbook for field mappings.</small>
+             <input type="file" multiple accept=".xsd,.xml,.json,.schema,.xlsx" disabled={busy} onChange={event => {
+               addFiles(event.currentTarget, designFiles, files => {
+                 setDesignFiles(files);

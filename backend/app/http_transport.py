@@ -22,12 +22,15 @@ def http_status_fault(status, headers):
         except LookupError:
             # An ambiguous multi-value header cannot provide a retry time.
             pass
-    return HTTPFault(
+    fault = HTTPFault(
         f'HTTP response status {status}',
         'HTTP_CLIENT_ERROR' if status < 500 else 'HTTP_SERVER_ERROR',
         status,
         retry_after=retry_after,
     )
+    # Catch-by-code must distinguish upstream responses from local transport errors.
+    fault.code = str(status)
+    return fault
 
 def boolean(value, default=False):
     if value is None or value == '': return default
@@ -341,9 +344,78 @@ def oauth_client_auth(cfg, endpoint, data):
     return None
 
 
+def _session_value(document, path):
+    for key in path.split('.'):
+        if not isinstance(document,dict) or key not in document:
+            raise ValueError('Missing authentication response field')
+        document = document[key]
+    return document
+
+
+def authentication_script(script, token=None, document=None):
+    """Validate at design time, then interpret the same bounded pipeline after login."""
+    if not isinstance(script,str) or len(script)>1024 or script.count('|')>=12:
+        raise ValueError('Use up to 12 authentication script instructions within 1024 characters.')
+    for instruction in script.split('|'):
+        operation, _, argument = instruction.strip().partition(' ')
+        operation = operation.lower()
+        if operation in ('fallback','json'):
+            if not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*',argument):
+                raise ValueError('Provide a dotted field path for fallback or json.')
+        elif operation in ('prefix','remove-prefix'):
+            if not re.fullmatch(r'[A-Za-z0-9._~-]{1,64}',argument):
+                raise ValueError('Use a short token scheme name for prefix or remove-prefix.')
+        elif operation not in ('trim','base64','decode-base64','urlencode') or argument:
+            raise ValueError('Use fallback, json, trim, base64, decode-base64, urlencode, prefix or remove-prefix.')
+        if document is None:
+            continue
+        if operation=='fallback':
+            if not token:
+                try:
+                    token=_session_value(document,argument)
+                except ValueError:
+                    pass
+            continue
+        if not isinstance(token,str) or len(token)>16384:
+            raise ValueError('Invalid login token.')
+        if operation=='trim':
+            token=token.strip()
+        elif operation=='base64':
+            token=base64.b64encode(token.encode()).decode()
+        elif operation=='decode-base64':
+            token=base64.b64decode(token,validate=True).decode()
+        elif operation=='urlencode':
+            token=urllib.parse.quote(token,safe='')
+        elif operation=='json':
+            token=_session_value(json.loads(token),argument)
+        elif operation=='prefix':
+            token=argument+' '+token
+        elif operation=='remove-prefix':
+            token=token.removeprefix(argument+' ')
+    if document is not None and (not isinstance(token,str) or len(token)>16384):
+        raise ValueError('Invalid login token.')
+    return token
+
+
+def _session_header(cfg, token):
+    header = (cfg.get('sessionExchange') or {}).get('header')
+    if header:
+        if not re.fullmatch(r'X-[a-z0-9_-]+',header,re.I):
+            raise HTTPFault('Invalid custom authentication header','HTTP_CONFIGURATION',400)
+        return header.lower(),token
+    return 'authorization','Bearer '+token
+
+
+def _oauth_key(cfg):
+    if cfg.get('sessionExchange'):
+        # Both the response path and the receiving origin are part of token identity.
+        cfg = {**cfg, 'oauthScope': json.dumps([cfg['sessionExchange'],cfg.get('url')],sort_keys=True)}
+    return hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId')},sort_keys=True)).encode()).hexdigest()
+
+
 def _oauth(cfg,client):
     token_url=secure_url(str(cfg.get('oauthTokenUrl') or ''),{**cfg,'confidentiality':True})
-    key=hashlib.sha256((_fingerprint(cfg)+json.dumps({k:cfg.get(k) for k in ('oauthTokenUrl','oauthClientId','oauthClientSecret','oauthScope','oauthGrantType','oauthRefreshToken','oauthAuthorizationCode','oauthRedirectUri','oauthClientPrivateKeyFile','oauthClientAssertionAlgorithm','oauthClientAssertionKeyId')},sort_keys=True)).encode()).hexdigest()
+    key=_oauth_key(cfg)
     # Lock prevents simultaneous refreshes and authorization-code re-use.
     with _SECURITY_LOCK:
         cached=_TOKENS.get(key)
@@ -359,11 +431,35 @@ def _oauth(cfg,client):
         if cfg.get('oauthCodeVerifier'):data['code_verifier']=cfg['oauthCodeVerifier']
         cid=str(cfg.get('oauthClientId') or '')
         if not cid:raise HTTPFault('OAuth client ID is required','HTTP_CONFIGURATION',400)
-        auth=oauth_client_auth(cfg, token_url, data)
+        exchange = cfg.get('sessionExchange')
+        if exchange:
+            if (not isinstance(exchange,dict) or grant!='client_credentials' or not cfg.get('oauthClientSecret')
+                    or not all(isinstance(exchange.get(k),str) and exchange[k] for k in ('clientField','secondField','tokenPath'))
+                    or exchange['clientField']==exchange['secondField']):
+                raise HTTPFault('Configure custom authentication fields and credentials','HTTP_CONFIGURATION',400)
+            kwargs={'json':{exchange['clientField']:cid,exchange['secondField']:cfg['oauthClientSecret']}}
+        else:
+            kwargs={'data':data,'auth':oauth_client_auth(cfg, token_url, data)}
         try:
-            response=client.post(token_url,data=data,auth=auth,timeout=number(cfg,'oauthTimeoutSeconds',30,1,300),follow_redirects=False);response.raise_for_status();body=response.json()
-            token=body['access_token'];expires=float(body.get('expires_in',60))
-            if not token or str(body.get('token_type','Bearer')).lower()!='bearer' or not math.isfinite(expires) or expires<=0:raise ValueError()
+            response=client.post(token_url,**kwargs,timeout=number(cfg,'oauthTimeoutSeconds',30,1,300),follow_redirects=False)
+            response.raise_for_status()
+            body=response.json()
+            if exchange:
+                try:
+                    token=_session_value(body,exchange['tokenPath'])
+                except ValueError:
+                    if not exchange.get('script'):
+                        raise
+                    token=None
+                if exchange.get('script'):
+                    token=authentication_script(exchange['script'],token,body)
+                expires=float(_session_value(body,exchange['expiryPath'])) if exchange.get('expiryPath') else 60
+                body={}
+            else:
+                token=body['access_token'];expires=float(body.get('expires_in',60))
+            if (not isinstance(token,str) or not token.strip() or not token.isascii() or not token.isprintable()
+                    or str(body.get('token_type','Bearer')).lower()!='bearer' or not math.isfinite(expires) or expires<=0):
+                raise ValueError()
         except Exception:raise HTTPFault('OAuth token exchange failed','HTTP_SECURITY',401) from None
         if len(_TOKENS)>=1024:_TOKENS.clear();_TOKEN_SCOPES.clear()
         _TOKEN_SCOPES[key]=cfg.get('_httpScope');_TOKENS[key]=(str(token),time.time()+expires,body.get('refresh_token') or (cached[2] if cached else cfg.get('oauthRefreshToken')));return str(token)
@@ -534,7 +630,8 @@ def request(cfg,connection=None):
     elif scheme in ('bearer','jwt','oauth2'):
         token=_oauth(cfg,client) if scheme=='oauth2' else jwt_token(cfg) if scheme=='jwt' else str(cfg.get('bearerToken') or '')
         if not token:raise HTTPFault('Bearer token is required','HTTP_CONFIGURATION',400)
-        headers['authorization']='Bearer '+token
+        auth_field,auth_value = _session_header(cfg if scheme=='oauth2' else {},token)
+        headers[auth_field]=auth_value
     elif scheme=='ntlm':
         from httpx_ntlm import HttpNtlmAuth
         auth=HttpNtlmAuth(str(cfg.get('username') or ''),str(cfg.get('password') or ''))
@@ -549,12 +646,13 @@ def request(cfg,connection=None):
         if value is None or value>activity_limit:setattr(timeout,phase,activity_limit)
     started=time.monotonic();maximum=int(number(cfg,'maxResponseBodyBytes',64*1024**2,1));retries=int(number(cfg,'retryCount',0,0,10))
     deadline=started+activity_limit
+    renew_once = scheme=='oauth2' and method in ('GET','HEAD') and boolean(cfg.get('renewRejectedSession'))
     # Per-route gates complement HTTPX's global connection limit.
     route=urllib.parse.urlsplit(url).netloc
     gate=_acquire_route(client,route,timeout.pool)
     circuit=None;failed=False
     try:
-        for attempt in range(retries+1):
+        for attempt in range(retries+1+int(renew_once)):
             try:
                 if time.monotonic()>=deadline:raise HTTPFault('HTTP activity timeout','HTTP_TIMEOUT',504)
                 pairs=[(key,item) for key,value in headers.items() for item in (value if isinstance(value,list) else [value])]
@@ -594,6 +692,20 @@ def request(cfg,connection=None):
                 else:
                     response=cached
                 try:
+                    if response.status_code == 401 and scheme == 'oauth2':
+                        # Force renewal on the next call without replaying a write or
+                        # discarding the refresh token or a newer concurrent token.
+                        with _SECURITY_LOCK:
+                            key = _oauth_key(cfg)
+                            rejected = _TOKENS.get(key)
+                            if rejected and rejected[0] == token:
+                                _TOKENS[key] = (token, 0, rejected[2])
+                        if renew_once and attempt <= retries:
+                            renew_once = False
+                            response.close()
+                            token = _oauth(cfg,client)
+                            headers[auth_field] = _session_header(cfg,token)[1]
+                            continue
                     if operation == 'sse_read':
                         from .http_streams import read_sse
                         if response.status_code >= 400:

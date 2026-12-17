@@ -610,6 +610,49 @@ class TaskRuntimeTests(unittest.TestCase):
                 self.assertEqual(error.exception.status_code, 400)
                 self.assertNotIn('inline-token-value', error.exception.detail)
 
+    def test_deployment_scrubs_auth_headers_and_structured_credentials(self):
+        from app.main import build_deployment_archive, Project
+        payload = self.project()
+        config = payload['resources'][0]['config']
+        config.update(headers={'Authorization': 'Bearer private-marker', 'X-API-Key': 'private-marker',
+                               'Accept': 'application/json'},
+                      customHeaders=[{'headerName': 'Proxy-Authorization', 'headerValue': 'private-marker'},
+                                     {'name': 'x-api-key', 'value': 'private-marker'}],
+                      serviceAccountJson={'client_email': 'private-marker'},
+                      password='${properties.password}private-marker', oauthClientSecret='${properties.auth}')
+        project = Project.model_validate(payload)
+        for archive in ('mpkg', 'python-engine', 'ear', 'zip', 'tar.gz'):
+            with self.subTest(archive=archive):
+                data, _, _, manifest = build_deployment_archive(project, 'on-prem', ['dev', 'qa'], None, archive, set())
+                if archive == 'tar.gz':
+                    with tarfile.open(fileobj=io.BytesIO(data)) as bundle:
+                        contents = b'\n'.join(bundle.extractfile(m).read() for m in bundle if m.isfile())
+                else:
+                    with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                        contents = b'\n'.join(bundle.read(name) for name in bundle.namelist())
+                self.assertNotIn(b'private-marker', contents)
+                self.assertIn(b'application/json', contents)
+                self.assertIn(b'${properties.auth}', contents)
+                for required in manifest['secretKeysByEnvironment'].values():
+                    for field in ('headers.Authorization', 'headers.X-API-Key', 'customHeaders[0].headerValue',
+                                  'customHeaders[1].value', 'serviceAccountJson', 'password'):
+                        self.assertIn('resources.k1.config.' + field, required)
+
+    def test_package_rejects_ambiguous_paths_and_permits_nested_schemas(self):
+        from app.main import build_deployment_archive, Project, HTTPException
+        payload = self.project()
+        payload['schemas'] = [dict(id='s1', name='orders/item.xsd', content='sample')]
+        project = Project.model_validate(payload)
+        data = build_deployment_archive(project, 'on-prem', ['dev'], None, 'mpkg', set())[0]
+        with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+            self.assertEqual(bundle.read('application/schemas/orders/item.xsd'), b'sample')
+        for name in ('../item.xsd', 'orders\\item.xsd', 'C:/item.xsd', 'orders//item.xsd'):
+            project.schemas[0].name = name
+            for archive in ('mpkg', 'tar.gz'):
+                with self.subTest(name=name, archive=archive), self.assertRaises(HTTPException) as error:
+                    build_deployment_archive(project, 'on-prem', ['dev'], None, archive, set())
+                self.assertEqual(error.exception.status_code, 400)
+
     def test_raw_python_secrets_are_sanitized_and_use_resource_ids(self):
         payload = self.project()
         payload['resources'][0]['config']['password'] = 'private-value'

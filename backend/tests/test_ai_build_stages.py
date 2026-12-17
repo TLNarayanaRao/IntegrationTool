@@ -276,10 +276,15 @@ async def main():
                 for task in project.tasks[1:]:
                     entry = task.activities[0]
                     stage_input, emitted = starts[entry.id]
-                    self.assertEqual(stage_input['request'], {'Order': sample}, task.name)
-                    self.assertEqual(stage_input['original'], event, task.name)
-                    self.assertEqual(emitted if task.name == 'Publication' else emitted['Order'],
-                                     output if task.name == 'Publication' else sample, task.name)
+                    if task.name == 'Publication':
+                        self.assertNotIn('request', stage_input)
+                        self.assertNotIn('original', stage_input)
+                        self.assertEqual(stage_input['value'], output['document'])
+                        self.assertEqual(emitted, output['document'])
+                    else:
+                        self.assertEqual(stage_input['request'], {'Order': sample}, task.name)
+                        self.assertEqual(stage_input['original'], event, task.name)
+                        self.assertEqual(emitted['Order'], sample, task.name)
                     schema_id = entry.config['outputSchemaId']
                     linked = next(item for item in project.schemas if item.id == schema_id)
                     self.assertEqual(linked.name, 'target.json' if task.name == 'Publication' else 'source.xsd')
@@ -506,7 +511,8 @@ async def main():
                         if activity.id == router.activities[0].id:
                             return event
                         if activity.id == publisher.id:
-                            captured.append((ctx['input']['request'], runtime.resolve_activity_config(activity, ctx)[field]))
+                            self.assertNotIn('request',ctx['input'])
+                            captured.append((ctx['input']['value'], runtime.resolve_activity_config(activity, ctx)[field]))
                             return {'receipt': True}
                         return await execute(activity, ctx)
 

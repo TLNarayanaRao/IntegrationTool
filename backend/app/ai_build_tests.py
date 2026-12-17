@@ -73,7 +73,7 @@ def routing_cases(project, examples, baselines=None):
                 transform = tasks[stages[-2]['config']['taskId']]
                 if 'value.document' in transform['activities'][-1]['config'].get('inputMappings', {}):
                     # Transformation-End adds the envelope around the mapper result.
-                    mapped = with_collection({}, path[1:], [{'id': 1}])
+                    mapped = with_collection({}, path, [{'id': 1}])
                 else:
                     request = with_collection(request, path, [{'id': 1}])
             mocks = []
@@ -144,27 +144,34 @@ def boundary_cases(project):
             cfg = group['config']
             path = cfg['source'][len('${input.'):-1].split('.')
             size = cfg['batchSize']
-            target = {'task': task['id'], 'activity': group['member_activity_ids'][0]}
+            targets = [{'task': task['id'], 'activity': key} for key in group['member_activity_ids']]
+            end = {'task': task['id'], 'activity': task['activities'][-1]['id']}
+            mocks = [{**target, 'output': {'sent': True}} for target in targets]
             for count in sorted({0, 1, size, size + 1}):
+                batches = (count + size - 1) // size
                 yield {'name': f'Deliver {count} records', 'task': task['id'],
-                       'input': with_collection({}, path, list(range(count))),
-                       'mocks': [{**target, 'output': {'sent': True}}],
-                       'verify': [{**target, 'times': (count + size - 1) // size},
-                                  {'task': task['id'], 'activity': task['activities'][-1]['id'], 'times': 1}]}
+                       'input': with_collection({}, path, list(range(count))), 'mocks': mocks,
+                       'verify': [{**t, 'times': batches} for t in targets] + [{**end, 'times': 1}],
+                       **({'verifyOrder': [{**t, 'attempt': n+1} for n in range(batches) for t in targets]
+                                          + [end]} if batches else {})}
             for title, value in [('Missing collection', {'value': {}}),
                                  ('Object instead of array', with_collection({}, path, {'id': 1}))]:
                 yield {'name': title, 'task': task['id'], 'input': value,
-                       'expectedStatus': 'failed', 'mocks': [{**target, 'output': {}}],
-                       'verify': [{**target, 'times': 0}]}
-            sender = next(a for a in task['activities'] if a['id'] == target['activity'])
-            if not (sender['config'].get('advanced') or {}).get('retryEnabled'):
-                yield {'name': 'Stop after second send fails', 'task': task['id'],
+                       'expectedStatus': 'failed', 'mocks': mocks,
+                       'verify': [{**t, 'times': 0} for t in targets]}
+            for index, target in enumerate(targets):
+                sender = next(a for a in task['activities'] if a['id'] == target['activity'])
+                if (sender['config'].get('advanced') or {}).get('retryEnabled'):
+                    continue
+                fail = {**target, 'sequence': [
+                    {'output': {'sent': True}}, {'fault': {'message': 'Second send failed', 'code': 'UNAVAILABLE'}}]}
+                title = 'Stop after second send fails' if len(targets) == 1 else f'Stop on batch 2 at destination {index+1}'
+                yield {'name': title, 'task': task['id'],
                        'input': with_collection({}, path, list(range(2 * size + 1))),
-                       'expectedStatus': 'failed', 'mocks': [{**target, 'sequence': [
-                           {'output': {'sent': True}}, {'fault': {'message': 'Second send failed', 'code': 'UNAVAILABLE'}}]}],
+                       'expectedStatus': 'failed', 'mocks': [*mocks[:index], fail, *mocks[index+1:]],
                        'assertions': [{**target, 'on': 'fault', 'attempt': 2, 'path': '/code', 'equals': 'UNAVAILABLE'}],
-                       'verify': [{**target, 'times': 2},
-                                  {'task': task['id'], 'activity': task['activities'][-1]['id'], 'times': 0}]}
+                       'verify': [{**t, 'times': 2 if i <= index else 1} for i, t in enumerate(targets)]
+                                 + [{**end, 'times': 0}]}
 
 
 def failure_cases(project, cases):

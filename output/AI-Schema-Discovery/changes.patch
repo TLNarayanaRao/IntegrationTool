@@ -1,0 +1,562 @@
+--- a/backend/app/ai_automation.py
++++ b/backend/app/ai_automation.py
+@@ -30,7 +30,7 @@
+     return url
+ 
+ 
+-def extract(text):
++def extract(text, tables=None):
+     plan = dict(variables=[], steps={}, issues=[], fixes=[], settings={}, security=set(), reads=[], headers={})
+     # Keep examples, inline contracts and formulas out of the directive parser.
+     parts = re.split(r'(^[ \t]*(?:```|~~~)[^\n]*)', text, flags=re.M)
+@@ -109,6 +109,14 @@
+                 if re.fullmatch(r'(?:automatically )?(?:recover|correct|retry)(?: from)? transient (?:read |runtime )?(?:errors|failures)',s,re.I):
+                     plan['recover'] = True
+                     continue
++                script = re.fullmatch(r'(?:custom )?(?:auth|authentication|token) script:\s*(.*)',s,re.I)
++                if script:
++                    from .http_transport import authentication_script
++                    if 'script' in plan:
++                        raise ValueError('Combine authentication instructions into one script.')
++                    authentication_script(script[1])
++                    plan['script'] = script[1]
++                    continue
+                 custom = re.fullmatch(
+                     rf'(?:use )?custom authentication(?: using)?[: ]+POST ({URL}) (?:with|using) JSON fields ({NAME}) and ({NAME}),? '
+                     rf'(?:read )?token (?:from|at) ({PATH})(?:,? (?:expiry|expires in) (?:from |at )?({PATH}))?'
+@@ -129,7 +137,7 @@
+                     raise ValueError('Use Custom authentication: POST https://host/login with JSON fields user and password, token from data.token.')
+                 step = re.fullmatch(r'(?:sub[ -]?task\s+)?([\w-]+)\s*:\s*(.+)', s, re.I)
+                 action = step[2] if step else s
+-                if step and (sql := query_plan(action)):
++                if step and (sql := query_plan(action, tables, plan['fixes'])):
+                     if plan['steps'].get(step[1]):
+                         raise ValueError('Duplicate subtask name: '+step[1])
+                     # Keep HTTP DELETE distinct from a database write.
+@@ -194,6 +202,15 @@
+                     continue
+                 keep.append(sentence)
+         parts[i] = '\n'.join(keep) + '\n'
++    if 'script' in plan:
++        if not plan.get('custom'):
++            raise ValueError('An authentication script requires a custom HTTPS login step.')
++        plan['custom']['script'] = plan['script']
++        plan['fixes'].append('Validated the login response script before binding the session header.')
++    if tables is not None:
++        if not any(step and step[0] in DATABASE for step in plan['steps'].values()):
++            raise ValueError('Add a named database step or clear the database selection.')
++        plan['fixes'].append(f'Checked SQL identifiers against {len(tables)} discovered tables and views.')
+     if len(plan['steps']) > 24 or len(plan['variables']) > 64:
+         raise ValueError('Split the design into smaller requests of up to 24 named steps and 64 variables.')
+     if not any(plan.get(k) for k in ('variables','steps','security','endpoint','reads','headers','parallel','recover')):
+--- a/backend/app/ai_query_plan.py
++++ b/backend/app/ai_query_plan.py
+@@ -13,32 +13,94 @@
+     return re.split(r'\s*,\s*|\s+and\s+', text.strip(), flags=re.I)
+ 
+ 
+-def _projection(text):
++class Catalog:
++    """Resolve only identifiers from tables in this statement. Never rewrite values."""
++    def __init__(self, tables, fixes):
++        self.tables, self.fixes = tables, fixes
++        self.sources = {}
++        self.aliases = set()
++        self.aggregates = {}
++
++    def match(self, value, candidates):
++        def key(name):
++            return name.casefold().replace('_','')
++        choices = [n for n in candidates if n.casefold()==value.casefold()]
++        if not choices:
++            choices = [n for n in candidates if key(n)==key(value)]
++        if len(choices)!=1 or not re.fullmatch(FIELD,choices[0]):
++            raise ValueError(f'Unknown or ambiguous database identifier {value}. Check the selected schema and qualify duplicate columns.')
++        if choices[0]!=value and self.fixes is not None:
++            self.fixes.append(f'Resolved {value} to {choices[0]} using database metadata.')
++        return choices[0]
++
++    def table(self, name):
++        if self.tables is None:
++            return name
++        actual = self.match(name,self.tables)
++        if actual in self.sources:
++            raise ValueError('Use an explicit SQL query with aliases for self joins.')
++        self.sources[actual] = [c for c in self.tables[actual] if re.fullmatch(IDENT,c)]
++        return actual
++
++    def column(self, name, allow_alias=False):
++        if self.tables is None or (allow_alias and name in self.aliases):
++            return name
++        prefix, _, column = name.rpartition('.')
++        if prefix:
++            table = self.match(prefix,self.sources)
++            return table+'.'+self.match(column,self.sources[table])
++        return self.match(name,[c for columns in self.sources.values() for c in columns])
++
++
++def _projection(text, catalog):
++    rank = re.fullmatch(rf'(row number|rank|dense rank) by ({FIELD})(?: (asc|desc|ascending|descending))?'
++                        rf'(?: per ({FIELD}))? as ({IDENT})',text,re.I)
++    if rank:
++        fn = rank[1].upper().replace(' ','_')
++        partition = f'PARTITION BY {catalog.column(rank[4])} ' if rank[4] else ''
++        direction = 'DESC' if (rank[3] or '').lower().startswith('desc') else 'ASC'
++        catalog.aliases.add(rank[5])
++        return f'{fn}() OVER ({partition}ORDER BY {catalog.column(rank[2])} {direction}) AS {rank[5]}'
++    case = re.fullmatch(rf'if (.+?) then ({FIELD}) else ({FIELD}) as ({IDENT})',text,re.I)
++    if case:
++        catalog.aliases.add(case[4])
++        return (f'CASE WHEN {_predicate(case[1],catalog)} THEN {catalog.column(case[2])} '
++                f'ELSE {catalog.column(case[3])} END AS {case[4]}')
+     agg = re.fullmatch(rf'({"|".join(AGGREGATES)}) (?:of )?({FIELD}|rows)(?: as ({IDENT}))?', text, re.I)
+     if agg:
+         op = AGGREGATES[agg[1].lower()]
+-        field = '*' if op == 'COUNT' and agg[2].lower() == 'rows' else agg[2]
+-        return f'{op}({field}) AS {agg[3] or agg[1].lower()}'
++        field = '*' if op == 'COUNT' and agg[2].lower() == 'rows' else catalog.column(agg[2])
++        alias = agg[3] or agg[1].lower()
++        catalog.aliases.add(alias)
++        catalog.aggregates[alias.casefold()] = f'{op}({field})'
++        return f'{op}({field}) AS {alias}'
+     if not re.fullmatch(rf'{FIELD}(?: as {IDENT})?', text, re.I):
+         raise ValueError('Choose named columns or an aggregate such as total of amount as revenue.')
+-    return text
++    parts = text.split()
++    if len(parts)>1:
++        catalog.aliases.add(parts[-1])
++    return catalog.column(parts[0]) + text[len(parts[0]):]
+ 
+ 
+-def _predicate(text):
++def _predicate(text, catalog, having=False):
+     match = re.fullmatch(rf'({FIELD})\s*({"|".join(sorted(OPS,key=len,reverse=True))}|>=|<=|<>|!=|=|>|<)\s*'
+                          rf'(?:request\.|:|input\.)({IDENT})', text, re.I)
+     if not match:
+         raise ValueError('Compare a column to a request field, for example orders.sku equals request.sku.')
+-    return f'{match[1]} {OPS.get(match[2].lower(),match[2])} :{match[3]}'
++    aggregate = catalog.aggregates.get(match[1].casefold()) if having else None
++    return f'{aggregate or catalog.column(match[1],having)} {OPS.get(match[2].lower(),match[2])} :{match[3]}'
+ 
+ 
+-def query_plan(action):
++def query_plan(action, tables=None, fixes=None):
+     """Keep values out of SQL. Only generate writes from explicit, bounded forms."""
+     if not re.match(r'^(?:select|with|find|fetch|retrieve|insert into|update|delete from)\b', action, re.I):
+         return None
+     if len(action) > 8192 or re.search(r";|--|/\*|['$]|[\x00-\x08]", action):
+         raise ValueError('Use one SQL statement and named request bindings instead of inline literals.')
++    catalog = Catalog(tables,fixes)
+     if re.match(r'(?:select|with)\s', action, re.I):
++        if tables is not None:
++            raise ValueError('Use Find for schema-aware queries. Clear database discovery to supply explicit SELECT or WITH SQL.')
+         if re.search(r'\b(?:into|update|delete|insert|drop|alter|execute|merge|create|truncate|replace|call|attach|detach|pragma)\b', action, re.I):
+             raise ValueError('Use a read-only SELECT or WITH query. Specify writes separately.')
+         if not re.search(r'\bselect\b',action,re.I):
+@@ -49,34 +111,53 @@
+         names = _list(insert[2])
+         if len(set(names)) != len(names) or not all(re.fullmatch(IDENT, n) for n in names):
+             raise ValueError('List unique INSERT column names matching request fields.')
+-        return 'INSERT', f'INSERT INTO {insert[1]} ({", ".join(names)}) VALUES ({", ".join(":"+n for n in names)})'
++        table = catalog.table(insert[1])
++        columns = [catalog.column(n) for n in names]
++        if len(set(c.lower() for c in columns))!=len(columns):
++            raise ValueError('Duplicate INSERT column.')
++        return 'INSERT', f'INSERT INTO {table} ({", ".join(columns)}) VALUES ({", ".join(":"+n for n in names)})'
+     write = re.fullmatch(rf'(?:update ({FIELD}) set (.+?)|delete from ({FIELD})) where (.+)',action,re.I)
+     if write:
+-        where = [_predicate(x) for x in _list(write[4])]
++        table = catalog.table(write[3] or write[1])
++        where = [_predicate(x,catalog) for x in _list(write[4])]
+         if any(' = ' not in clause for clause in where):
+             raise ValueError('Generated writes require equality predicates on request keys.')
+         if write[3]:
+-            return 'DELETE', f'DELETE FROM {write[3]} WHERE ' + ' AND '.join(where)
+-        changes = [_predicate(x) for x in _list(write[2])]
++            return 'DELETE', f'DELETE FROM {table} WHERE ' + ' AND '.join(where)
++        changes = [_predicate(x,catalog) for x in _list(write[2])]
++        if len({c.split()[0].lower() for c in changes})!=len(changes):
++            raise ValueError('Assign each updated column only once.')
+         if any(' = ' not in clause for clause in changes):
+             raise ValueError('Assign each updated column to a request field.')
+-        return 'UPDATE', f'UPDATE {write[1]} SET ' + ', '.join(changes) + ' WHERE ' + ' AND '.join(where)
++        return 'UPDATE', f'UPDATE {table} SET ' + ', '.join(changes) + ' WHERE ' + ' AND '.join(where)
+     select = re.fullmatch(rf'(?:find|fetch|retrieve) (.+?) from ({FIELD})(.*)',action,re.I)
+     if not select:
+         raise ValueError('Provide a SELECT or a structured query. UPDATE and DELETE need a WHERE key.')
+-    sql = 'SELECT ' + ', '.join(_projection(x) for x in _list(select[1])) + ' FROM ' + select[2]
++    sources = ' FROM ' + catalog.table(select[2])
+     tail = select[3]
+     while join := re.match(rf' (left join|inner join|join) ({FIELD}) on ({FIELD})\s*(?:=|equals)\s*({FIELD})(?= |$)',tail,re.I):
+-        sql += f' {join[1].upper()} {join[2]} ON {join[3]} = {join[4]}'
++        table = catalog.table(join[2])
++        sources += f' {join[1].upper()} {table} ON {catalog.column(join[3])} = {catalog.column(join[4])}'
+         tail = tail[join.end():]
++    distinct = select[1].lower().startswith('distinct ')
++    fields = _list(select[1][9:] if distinct else select[1])
++    projections = [_projection(x,catalog) for x in fields]
++    sql = ('SELECT DISTINCT ' if distinct else 'SELECT ') + ', '.join(projections) + sources
++    dimensions = [x.split()[0] for x in projections if re.fullmatch(rf'{FIELD}(?: as {IDENT})?',x,re.I)]
+     for clause in ('where','group by','having','order by','limit'):
+         found = re.match(rf' {clause} (.+?)(?= (?:group by|having|order by|limit) |$)',tail,re.I)
++        if clause=='group by' and not found and catalog.aggregates and dimensions:
++            # Infer only plain projected dimensions. Never change an explicit grouping.
++            grouping = ', '.join(dict.fromkeys(dimensions))
++            sql += ' GROUP BY '+grouping
++            if fixes is not None:
++                fixes.append('Added missing GROUP BY '+grouping+' for the aggregate projection.')
+         if not found:
+             continue
+         tail = tail[found.end():]
+         fields = _list(found[1])
+         if clause in ('where','having'):
+-            fragment = ' AND '.join(_predicate(x) for x in fields)
++            fragment = ' AND '.join(_predicate(x,catalog,clause=='having') for x in fields)
+         elif clause == 'limit':
+             if not re.fullmatch('[1-9][0-9]{0,3}',found[1]):
+                 raise ValueError('Choose a limit between 1 and 9999.')
+@@ -85,7 +166,8 @@
+             suffix = r'(?: (?:asc|desc|ascending|descending))?' if clause == 'order by' else ''
+             if not all(re.fullmatch(FIELD+suffix,x,re.I) for x in fields):
+                 raise ValueError(f'Use column names for {clause}.')
+-            fragment = ', '.join(re.sub(r' (asc|desc)ending$',r' \1', x, flags=re.I) for x in fields)
++            fragment = ', '.join(catalog.column(x.split()[0],clause=='order by') +
++                                 re.sub(r' (asc|desc)ending$',r' \1',x[len(x.split()[0]):],flags=re.I) for x in fields)
+         sql += ' ' + clause.upper() + ' ' + fragment
+     if tail:
+         raise ValueError('Unrecognized query clause. Check JOIN, WHERE, GROUP BY, HAVING, ORDER BY and LIMIT order.')
+--- a/backend/app/http_transport.py
++++ b/backend/app/http_transport.py
+@@ -349,6 +349,51 @@
+     return document
+ 
+ 
++def authentication_script(script, token=None, document=None):
++    """Validate at design time, then interpret the same bounded pipeline after login."""
++    if not isinstance(script,str) or len(script)>1024 or script.count('|')>=12:
++        raise ValueError('Use up to 12 authentication script instructions within 1024 characters.')
++    for instruction in script.split('|'):
++        operation, _, argument = instruction.strip().partition(' ')
++        operation = operation.lower()
++        if operation in ('fallback','json'):
++            if not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*',argument):
++                raise ValueError('Provide a dotted field path for fallback or json.')
++        elif operation in ('prefix','remove-prefix'):
++            if not re.fullmatch(r'[A-Za-z0-9._~-]{1,64}',argument):
++                raise ValueError('Use a short token scheme name for prefix or remove-prefix.')
++        elif operation not in ('trim','base64','decode-base64','urlencode') or argument:
++            raise ValueError('Use fallback, json, trim, base64, decode-base64, urlencode, prefix or remove-prefix.')
++        if document is None:
++            continue
++        if operation=='fallback':
++            if not token:
++                try:
++                    token=_session_value(document,argument)
++                except ValueError:
++                    pass
++            continue
++        if not isinstance(token,str) or len(token)>16384:
++            raise ValueError('Invalid login token.')
++        if operation=='trim':
++            token=token.strip()
++        elif operation=='base64':
++            token=base64.b64encode(token.encode()).decode()
++        elif operation=='decode-base64':
++            token=base64.b64decode(token,validate=True).decode()
++        elif operation=='urlencode':
++            token=urllib.parse.quote(token,safe='')
++        elif operation=='json':
++            token=_session_value(json.loads(token),argument)
++        elif operation=='prefix':
++            token=argument+' '+token
++        elif operation=='remove-prefix':
++            token=token.removeprefix(argument+' ')
++    if document is not None and (not isinstance(token,str) or len(token)>16384):
++        raise ValueError('Invalid login token.')
++    return token
++
++
+ def _session_header(cfg, token):
+     header = (cfg.get('sessionExchange') or {}).get('header')
+     if header:
+@@ -397,7 +442,14 @@
+             response.raise_for_status()
+             body=response.json()
+             if exchange:
+-                token=_session_value(body,exchange['tokenPath'])
++                try:
++                    token=_session_value(body,exchange['tokenPath'])
++                except ValueError:
++                    if not exchange.get('script'):
++                        raise
++                    token=None
++                if exchange.get('script'):
++                    token=authentication_script(exchange['script'],token,body)
+                 expires=float(_session_value(body,exchange['expiryPath'])) if exchange.get('expiryPath') else 60
+                 body={}
+             else:
+--- a/backend/app/ai_build_service.py
++++ b/backend/app/ai_build_service.py
+@@ -19,7 +19,7 @@
+ 
+ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
+     staged = request.scope == 'project' or request.router_framework
+-    prompt, automation = ai_automation.extract(request.requirement) if staged else (request.requirement, None)
++    prompt, automation = ai_automation.extract(request.requirement, request.database_tables) if staged else (request.requirement, None)
+     prompt, recovery = extract_recovery(prompt)
+     prompt, delivery, automatic = extract_delivery(prompt)
+     handler = None
+@@ -184,6 +184,15 @@
+         checked = await generate('Transform the source document into the target document.\n' + prompt,
+                                  request.scope, request.current_task, design_context=context, finalize=finalize)
+     checked['activityReview'] = activity_review(checked['project'])
++    if request.database_tables is not None and automation:
++        ids = ['ai-step-'+name for name, action in automation['steps'].items()
++               if action and action[0] in ai_automation.DATABASE]
++        checked['databaseBindings'] = ids
++        review = checked['activityReview']
++        for item in review['setup']:
++            if 'ai-step-'+item['task'] in ids:
++                item['fields'] = [f for f in item['fields'] if f != 'JDBC connection settings']
++        review['setup'] = [i for i in review['setup'] if i['fields']]
+     if automation:
+         tasks = checked['project']['tasks']
+         checked['summary'] = (f'Generated {len(tasks)} tasks and {sum(len(t["activities"]) for t in tasks)} activities. '
+--- a/backend/app/models.py
++++ b/backend/app/models.py
+@@ -361,6 +361,7 @@
+ 
+ 
+ class AIBuildRequest(AIBuildInputs):
++    database_tables: dict[str, list[str]] | None = Field(default=None, max_length=2000)
+     router_framework: bool = False
+     requirement: str = Field(min_length=10, max_length=20000)
+     scope: Literal['task', 'project'] = 'task'
+--- a/backend/tests/test_ai_advanced.py
++++ b/backend/tests/test_ai_advanced.py
+@@ -12,6 +12,10 @@
+ from unittest.mock import patch
+ 
+ from app.ai_query_plan import query_plan
++from app.ai_build_service import build_design
++from app.models import AIBuildRequest
++from app.jdbc import metadata
++from app.http_transport import authentication_script
+ from app.debugger import DebugManager
+ from app.models import Project
+ from app.runtime import WorkflowRuntime
+@@ -37,7 +41,7 @@
+             if json.loads(body) != {'user':'fixture','password':'synthetic'}:
+                 return 403, {}
+             count = sum(row[0]=='/login' for row in calls)
+-            return 200, {'data':{'session':'session-'+str(count),'ttl':600}}
++            return 200, {'data':{'alternate':'  Session session-'+str(count)+'  ','ttl':600}}
+         if path.startswith('/customers/'):
+             n = sum(row[0]==path for row in calls)
+             if n == 1:
+@@ -51,8 +55,6 @@
+ 
+ 
+ def prepare(root, port):
+-    draft=generate(PROMPT.replace('PORT',str(port)))
+-    project=Project.model_validate({**draft['project'],'id':'advanced-qa'})
+     db=root/'inventory.db'
+     connection=sqlite3.connect(db)
+     with connection:
+@@ -63,6 +65,16 @@
+             INSERT INTO inventory VALUES ('A',1,3),('A',1,4),('A',2,1);
+         """)
+     connection.close()
++    schema = metadata({'driver':'sqlite','url':str(db)})
++    tables = {t['name']:[c['name'] for c in t['columns']] for t in schema['tables']}
++    prompt = PROMPT.replace('PORT',str(port)).replace('inventory.site_id','inventory.siteId').replace(
++        'total of inventory.qty as qty','total of inventory.qty as qty, rank by inventory.sku as ranking')
++    prompt += '\nAuthentication script: fallback data.alternate | trim | remove-prefix Session'
++    with patch.dict(os.environ, {'OPENAI_API_KEY':''}):
++        draft = asyncio.run(build_design(AIBuildRequest(scope='project',requirement=prompt,database_tables=tables)))
++    assert draft['databaseBindings']==['ai-step-CheckInventory']
++    assert any('siteId to site_id' in s for s in draft['verification']['adjustments'])
++    project=Project.model_validate({**draft['project'],'id':'advanced-qa'})
+     for resource in project.resources:
+         if resource.type=='http':
+             resource.config['certificateAuthorityFile']=str(root/'cert.pem')
+@@ -74,6 +86,34 @@
+ 
+ 
+ class AdvancedAutomationTests(unittest.TestCase):
++    def test_script_and_schema_guards(self):
++        for script in ['exec arbitrary','read file','prefix Bad/header','trim|'*12+'trim']:
++            with self.assertRaises(ValueError):
++                authentication_script(script)
++        self.assertEqual(authentication_script('base64 | decode-base64 | json session | urlencode',
++                                               '{"session":"a/b"}',{}),'a%2Fb')
++        with self.assertRaisesRegex(ValueError,'ambiguous'):
++            query_plan('Find userId from people',{'people':['user_id','user__id']})
++        with self.assertRaisesRegex(ValueError,'ambiguous'):
++            query_plan('Find id from a join b on a.id equals b.id',{'a':['id'],'b':['id']})
++        with self.assertRaisesRegex(ValueError,'Unknown'):
++            query_plan('Find missing from people',{'people':['name']})
++        tables = {'orders':['amount','discount','customer_id']}
++        _, sql = query_plan('Find distinct customerId, if amount greater than request.minimum then discount else amount as price, '
++                            'row number by amount descending per customerId as rowNum from orders order by rowNum',tables)
++        db = sqlite3.connect(':memory:')
++        try:
++            db.executescript('CREATE TABLE orders(amount,discount,customer_id); INSERT INTO orders VALUES(5,3,1),(10,7,1);')
++            self.assertEqual(db.execute(sql,{'minimum':6}).fetchall(),[(1,7,1),(1,5,2)])
++            fixes = []
++            _, summary = query_plan('Find customerId, total of amount as spend from orders having spend greater than request.floor',
++                                    tables,fixes)
++            self.assertIn('GROUP BY customer_id HAVING SUM(amount)',summary)
++            self.assertEqual(db.execute(summary,{'floor':12}).fetchall(),[(1,15)])
++            self.assertTrue(any('GROUP BY' in f for f in fixes))
++        finally:
++            db.close()
++
+     def test_engine_archive_preserves_custom_login_fields(self):
+         from app.main import build_deployment_archive
+ 
+@@ -186,7 +226,7 @@
+                     self.assertEqual(result.status,'completed',[l['message'] for l in result.logs if l['level']=='ERROR'][:5])
+                     self.assertEqual(len(started),2)
+                     data=result.task_outputs['ai-main-task-enrichment']['output']['data']
+-                    self.assertEqual(data['CheckInventory']['rows'],[{'sku':'A','qty':7}])
++                    self.assertEqual(data['CheckInventory']['rows'],[{'sku':'A','qty':7,'ranking':1}])
+                     self.assertEqual(data['FetchCustomer'],{'ok':True})
+                     self.assertEqual([x[0] for x in calls],['/login','/customers/18','/login','/customers/18','/customers/18','/reserve','/orders'])
+                     self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None])
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -5846,6 +5846,8 @@
+   { status: "failed"; message: string; actual?: AISampleOutput; outcome?: AIRuleOutcome; reason?: string };
+ 
+ type AIProposal = {
++  databaseBindings?: string[];
++  selectedDatabase?: string;
+   verification?: {status: string; passed: number; attempted: number; total: number; issues: string[]; adjustments: string[]};
+   scope: "task" | "project";
+   provider: string;
+@@ -5935,7 +5937,13 @@
+   const savedResources = replacingProject ? current.resources.filter(item => item.library_origin) : current.resources;
+   const savedSchemas = replacingProject ? current.schemas.filter(item => item.library_origin) : current.schemas;
+   const savedTasks = replacingProject ? current.tasks.filter(item => item.library_origin) : current.tasks;
+-  const resources = mergeAssets(savedResources, generated.resources || [], resourceIds);
++  const bindings = new Set(proposal.selectedDatabase ? proposal.databaseBindings : []);
++  const resources = mergeAssets(savedResources, (generated.resources || []).filter(item => !bindings.has(item.id)), resourceIds);
++  if (proposal.selectedDatabase) {
++    if (!savedResources.some(r => r.id === proposal.selectedDatabase && r.type === "jdbc") || !bindings.size)
++      throw new Error("Select an existing JDBC connection and generate the design again.");
++    bindings.forEach(id => resourceIds.set(id, proposal.selectedDatabase!));
++  }
+   const schemaCandidates = reuseAiDraftSchemas(savedSchemas, generated.schemas || [], schemaIds);
+   const schemas = mergeAssets(savedSchemas, schemaCandidates, schemaIds, true);
+   const rebind = (value: any, field = ""): any => {
+@@ -6152,6 +6160,7 @@
+   const templateMode = buildMethod === "template";
+   const name = studioObjectName(projectName);
+   const [requirement, setRequirement] = useState(jiraSeed?.story ?? "");
++  const [database, setDatabase] = useState("");
+   const [scope, setScope] = useState<AIProjectDraft["scope"]>(newProject ? "project" : "append");
+   const [destination, setDestination] = useState(packagePath(currentTask.package_path));
+   const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
+@@ -6253,7 +6262,29 @@
+           expected_outcome: outcome, expected: !outcome && expected ?
+             { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } : undefined };
+       }));
+-      const inputs = { scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
++      let database_tables: Record<string, string[]> | undefined;
++      if (database && scope === "append") {
++        const resource = project.resources.find(r => r.id === database && r.type === "jdbc");
++        if (!resource) throw new Error("Select an available JDBC connection.");
++        const values = new Map(project.properties[project.active_environment]?.map(p => [p.key, p.value]));
++        const config = Object.fromEntries(Object.entries(resource.config).map(([k,v]) => {
++          const ref = typeof v === "string" && v.match(/^\$\{properties\.([^}]+)\}$/);
++          if (ref && !values.has(ref[1])) throw new Error("Missing environment property " + ref[1]);
++          return [k, ref ? values.get(ref[1]) : v];
++        }));
++        const meta = await fetch("/api/jdbc/metadata", {method:"POST", signal:controller.signal,
++          headers:{"content-type":"application/json"}, body:JSON.stringify({resource:{...resource,config}})});
++        if (!meta.ok) throw new Error("Schema discovery failed. Test the JDBC connection and check metadata permissions.");
++        const {tables} = await meta.json();
++        if (!tables?.length || tables.length > 2000) throw new Error("Select a schema with 1–2,000 visible tables and views.");
++        const catalog = new Map<string,string[]>();
++        for (const table of tables) {
++          if (catalog.has(table.name)) throw new Error("Duplicate table names. Restrict the connection to one schema.");
++          catalog.set(table.name,table.columns.map((c:{name:string})=>c.name));
++        }
++        database_tables = Object.fromEntries(catalog);
++      }
++      const inputs = { database_tables, scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
+           ...(!jiraSeed && {router_framework: true}),
+           current_task: scope === "task" ? currentTask : undefined, samples,
+           design_file_roles: sourceSchema || hasWorkbooks ? {
+@@ -6273,6 +6304,7 @@
+       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "AI Build could not generate a design.");
+       if (!result.project?.tasks?.length) throw new Error(result.summary || "The requirements did not produce a design.");
+       const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
++      if (database_tables) output.selectedDatabase = database;
+       const draft = prepare(output, scope, destination);
+       if (newProject) draft.project.name = name;
+       setPreview({ proposal: output, draft, base: project });
+@@ -6427,8 +6459,16 @@
+               ].join("\n")); setPreview(null); setError("");
+             }}>Use example in empty prompt</button>
+           </details>
++          {scope === "append" && <label>Discover database schema
++            <select disabled={busy} value={database} onChange={e=>{setDatabase(e.target.value);setPreview(null);setError("");}}>
++              <option value="">Off · generate connections separately</option>
++              {project.resources.filter(r=>r.type==="jdbc").map(r=><option key={r.id} value={r.id}>{r.package_path || "Default"} / {r.name}</option>)}
++            </select>
++            <small>When you generate, Studio reads table and column names and reuses this connection for named database steps. Use Find for lookups.</small>
++          </label>}
+           <details>
+             <summary>Run parallel lookups with custom login and recovery</summary>
++            <p>For alternate login responses add <code>Authentication script: fallback data.alternate | trim | remove-prefix Session</code> on a separate line.</p>
+             <p>Use independent GET, HEAD or SELECT steps. Review the generated SQL and supply the login credentials in environment properties before running.</p>
+             <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+               setRequirement("Receive JSON from Kafka topic orders.in.\nFetchCustomer: GET https://integration.example.org/customers/{customerId}\nCheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5\nRun FetchCustomer and CheckInventory in parallel.\nCustom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.\nAutomatically recover transient read errors.\nReserveStock: POST https://integration.example.org/reserve\nNotify: POST https://integration.example.org/notify\nIf ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.\nPOST https://integration.example.org/orders");
+@@ -6642,6 +6682,11 @@
+               {!!preview.proposal.activityReview.setup.length && <ul>{preview.proposal.activityReview.setup.map((item, index) => <li key={index}>
+                 <b>{item.task} / {item.activity}</b> · {item.fields.join(", ")}
+               </li>)}</ul>}
++            </details>}
++            {preview.proposal.databaseBindings?.length && <details open>
++              <summary>Discovered database · review SQL</summary>
++              {preview.draft.project.tasks.flatMap(t=>t.activities.filter(a=>a.type==="jdbc" && a.config.resourceId===preview.proposal.selectedDatabase).map(a=>
++                <p key={t.id+a.id}><b>{t.name}</b> <code style={{overflowWrap:"anywhere"}}>{String(a.config.sql)}</code></p>))}
+             </details>}
+             {!!preview.proposal.planningDecisions?.length && <details open>
+               <summary>Planning decisions</summary>
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -1,6 +1,31 @@
+ # Build or review an integration from a Jira story
+ 
+ ## Run independent lookups with custom authentication
++
++### Discover a database and check generated SQL
++
++Open an existing project, configure a JDBC connection and select its environment. In **AI Build → Add Tasks → Discover database schema**, select the connection. Generate reads metadata again on each preview. Studio sends the local planner table and column names only. It reuses the selected connection for all named database steps. Inspect **Discovered database · review SQL** and **Planning decisions** before applying. Use a schema with 1–2,000 visible tables or views and simple unquoted identifiers.
++
++```text
++Receive JSON from Kafka topic orders.in.
++Summary: Find customerId, total of amount as spend from orders having spend greater than request.minimum order by spend descending
++Details: Find distinct customerId, if amount greater than request.minimum then discount else amount as price, row number by amount descending per customerId as rowNum from orders order by rowNum
++POST https://integration.example.org/orders
++```
++
++The planner resolves unique case and underscore variants such as customerId to customer_id, adds missing GROUP BY for plain dimensions in aggregate queries and expands aggregate aliases in HAVING. Unknown or ambiguous fields stop generation. Qualify duplicate columns with the table name. Explicit SELECT and WITH require discovery off. Discovery verifies identifiers only. Confirm column types, keys, dialect and write permissions separately. The preview never executes generated SQL.
++
++### Script the login response
++
++Add this line to a custom authentication request when the provider returns a different token field or scheme.
++
++```text
++Authentication script: fallback data.alternate | trim | remove-prefix Session
++```
++
++Instructions run left to right after HTTPS login and before token caching. Use fallback with a dotted response path for a missing token, trim, prefix or remove-prefix with a scheme, base64, decode-base64, json with a dotted path inside encoded JSON, or urlencode. Use a custom X- header for a prefixed token. Without a custom header the transport adds Bearer. Scripts allow up to 12 instructions and 1,024 characters. They cannot run external code or read files. A missing or invalid token stops the request. Recovery does not modify deployed SQL or retry writes.
++
++### Example prompt
+ 
+ In AI Build, expand **Run parallel lookups with custom login and recovery** and use the example in an empty prompt. Replace example hosts and configure Kafka and JDBC before running.
+ 

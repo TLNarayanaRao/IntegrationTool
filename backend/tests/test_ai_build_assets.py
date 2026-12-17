@@ -303,7 +303,7 @@ class AIBuildAssetsTests(unittest.TestCase):
                 'design_assets': [item.model_dump() for item in files]})
             self.assertEqual(generated.status_code, 200, generated.text)
             tasks = {task['name']: task for task in generated.json()['project']['tasks']}
-            self.assertEqual(schema_errors({'request': value, 'value': {'document': value}}, tasks['Publication']['input_schema']), [])
+            self.assertEqual(schema_errors({'value': value}, tasks['Publication']['input_schema']), [])
             config = next(item['config'] for item in tasks['Transformation']['activities'] if item['type'] == 'mapper')
             options = {'mappings': config['mappings'], 'options': config}
             preview = client.post('/api/mapper/test', json={**options, 'inputJson': json.dumps(value)})
@@ -636,7 +636,7 @@ class AIBuildAssetsTests(unittest.TestCase):
             child = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
             self.assertEqual([item['type'] for item in router['activities']], ['ems', 'json', 'call_task', 'confirm', 'end'])
             self.assertEqual([item['type'] for item in main['activities']], ['start', *['call_task'] * 5, 'end'])
-            self.assertEqual(main['activities'][4]['config']['inputMappings'], {'payload': '${input}'})
+            self.assertEqual(main['activities'][4]['config']['inputMappings']['request'], '${input.request}')
             self.assertEqual([item['type'] for item in child['activities']], ['start', 'mapper', 'end'])
             parsers = [(task['name'], activity) for task in draft['project']['tasks'] for activity in task['activities']
                        if activity['config'].get('operation') == 'parse']
@@ -685,8 +685,8 @@ class AIBuildAssetsTests(unittest.TestCase):
                 self.assertTrue(result.output['confirmed'])
                 publication = result.activity_outputs['Publication']['input']
                 router_input = result.activity_outputs['Call-Main']['input']
-                self.assertEqual(publication['request'], json.loads(event['body']))
-                self.assertEqual(publication['value']['document'], expected)
+                self.assertNotIn('request', publication)
+                self.assertEqual(publication['value'], expected)
                 self.assertEqual(publication['transactionId'], router_input['transactionId'])
             self.assertFalse(runtime.acknowledgements)
             self.assertEqual([message['data'] for queue in runtime.messages.values() for message in queue], [expected])
@@ -793,7 +793,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         transformation = next(item for item in draft['project']['tasks'] if item['name'] == 'Transformation')
         mapping = next(item for item in calls if item['config']['taskId'] == transformation['id'])
         self.assertEqual((receiver['config']['acknowledgeMode'], receiver['config']['maxMessages']), ('Client', 1))
-        self.assertEqual(mapping['config']['inputMappings'], {'payload': '${input}'})
+        self.assertEqual(mapping['config']['inputMappings']['request'], '${input.request}')
         self.assertTrue(publisher['config']['waitForDelivery'])
         self.assertEqual(confirm['config']['inputMappings'], {'ackId': '${activities.EMS-Queue-Receiver.output.ackId}'})
         self.assertEqual(confirm['type'], 'confirm')
@@ -944,7 +944,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         kafka, pubsub = (item for item in publication['activities'] if item['type'] in ('kafka', 'pubsub'))
         renderer = next(item for item in publication['activities'] if item['type'] == 'xml')
         self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
-        self.assertEqual(renderer['config']['inputMappings']['value'], '${input.value.document}')
+        self.assertEqual(renderer['config']['inputMappings']['value'], '${input.value}')
         wire = '${activities.' + renderer['id'] + '.output.content}'
         self.assertEqual(kafka['config']['inputMappings']['message'], wire)
         self.assertEqual(pubsub['config']['inputMappings']['data'], wire)
@@ -1034,7 +1034,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         expected = {'__httpResponse': True, 'headers': {'content-type': 'application/xml'}, 'statusCode': 200, 'body': output}
         publication = next(task for task in project['tasks'] if task['name'] == 'Publication')
         self.assertEqual([step['type'] for step in publication['activities']], ['start', 'xml', 'end'])
-        self.assertEqual(publication['input_schema']['properties']['value']['properties']['document']
+        self.assertEqual(publication['input_schema']['properties']['value']
                          ['properties']['Delivery']['properties']['product']['type'], 'string')
         self.assertEqual(sum(step['config'].get('operation') == 'parse'
                              for task in project['tasks'] for step in task['activities']), 1)
@@ -1047,15 +1047,13 @@ class AIBuildAssetsTests(unittest.TestCase):
             resources = {resource.id: resource for resource in model.resources}
             result = await runtime.run(model.tasks[0], payload, resources=resources, project=model)
             self.assertEqual(result.status, 'completed', result.logs)
-            requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation', 'Publication')
+            requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation')
             for name in requests:
                 mapped = result.activity_outputs[name]['input']
-                if name in ('Filters', 'Validation', 'Enrichment', 'Transformation'):
-                    self.assertEqual(set(mapped), {'payload'}, name)
-                    mapped = mapped['payload']
+                self.assertIn('request', mapped, name)
                 self.assertEqual(mapped['request'], {'Order': {'item': ' bolts '}}, name)
             self.assertEqual(result.activity_outputs['Publication']['input']['value'],
-                             {'document': {'Delivery': {'product': 'bolts'}}})
+                             {'Delivery': {'product': 'bolts'}})
             source_id = next(item.id for item in model.schemas if item.name == 'order.xsd')
             target_id = next(item.id for item in model.schemas if item.name == 'delivery.xsd')
             self.assertEqual([task.activities[0].config['outputSchemaId'] for task in model.tasks[1:]],

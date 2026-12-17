@@ -384,6 +384,8 @@ print(json.dumps(asyncio.run(run_task('main', {}, 'local'))))
 
     def test_publication_rejects_inline_connection_secrets(self):
         for config in ({'serviceAccountJson': {'private_key': 'inline'}},
+                       {'headers': {'X-API-Key': 'inline'}},
+                       {'customHeaders': [{'name': 'X-Api-Key', 'value': 'inline'}]},
                        {'openApiApiKeySecrets': {'client-key': 'inline'}},
                        {'DynamicHTTPHeaders': {'Headers': [{'headerName': 'Authorization', 'headerValue': 'inline'}]}}):
             with self.subTest(config=list(config)):

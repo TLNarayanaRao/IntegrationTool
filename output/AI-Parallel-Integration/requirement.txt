@@ -1,0 +1,10 @@
+Receive JSON from Kafka topic orders.in.
+FetchCustomer: GET https://integration.example.org/customers/{customerId}
+CheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5
+Run FetchCustomer and CheckInventory in parallel.
+Custom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.
+Automatically recover transient read errors.
+ReserveStock: POST https://integration.example.org/reserve
+Notify: POST https://integration.example.org/notify
+If ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.
+POST https://integration.example.org/orders

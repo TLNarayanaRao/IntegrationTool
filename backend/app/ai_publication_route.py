@@ -1,11 +1,10 @@
-"""Compile an explicit two-way delivery instruction into native transitions."""
+"""Compile conditional and ordered broker delivery into native transitions."""
 from copy import deepcopy
 import re
 
 from .ai_activity_catalog import ALIASES
-from .ai_build_assets import _check_rule_fields
 from .ai_build_stages import compile_condition
-from .ai_build_transports import transport_intent
+from .ai_build_transports import NEGATED, transport_intent
 from .ai_rule_inference import infer_rule
 
 
@@ -16,6 +15,152 @@ BRANCH = re.compile(
 BROKERS = {
     'kafka': 'topic', 'pubsub': 'topic', 'amqp': 'queueName', 'jms': 'destination', 'ems': 'queue',
 }
+
+_BROKER = (r'(?:(?:apache\s+)?kafka|(?:(?:gcp|google\s+cloud)\s+)?pub\s*[/ -]?\s*sub'
+           r'|rabbit\s*mq|amqp|ems|jms)')
+_ENDPOINT = rf'''(?:the\s+)?{_BROKER}\s+(?:topic|queue)\s+(?:(?:named|called)\s+)?(?:["'\x60][\w.-]+["'\x60]|[\w-]+(?:\.[\w-]+)*)'''
+_VERB = rf'{SEND}\s+(?:(?:the\s+)?(?:result|message|payload|data|transformed (?:message|payload|data))\s+)?to\s+'
+_FIRST = re.compile(rf'\b{_VERB}(?:both\s+)?({_ENDPOINT})', re.I)
+_NEXT = re.compile(rf'(?:\s*[,;]\s*(?:and\s+)?|\s+and\s+|\s+then\s+|[.]\s+|\s*\n\s*)'
+                   rf'(?:then\s+|also\s+)?(?:{_VERB}|to\s+)?({_ENDPOINT})', re.I)
+
+
+def worksheet_destinations(sheet):
+    rows = sheet.iter_rows(max_col=64)
+    headers = [str(c.value or '').strip().lower() for c in next(rows, ())]
+    if any(headers.count(name) != 1 for name in ('transport', 'destination')):
+        raise ValueError('Destinations row 1 needs one Transport and one Destination column.')
+    plan = []
+    for number, row in enumerate(rows, 2):
+        if number > 1025:
+            raise ValueError('Keep the Destinations list within the first 1,025 worksheet rows.')
+        if all(c.value is None for c in row):
+            continue
+        transport, address = (row[headers.index(name)] for name in ('transport', 'destination'))
+        if (any(c.data_type == 'f' or not isinstance(c.value, str) for c in (transport, address))
+                or not re.fullmatch(rf'{_BROKER} +(topic|queue)', transport.value.strip(), re.I)
+                or not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', address.value.strip())):
+            raise ValueError(f'Destinations row {number}: use plain text such as Kafka topic and orders.out.')
+        try:
+            entry = branch_destination(f'{transport.value.strip()} {address.value.strip()}')
+        except ValueError as exc:
+            raise ValueError(f'Destinations row {number}: {exc}') from exc
+        if any(entry[1:] == earlier[1:] for earlier in plan):
+            raise ValueError(f'Destinations row {number}: duplicate publication destination.')
+        if len(plan) >= 32:
+            raise ValueError('Use at most 32 publication destinations.')
+        plan.append(entry)
+    if not plan:
+        raise ValueError('Add at least one destination below the Destinations headers.')
+    return plan
+
+
+def delivery_prompt(plan):
+    templates = {}
+    for instruction, pair, _, _ in plan:
+        templates.setdefault(pair, instruction + '.')
+    return '\n'.join(templates.values())
+
+
+def merge_destinations(requirement, fanout, workbook):
+    if not workbook:
+        return requirement, fanout
+    if fanout:
+        requested = fanout
+    else:
+        requested = [branch_destination(m[1]) for text in requirement.split('```')[::2]
+                     for m in _FIRST.finditer(text) if not NEGATED.search(text[:m.start()])]
+    if requested:
+        if [row[1:] for row in requested] != [row[1:] for row in workbook]:
+            raise ValueError('The requested destinations or their order conflict with the Destinations worksheet.')
+        return requirement, workbook
+    return requirement + '\n' + delivery_prompt(workbook), workbook
+
+
+def extract_fanout(text):
+    """Plan one template per operation and keep every requested delivery in order."""
+    parts = text.split('```')
+    plan = []
+    for index in range(0, len(parts), 2):
+        part = parts[index]
+        for match in _FIRST.finditer(part):
+            before = re.split(r'[.!?]\s+|[\n;]', part[:match.start()])[-1]
+            if NEGATED.search(before) or re.search(r'\b(if|when|unless|otherwise|else|never|without|not)\b', before, re.I):
+                continue
+            endpoints = [match[1]]
+            end = match.end()
+            while more := _NEXT.match(part, end):
+                endpoints.append(more[1])
+                end = more.end()
+            if len(endpoints) == 1:
+                continue
+            if plan or re.match(r'\s+(?:if|when|unless|or)\b', part[end:], re.I):
+                raise ValueError('Use one unconditional list of destinations for ordered delivery.')
+            if (re.match(r'[^\s.,;!?]|\.(?!\s|$)', part[end:])
+                    or re.match(rf'(?:\s*[,;]\s*|\s+and\s+)(?:{_VERB})?{_BROKER}\b', part[end:], re.I)
+                    or _FIRST.search(part, end)):
+                raise ValueError('Keep all destinations together and give every queue or topic a complete name.')
+            if len(endpoints) > 32:
+                raise ValueError('Split ordered delivery into lists of up to 32 destinations.')
+            plan = [branch_destination(endpoint) for endpoint in endpoints]
+            if len({row[1:] for row in plan}) != len(plan):
+                raise ValueError('Duplicate publication destination. List each queue or topic only once.')
+            parts[index] = part[:match.start()] + '\n' + delivery_prompt(plan) + '\n' + part[end:].lstrip('.')
+            break
+    return '```'.join(parts), plan
+
+
+def apply_fanout(proposal, plan, *, protected=False):
+    tasks = [t for t in proposal['project']['tasks'] if t['name'] == 'Publication']
+    if len(tasks) != 1:
+        raise ValueError('Ordered delivery needs a single Router entry.')
+    task = tasks[0]
+    steps = task['activities']
+    prefix = steps[:2] if steps[1]['type'] == 'xml' else steps[:1]
+    templates = {}
+    for step in steps[len(prefix):-1]:
+        pair = step['type'], step['config'].get('operation')
+        operation = ALIASES.get(pair, pair)
+        if operation in templates:
+            raise ValueError('Use one destination list without additional publication steps.')
+        templates[operation] = step
+    if set(templates) != {row[1] for row in plan} or task.get('groups'):
+        raise ValueError('Generated publication steps do not match the requested destinations. Review the broker names.')
+    ordered = list(prefix)
+    for index, (_, operation, field, value) in enumerate(plan, 1):
+        step = deepcopy(templates[operation])
+        config = step['config']
+        if {field, 'destination'}.intersection(config.get('inputMappings') or {}):
+            raise ValueError('Remove dynamic destination mappings before selecting named destinations.')
+        if field != 'destination':
+            config.pop('destination', None)
+        config[field] = value
+        step['id'] = step['name'] = f'Deliver-{index}-{step["name"]}'
+        ordered.append(step)
+    ordered.append(steps[-1])
+    for i, step in enumerate(ordered):
+        step['position']['x'] = 80 + 195 * i
+    task.update(activities=ordered, transitions=[
+        dict(id=f'Deliver-Step-{n}', source=a['id'], target=b['id'], type='success')
+        for n, (a, b) in enumerate(zip(ordered, ordered[1:]), 1)])
+    destinations = ' → '.join(f'{pair[0]} {value}' for _, pair, _, value in plan)
+    project = proposal['project']
+    project['description'] = (project.get('description', '') + '\nOrdered delivery: ' + destinations).strip()
+    proposal.setdefault('planningDecisions', []).append(
+        'Send the same transformed payload in order to ' + destinations +
+        '. Failure stops later sends.' + ('' if protected else ' Earlier deliveries can repeat on redelivery.'))
+    for t in project['tasks']:
+        if t['name'] != 'Router':
+            continue
+        receiver = t['activities'][0]
+        source = receiver['config']
+        if any(sender['type'] == receiver['type'] and source.get('resourceId')
+               and source['resourceId'] == sender['config'].get('resourceId')
+               and source.get(field) == value
+               for sender, (_, _, field, value) in zip(ordered[len(prefix):-1], plan)):
+            proposal['planningDecisions'].append(
+                'Warning: a destination matches the source on the same connection. '
+                'Change the destination or add a loop prevention rule before running.')
 
 
 def branch_destination(text):
@@ -65,6 +210,7 @@ def extract_route(requirement):
 
 
 def apply_route(proposal, route, assets):
+    from .ai_build_assets import _check_rule_fields
     location, condition, first, second = route
     if assets and 'source' in assets:
         _check_rule_fields(condition, assets['source'][0], location)

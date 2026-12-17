@@ -1638,6 +1638,25 @@ def packaging_task_closure(item: Project, starter_ids: list[str] | None = None,
 
 PROPERTY_REFERENCE = re.compile(r"\$\{properties\.([^}]+)\}")
 PACKAGE_SECRET_NAME = re.compile(r'password|passwd|secret|token|private.?key|credential|service.?account|api.?key$|access.?key$', re.I)
+_AUTH_HEADER = re.compile(r'(?:proxy-)?authorization|(?:x[-_])?api[-_]?key|x-auth-token', re.I)
+_PROPERTY_REFERENCE = re.compile(r'\$\{properties\.[^{}]+\}')
+
+
+def _credential_field(record, key):
+    """Recognize both header dictionaries and repeated name/value header rows."""
+    if _AUTH_HEADER.fullmatch(key.strip()) or key.lower() in ('accesskey', 'access_key', 'oauthcodeverifier', 'oauthauthorizationcode'):
+        return True
+    if key.lower() not in ('value', 'headervalue'):
+        return False
+    header = record.get('headerName', record.get('name'))
+    return isinstance(header, str) and bool(_AUTH_HEADER.fullmatch(header.strip()))
+
+
+def _check_package_path(name):
+    # ZIP and TAR consumers run on both Windows and Linux.
+    if any(part in ('', '.', '..') or part.endswith((' ', '.')) or
+           re.search(r'[\\:\x00-\x1f]', part) for part in name.split('/')):
+        raise HTTPException(400, 'Invalid deployment file path. Check schema names, IDs and environment names.')
 
 
 def _cloud_listener_ports(item: Project, environment: str) -> list[int]:
@@ -1789,7 +1808,15 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
                 if mapped_reference:
                     output[key] = child
                     continue
-                if is_api_key_map or (str(key)=='policyRedisUrl' or sensitive.search(str(key)) and not location) and isinstance(child, (str, bytes)) and not str(child).startswith('${properties.'):
+                config_field = '.config.' in child_path
+                credential = config_field and _credential_field(value, key)
+                structured = (config_field and isinstance(child, (dict, list)) and
+                              key.lower() in ('serviceaccountjson', 'serviceaccount', 'privatekeypem'))
+                secret_field = (key == 'policyRedisUrl' or credential or
+                                (sensitive.search(str(key)) and not location))
+                if is_api_key_map or (structured and child) or (
+                        secret_field and isinstance(child, (str, bytes))
+                        and not _PROPERTY_REFERENCE.fullmatch(str(child))):
                     output[key] = ''
                     if child: secret_keys.append(child_path)
                 else: output[key] = scrub(child, child_path)
@@ -2195,6 +2222,8 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     artifact = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('artifact_name') or selected.id).strip('-')
     version = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('version') or '1.0.0').strip('-')
     stream = io.BytesIO()
+    for name in files:
+        _check_package_path(name)
     if archive == 'tar.gz':
         with tarfile.open(fileobj=stream, mode='w:gz') as bundle:
             for name, body in files.items():
@@ -2221,11 +2250,11 @@ def _package_failure(item: Project, environments: list[str], error: Exception) -
     def collect(value, sensitive=False):
         if isinstance(value, dict):
             for key, child in value.items():
-                collect(child, sensitive or bool(PACKAGE_SECRET_NAME.search(str(key))))
+                collect(child, sensitive or bool(PACKAGE_SECRET_NAME.search(str(key))) or _credential_field(value, key))
         elif isinstance(value, list):
             for child in value:
                 collect(child, sensitive)
-        elif sensitive and isinstance(value, str) and not value.startswith('${properties.'):
+        elif sensitive and isinstance(value, str) and not _PROPERTY_REFERENCE.fullmatch(value):
             secrets.add(value)
 
     for resource in item.resources:

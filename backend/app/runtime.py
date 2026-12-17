@@ -77,8 +77,12 @@ class WorkflowRuntime(DataFormats):
         return f'mina-run:{self._jms_scope_id}:{project_id}'
 
     def close_application_senders(self, project_id: str):
-        from .http_transport import close_clients
-        close_clients(project_id)
+        # A trimmed Python export can omit HTTP entirely. Only a loaded
+        # transport can own clients that need closing.
+        import sys
+        transport = sys.modules.get(f'{__package__}.http_transport')
+        if transport is not None:
+            transport.close_clients(project_id)
         if self._jms_executor is not None or self._jms_receivers_used:
             close_jms_senders(self.jms_application_scope(project_id), force=True)
         self.close_jms_delivery_listeners(project_id)
@@ -1259,6 +1263,12 @@ class WorkflowRuntime(DataFormats):
         return cfg
 
     async def execute(self, activity: Activity, ctx: dict):
+        if activity.type in ('kafka', 'pubsub', 'ems', 'jms', 'amqp') and activity.config.get('deliveryRecovery'):
+            from .delivery_recovery import deliver
+            return await deliver(activity, ctx, self._execute_activity)
+        return await self._execute_activity(activity, ctx)
+
+    async def _execute_activity(self, activity: Activity, ctx: dict):
         if message := transport_placeholder_message(activity.config):
             raise ValueError(message)
         cfg = await self.resolve_execution_config(activity, ctx)

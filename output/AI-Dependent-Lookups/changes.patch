@@ -1,0 +1,366 @@
+--- a/backend/app/ai_automation.py
++++ b/backend/app/ai_automation.py
+@@ -97,6 +97,10 @@
+                     for name in branch.group(2,3):
+                         plan['steps'].setdefault(name, None)
+                     continue
++                binding = re.fullmatch(rf'(?:use|pass) (?:enrichment\.)?([\w-]+)\.({PATH}) (?:as|to) ([\w-]+)\.({NAME})',s,re.I)
++                if binding:
++                    plan.setdefault('links',[]).append(binding.groups())
++                    continue
+                 parallel = re.fullmatch(r'(?:run|execute|call) (.+?) (?:in parallel|concurrently)(?: with concurrency (\d+))?',s,re.I)
+                 if parallel:
+                     names = re.split(r',\s*(?:and\s+)?|\s+and\s+', parallel[1],flags=re.I)
+@@ -202,6 +206,8 @@
+                     continue
+                 keep.append(sentence)
+         parts[i] = '\n'.join(keep) + '\n'
++    if plan.get('links') and not plan['steps']:
++        raise ValueError('Define named lookup steps before binding their results.')
+     if 'script' in plan:
+         if not plan.get('custom'):
+             raise ValueError('An authentication script requires a custom HTTPS login step.')
+@@ -236,6 +242,21 @@
+ 
+ def configure_http(plan, resource, activity, method, url, prefix, secure):
+     cfg = activity['config']
++    # A dotted placeholder needs a flat wire name. Nested pathParameters
++    # would otherwise become a single object in the outgoing URI.
++    paths = {}
++    def placeholder(match):
++        key = match[1]
++        if '.' not in key:
++            return match[0]
++        if key in paths:
++            return '{'+paths[key]+'}'
++        wire = 'minaPath'+str(len(paths))
++        while '{'+wire+'}' in url or wire in paths.values():
++            wire += '_'
++        paths[key] = wire
++        return '{'+wire+'}'
++    url = re.sub(r'\{([\w.-]+)\}',placeholder,url)
+     cfg.update(method=method, url=prop(plan, prefix + '.url', url))
+     bindings = cfg.setdefault('inputMappings', {})
+     if method in ('GET','HEAD','DELETE'):
+@@ -245,6 +266,15 @@
+         bindings['body'] = '${input.value}' if prefix == 'publication' else '${input.request}'
+     for key in re.findall(r'\{([\w.-]+)\}', url):
+         bindings['pathParameters.' + key] = '${input.request.' + key + '}'
++    for key, wire in paths.items():
++        if key.startswith('enrichment.') and prefix != 'publication':
++            parts = key.split('.',2)
++            if len(parts)!=3 or not re.fullmatch(PATH,parts[2]):
++                raise ValueError('Use enrichment.Step.field for a lookup path.')
++            plan.setdefault('links',[]).append((parts[1],parts[2],prefix,wire))
++        else:
++            path = key if key.startswith(('enrichment.','request.')) else 'request.'+key
++            bindings['pathParameters.'+wire] = '${input.'+path+'}'
+     conn = resource['config']
+     conn.update(connectorMode='client', tlsEnabled=True, verifyTls=True, confidentiality=True)
+     cfg.update(followRedirects=False, verifyTls=True)
+@@ -447,8 +477,76 @@
+     plan['fixes'].append(f'Gather {", ".join(names)} with concurrency {limit}. A failed route stops publication.')
+ 
+ 
++def connect_lookups(plan, tasks, calls, alternatives, outputs):
++    """Bind generated parameters and schedule reads without crossing writes."""
++    if not plan.get('links'):
++        return
++    from .ai_build_stages import _ref
++    parallel = set(plan.get('parallel', ([],))[0])
++    def unit(name):
++        return 'Parallel-Lookups' if name in parallel else name
++    def resolve(name):
++        matches = [n for n in plan['steps'] if n.casefold()==name.casefold()]
++        if len(matches)!=1:
++            raise ValueError('Unknown lookup step: '+name)
++        if name!=matches[0]:
++            plan['fixes'].append(f'Resolved {name} to {matches[0]}.')
++        return matches[0]
++    nodes = {a['name'][5:]:a for a in calls}
++    deps = {n:set() for n in nodes}
++    used = set()
++    for source, path, target, field in plan['links']:
++        source, target = resolve(source), resolve(target)
++        if source not in outputs or not plan['steps'][source] or plan['steps'][source][0] not in ('GET','SELECT'):
++            raise ValueError('Choose an unconditional GET or SELECT result for '+source)
++        if unit(source)==unit(target):
++            raise ValueError('Dependent steps cannot run in the same parallel block or reference themselves.')
++        activity = next((a for a in tasks[target]['activities'] if a['type'] in ('jdbc','http')),None)
++        if not activity:
++            raise ValueError('Define a SQL or HTTPS step for '+target)
++        bindings = activity['config']['inputMappings']
++        key = ('parameters.' if activity['type']=='jdbc' else 'pathParameters.')+field
++        if key not in bindings or (target,key) in used:
++            raise ValueError(f'Expected one declared URI or SQL parameter for {target}.{field}.')
++        used.add((target,key))
++        if target not in alternatives:
++            deps[unit(target)].add(unit(source))
++        call = alternatives[target] if target in alternatives else nodes[unit(target)]
++        args = call['config']['inputMappings']
++        args.pop('payload',None)
++        args.update(request='${input.request}',original='${input.original}',transactionId='${input.transactionId}')
++        slot = 'lookup'+str(len(used))
++        args[slot] = _ref('Call-'+unit(source),(source+'.' if source in parallel else '')+path)
++        bindings[key] = '${input.'+slot+'}'
++        plan['fixes'].append(f'Bound {source}.{path} to {target}.{field}.')
++        plan.setdefault('dependencies',{}).setdefault(source,set()).add(target)
++    # A write (or an incomplete step) is an ordering barrier.
++    names = list(nodes)
++    for i,name in enumerate(names):
++        if name=='Parallel-Lookups' or (plan['steps'][name] or ('',))[0] in ('GET','HEAD','SELECT'):
++            continue
++        deps[name].update(names[:i])
++        for later in names[i+1:]:
++            deps[later].add(name)
++    ordered = []
++    while deps:
++        ready = next((n for n,required in deps.items() if not required),None)
++        if not ready:
++            raise ValueError('Circular lookup dependency or a dependency would move a write: '+', '.join(deps))
++        ordered.append(ready)
++        del deps[ready]
++        for required in deps.values():
++            required.discard(ready)
++    if ordered!=names:
++        calls[:] = [nodes[n] for n in ordered]
++        plan['fixes'].append('Reordered dependent reads: '+' → '.join(ordered))
++
++
+ def apply(plan, proposal, assets):
+     from .ai_build_stages import _step, _ref
++    # A provider may retry finalization. Keep inferred URI links local to this attempt.
++    plan['dependencies'] = {}
++    plan = {**plan,'links':list(plan.get('links',[]))}
+     project = proposal['project']
+     tasks = {t['name']:t for t in project['tasks']}
+     if 'Main' not in tasks or 'Enrichment' not in tasks:
+@@ -536,6 +634,7 @@
+                 if branch:
+                     condition = condition.replace('${activities.Call-'+name+'.output.',
+                                                   '${activities.Call-Parallel-Lookups.output.'+name+'.')
++        connect_lookups(plan,tasks,calls,alternatives if branch else {},outputs)
+         splice(enrichment, enrichment['activities'][0], calls)
+         output = enrichment['activities'][-1]['config']['inputMappings']
+         output.update(value='${input.request}',data=outputs)
+@@ -612,11 +711,36 @@
+     project.setdefault('test_suites', {})['AI Parallel checks'] = {'cases':cases}
+ 
+ 
++def dependency_tests(project, plan):
++    """A failed prerequisite must stop downstream calls before any side effects."""
++    tasks = {t['name']:t for t in project['tasks']}
++    mocks = {}
++    for name in plan['steps']:
++        step = next((a for a in tasks[name]['activities'] if a['type'] in ('http','jdbc')),None)
++        if step:
++            mocks[name] = dict(task=tasks[name]['id'],activity=step['id'],output={'ok':True})
++    cases = []
++    for source, dependents in plan['dependencies'].items():
++        failed = {**mocks[source]}
++        failed.pop('output')
++        failed['fault'] = dict(type='LookupFault',code='INVALID_LOOKUP',message='Lookup rejected')
++        cases.append(dict(name='Stop after '+source+' fails',task=tasks['Enrichment']['id'],
++                          input={'request':{}},expectedStatus='failed',simulateRetryDelays=True,
++                          mocks=[failed if n==source else m for n,m in mocks.items()],
++                          assertions=[dict(task=failed['task'],activity=failed['activity'],
++                                           on='fault',path='/code',equals='INVALID_LOOKUP')],
++                          verify=[dict(task=tasks[n]['id'],activity=mocks[n]['activity'],times=0)
++                                  for n in sorted(dependents)]))
++    project.setdefault('test_suites',{})['AI Lookup dependencies'] = {'cases':cases}
++
++
+ def branch_tests(project, plan):
+     from .ai_rule_inference import generate_policy_samples
+     from .ai_build_tests import mock_response
+     if plan and plan.get('parallel'):
+         parallel_tests(project, plan)
++    if plan and plan.get('dependencies'):
++        dependency_tests(project,plan)
+     if not plan or not plan.get('branch'):
+         return
+     condition, yes, no = plan['branch']
+--- a/backend/app/ai_query_plan.py
++++ b/backend/app/ai_query_plan.py
+@@ -91,6 +91,22 @@
+     return f'{aggregate or catalog.column(match[1],having)} {OPS.get(match[2].lower(),match[2])} :{match[3]}'
+ 
+ 
++def _filter(text, catalog, having):
++    """Keep disjunctions in read filters only. Respect SQL AND precedence."""
++    groups = []
++    for group in re.split(r'\s+or\s+',text,flags=re.I):
++        terms = []
++        for term in _list(group):
++            null = re.fullmatch(rf'({FIELD}) is (not )?null',term,re.I)
++            if null:
++                column = catalog.aggregates.get(null[1].casefold()) if having else None
++                terms.append((column or catalog.column(null[1]))+(' IS NOT NULL' if null[2] else ' IS NULL'))
++            else:
++                terms.append(_predicate(term,catalog,having))
++        groups.append(' AND '.join(terms))
++    return ' OR '.join(f'({g})' for g in groups) if len(groups)>1 else groups[0]
++
++
+ def query_plan(action, tables=None, fixes=None):
+     """Keep values out of SQL. Only generate writes from explicit, bounded forms."""
+     if not re.match(r'^(?:select|with|find|fetch|retrieve|insert into|update|delete from)\b', action, re.I):
+@@ -157,7 +173,7 @@
+         tail = tail[found.end():]
+         fields = _list(found[1])
+         if clause in ('where','having'):
+-            fragment = ' AND '.join(_predicate(x,catalog,clause=='having') for x in fields)
++            fragment = _filter(found[1],catalog,clause=='having')
+         elif clause == 'limit':
+             if not re.fullmatch('[1-9][0-9]{0,3}',found[1]):
+                 raise ValueError('Choose a limit between 1 and 9999.')
+--- a/backend/tests/test_ai_advanced.py
++++ b/backend/tests/test_ai_advanced.py
+@@ -22,12 +22,14 @@
+ from backend.tests.test_ai_automation import serve, generate
+ 
+ PROMPT = """Receive JSON from Kafka topic orders.in.
++GetQuote: GET https://127.0.0.1:PORT/quote/{quantity}/{request.customerId}
++Use checkInventory.rows.0.qty as GetQuote.quantity.
+ FetchCustomer: GET https://127.0.0.1:PORT/customers/{customerId}
+ CheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5
+ Run FetchCustomer and CheckInventory in parallel.
+ Custom authentication: POST https://127.0.0.1:PORT/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.
+ Automatically recover transient read errors.
+-ReserveStock: POST https://127.0.0.1:PORT/reserve
++ReserveStock: POST https://127.0.0.1:PORT/reserve/{enrichment.CheckInventory.rows.0.qty}
+ Notify: POST https://127.0.0.1:PORT/notify
+ If ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.
+ POST https://127.0.0.1:PORT/orders"""
+@@ -86,6 +88,54 @@
+ 
+ 
+ class AdvancedAutomationTests(unittest.TestCase):
++    def test_dependent_queries(self):
++        draft = generate("""Receive JSON from Kafka topic orders.in.
++Prices: Find price from prices where sku equals request.product and retired is null or sku equals request.fallback
++Items: Find sku from items where id equals request.id
++Use Items.rows.0.sku as Prices.product.
++POST https://example.org/orders""")
++        project = Project.model_validate({**draft['project'],'id':'qa'})
++        self.assertIn('AI Lookup dependencies',project.test_suites)
++        self.assertEqual(draft['verification']['passed'],draft['verification']['total'])
++        with tempfile.TemporaryDirectory() as folder:
++            db = Path(folder)/'prices.db'
++            connection = sqlite3.connect(db)
++            try:
++                connection.executescript("""
++                    CREATE TABLE items(id,sku);
++                    CREATE TABLE prices(sku,price,retired);
++                    INSERT INTO items VALUES(1,'A');
++                    INSERT INTO prices VALUES('A',10,NULL),('A',11,1),('B',8,1);
++                """)
++            finally:
++                connection.close()
++            for r in project.resources:
++                if r.type=='jdbc':
++                    r.config.update(driver='sqlite',url=str(db))
++            task = next(t for t in project.tasks if t.name=='Enrichment')
++            result = asyncio.run(WorkflowRuntime().run(task,{'request':{'id':1,'fallback':'B'}},
++                                 {r.id:r for r in project.resources},project=project))
++            self.assertEqual(result.status,'completed')
++            prices = result.task_outputs[task.id]['output']['data']['Prices']['rows']
++            self.assertEqual(sorted(row['price'] for row in prices),[8,10])
++
++    def test_reject_dependency_errors(self):
++        base = """Receive JSON from Kafka topic orders.in.
++First: GET https://example.org/a/{id}
++Second: GET https://example.org/b/{id}
++Use Second.id as First.id.
++POST https://example.org/orders"""
++        for extra, message in [('Use First.id as Second.id.', 'Circular'),
++                               ('Run First and Second in parallel.', 'same parallel'),
++                               ('Use Second.name as First.id.', 'one declared'),
++                               ('Use Missing.value as Second.id.', 'Unknown lookup')]:
++            with self.subTest(extra=extra),self.assertRaisesRegex(ValueError,message):
++                generate(base+'\n'+extra)
++        with self.assertRaisesRegex(ValueError,'move a write'):
++            generate(base.replace('Second: GET','Write: POST https://example.org/a\nSecond: GET'))
++        with self.assertRaises(ValueError):
++            query_plan('delete from orders where id equals request.id or retired is null')
++
+     def test_script_and_schema_guards(self):
+         for script in ['exec arbitrary','read file','prefix Bad/header','trim|'*12+'trim']:
+             with self.assertRaises(ValueError):
+@@ -153,8 +203,8 @@
+                                             cwd=root, timeout=45, capture_output=True, text=True)
+                     self.assertEqual(result.returncode, 0, result.stderr[-800:])
+                     self.assertEqual([row[0] for row in calls], ['/login','/customers/18','/login',
+-                        '/customers/18','/customers/18','/reserve','/orders','/customers/18','/notify','/orders'])
+-                    self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None,'session-2',None,None])
++                        '/customers/18','/customers/18','/quote/7/18','/reserve/7','/orders','/customers/18','/quote/1/18','/notify','/orders'])
++                    self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None,None,'session-2',None,None,None])
+             finally:
+                 server.shutdown()
+                 server.server_close()
+@@ -228,14 +278,14 @@
+                     data=result.task_outputs['ai-main-task-enrichment']['output']['data']
+                     self.assertEqual(data['CheckInventory']['rows'],[{'sku':'A','qty':7,'ranking':1}])
+                     self.assertEqual(data['FetchCustomer'],{'ok':True})
+-                    self.assertEqual([x[0] for x in calls],['/login','/customers/18','/login','/customers/18','/customers/18','/reserve','/orders'])
+-                    self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None])
++                    self.assertEqual([x[0] for x in calls],['/login','/customers/18','/login','/customers/18','/customers/18','/quote/7/18','/reserve/7','/orders'])
++                    self.assertEqual(seen,[None,'session-1',None,'session-2','session-2',None,None,None])
+                     debugger=DebugManager(runtime)
+                     session=debugger.start(project,task.id,{},resources,properties,[],environment='qa',pause_on_error=False)['sessionId']
+                     try:
+                         view=await debugger.trigger_event(session,event('east'))
+                         self.assertEqual(view['status'],'listening',str(view.get('logs'))[-700:])
+-                        self.assertEqual([x[0] for x in calls[-3:]],['/customers/18','/notify','/orders'])
++                        self.assertEqual([x[0] for x in calls[-4:]],['/customers/18','/quote/1/18','/notify','/orders'])
+                     finally:
+                         await debugger.stop(session)
+                 asyncio.run(run())
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -6468,10 +6468,11 @@
+           </label>}
+           <details>
+             <summary>Run parallel lookups with custom login and recovery</summary>
++            <p>Pass an earlier result into a URI or SQL parameter with <code>Use CheckInventory.rows.0.qty as GetQuote.quantity</code>. Review the generated order under Planning decisions.</p>
+             <p>For alternate login responses add <code>Authentication script: fallback data.alternate | trim | remove-prefix Session</code> on a separate line.</p>
+             <p>Use independent GET, HEAD or SELECT steps. Review the generated SQL and supply the login credentials in environment properties before running.</p>
+             <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+-              setRequirement("Receive JSON from Kafka topic orders.in.\nFetchCustomer: GET https://integration.example.org/customers/{customerId}\nCheckInventory: Find inventory.sku, total of inventory.qty as qty from inventory join sites on inventory.site_id equals sites.id where inventory.sku equals request.sku and sites.region equals request.region group by inventory.sku order by qty descending limit 5\nRun FetchCustomer and CheckInventory in parallel.\nCustom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.\nAutomatically recover transient read errors.\nReserveStock: POST https://integration.example.org/reserve\nNotify: POST https://integration.example.org/notify\nIf ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.\nPOST https://integration.example.org/orders");
++              setRequirement("Receive JSON from Kafka topic orders.in.\nGetQuote: GET https://integration.example.org/quote/{quantity}/{request.customerId}\nUse checkInventory.rows.0.qty as GetQuote.quantity.\nFetchCustomer: GET https://integration.example.org/customers/{customerId}\nCheckInventory: Find inventory.sku, total of inventory.qty as qty, rank by inventory.sku as ranking from inventory join sites on inventory.siteId equals sites.id where inventory.sku equals request.sku and sites.region equals request.region order by qty descending limit 5\nRun FetchCustomer and CheckInventory in parallel.\nCustom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.\nAutomatically recover transient read errors.\nReserveStock: POST https://integration.example.org/reserve/{enrichment.CheckInventory.rows.0.qty}\nNotify: POST https://integration.example.org/notify\nIf ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.\nPOST https://integration.example.org/orders\nAuthentication script: fallback data.alternate | trim | remove-prefix Session");
+               setPreview(null); setError("");
+             }}>Use parallel lookup example</button>
+           </details>
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -1,4 +1,30 @@
+ # Build or review an integration from a Jira story
++
++## Chain lookup results across subtasks
++
++Select **AI Build → Run parallel lookups with custom login and recovery → Use parallel lookup example** with an empty prompt. In this example the quote depends on inventory, even though the quote appears first.
++
++```text
++Receive JSON from Kafka topic orders.in.
++GetQuote: GET https://integration.example.org/quote/{quantity}/{request.customerId}
++Use checkInventory.rows.0.qty as GetQuote.quantity.
++FetchCustomer: GET https://integration.example.org/customers/{customerId}
++CheckInventory: Find inventory.sku, total of inventory.qty as qty, rank by inventory.sku as ranking from inventory join sites on inventory.siteId equals sites.id where inventory.sku equals request.sku and sites.region equals request.region order by qty descending limit 5
++Run FetchCustomer and CheckInventory in parallel.
++Custom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.
++Automatically recover transient read errors.
++ReserveStock: POST https://integration.example.org/reserve/{enrichment.CheckInventory.rows.0.qty}
++Notify: POST https://integration.example.org/notify
++If ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.
++POST https://integration.example.org/orders
++Authentication script: fallback data.alternate | trim | remove-prefix Session
++```
++
++**Planning decisions** shows the corrected name and order. The two parallel reads finish before GetQuote. With customerId 18 and quantity 7 the quote path becomes `/quote/7/18`. ReserveStock receives `/reserve/7`. The request body remains the original parsed order. Credentials are scoped to FetchCustomer. Configure real endpoints, Kafka, JDBC and login properties before live execution.
++
++Use `Use Source.field as Target.parameter` for a declared URL placeholder or named SQL parameter. For example, add `FindPrice: Find price from prices where sku equals request.product` and `Use CheckInventory.rows.0.sku as FindPrice.product`. Only unconditional GET and SELECT results can supply values. For URI paths, `{request.customer.id}` reads nested input and `{enrichment.CheckInventory.rows.0.qty}` reads a lookup result directly.
++
++AI Build orders reads around their dependencies. Cycles, dependencies inside one parallel block, duplicate parameter assignments and dependencies that require moving a write stop generation. Check **MYPYUnit → AI Lookup dependencies** for isolated failures that verify downstream calls are skipped. Mocked tests cannot establish the actual response shape. Use an integration environment to verify IDs, missing rows and permissions.
+ 
+ ## Run independent lookups with custom authentication
+ 

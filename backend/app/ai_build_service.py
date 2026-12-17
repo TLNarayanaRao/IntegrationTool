@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from . import ai_automation
 
 from .ai_activity_catalog import activity_review
 from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, inline_field_mappings, prepare_assets, references, test_mapping_samples
@@ -10,15 +11,48 @@ from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, tes
 from .ai_builder import QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
 from .ai_rule_inference import generate_policy_samples
 from .ai_build_tests import add_routing_suite
-from .ai_delivery import compile_delivery, extract_delivery, guard_routers
-from .ai_publication_route import apply_route, extract_route
+from .ai_delivery import compile_delivery, extract_delivery, extract_recovery, guard_routers, protect_delivery
+from .ai_publication_route import apply_fanout, apply_route, extract_fanout, extract_route, merge_destinations
 from .models import AIBuildRequest, AIBuildSample
 from .store import get_project, project_dir
 
 
+def _publication_inputs(project):
+    """Keep the transformed value and only the context used by the final design."""
+    tasks = {t['id']:t for t in project['tasks']}
+    def references_in(value):
+        if isinstance(value,dict):
+            if 'deliveryRecovery' in value:
+                yield 'request'
+            for child in value.values():
+                yield from references_in(child)
+        elif isinstance(value,list):
+            for child in value:
+                yield from references_in(child)
+        elif isinstance(value,str):
+            yield from re.findall(r'\$\{input\.(request|original|enrichment)\b',value)
+
+    for main in tasks.values():
+        for call in main['activities']:
+            if call['type'] != 'call_task':
+                continue
+            publication = tasks.get(call['config'].get('taskId'))
+            if not publication or publication['name'] != 'Publication':
+                continue
+            bindings = call['config'].get('inputMappings',{})
+            if 'value' not in bindings:
+                continue
+            used = set(references_in([publication.get(k) for k in ('activities','transitions','groups')]))
+            for field in {'request','original','enrichment'} - used:
+                bindings.pop(field,None)
+                publication['input_schema']['properties'].pop(field,None)
+
+
 async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
     staged = request.scope == 'project' or request.router_framework
-    prompt, delivery, automatic = extract_delivery(request.requirement)
+    prompt, automation = ai_automation.extract(request.requirement, request.database_tables) if staged else (request.requirement, None)
+    prompt, recovery = extract_recovery(prompt)
+    prompt, delivery, automatic = extract_delivery(prompt)
     handler = None
     use_properties = False
     deadline = None
@@ -41,6 +75,11 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         parts = prompt.split('```')
         prompt = '```'.join(re.sub(directive, option, part) if i % 2 == 0 else part for i, part in enumerate(parts))
     prompt, route = extract_route(prompt)
+    if recovery and (not staged or route):
+        raise ValueError('Duplicate prevention requires an ordered Router publication without conditional routes.')
+    fanout = []
+    if staged and not route:
+        prompt, fanout = extract_fanout(prompt)
     if (delivery or automatic) and not staged:
         raise ValueError('Per-item publication and automatic error handling need the Router framework.')
     if route and not staged:
@@ -78,9 +117,14 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     if delivery and book_plan and (delivery[0] not in (None, book_plan[0]) or delivery[1] != book_plan[1]):
         raise ValueError('The delivery collection or batch size conflicts with the workbook Delivery Plan.')
     delivery = book_plan or delivery
+    workbook_targets = (assets or {}).get('destinations')
+    if route and workbook_targets:
+        raise ValueError('Choose conditional routing or the Destinations worksheet, not both.')
+    requirement, fanout = merge_destinations(requirement, fanout, workbook_targets)
     if delivery and route:
         raise ValueError('Use a single destination for per-item delivery.')
-    if delivery and not has_mapping and not re.search(r'\bparse\s+(?:the\s+)?(?:json|xml)\b', requirement, re.I):
+    if (delivery or recovery) and not has_mapping and not re.search(
+            r'\b(?:parse\s+(?:the\s+)?(?:json|xml)|(?:do not|never|without)\s+pars(?:e|ing))\b',requirement,re.I):
         match = re.search(r'\b(?:receive|consume|ingest)\s+(json|xml)\s+from\b', requirement, re.I)
         if match:
             requirement += '\nParse ' + match[1] + '.'
@@ -124,14 +168,21 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             apply_stages(proposal, requirement, assets, policy_tasks=policy_tasks if has_rules else None)
             if route:
                 apply_route(proposal, route, assets)
+            if fanout:
+                apply_fanout(proposal, fanout, protected=bool(recovery))
             if delivery:
-                compile_delivery(proposal, delivery, assets)
+                compile_delivery(proposal, delivery, assets, protected=bool(recovery))
+            if recovery:
+                protect_delivery(proposal, recovery, assets)
             if handler:
                 from .ai_delivery import add_router_handler
                 add_router_handler(proposal, handler)
-            if delivery or automatic or request.router_framework:
+            if automation:
+                ai_automation.apply(automation, proposal, assets)
+            _publication_inputs(proposal['project'])
+            if delivery or automatic or request.router_framework or fanout or recovery or automation:
                 guard_routers(proposal)
-        checked = _review_proposal(proposal)
+        checked = _review_proposal(proposal, planned=bool(automation))
         if declared_rules:
             checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
         inferred = [{'stage': stage, 'condition': condition, 'description': reason, 'location': location}
@@ -166,6 +217,23 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         checked = await generate('Transform the source document into the target document.\n' + prompt,
                                  request.scope, request.current_task, design_context=context, finalize=finalize)
     checked['activityReview'] = activity_review(checked['project'])
+    if request.database_tables is not None and automation:
+        ids = ['ai-step-'+name for name, action in automation['steps'].items()
+               if action and action[0] in ai_automation.DATABASE]
+        checked['databaseBindings'] = ids
+        review = checked['activityReview']
+        for item in review['setup']:
+            if 'ai-step-'+item['task'] in ids:
+                item['fields'] = [f for f in item['fields'] if f != 'JDBC connection settings']
+        review['setup'] = [i for i in review['setup'] if i['fields']]
+    if automation:
+        tasks = checked['project']['tasks']
+        checked['summary'] = (f'Generated {len(tasks)} tasks and {sum(len(t["activities"]) for t in tasks)} activities. '
+                              'Review the verification results and environment settings before running.')
+    elif fanout:
+        tasks = checked['project']['tasks']
+        checked['summary'] = (f'Generated {len(tasks)} tasks with {sum(len(t["activities"]) for t in tasks)} activities '
+                              f'and {len(fanout)} ordered destinations. Review the connections before running.')
     if has_mapping:
         checked['mappingReview'] = assets.get('mappingReview', [])
     if has_rules:
@@ -190,4 +258,6 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             from .ai_resilience import configure_retry_options
             configure_retry_options(checked, use_properties, deadline)
         add_routing_suite(checked, stage_rules, route[1] if route else None)
+        ai_automation.branch_tests(checked['project'], automation)
+        await ai_automation.verify(checked, automation)
     return checked

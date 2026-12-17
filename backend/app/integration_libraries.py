@@ -29,7 +29,7 @@ IDENTITY = r'^[a-z][a-z0-9-]{0,47}$'
 VERSION = r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 PROPERTY = re.compile(r'\$\{properties\.([^}]+)\}')
 REFERENCE = re.compile(r'\$\{([^}]+)\}')
-SECRET = re.compile(r'(?i)(password|passwd|secret|token|privatekey|credentials?|authorization|apikey)$')
+SECRET = re.compile(r'(?i)(password|passwd|secret|token|privatekey|credentials?|authorization|api[-_]?key|access[-_]?key|oauthcodeverifier|oauthauthorizationcode)$')
 CUSTOM_CALL = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<![\w:-])custom:([\w:-]+)(?=\s*\()''')
 CUSTOM_NAME = re.compile(r'custom:([\w:-]+)')
 ASSETS = ('tasks', 'resources', 'schemas')
@@ -243,7 +243,7 @@ def validate_credentials(config):
             for value in key_secrets.values():
                 require_setting(value, message)
         header = lower.get('headername', lower.get('name'))
-        if isinstance(header, str) and (SECRET.search(header) or header.lower() == 'proxy-authorization'):
+        if isinstance(header, str) and SECRET.search(header.strip()):
             value = lower.get('headervalue', lower.get('value'))
             require_setting(value, 'Configure authentication headers through project properties before publishing.')
         for key, item in config.items():

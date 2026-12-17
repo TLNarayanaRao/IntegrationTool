@@ -1,0 +1,478 @@
+--- a/backend/app/ai_build_assets.py
++++ b/backend/app/ai_build_assets.py
+@@ -18,6 +18,7 @@
+ from .ai_activity_catalog import SOURCE_OUTPUTS
+ from .ai_builder import QUEUE_RECEIVERS
+ from .ai_delivery import worksheet_plan
++from .ai_publication_route import worksheet_destinations
+ from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
+ from .ai_workbook_rules import (lookup_sheet_name, pipeline_expression, read_lookup_sheet, recalculate_expression,
+                                 repeating_rule, transformation_pipeline, workbook_expression)
+@@ -281,7 +282,7 @@
+ 
+ def _mapping_sheets(book):
+     return [sheet.title for sheet in book.worksheets
+-            if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan') and not lookup_sheet_name(sheet.title)]
++            if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan', 'destinations') and not lookup_sheet_name(sheet.title)]
+ 
+ 
+ def inspect_assets(uploads, workspace_schemas=()):
+@@ -307,7 +308,8 @@
+             elif key.endswith('.xlsx'):
+                 with closing(_open_workbook(files[key])) as book:
+                     result[path] = {'worksheets': _mapping_sheets(book)}
+-                    rules = [s.title for s in book.worksheets if s.title.strip().casefold() in RULE_SHEETS]
++                    rules = [s.title for s in book.worksheets
++                             if s.title.strip().casefold() in (*RULE_SHEETS, 'delivery plan', 'destinations')]
+                     if rules:
+                         result[path]['ruleSheets'] = rules
+         except (ValueError, etree.Error) as exc:
+@@ -315,12 +317,16 @@
+     return result
+ 
+ 
+-def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, tables=None, infer=None):
++def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, destinations=None, tables=None, infer=None):
+     with closing(_open_workbook(content)) as book:
+         mapping_sheets = _mapping_sheets(book)
+         if sheet_name and (mapping_sheets or selected_sheet) and sheet_name not in mapping_sheets:
+             raise ValueError(f'Mapping worksheet {sheet_name} was not found.')
+         for sheet in book.worksheets:
++            if sheet.title.strip().casefold() == 'destinations' and destinations is not None:
++                if destinations:
++                    raise ValueError('Use only one Destinations sheet across the selected workbooks.')
++                destinations.extend(worksheet_destinations(sheet))
+             if lookup_sheet_name(sheet.title):
+                 if tables is None:
+                     raise ValueError('Attach source and target schemas to use lookup tables.')
+@@ -527,6 +533,7 @@
+                    inline_mappings=()):
+     stage_rules = {name: [] for name in RULE_SHEETS.values()}
+     delivery = []
++    destinations = []
+     for stage, condition, reason, location in declared_rules:
+         stage_rules[stage].append((condition, reason))
+         if len(stage_rules[stage]) > 250:
+@@ -659,13 +666,13 @@
+             raise ValueError(f'Attach source and target schemas to use mapping worksheet {sheet[1]}.')
+         for book in books:
+             try:
+-                if list(_workbook(load(book), '', stage_rules, delivery=delivery)):
++                if list(_workbook(load(book), '', stage_rules, delivery=delivery, destinations=destinations)):
+                     raise ValueError('Attach the source and target schemas when the workbook contains field mappings.')
+             except ValueError as exc:
+                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+-        if not any(stage_rules.values()) and not delivery:
++        if not any(stage_rules.values()) and not delivery and not destinations:
+             raise ValueError('The attached workbook has no filter or validation rules.')
+-        return {'stageRules': stage_rules, 'delivery': next(iter(delivery), None)}
++        return {'stageRules': stage_rules, 'delivery': next(iter(delivery), None), 'destinations': destinations}
+     if not roles:
+         # Treat unmistakable filenames as role hints when the requirement
+         # and UI left both roles open. Preserve attachment order otherwise.
+@@ -691,14 +698,15 @@
+             _check_rule_fields(condition, source[0], location)
+         for book in books:
+             try:
+-                if list(_workbook(load(book), '', stage_rules, source[0], delivery=delivery)):
++                if list(_workbook(load(book), '', stage_rules, source[0], delivery=delivery, destinations=destinations)):
+                     raise ValueError('Attach a target schema to use field mappings.')
+             except ValueError as exc:
+                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+-        if not any(stage_rules.values()):
++        if not any(stage_rules.values()) and not destinations and not delivery:
+             raise ValueError('Attach a target schema or provide a filter or validation rule.')
+         schemas = [document] + [catalog[k] for k in sorted(source[-1]) if catalog[k]['id'] != document['id']]
+-        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas, 'delivery': next(iter(delivery), None)}
++        return {'stageRules': stage_rules, 'source': source, 'filterSchemas': schemas,
++                'delivery': next(iter(delivery), None), 'destinations': destinations}
+     if len(roles) == 2:
+         primary = [roles['source'], roles['target']]
+     elif len(schema_names) == 2:
+@@ -796,7 +804,7 @@
+             worksheet = chosen_sheets.get(book, sheet[1] if sheet else '')
+             try:
+                 rows = list(_workbook(load(book), worksheet, stage_rules, source[0], selected_sheet=book in chosen_sheets,
+-                                      delivery=delivery, tables=tables))
++                                      delivery=delivery, destinations=destinations, tables=tables))
+             except ValueError as exc:
+                 raise ValueError(f'{schema_paths[book]}: {exc}') from exc
+             total += len(rows)
+@@ -918,6 +926,7 @@
+             'sourceMapping': source_mapping, 'targetMapping': target_mapping, 'rules': rules, 'decisions': decisions,
+             'mappingRows': len(reviewed), 'workbookRows': workbook_rows, 'findings': findings, 'mappingReview': mapping_review,
+             'stageRules': stage_rules, 'sourceSample': source_sample, 'delivery': next(iter(delivery), None),
++            'destinations': destinations,
+             'lookupTables': used_tables}
+ 
+ 
+--- a/backend/app/ai_build_service.py
++++ b/backend/app/ai_build_service.py
+@@ -11,7 +11,7 @@
+ from .ai_rule_inference import generate_policy_samples
+ from .ai_build_tests import add_routing_suite
+ from .ai_delivery import compile_delivery, extract_delivery, guard_routers
+-from .ai_publication_route import apply_fanout, apply_route, extract_fanout, extract_route
++from .ai_publication_route import apply_fanout, apply_route, extract_fanout, extract_route, merge_destinations
+ from .models import AIBuildRequest, AIBuildSample
+ from .store import get_project, project_dir
+ 
+@@ -81,7 +81,11 @@
+     if delivery and book_plan and (delivery[0] not in (None, book_plan[0]) or delivery[1] != book_plan[1]):
+         raise ValueError('The delivery collection or batch size conflicts with the workbook Delivery Plan.')
+     delivery = book_plan or delivery
+-    if delivery and (route or fanout):
++    workbook_targets = (assets or {}).get('destinations')
++    if route and workbook_targets:
++        raise ValueError('Choose conditional routing or the Destinations worksheet, not both.')
++    requirement, fanout = merge_destinations(requirement, fanout, workbook_targets)
++    if delivery and route:
+         raise ValueError('Use a single destination for per-item delivery.')
+     if delivery and not has_mapping and not re.search(r'\bparse\s+(?:the\s+)?(?:json|xml)\b', requirement, re.I):
+         match = re.search(r'\b(?:receive|consume|ingest)\s+(json|xml)\s+from\b', requirement, re.I)
+--- a/backend/app/ai_publication_route.py
++++ b/backend/app/ai_publication_route.py
+@@ -3,7 +3,6 @@
+ import re
+ 
+ from .ai_activity_catalog import ALIASES
+-from .ai_build_assets import _check_rule_fields
+ from .ai_build_stages import compile_condition
+ from .ai_build_transports import NEGATED, transport_intent
+ from .ai_rule_inference import infer_rule
+@@ -24,6 +23,58 @@
+ _FIRST = re.compile(rf'\b{_VERB}(?:both\s+)?({_ENDPOINT})', re.I)
+ _NEXT = re.compile(rf'(?:\s*[,;]\s*(?:and\s+)?|\s+and\s+|\s+then\s+|[.]\s+|\s*\n\s*)'
+                    rf'(?:then\s+|also\s+)?(?:{_VERB}|to\s+)?({_ENDPOINT})', re.I)
++
++
++def worksheet_destinations(sheet):
++    rows = sheet.iter_rows(max_col=64)
++    headers = [str(c.value or '').strip().lower() for c in next(rows, ())]
++    if any(headers.count(name) != 1 for name in ('transport', 'destination')):
++        raise ValueError('Destinations row 1 needs one Transport and one Destination column.')
++    plan = []
++    for number, row in enumerate(rows, 2):
++        if number > 1025:
++            raise ValueError('Keep the Destinations list within the first 1,025 worksheet rows.')
++        if all(c.value is None for c in row):
++            continue
++        transport, address = (row[headers.index(name)] for name in ('transport', 'destination'))
++        if (any(c.data_type == 'f' or not isinstance(c.value, str) for c in (transport, address))
++                or not re.fullmatch(rf'{_BROKER} +(topic|queue)', transport.value.strip(), re.I)
++                or not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', address.value.strip())):
++            raise ValueError(f'Destinations row {number}: use plain text such as Kafka topic and orders.out.')
++        try:
++            entry = branch_destination(f'{transport.value.strip()} {address.value.strip()}')
++        except ValueError as exc:
++            raise ValueError(f'Destinations row {number}: {exc}') from exc
++        if any(entry[1:] == earlier[1:] for earlier in plan):
++            raise ValueError(f'Destinations row {number}: duplicate publication destination.')
++        if len(plan) >= 32:
++            raise ValueError('Use at most 32 publication destinations.')
++        plan.append(entry)
++    if not plan:
++        raise ValueError('Add at least one destination below the Destinations headers.')
++    return plan
++
++
++def delivery_prompt(plan):
++    templates = {}
++    for instruction, pair, _, _ in plan:
++        templates.setdefault(pair, instruction + '.')
++    return '\n'.join(templates.values())
++
++
++def merge_destinations(requirement, fanout, workbook):
++    if not workbook:
++        return requirement, fanout
++    if fanout:
++        requested = fanout
++    else:
++        requested = [branch_destination(m[1]) for text in requirement.split('```')[::2]
++                     for m in _FIRST.finditer(text) if not NEGATED.search(text[:m.start()])]
++    if requested:
++        if [row[1:] for row in requested] != [row[1:] for row in workbook]:
++            raise ValueError('The requested destinations or their order conflict with the Destinations worksheet.')
++        return requirement, workbook
++    return requirement + '\n' + delivery_prompt(workbook), workbook
+ 
+ 
+ def extract_fanout(text):
+@@ -54,10 +105,7 @@
+             plan = [branch_destination(endpoint) for endpoint in endpoints]
+             if len({row[1:] for row in plan}) != len(plan):
+                 raise ValueError('Duplicate publication destination. List each queue or topic only once.')
+-            templates = {}
+-            for instruction, pair, _, _ in plan:
+-                templates.setdefault(pair, instruction + '.')
+-            parts[index] = part[:match.start()] + '\n' + '\n'.join(templates.values()) + '\n' + part[end:].lstrip('.')
++            parts[index] = part[:match.start()] + '\n' + delivery_prompt(plan) + '\n' + part[end:].lstrip('.')
+             break
+     return '```'.join(parts), plan
+ 
+@@ -162,6 +210,7 @@
+ 
+ 
+ def apply_route(proposal, route, assets):
++    from .ai_build_assets import _check_rule_fields
+     location, condition, first, second = route
+     if assets and 'source' in assets:
+         _check_rule_fields(condition, assets['source'][0], location)
+--- a/backend/app/ai_delivery.py
++++ b/backend/app/ai_delivery.py
+@@ -82,22 +82,28 @@
+     if path is None:
+         raise ValueError('Name the collection, for example “publish each item in orders to Kafka topic orders.out”.')
+     tasks = [t for t in proposal['project']['tasks'] if t['name'] == 'Publication']
+-    if len(tasks) != 1 or len(tasks[0]['activities']) != 3:
+-        raise ValueError('Per-item delivery needs one Publication sender without a render step.')
++    if len(tasks) != 1 or len(tasks[0]['activities']) < 3:
++        raise ValueError('Per-item delivery needs at least one Publication sender.')
+     task = tasks[0]
+-    _, sender, end = task['activities']
+-    inputs = sender['config'].get('inputMappings', {})
+-    bindings = [(k, v) for k, v in inputs.items() if v in ('${input.value}', '${input.value.document}')]
+-    if sender['type'] not in ('kafka', 'pubsub', 'ems', 'jms', 'amqp') or len(bindings) != 1:
+-        raise ValueError('Per-item delivery needs a supported queue or topic with a structured message.')
+-    field, base = bindings[0]
++    senders = task['activities'][1:-1]
++    base = None
++    for index, sender in enumerate(senders):
++        inputs = sender['config'].get('inputMappings', {})
++        bindings = [(k, v) for k, v in inputs.items() if v in ('${input.value}', '${input.value.document}')]
++        if sender['type'] not in ('kafka', 'pubsub', 'ems', 'jms', 'amqp') or len(bindings) != 1:
++            raise ValueError('Per-item delivery needs a supported queue or topic with a structured message.')
++        field, current = bindings[0]
++        if base and base != current:
++            raise ValueError('Every sender in a delivery group must use the same transformed document.')
++        base = current
++        inputs[field] = '${vars.currentElement}'
++        sender['position'] = {'x': 350 + index * 195, 'y': 120}
+     source = base[:-1] + '.' + path + '}'
+-    inputs[field] = '${vars.currentElement}'
+-    sender['position'] = {'x': 350, 'y': 120}
+-    end['position']['x'] = 620
++    width = 245 + 195 * (len(senders) - 1)
++    task['activities'][-1]['position']['x'] = 375 + width
+     task['groups'] = [{'id': 'Deliver-Items', 'name': 'Deliver-Items', 'type': 'iterate',
+-                       'member_activity_ids': [sender['id']], 'position': {'x': 245, 'y': 40},
+-                       'size': {'width': 245, 'height': 180},
++                       'member_activity_ids': [s['id'] for s in senders], 'position': {'x': 245, 'y': 40},
++                       'size': {'width': width, 'height': 180},
+                        'config': {'source': source, 'batchSize': size, 'requireArray': True}}]
+     proposal.setdefault('planningDecisions', []).append(
+         f'Iterate {path} sequentially in Publication, {size} record(s) per send. Empty arrays skip delivery. '
+--- a/backend/app/ai_build_tests.py
++++ b/backend/app/ai_build_tests.py
+@@ -144,27 +144,34 @@
+             cfg = group['config']
+             path = cfg['source'][len('${input.'):-1].split('.')
+             size = cfg['batchSize']
+-            target = {'task': task['id'], 'activity': group['member_activity_ids'][0]}
++            targets = [{'task': task['id'], 'activity': key} for key in group['member_activity_ids']]
++            end = {'task': task['id'], 'activity': task['activities'][-1]['id']}
++            mocks = [{**target, 'output': {'sent': True}} for target in targets]
+             for count in sorted({0, 1, size, size + 1}):
++                batches = (count + size - 1) // size
+                 yield {'name': f'Deliver {count} records', 'task': task['id'],
+-                       'input': with_collection({}, path, list(range(count))),
+-                       'mocks': [{**target, 'output': {'sent': True}}],
+-                       'verify': [{**target, 'times': (count + size - 1) // size},
+-                                  {'task': task['id'], 'activity': task['activities'][-1]['id'], 'times': 1}]}
++                       'input': with_collection({}, path, list(range(count))), 'mocks': mocks,
++                       'verify': [{**t, 'times': batches} for t in targets] + [{**end, 'times': 1}],
++                       **({'verifyOrder': [{**t, 'attempt': n+1} for n in range(batches) for t in targets]
++                                          + [end]} if batches else {})}
+             for title, value in [('Missing collection', {'value': {}}),
+                                  ('Object instead of array', with_collection({}, path, {'id': 1}))]:
+                 yield {'name': title, 'task': task['id'], 'input': value,
+-                       'expectedStatus': 'failed', 'mocks': [{**target, 'output': {}}],
+-                       'verify': [{**target, 'times': 0}]}
+-            sender = next(a for a in task['activities'] if a['id'] == target['activity'])
+-            if not (sender['config'].get('advanced') or {}).get('retryEnabled'):
+-                yield {'name': 'Stop after second send fails', 'task': task['id'],
++                       'expectedStatus': 'failed', 'mocks': mocks,
++                       'verify': [{**t, 'times': 0} for t in targets]}
++            for index, target in enumerate(targets):
++                sender = next(a for a in task['activities'] if a['id'] == target['activity'])
++                if (sender['config'].get('advanced') or {}).get('retryEnabled'):
++                    continue
++                fail = {**target, 'sequence': [
++                    {'output': {'sent': True}}, {'fault': {'message': 'Second send failed', 'code': 'UNAVAILABLE'}}]}
++                title = 'Stop after second send fails' if len(targets) == 1 else f'Stop on batch 2 at destination {index+1}'
++                yield {'name': title, 'task': task['id'],
+                        'input': with_collection({}, path, list(range(2 * size + 1))),
+-                       'expectedStatus': 'failed', 'mocks': [{**target, 'sequence': [
+-                           {'output': {'sent': True}}, {'fault': {'message': 'Second send failed', 'code': 'UNAVAILABLE'}}]}],
++                       'expectedStatus': 'failed', 'mocks': [*mocks[:index], fail, *mocks[index+1:]],
+                        'assertions': [{**target, 'on': 'fault', 'attempt': 2, 'path': '/code', 'equals': 'UNAVAILABLE'}],
+-                       'verify': [{**target, 'times': 2},
+-                                  {'task': task['id'], 'activity': task['activities'][-1]['id'], 'times': 0}]}
++                       'verify': [{**t, 'times': 2 if i <= index else 1} for i, t in enumerate(targets)]
++                                 + [{**end, 'times': 0}]}
+ 
+ 
+ def failure_cases(project, cases):
+--- a/backend/app/ai_workbook_rules.py
++++ b/backend/app/ai_workbook_rules.py
+@@ -97,6 +97,24 @@
+             name, args = operators[type(node.ops[0])], [node.left, node.comparators[0]]
+         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+             key = node.func.id.lower()
++            if key in ('ifs', 'switch'):
++                args = node.args
++                if not 4 <= len(args) <= 18 or len(args) % 2:
++                    raise ValueError(f'{key.upper()} needs pairs of tests and results with a final fallback.')
++                if key == 'switch':
++                    if not isinstance(args[0], ast.Name) or args[0].id not in refs:
++                        raise ValueError('SWITCH requires a source field as its first argument.')
++                    pairs = [(ast.Compare(args[0], [ast.Eq()], [case]), result)
++                             for case, result in zip(args[1:-1:2], args[2:-1:2])]
++                else:
++                    if not isinstance(args[-2], ast.Constant) or args[-2].value is not True:
++                        raise ValueError('End IFS with TRUE and a fallback value.')
++                    pairs = list(zip(args[:-2:2], args[1:-2:2]))
++                # Reuse IF type checks and lazy evaluation. Never evaluate Excel code.
++                branch = args[-1]
++                for condition, result in reversed(pairs):
++                    branch = ast.Call(ast.Name('choose', ast.Load()), [condition, result, branch], [])
++                return compile_node(branch, depth)
+             if key in ('lookup', 'lookuptable', 'requirelookup'):
+                 args = node.args
+                 if len(args) not in (2, 3) or (key == 'requirelookup' and len(args) != 2) or not isinstance(args[1], ast.Constant) or not isinstance(args[1].value, str):
+--- a/backend/tests/test_ai_delivery.py
++++ b/backend/tests/test_ai_delivery.py
+@@ -7,6 +7,7 @@
+ from openpyxl import Workbook
+ 
+ from app.ai_build_service import build_design
++from app.ai_build_assets import inspect_assets
+ from app.ai_delivery import extract_delivery
+ from app.models import AIBuildRequest, Project
+ from app.runtime import WorkflowRuntime
+@@ -41,6 +42,68 @@
+             result = asyncio.run(build_design(request))
+         return Project.model_validate({'id': 'qa-delivery', **result['project']})
+ 
++    def workbook_dispatch(self, prompt='', address='audit', rule=None):
++        book = Workbook()
++        book.active.title = 'Mappings'
++        book.active.append(['Source', 'Target', 'Transformation Rule'])
++        book.active.append(['lines.qty', 'shipment.items.net', rule or
++                            'IFS(${lines.qty} >= 4, 40, ${lines.qty} >= 3, 30, TRUE, 20)'])
++        book.active.append(['lines.qty', 'shipment.items.region',
++                            'SWITCH(${lines.qty}, 2, "East", 3, "West", "Other")'])
++        sheet = book.create_sheet('Destinations')
++        sheet.append(['Transport', 'Destination'])
++        sheet.append(['Kafka topic', 'orders.out'])
++        sheet.append(['GCP Pub/Sub topic', address])
++        sheet.append(['Kafka topic', 'archive'])
++        sheet = book.create_sheet('Delivery Plan')
++        sheet.append(['Collection', 'Batch Size'])
++        sheet.append(['shipment.items', 2])
++        buf = BytesIO()
++        book.save(buf)
++        book.close()
++        target = {'shipment': {'items': [{'net': 10, 'region': 'Other'}]}}
++        assets = [asset('source.json', json.dumps(self.source).encode()),
++                  asset('target.json', json.dumps(target).encode()), asset('mapping.xlsx', buf.getvalue())]
++        self.assertEqual(inspect_assets(assets)['mapping.xlsx'],
++                         {'worksheets': ['Mappings'], 'ruleSheets': ['Destinations', 'Delivery Plan']})
++        request = AIBuildRequest(scope='project', requirement=self.prompt + 'Parse JSON. Transform the document. ' + prompt,
++                                 design_assets=assets)
++        with patch.dict('os.environ', {'OPENAI_API_KEY': ''}):
++            return asyncio.run(build_design(request))
++
++    def test_workbook_ordered_batches_and_decisions(self):
++        result = self.workbook_dispatch()
++        self.assertEqual(json.loads(result['automaticSampleResult']['output'])['shipment']['items'],
++                         [{'net': 30, 'region': 'West'}, {'net': 20, 'region': 'East'}, {'net': 40, 'region': 'Other'}])
++        project = Project.model_validate({'id': 'workbook', **result['project']})
++        pub = next(t for t in project.tasks if t.name == 'Publication')
++        self.assertEqual([a.config['topic'] for a in pub.activities[1:-1]], ['orders.out', 'audit', 'archive'])
++        self.assertEqual(pub.groups[0].member_activity_ids, [a.id for a in pub.activities[1:-1]])
++        self.assertEqual(len(project.test_suites['AI Delivery checks']['cases']), 9)
++        for suite in project.test_suites.values():
++            for case in validate_suite(project, suite):
++                for mode in ('Run', 'Debug'):
++                    with self.subTest(case=case['name'], mode=mode):
++                        run = asyncio.run(run_case(project, case, 'qa', {}, mode, 5))
++                        self.assertEqual(check_case(case, run)['errors'], [])
++
++    def test_reject_destination_conflicts_and_invalid_rules(self):
++        with self.assertRaisesRegex(ValueError, 'conflict'):
++            self.workbook_dispatch('Send to Kafka topic elsewhere.')
++        with self.assertRaisesRegex(ValueError, 'Destinations row 3'):
++            self.workbook_dispatch(address='=A2')
++        with self.assertRaisesRegex(ValueError, 'fallback'):
++            self.workbook_dispatch(rule='IFS(${lines.qty} > 3, 100, FALSE, 0)')
++        with self.assertRaisesRegex(ValueError, 'fallback'):
++            self.workbook_dispatch(rule='SWITCH(${lines.qty}, 1, 10)')
++
++    def test_plain_english_ordered_batches(self):
++        project = self.design('Publish each item in shipment.items in batches of 2 to '
++                              'Kafka topic orders.out and GCP Pub/Sub topic audit.', [])
++        pub = next(t for t in project.tasks if t.name == 'Publication')
++        self.assertEqual(pub.groups[0].config['batchSize'], 2)
++        self.assertEqual(len(pub.groups[0].member_activity_ids), 2)
++
+     def test_batch_mapping_and_order(self):
+         for instruction, plan in [('Send to GCP Pub/Sub topic orders.out.', ['shipment.items', 2]),
+                                   ('Publish each record in batches of 2 to GCP Pub/Sub topic orders.out.', [])]:
+--- a/frontend/src/main.tsx
++++ b/frontend/src/main.tsx
+@@ -6079,7 +6079,7 @@
+   const invalid = !/^[\w-]+(?:\.[\w-]+)*$/.test(name);
+   return <details>
+     <summary>Send to multiple queues or topics</summary>
+-    <p>Add each destination in delivery order. Keep the send instructions together in the requirement. You can edit or reorder the lines before generating.</p>
++    <p>Add destinations in delivery order or include a <b>Destinations</b> sheet in the selected workbook. Put the destination type shown below in <b>Transport</b> and its name in <b>Destination</b>. If you specify both lists, their order must match.</p>
+     <label>Destination type
+       <select disabled={busy} value={broker} onChange={e => setBroker(e.target.value)}>
+         {["Kafka topic", "GCP Pub/Sub topic", "EMS queue", "EMS topic", "JMS queue", "RabbitMQ queue"].map(option =>
+@@ -6396,11 +6396,12 @@
+             <p>Add a worksheet named <b>Lookup Countries</b> with Key and Value headers. Format keys as text. Enter the following rules as plain text in the mapping worksheet.</p>
+             <p><code>{'LOOKUP(UPPER(TRIM(${country})), "Countries", "Unknown")'}</code> uses a fallback. Omit the fallback to flag unknown codes.</p>
+             <p><code>{'IF(AND(${active}, ${amount} >= 100), "Priority", "Standard")'}</code> combines multiple conditions. OR and NOT also work.</p>
++            <p>For several outcomes, use <code>{'IFS(${qty} >= 10, "Bulk", ${qty} >= 5, "Medium", TRUE, "Small")'}</code> or <code>{'SWITCH(${code}, "A", "West", "B", "East", "Other")'}</code>. Enter the rule as plain text without a leading equals sign.</p>
+           </details>
+           {!jiraSeed && <details>
+             <summary>Send individual records or batches</summary>
+             <p>Try “Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.” Omit the batch phrase for one send per item.</p>
+-            <p>For mapped messages, use the target array path. You can also put Collection and Batch Size in a Delivery Plan worksheet with one data row.</p>
++            <p>For mapped messages, use the target array path. You can also put Collection and Batch Size in a Delivery Plan worksheet with one data row. Combine it with Destinations to send each batch to every listed queue or topic before starting the next batch.</p>
+             <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+               setRequirement("Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.");
+               setPreview(null); setError("");
+--- a/docs/JIRA_STORY.md
++++ b/docs/JIRA_STORY.md
+@@ -12,7 +12,27 @@
+ Retry publication twice.
+ ```
+ 
+-One sentence also works. Try “Send to Kafka topic orders.out, GCP Pub/Sub topic audit and Kafka topic archive.” Choose up to 32 distinct destinations from Kafka and Pub/Sub topics, EMS queues or topics, JMS queues and RabbitMQ queues. Use a broker name for each destination. Use letters, numbers, hyphens and underscores with dots between segments. Use a separate design for conditional routing or per-item delivery.
++One sentence also works. Try “Send to Kafka topic orders.out, GCP Pub/Sub topic audit and Kafka topic archive.” Choose up to 32 distinct destinations from Kafka and Pub/Sub topics, EMS queues or topics, JMS queues and RabbitMQ queues. Use a broker name for each destination. Use letters, numbers, hyphens and underscores with dots between segments. Use a separate design for conditional routing.
++
++### Build an ordered batch integration from Excel
++
++Upload the source and target samples and the mapping workbook. Select the mapping worksheet. AI Build reads the following additional sheets automatically in the selected workbook.
++
++1. In **Destinations**, add a **Transport** and a **Destination** column. Fill one row per send in delivery order. For example, use `Kafka topic` with `orders.out`, then `GCP Pub/Sub topic` with `audit`. Keep this list in one workbook. An explicit list in your requirement must match the sheet.
++2. In **Delivery Plan**, set **Collection** to `shipment.items` and **Batch Size** to `2` on one data row. This example uses a structured target array. A size of 1 sends individual records. Omit the sheet to send the whole document unless the prompt specifies batching.
++3. Enter “Receive JSON from Kafka topic orders.in. Parse JSON. Transform the source document using the mapping workbook.” Alternatively, specify delivery in the prompt with “Publish each item in shipment.items in batches of 2 to Kafka topic orders.out and GCP Pub/Sub topic audit.”
++
++Enter each transformation as text in the **Transformation Rule** column without a leading equals sign. Use the repeated source and target field paths in **Source** and **Target**.
++
++| Source | Target | Transformation Rule |
++| --- | --- | --- |
++| lines.qty | shipment.items.net | ROUND(${lines.qty} * ${lines.price}, 2) |
++| lines.qty | shipment.items.tier | IFS(${lines.qty} >= 4, "large", ${lines.qty} = 3, "medium", TRUE, "small") |
++| lines.code | shipment.items.region | SWITCH(${lines.code}, "A", "West", "B", "East", "Other") |
++
++IFS takes the first matching condition and requires a final TRUE fallback. SWITCH compares a source field with each case in order and requires a default result. Keep all results compatible with the target type. AI Build compiles the rules into editable DataCompose expressions.
++
++Run **AI Delivery checks** in MYPYUnit. For three records and a batch size of two, each destination receives the first two records before any destination receives the last record. An empty array skips all sends. A missing array or object in its place fails the flow. The generated checks exercise second-batch failures per destination when retries are disabled.
+ 
+ Inspect **Publication** in the preview. The steps run in order and reuse the transformed message, including any workbook mappings. Repeated brokers reuse a connection. Review each connection and watch for a warning if a sender points back to the source. A failed send stops subsequent delivery and bypasses the normal source confirmation. A retry of the whole source message can repeat earlier successful sends. Use a stable message ID and deduplicate at each receiver when required.
+ 

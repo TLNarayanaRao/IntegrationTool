@@ -5846,6 +5846,9 @@ type AISampleResult = ({ status: "passed"; expectedMatched?: boolean } & AISampl
   { status: "failed"; message: string; actual?: AISampleOutput; outcome?: AIRuleOutcome; reason?: string };
 
 type AIProposal = {
+  databaseBindings?: string[];
+  selectedDatabase?: string;
+  verification?: {status: string; passed: number; attempted: number; total: number; issues: string[]; adjustments: string[]};
   scope: "task" | "project";
   provider: string;
   summary: string;
@@ -5934,7 +5937,13 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   const savedResources = replacingProject ? current.resources.filter(item => item.library_origin) : current.resources;
   const savedSchemas = replacingProject ? current.schemas.filter(item => item.library_origin) : current.schemas;
   const savedTasks = replacingProject ? current.tasks.filter(item => item.library_origin) : current.tasks;
-  const resources = mergeAssets(savedResources, generated.resources || [], resourceIds);
+  const bindings = new Set(proposal.selectedDatabase ? proposal.databaseBindings : []);
+  const resources = mergeAssets(savedResources, (generated.resources || []).filter(item => !bindings.has(item.id)), resourceIds);
+  if (proposal.selectedDatabase) {
+    if (!savedResources.some(r => r.id === proposal.selectedDatabase && r.type === "jdbc") || !bindings.size)
+      throw new Error("Select an existing JDBC connection and generate the design again.");
+    bindings.forEach(id => resourceIds.set(id, proposal.selectedDatabase!));
+  }
   const schemaCandidates = reuseAiDraftSchemas(savedSchemas, generated.schemas || [], schemaIds);
   const schemas = mergeAssets(savedSchemas, schemaCandidates, schemaIds, true);
   const rebind = (value: any, field = ""): any => {
@@ -5967,14 +5976,24 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
     if (added[0].id !== task.id) throw new Error("An existing task conflicts with the Router identity. Choose Add Tasks instead.");
     added[0].name = task.name;
   }
-  const nextTasks = normalizeProject({ ...current, tasks: added, active_task_id: added[0].id }).tasks;
+  const shared_variables = [...(current.shared_variables || [])];
+  for (const variable of generated.shared_variables || []) {
+    const prior = shared_variables.find(v => v.id === variable.id || (v.scope === variable.scope && v.name === variable.name));
+    if (!prior) shared_variables.push(variable);
+    else if (prior.id !== variable.id || prior.name !== variable.name || prior.scope !== variable.scope ||
+      (prior.data_type || "any") !== (variable.data_type || "any") || prior.schema_id) {
+      throw new Error(`Resolve the conflicting shared variable ${variable.name} before applying this design.`);
+    }
+  }
+  const nextTasks = normalizeProject({ ...current, shared_variables, tasks: added, active_task_id: added[0].id }).tasks;
   const properties = Object.fromEntries(Object.entries(current.properties).map(([env, existing]) => {
     const rows = [...existing];
     for (const row of generated.properties?.[env] ?? generated.properties?.local ?? []) {
-      if (!row.key.startsWith("publication.retry")) continue;
+      if (!row.key.startsWith("publication.retry") && !row.key.startsWith("integration.")) continue;
       const previous = existing.find(item => item.key === row.key);
+      if (previous && row.key.startsWith("integration.") && row.value === "" && previous.data_type === row.data_type) continue;
       if (previous && (previous.value !== row.value || previous.data_type !== row.data_type)) {
-        throw new Error(`Review the existing ${row.key} property in ${env} before applying different retry defaults.`);
+        throw new Error(`Review the existing ${row.key} property in ${env} before applying different defaults.`);
       }
       if (!previous) rows.push(row);
     }
@@ -5982,6 +6001,7 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   }));
   const candidate: Project = {
     ...current,
+    shared_variables,
     properties,
     ...(replacingProject ? {
       name: activityReferenceName(generated.name || current.name),
@@ -6071,6 +6091,57 @@ function NewAIProjectBuilder({ seed, onClose, onCreate }: {
     createTemplate={seed ? undefined : (project, name) => onCreate({ ...project, name }, "the MINA template")}/>;
 }
 
+function PublicationBuilder({busy, text, update}: {busy: boolean; text: string; update: (value: string) => void}) {
+  const [broker, setBroker] = useState("Kafka topic");
+  const [address, setAddress] = useState("");
+  const [key, setKey] = useState("");
+  const [days, setDays] = useState("7");
+  const [store, setStore] = useState("SQLite");
+  const directive = `Prevent duplicates by ${key.trim()} for ${days} days using ${store}.`;
+  const protectedText = [text.trimEnd(), directive].filter(Boolean).join("\n");
+  const validPolicy = /^[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*$/.test(key.trim()) &&
+    /^[1-9]\d{0,2}$/.test(days) && Number(days) <= 365;
+  const name = address.trim();
+  const next = [text.trimEnd(), `Send to ${broker} ${name}.`].filter(Boolean).join("\n");
+  const invalid = !/^[\w-]+(?:\.[\w-]+)*$/.test(name);
+  return <><details>
+    <summary>Send to multiple queues or topics</summary>
+    <p>Add destinations in delivery order or include a <b>Destinations</b> sheet in the selected workbook. Put the destination type shown below in <b>Transport</b> and its name in <b>Destination</b>. If you specify both lists, their order must match.</p>
+    <label>Destination type
+      <select disabled={busy} value={broker} onChange={e => setBroker(e.target.value)}>
+        {["Kafka topic", "GCP Pub/Sub topic", "EMS queue", "EMS topic", "JMS queue", "RabbitMQ queue"].map(option =>
+          <option key={option}>{option}</option>)}
+      </select>
+    </label>
+    <label>Queue or topic name
+      <input disabled={busy} value={address} placeholder="orders.audit" onChange={e => setAddress(e.target.value)}/>
+    </label>
+    {name && invalid && <p role="alert">Use letters, numbers, underscores or hyphens, with dots between segments.</p>}
+    {next.length > 20000 && <p role="alert">Shorten the requirement before adding another destination.</p>}
+    <button type="button" disabled={busy || invalid || next.length > 20000} onClick={() => {
+      update(next); setAddress("");
+    }}>Add to requirement</button>
+    <button type="button" disabled={busy || !!text.trim()} onClick={() => update(
+      "Receive JSON from Kafka topic orders.in. Parse JSON.\nSend to Kafka topic orders.out.\nSend to GCP Pub/Sub topic audit.\nSend to Kafka topic archive.\nRetry publication twice."
+    )}>Use example in empty prompt</button>
+    <p>A failed send stops later sends. To skip completed sends on redelivery, add duplicate prevention below.</p>
+  </details>
+  <details>
+    <summary>Prevent duplicates and resume delivery</summary>
+    <p>Use a stable ID from the parsed request. Choose a different ID for each legitimate event. All ordered queue or topic sends share one progress record.</p>
+    <label>Request field<input disabled={busy} placeholder="order.id" value={key} onChange={e => setKey(e.target.value)}/></label>
+    <label>Keep progress for 1–365 days<input disabled={busy} type="number" min={1} max={365} value={days} onChange={e => setDays(e.target.value)}/></label>
+    <label>Progress storage<select disabled={busy} value={store} onChange={e => setStore(e.target.value)}>
+      <option value="SQLite">SQLite · one machine</option>
+      <option value="PostgreSQL">PostgreSQL · shared workers</option>
+    </select></label>
+    {store === "PostgreSQL" && <p>Set MINA_MESSAGE_STATE_POSTGRES_DSN on each worker before running.</p>}
+    <button type="button" disabled={busy || !validPolicy || protectedText.length > 20000 || /\bprevent duplicates? by\b/i.test(text)}
+      onClick={() => update(protectedText)}>Add recovery to requirement</button>
+    <p>After adding the rule, edit it in the requirement. A broker may accept a message before progress is saved, so receivers should also check for duplicates.</p>
+  </details></>;
+}
+
 function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onApply, createTemplate, jiraSeed, onReviewFlow }: {
   currentTask: Task;
   project: Project;
@@ -6089,6 +6160,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const templateMode = buildMethod === "template";
   const name = studioObjectName(projectName);
   const [requirement, setRequirement] = useState(jiraSeed?.story ?? "");
+  const [database, setDatabase] = useState("");
   const [scope, setScope] = useState<AIProjectDraft["scope"]>(newProject ? "project" : "append");
   const [destination, setDestination] = useState(packagePath(currentTask.package_path));
   const [generated, setPreview] = useState<{ proposal: AIProposal; draft: AIProjectDraft; base: Project } | null>(null);
@@ -6190,7 +6262,29 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           expected_outcome: outcome, expected: !outcome && expected ?
             { format: /\.xml$/i.test(expected.name) ? "xml" : "json", content: await expected.text() } : undefined };
       }));
-      const inputs = { scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
+      let database_tables: Record<string, string[]> | undefined;
+      if (database && scope === "append") {
+        const resource = project.resources.find(r => r.id === database && r.type === "jdbc");
+        if (!resource) throw new Error("Select an available JDBC connection.");
+        const values = new Map(project.properties[project.active_environment]?.map(p => [p.key, p.value]));
+        const config = Object.fromEntries(Object.entries(resource.config).map(([k,v]) => {
+          const ref = typeof v === "string" && v.match(/^\$\{properties\.([^}]+)\}$/);
+          if (ref && !values.has(ref[1])) throw new Error("Missing environment property " + ref[1]);
+          return [k, ref ? values.get(ref[1]) : v];
+        }));
+        const meta = await fetch("/api/jdbc/metadata", {method:"POST", signal:controller.signal,
+          headers:{"content-type":"application/json"}, body:JSON.stringify({resource:{...resource,config}})});
+        if (!meta.ok) throw new Error("Schema discovery failed. Test the JDBC connection and check metadata permissions.");
+        const {tables} = await meta.json();
+        if (!tables?.length || tables.length > 2000) throw new Error("Select a schema with 1–2,000 visible tables and views.");
+        const catalog = new Map<string,string[]>();
+        for (const table of tables) {
+          if (catalog.has(table.name)) throw new Error("Duplicate table names. Restrict the connection to one schema.");
+          catalog.set(table.name,table.columns.map((c:{name:string})=>c.name));
+        }
+        database_tables = Object.fromEntries(catalog);
+      }
+      const inputs = { database_tables, scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
           ...(!jiraSeed && {router_framework: true}),
           current_task: scope === "task" ? currentTask : undefined, samples,
           design_file_roles: sourceSchema || hasWorkbooks ? {
@@ -6210,6 +6304,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "AI Build could not generate a design.");
       if (!result.project?.tasks?.length) throw new Error(result.summary || "The requirements did not produce a design.");
       const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
+      if (database_tables) output.selectedDatabase = database;
       const draft = prepare(output, scope, destination);
       if (newProject) draft.project.name = name;
       setPreview({ proposal: output, draft, base: project });
@@ -6348,6 +6443,51 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
           <details>
+            <summary>Plan variables, lookups and authenticated HTTPS calls</summary>
+            <p>Describe each step on its own line. Use Main for task variables, job scope for values shared between tasks and application scope only for values shared across jobs.</p>
+            <p>Supply credentials in environment properties after generation. OAuth uses the HTTP token cache. Never paste a client secret or token into the prompt.</p>
+            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+              setRequirement([
+                "Receive JSON from Kafka topic orders.in. Parse JSON.",
+                "Set task variable orderId from request.orderId.",
+                "Set job shared variable trackingId from correlationId.",
+                "Get job variable trackingId in Publication.",
+                "FetchCustomer: GET https://customers.example.org/customers/{customerId}",
+                "CheckInventory: SELECT qty FROM inventory WHERE sku = :sku",
+                "Obtain an OAuth2 client credentials token from https://auth.example.org/token.",
+                "POST https://orders.example.org/orders"
+              ].join("\n")); setPreview(null); setError("");
+            }}>Use example in empty prompt</button>
+          </details>
+          {scope === "append" && <label>Discover database schema
+            <select disabled={busy} value={database} onChange={e=>{setDatabase(e.target.value);setPreview(null);setError("");}}>
+              <option value="">Off · generate connections separately</option>
+              {project.resources.filter(r=>r.type==="jdbc").map(r=><option key={r.id} value={r.id}>{r.package_path || "Default"} / {r.name}</option>)}
+            </select>
+            <small>When you generate, Studio reads table and column names and reuses this connection for named database steps. Use Find for lookups.</small>
+          </label>}
+          <details>
+            <summary>Schedule dependent lookups and handle missing records</summary>
+            <p>Let AI Build group independent reads. Only the specified HTTP status uses the sample fallback. Review the business value before running.</p>
+            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+              setRequirement("Receive JSON from Kafka topic orders.in.\nGetQuote: GET https://integration.example.org/quote/{enrichment.Inventory.qty}\nGetTax: GET https://integration.example.org/tax/{enrichment.Customer.state}\nCustomer: GET https://integration.example.org/customers/{customerId}\nInventory: GET https://integration.example.org/inventory/{sku}\nAutomatically parallelize independent lookups with concurrency 2.\nOn Customer HTTP 404 return JSON {\"state\":\"AZ\"}\nPOST https://integration.example.org/orders");
+              setPreview(null); setError("");
+            }}>Use automatic scheduling example</button>
+          </details>
+          <details>
+            <summary>Run parallel lookups with custom login and recovery</summary>
+            <p>Pass an earlier result into a URI or SQL parameter with <code>Use CheckInventory.rows.0.qty as GetQuote.quantity</code>. Review the generated order under Planning decisions.</p>
+            <p>For alternate login responses add <code>Authentication script: fallback data.alternate | trim | remove-prefix Session</code> on a separate line.</p>
+            <p>Use independent GET, HEAD or SELECT steps. Review the generated SQL and supply the login credentials in environment properties before running.</p>
+            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+              setRequirement("Receive JSON from Kafka topic orders.in.\nGetQuote: GET https://integration.example.org/quote/{quantity}/{request.customerId}\nUse checkInventory.rows.0.qty as GetQuote.quantity.\nFetchCustomer: GET https://integration.example.org/customers/{customerId}\nCheckInventory: Find inventory.sku, total of inventory.qty as qty, rank by inventory.sku as ranking from inventory join sites on inventory.siteId equals sites.id where inventory.sku equals request.sku and sites.region equals request.region order by qty descending limit 5\nRun FetchCustomer and CheckInventory in parallel.\nCustom authentication: POST https://integration.example.org/login with JSON fields user and password, token from data.session, expiry from data.ttl, send in X-Session for FetchCustomer.\nAutomatically recover transient read errors.\nReserveStock: POST https://integration.example.org/reserve/{enrichment.CheckInventory.rows.0.qty}\nNotify: POST https://integration.example.org/notify\nIf ${enrichment.CheckInventory.rows.0.qty} > 5 call ReserveStock otherwise call Notify.\nPOST https://integration.example.org/orders\nAuthentication script: fallback data.alternate | trim | remove-prefix Session");
+              setPreview(null); setError("");
+            }}>Use parallel lookup example</button>
+          </details>
+          <PublicationBuilder busy={busy} text={requirement} update={value => {
+            setRequirement(value); setPreview(null); setError("");
+          }}/>
+          <details>
             <summary>Skip requests using a filter or Excel worksheet</summary>
             <p>Try <code>If orders.orderitem.qty=0 skip that request and end the flow.</code> A match on any item filters the entire request. Select the source JSON, XML or XSD. A target schema is optional for filters alone.</p>
             <p>In an Excel worksheet named <b>Filters</b>, enter one rule per row under <b>Condition</b>, with an optional <b>Message</b>.</p>
@@ -6363,11 +6503,12 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <p>Add a worksheet named <b>Lookup Countries</b> with Key and Value headers. Format keys as text. Enter the following rules as plain text in the mapping worksheet.</p>
             <p><code>{'LOOKUP(UPPER(TRIM(${country})), "Countries", "Unknown")'}</code> uses a fallback. Omit the fallback to flag unknown codes.</p>
             <p><code>{'IF(AND(${active}, ${amount} >= 100), "Priority", "Standard")'}</code> combines multiple conditions. OR and NOT also work.</p>
+            <p>For several outcomes, use <code>{'IFS(${qty} >= 10, "Bulk", ${qty} >= 5, "Medium", TRUE, "Small")'}</code> or <code>{'SWITCH(${code}, "A", "West", "B", "East", "Other")'}</code>. Enter the rule as plain text without a leading equals sign.</p>
           </details>
           {!jiraSeed && <details>
             <summary>Send individual records or batches</summary>
             <p>Try “Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.” Omit the batch phrase for one send per item.</p>
-            <p>For mapped messages, use the target array path. You can also put Collection and Batch Size in a Delivery Plan worksheet with one data row.</p>
+            <p>For mapped messages, use the target array path. You can also put Collection and Batch Size in a Delivery Plan worksheet with one data row. Combine it with Destinations to send each batch to every listed queue or topic before starting the next batch.</p>
             <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
               setRequirement("Receive JSON from Kafka topic orders.in. Publish each item in orders in batches of 25 to GCP Pub/Sub topic orders.out.");
               setPreview(null); setError("");
@@ -6396,7 +6537,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <a href="/samples/ai-build-orders.xlsx" download>Download order mapping and filters</a>
           </details>}
           <label>Add design files
-            <small>Use JSON or XML examples, schemas, or Excel mapping workbooks.</small>
+            <small>Attach a source JSON, XML or XSD file to show parsed fields in subtasks. Add a target schema and workbook for field mappings.</small>
             <input type="file" multiple accept=".xsd,.xml,.json,.schema,.xlsx" disabled={busy} onChange={event => {
               addFiles(event.currentTarget, designFiles, files => {
                 setDesignFiles(files);
@@ -6529,6 +6670,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         {!templateMode && <section className="ai-preview" aria-live="polite">
           {preview ? <>
             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
+            {preview.proposal.verification && <details open>
+              <summary>Verification · {preview.proposal.verification.status}</summary>
+              <p>{preview.proposal.verification.passed} of {preview.proposal.verification.total} generated tests passed · {preview.proposal.verification.attempted} attempted with isolated dependencies. Live connections require separate checks.</p>
+              {!!preview.proposal.verification.issues.length && <ul>{preview.proposal.verification.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+            </details>}
             {!!preview.proposal.mappingReview?.length && <MappingReview rows={preview.proposal.mappingReview}/>}
             {preview.proposal.project.test_suites && <details open>
               <summary>Generated MYPYUnit tests</summary>
@@ -6545,6 +6691,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               {!!preview.proposal.activityReview.setup.length && <ul>{preview.proposal.activityReview.setup.map((item, index) => <li key={index}>
                 <b>{item.task} / {item.activity}</b> · {item.fields.join(", ")}
               </li>)}</ul>}
+            </details>}
+            {preview.proposal.databaseBindings?.length && <details open>
+              <summary>Discovered database · review SQL</summary>
+              {preview.draft.project.tasks.flatMap(t=>t.activities.filter(a=>a.type==="jdbc" && a.config.resourceId===preview.proposal.selectedDatabase).map(a=>
+                <p key={t.id+a.id}><b>{t.name}</b> <code style={{overflowWrap:"anywhere"}}>{String(a.config.sql)}</code></p>))}
             </details>}
             {!!preview.proposal.planningDecisions?.length && <details open>
               <summary>Planning decisions</summary>

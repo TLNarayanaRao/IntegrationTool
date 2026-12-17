@@ -473,8 +473,9 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
     if any('postgresql' in setting_values(config.get('reconciliationBackend')) for config in resources.get('trading_partner', [])):
         add('AS2 shared reconciliation', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
     if any(kind == 'basic' and operation.startswith('cdc_') for kind, operation in activity_pairs) or any(
-        'postgresql' in setting_values(activity.get('config', {}).get('stateBackend'))
-        for task in project.get('tasks', []) for activity in task.get('activities', []) if activity.get('type') == 'basic'
+        (activity.get('type') == 'basic' and 'postgresql' in setting_values(activity.get('config', {}).get('stateBackend')))
+        or (activity.get('config', {}).get('deliveryRecovery') or {}).get('stateBackend') == 'postgresql'
+        for task in project.get('tasks', []) for activity in task.get('activities', [])
     ):
         add('PostgreSQL state and change capture', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
     if any(kind in {'xml','json'} for kind,_ in activity_pairs):add('Data schema validation',['jsonschema','regex'],'python -m pip install jsonschema regex')
@@ -781,8 +782,13 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
             cfg = activity.get('config') or {}
             if activity['type'] == 'sap' and cfg.get('operation') == 'idoc_listener':
                 kinds.update(_sap_messaging_sources(cfg))
-    optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state'}
+    # The runtime's write-precondition branch is HTTP-only. HTTP transport
+    # still links its policy module transitively for every real HTTP client.
+    optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'http_policy', 'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state'}
     pending = {'runtime', 'models', 'mapper', 'time_utils'}
+    optional.add('delivery_recovery')
+    if any(a.get('config', {}).get('deliveryRecovery') for t in project.get('tasks', []) for a in t.get('activities', [])):
+        pending.add('delivery_recovery')
     pending.update(module for kind, module in ENGINE_CAPABILITY_MODULES.items() if kind in kinds)
     if any(activity['type'] == 'file' and (activity.get('config', {}).get('operation') or '').startswith('read_batch_')
            for task in project.get('tasks', []) for activity in task.get('activities', [])):
@@ -1079,6 +1085,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     files: dict[str, bytes] = {
         'application/__init__.py': (support / '__init__.py').read_bytes(),
         'application/diagnostics.py': (support / 'diagnostics.py').read_bytes(),
+        'application/deployment_values.py': (support / 'deployment_values.py').read_bytes(),
         'application/qualification.py': (support / 'qualification.py').read_bytes(),
         'application/runtime_heartbeat.py': (source_root / 'runtime_heartbeat.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(

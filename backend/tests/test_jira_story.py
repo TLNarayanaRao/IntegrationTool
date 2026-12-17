@@ -20,6 +20,20 @@ class JiraStories(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
+    def test_project_story_preserves_ordered_broker_list_and_flags_feedback(self):
+        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+            response = self.client.post('/api/ai/jira/design', json={
+                'scope': 'project', 'name': 'Dispatch',
+                'story': 'Receive JSON from Kafka topic orders.in. Parse JSON.\n'
+                         'Send to RabbitMQ queue audit.\nSend to JMS queue events.\n'
+                         'Send to Kafka topic orders.in.'})
+        self.assertEqual(response.status_code, 200, response.text[:300])
+        result = response.json()
+        pub = next(t for t in result['project']['tasks'] if t['name'] == 'Publication')
+        self.assertEqual([a['type'] for a in pub['activities'][1:-1]], ['amqp', 'jms', 'kafka'])
+        self.assertTrue(any('matches the source' in s for s in result['planningDecisions']))
+        self.assertIn('AI Failure checks', result['project']['test_suites'])
+
     def test_reads_one_issue_and_flattens_rich_description(self):
         async_client = httpx.AsyncClient
 

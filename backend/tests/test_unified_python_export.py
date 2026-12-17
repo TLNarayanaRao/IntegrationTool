@@ -118,6 +118,27 @@ assert 'bad-private-input' not in str(report)
 assert check_runtime('dev')['ready']
 """)
 
+    def test_deployment_worker_reads_bom_and_uses_engine_property_types(self):
+        from unittest.mock import patch
+        from app.models import Project
+        from run_deployment import apply_deployment_values
+        project = Project(id='types', name='Types', properties={'qa': [
+            dict(key='enabled', data_type='boolean', value=True),
+            dict(key='count', data_type='integer', value=0),
+            dict(key='data', data_type='json', value={})]})
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'settings.json'
+            path.write_text(json.dumps({'enabled': 'false', 'count': '3', 'data': '[1,2]'}), encoding='utf-8-sig')
+            with patch.dict(os.environ, {'MINA_SECRET_FILE': str(path), 'MINA_SECRET_VALUES': '{"count":"7"}'}):
+                apply_deployment_values(project, 'qa')
+                values = {v.key: v.value for v in project.properties['qa']}
+                self.assertIs(values['enabled'], False)
+                self.assertEqual((values['count'], values['data']), (7, [1, 2]))
+                os.environ['MINA_SECRET_VALUES'] = '{"enabled":"private-marker"}'
+                with self.assertRaises(ValueError) as error:
+                    apply_deployment_values(project, 'qa')
+                self.assertEqual(str(error.exception), 'Invalid boolean override for property enabled')
+
     def test_native_and_text_override_validation_matches_preflight(self):
         self.invoke('-c', """
 import json, os

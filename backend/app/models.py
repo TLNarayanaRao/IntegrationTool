@@ -361,6 +361,7 @@ class AIBuildInputs(BaseModel):
 
 
 class AIBuildRequest(AIBuildInputs):
+    database_tables: dict[str, list[str]] | None = Field(default=None, max_length=2000)
     router_framework: bool = False
     requirement: str = Field(min_length=10, max_length=20000)
     scope: Literal['task', 'project'] = 'task'

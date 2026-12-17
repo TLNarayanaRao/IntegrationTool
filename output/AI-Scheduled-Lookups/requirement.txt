@@ -1,0 +1,8 @@
+Receive JSON from Kafka topic orders.in.
+GetQuote: GET https://integration.example.org/quote/{enrichment.Inventory.qty}
+GetTax: GET https://integration.example.org/tax/{enrichment.Customer.state}
+Customer: GET https://integration.example.org/customers/{customerId}
+Inventory: GET https://integration.example.org/inventory/{sku}
+Automatically parallelize independent lookups with concurrency 2.
+On Customer HTTP 404 return JSON {"state":"AZ"}
+POST https://integration.example.org/orders

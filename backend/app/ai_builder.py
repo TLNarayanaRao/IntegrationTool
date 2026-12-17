@@ -296,13 +296,15 @@ def _review_subtask_calls(tasks):
         raise ValueError('The proposed design has cyclic subtask calls. Use a bounded iteration group for repetition.')
 
 
-def _review_proposal(proposal, *, model_generated=False):
+def _review_proposal(proposal, *, model_generated=False, planned=False):
     raw = proposal.get('project')
     if not isinstance(raw, dict):
         raise ValueError('The provider returned no project to review')
     if not isinstance(raw.get('tasks'), list) or not raw['tasks'] or (proposal['scope'] == 'task' and len(raw['tasks']) != 1):
         raise ValueError('The proposed design must contain a task for the selected scope')
     sections = ('name', 'description', 'tasks', 'resources', 'schemas', 'packaging')
+    if planned and not model_generated:
+        sections += ('shared_variables', 'properties')
     project = Project.model_validate({**{key: raw[key] for key in sections if key in raw}, 'id': 'ai-preview'})
     if model_generated:
         review_activities(project.tasks, model_generated=True, resources=project.resources if proposal['scope'] == 'project' else None)

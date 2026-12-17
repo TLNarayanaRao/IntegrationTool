@@ -522,7 +522,7 @@ AI Build **Add Tasks** and **Replace Project**, and Jira Story **New project**, 
 **Router**, **Main**, and five stage subtasks. Router owns the listener or Start,
 parses the request, calls Main, and handles confirmation or the response at the
 transport boundary. Main calls **Filters → Validation → Enrichment →
-Transformation → Publication**. Each stage receives the original parsed request.
+Transformation → Publication**. Publication starts with the output of Transformation.
 With source and target schemas attached, **Start → Configuration → Payload
 schema** shows the linked project schema and the fields exposed to mappings.
 Main, Filters, Validation, Enrichment, and Transformation receive the source

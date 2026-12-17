@@ -99,6 +99,8 @@ assert build_project().tasks[0] == expected
 import asyncio, os
 os.environ['MINA_ENVIRONMENT'] = 'qa'
 from application.tasks.task_0_main import run
+from application.engine.runtime import WorkflowRuntime
+WorkflowRuntime().close_application_senders('sample')
 async def check():
     for payload in (False, 0, '', []):
         result = await run(payload)
@@ -115,6 +117,11 @@ asyncio.run(check())
         project = self.project()
         project['resources'] = [dict(id='sap', type='sap', name='Unused SAP', config={})]
         self.assertEqual(self.modules(project), self.BASE)
+
+    def test_http_policy_is_linked_for_write_preconditions(self):
+        project = self.project('http')
+        project['tasks'][0]['activities'][0]['config'] = {'operation': 'write_precondition'}
+        self.assertTrue({'http_transport', 'http_policy'} <= self.modules(project))
 
     def test_mapping_sample_text_is_excluded_from_both_python_exports(self):
         project = self.project('mapper')
