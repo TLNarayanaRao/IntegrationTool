@@ -1,3 +1,4 @@
+import { studioEnvironmentEnabled } from "./studioObjectName";
 import { useEffect, useId, useMemo, useRef, useState, type SetStateAction } from "react";
 import { X } from "lucide-react";
 import ModalLayer from "./ModalLayer";
@@ -43,7 +44,7 @@ export default function ExecutionSetupDialog({ project, initialTask, initialMode
   const checkInput = useRef(checkSubtaskInput);
   checkInput.current = checkSubtaskInput;
   const [view, setView] = useState<"launch" | "readiness">("launch");
-  const environments = Object.keys(project.properties);
+  const environments = Object.keys(project.properties).filter(studioEnvironmentEnabled);
   const profile = environments.includes(environment) ? environment : environments[0] || "";
   const choices = useMemo(() => launchTaskChoices(project.tasks, setupMode), [project.tasks, setupMode]);
   const selectedTasks = useMemo(() => choices.filter(item => selectedIds.includes(item.id)), [choices, selectedIds]);

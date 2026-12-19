@@ -7,6 +7,7 @@ from .data_formats import DataFormats, json_from_xml, xml_from_value, xsd_shape
 from .faults import MinaFault
 from .mapper import flatten_schema
 from .schema_validation import schema_errors
+from .models import find_schema
 from .xsd_catalog import inherit_schema_selection, schema_selection
 
 
@@ -26,7 +27,7 @@ def configured_start_schema(project, task, start):
     contract = snapshot
     asset = None
     if schema_id:
-        asset = next((item for item in project.schemas if schema_id in (item.id, item.name)), None)
+        asset = find_schema(project.schemas, schema_id)
         if not asset:
             raise ValueError('The schema selected on Start was not found.')
         contract = inherit_schema_selection(asset.content, snapshot)

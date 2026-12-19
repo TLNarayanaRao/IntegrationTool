@@ -1,3 +1,4 @@
+import { studioEnvironmentEnabled } from "./studioObjectName";
 import {createContext, useContext, useEffect, useMemo, useState} from "react";
 import ModalLayer from "./ModalLayer";
 import {Entries} from "./LookupTableEditor";
@@ -7,9 +8,8 @@ type EntriesMap = Record<string,unknown>;
 export type Resources = Record<string,Record<string,EntriesMap>>;
 export const LookupContext = createContext<Record<string,EntriesMap>>({});
 export const useLookups = () => useContext(LookupContext);
-export function resolvedTables(project:Resources|undefined, library:Resources|undefined, profile:string, local?:Record<string,EntriesMap>) {
-  const all:Resources={...project,...library};
-  return {...Object.fromEntries(Object.entries(all).map(([name,layers])=>[name,{...layers["*"],...layers[profile]}])),...local};
+export function resolvedTables(project:Resources|undefined, profile:string, local?:Record<string,EntriesMap>) {
+  return {...Object.fromEntries(Object.entries(project || {}).map(([name,layers])=>[name,{...layers["*"],...layers[profile]}])),...local};
 }
 
 export default function LookupResources({project,save,close}:any) {
@@ -22,7 +22,6 @@ export default function LookupResources({project,save,close}:any) {
   },[]);
   const [tables,setTables]=useState<Resources>(project.lookup_tables || {});
   const [tasks,setTasks]=useState<any[]>(project.tasks);
-  const library:Resources=project.library_lookup_tables || {};
   const [layer,setLayer]=useState("*"), [draft,setDraft]=useState(""), [selected,setSelected]=useState("");
   const [message,notify]=useState(""),[busy,setBusy]=useState(false);
   const local=useMemo(()=>tasks.flatMap((t,ti)=>t.library_origin?[]:t.activities.flatMap((a:any,ai:number)=>
@@ -66,7 +65,7 @@ export default function LookupResources({project,save,close}:any) {
           <label>Lookup table<select value={active} onChange={e=>{setSelected(e.target.value);notify("")}}>{names.map(n=><option key={n}>{n}</option>)}</select></label>
           <label>Environment<select value={layer} onChange={e=>{setLayer(e.target.value);notify("")}}>
             <option value="*">All environments</option>
-            {Object.keys(project.properties).map(n=><option key={n} value={n}>{n} overrides</option>)}
+            {Object.keys(project.properties).filter(studioEnvironmentEnabled).map(n=><option key={n} value={n}>{n} overrides</option>)}
           </select></label>
           <button onClick={()=>{
             if(!window.confirm("Delete "+active+" and all overrides? Existing references will need updating."))return;
@@ -93,7 +92,7 @@ export default function LookupResources({project,save,close}:any) {
           <Entries name={name} table={entries} save={values=>{const next=structuredClone(tasks);next[ti].activities[ai].config.lookupTables[name]=values;setTasks(next)}}/>
         </details>)}
       </section>}
-      {!!Object.keys(library).length && <section><h3>Integration Libraries · read only</h3>{Object.keys(library).map(name=><details key={name}><summary>{name}</summary><pre>{JSON.stringify(library[name],null,2)}</pre></details>)}</section>}
+
     </fieldset></main>
     <footer><span role="status">{message}</span><button onClick={close}>Cancel</button><button className="primary" disabled={busy || !ready} onClick={()=>{
       if(new Blob([JSON.stringify(tables)]).size>8*1024*1024){notify("Project tables exceed 8 MiB.");return}

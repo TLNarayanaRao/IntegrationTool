@@ -3,6 +3,7 @@
 import atexit
 import json
 import sqlite3
+from collections import deque
 from contextlib import contextmanager
 from threading import RLock
 from types import SimpleNamespace
@@ -22,9 +23,17 @@ _database_path = None
 
 def retained_input(value):
     try:
-        encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-        if len(encoded.encode('utf-8')) <= INPUT_LIMIT:
-            return json.loads(encoded)
+        # Stop as soon as replay becomes ineligible. Avoid building two
+        # complete serialized copies of an oversized input on the event loop.
+        encoded = bytearray()
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        for piece in encoder.iterencode(value):
+            if len(encoded) + len(piece) > INPUT_LIMIT:
+                return _MISSING
+            encoded.extend(piece.encode('utf-8'))
+            if len(encoded) > INPUT_LIMIT:
+                return _MISSING
+        return json.loads(encoded)
     except (TypeError, ValueError, RecursionError):
         pass
     return _MISSING
@@ -114,19 +123,29 @@ def label_event(event, names):
 
 
 def failure_from(logs, names, status):
-    errors = [entry for entry in logs if entry.get('level') == 'ERROR' and
-              (entry.get('kind') == 'activity' or status == 'failed')]
-    for entry in sorted(errors, key=lambda item: (item.get('kind') == 'activity', bool(item.get('taskId'))), reverse=True):
+    # Prefer a visible activity to a generic error. Within the same rank
+    # surface the latest failure, not an earlier retry that recovered.
+    best = None
+    rank = None
+    for entry in logs:
+        activity = entry.get('kind') == 'activity'
+        if entry.get('level') != 'ERROR' or not (activity or status == 'failed'):
+            continue
+        task_id = entry.get('taskId')
         activity_id = entry.get('runtimeActivityId') or entry.get('activityId')
-        if entry.get('taskId') in names or not activity_id:
-            return label_event({'taskId': entry.get('taskId'), 'activityId': activity_id,
-                                'message': str(entry.get('message', 'Execution failed'))[:1000]}, names)
-    return None
+        if (task_id or activity_id) and task_id not in names:
+            continue
+        priority = (activity, bool(activity_id), bool(task_id), entry.get('time') or '')
+        if rank is None or priority >= rank:
+            rank = priority
+            best = {'taskId': task_id, 'activityId': activity_id, 'message': str(entry.get('message', 'Execution failed'))[:1000]}
+    return label_event(best, names) if best else None
 
 
 def save_run(project, task, environment, result, replay=None):
     names = labels(project)
-    path = []
+    retained = deque(maxlen=PATH_LIMIT)
+    count = 0
     for entry in sorted(result.logs, key=lambda item: item.get('time') or ''):
         task_id = entry.get('taskId')
         if task_id not in names or entry.get('kind') not in ('activity', 'trace', 'event', 'parallel'):
@@ -134,6 +153,11 @@ def save_run(project, task, environment, result, replay=None):
         kind = entry['kind']
         if kind == 'activity' and entry.get('durationMs') is None and result.status != 'stopped':
             continue
+        count += 1
+        retained.append(entry)
+    path = []
+    for entry in retained:
+        kind = entry['kind']
         event = {key: entry[key] for key in ('taskId', 'time', 'transitionId', 'transitionType', 'transitionLabel', 'targetActivityId', 'runId', 'durationMs') if key in entry}
         event.update(kind=kind, activityId=entry.get('runtimeActivityId') or entry.get('activityId'),
                      outcome='failed' if entry.get('level') == 'ERROR' else
@@ -141,7 +165,7 @@ def save_run(project, task, environment, result, replay=None):
         path.append(label_event(event, names))
     save(project.id, {'id': result.run_id, 'mode': 'run', 'status': result.status, 'taskId': task.id,
                       'taskName': task.name, 'environment': environment, 'startedAt': result.started_at,
-                      'endedAt': result.ended_at, 'failure': failure_from(result.logs, names, result.status)}, path, replay=replay)
+                      'endedAt': result.ended_at, 'failure': failure_from(result.logs, names, result.status)}, path, omitted=count - len(path), replay=replay)
 
 
 def save_stopped_run(project, task, environment, capture, replay):
@@ -156,10 +180,15 @@ def save_debug(state):
     trace = state['trace']
     keys = ('sequence', 'kind', 'taskId', 'activityId', 'targetActivityId', 'targetTaskId', 'transitionId', 'transitionType',
             'transitionLabel', 'threadId', 'targetThreadId', 'job', 'outcome', 'durationMs', 'elapsedMs', 'groups', 'reason')
-    path = [label_event({key: event[key] for key in keys if key in event}, names)
-            for event in trace.events if event['taskId'] in names]
+    retained = deque(maxlen=PATH_LIMIT)
+    visible_count = 0
+    for event in trace.events:
+        if event['taskId'] in names:
+            visible_count += 1
+            retained.append(event)
+    path = [label_event({key: event[key] for key in keys if key in event}, names) for event in retained]
     save(project.id, {'id': state['id'], 'mode': 'debug', 'status': state['status'],
                       'taskId': task_id, 'taskName': names.get(task_id, (task_id, {}))[0],
                       'environment': state['environment'], 'startedAt': trace.started_at, 'endedAt': log_timestamp(),
                       'traceDisabled': not trace.capture, 'failure': failure_from(state['logs'], names, state['status'])},
-         path, trace.sequence - len(trace.events), replay=None if state['listenerMode'] else state.get('historyReplay'))
+         path, trace.sequence - len(trace.events) + visible_count - len(retained), replay=None if state['listenerMode'] else state.get('historyReplay'))

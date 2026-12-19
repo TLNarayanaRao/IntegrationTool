@@ -122,6 +122,8 @@ def _validate_event(value):
         stamp = value['time']
         if not isinstance(stamp, str) or not re.fullmatch(r'\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:\d\d)', stamp):
             raise ValueError('CloudEvents time requires an RFC 3339 timestamp')
+        if stamp[-1] not in 'Zz' and (int(stamp[-5:-3]) > 23 or int(stamp[-2:]) > 59):
+            raise ValueError('Invalid CloudEvents time zone offset')
         datetime.fromisoformat(stamp.upper().replace('Z', '+00:00'))
     if 'data_base64' in value:
         if 'data' in value or not isinstance(value['data_base64'], str):
@@ -140,11 +142,18 @@ def execute(operation, config, payload):
         event = {'specversion': '1.0', 'id': str(uuid.uuid4()), **attributes}
         if config.get('contentBase64') is not None:
             event['data_base64'] = config['contentBase64']
+        elif isinstance(payload, (bytes, bytearray, memoryview)):
+            event['data_base64'] = base64.b64encode(bytes(payload)).decode('ascii')
         else:
             event['data'] = payload
         return _validate_event(event)
-    if isinstance(payload, str):
-        if len(payload.encode()) > 16 * 1024 * 1024:
+    if isinstance(payload, (str, bytes, bytearray, memoryview)):
+        if (len(payload.encode()) if isinstance(payload, str) else
+                payload.nbytes if isinstance(payload, memoryview) else len(payload)) > 16 * 1024 * 1024:
             raise ValueError('CloudEvent exceeds 16 MiB')
-        payload = json.loads(payload)
+        if not isinstance(payload, str):
+            payload = bytes(payload).decode('utf-8-sig')
+        def invalid_constant(token):
+            raise ValueError(f'Invalid JSON number in CloudEvent: {token}')
+        payload = json.loads(payload, parse_constant=invalid_constant)
     return _validate_event(payload)

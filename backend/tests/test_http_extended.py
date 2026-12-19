@@ -165,9 +165,7 @@ class HTTPExtendedLiveTests(unittest.IsolatedAsyncioTestCase):
             cert, private = Path(directory)/'cert.pem', Path(directory)/'key.pem'
             cert.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
             private.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
-            with socket.socket() as probe:
-                probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
-            server = {'httpVersion':'3','scheme':'https','host':'127.0.0.1','port':port,
+            server = {'httpVersion':'3','scheme':'https','host':'127.0.0.1','port':0,
                       'certificateFile':str(cert),'privateKeyFile':str(private),'minimumQtpThreads':1}
             from app.http_messages import response_message
             async def echo(_, payload):
@@ -175,8 +173,22 @@ class HTTPExtendedLiveTests(unittest.IsolatedAsyncioTestCase):
                     'httpVersion':payload['headers'].get('x-response-version','3'),
                     'reasonPhrase':payload['headers'].get('x-reason','')}}})
             routes = [(None, server, {'path': '/echo', 'methods': 'POST'})]
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as blocked:
-                blocked.bind(('127.0.0.1', port))
+            # TCP and UDP have different port reservations on Windows. Keep the
+            # selected UDP port bound through the intentional startup failure.
+            for attempt in range(20):
+                blocked = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    blocked.bind(('127.0.0.1', 0))
+                    port = blocked.getsockname()[1]
+                    with socket.socket() as probe:
+                        probe.bind(('127.0.0.1', port))
+                    break
+                except OSError:
+                    blocked.close()
+                    if attempt == 19:
+                        raise
+            with blocked:
+                server['port'] = port
                 failed_ready = asyncio.Event()
                 with self.assertRaises(OSError):
                     await asyncio.wait_for(serve(routes, echo, failed_ready), 5)

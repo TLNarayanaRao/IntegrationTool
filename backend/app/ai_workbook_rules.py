@@ -13,6 +13,56 @@ FORMULA_FUNCTIONS = {
 }
 
 
+def inline_lookups(text):
+    """Remove local reference data before planning or calling a provider."""
+    def pairs(rows):
+        result = {}
+        for key, value in rows:
+            if not key.strip() or key in result:
+                raise ValueError('Use unique nonblank keys.')
+            result[key] = value
+        return result
+
+    tables, lines = {}, []
+    for index, line in enumerate(text.splitlines(), 1):
+        match = re.fullmatch(r'\s*lookup table\s+([A-Za-z_][A-Za-z0-9_.-]{0,119})'
+                             r'(?:\s+for\s+([\w*-]+))?\s*:\s*(.*?)\s*', line, re.I)
+        if not match:
+            lines.append(line)
+            continue
+        name, profile, raw = match.groups()
+        profile = (profile or '*').lower()
+        profile = {'prod':'production', 'all':'*'}.get(profile, profile)
+        try:
+            if profile not in ('*','local','dev','qa','pre','production'):
+                raise ValueError('Unknown lookup environment.')
+            values = json.loads(raw, object_pairs_hook=pairs)
+            if not isinstance(values, dict) or not 1 <= len(values) <= 5000:
+                raise ValueError('Provide a JSON object with 1 to 5,000 entries.')
+            layers, kind = tables.get(name, ({}, None))
+            if profile in layers:
+                raise ValueError('Duplicate table and environment.')
+            for value in values.values():
+                result = lookup_kind(value)
+                if not result or (kind and result != kind):
+                    raise ValueError('Use one consistent text, number or boolean value type.')
+                kind = result
+            layers[profile] = values
+            tables[name] = (layers, kind)
+        except (ValueError, RecursionError, OverflowError) as exc:
+            raise ValueError(f'Requirement line {index}, lookup table {name}: {exc}') from exc
+        lines.append('')
+    for layers, _ in tables.values():
+        layers.setdefault('*', {})
+    return '\n'.join(lines), tables
+
+
+def lookup_kind(value):
+    if type(value) in (int, float):
+        return 'number' if math.isfinite(value) and abs(value) <= 9007199254740991 else None
+    return {str:'string', bool:'boolean'}.get(type(value))
+
+
 def lookup_sheet_name(title):
     match = re.fullmatch(r'lookup[ -]+([a-z_][\w.-]*)', title.strip(), re.I)
     return match[1] if match else None
@@ -22,30 +72,58 @@ def read_lookup_sheet(sheet, tables):
     name = lookup_sheet_name(sheet.title)
     if name in tables:
         raise ValueError(f'Duplicate lookup table {name}. Use distinct names across workbooks.')
-    if (sheet.max_row or 0) > 5001 or (sheet.max_column or 0) > 2:
-        raise ValueError(f'{sheet.title}: use only Key and Value columns and up to 5,000 entries.')
-    rows = sheet.iter_rows(max_row=5002, max_col=2)
-    if [str(c.value).strip().lower() for c in next(rows, ())] != ['key', 'value']:
-        raise ValueError(f'{sheet.title} row 1 needs Key and Value headers.')
-    table, kind = {}, None
-    for index, (key, value) in enumerate(rows, 2):
-        if key.value is None and value.value is None:
+    if (sheet.max_row or 0) > 5001 or (sheet.max_column or 0) > 3:
+        raise ValueError(f'{sheet.title}: use Key, Value and optional Environment columns and up to 5,000 entries.')
+    rows = sheet.iter_rows(max_row=5002, max_col=3)
+    headers = [str(c.value or '').strip().lower() for c in next(rows, ())]
+    if headers not in (['key', 'value', ''], ['key', 'value', 'environment']):
+        raise ValueError(f'{sheet.title} row 1 needs Key and Value headers and optionally Environment.')
+    layers, kind = {'*': {}}, None
+    for index, (key, value, profile) in enumerate(rows, 2):
+        if key.value is None and value.value is None and profile.value is None:
             continue
         label = f'{sheet.title} row {index}'
         if index > 5001 or key.data_type in ('f', 'e') or value.data_type in ('f', 'e'):
             raise ValueError(f'{label}: use literal cells within 5,000 rows.')
         if not isinstance(key.value, str) or not key.value.strip():
             raise ValueError(f'{label}: format the key as text to preserve leading zeros.')
+        environment = '*' if profile.value is None else str(profile.value).strip().lower()
+        environment = {'prod':'production','all':'*','':'*'}.get(environment, environment)
+        if (profile.value is not None and not headers[2]) or environment not in ('*','local','dev','qa','pre','production'):
+            raise ValueError(f'{label}: use the Environment column with *, local, dev, qa, pre or production.')
+        table = layers.setdefault(environment, {})
         if key.value in table:
             raise ValueError(f'{label}: duplicate key in {name}.')
-        result = {str: 'string', int: 'number', float: 'number', bool: 'boolean'}.get(type(value.value))
-        if not result or (kind and kind != result) or (result == 'number' and not math.isfinite(value.value)):
+        result = lookup_kind(value.value)
+        if not result or (kind and kind != result):
             raise ValueError(f'{label}: use one consistent value type without blanks.')
         kind = result
         table[key.value] = value.value
-    if not table:
+    if kind is None:
         raise ValueError(f'{sheet.title}: add at least one lookup entry.')
-    tables[name] = (table, kind)
+    tables[name] = (layers, kind)
+
+
+def lookup_instruction(rule, source):
+    """Translate a field instruction into the same checked expression as a workbook formula."""
+    match = re.fullmatch(
+        r'(?:look\s*up(?:\s+(?:the\s+)?(?:value|code))?\s+(?:in|from)|(?:use\s+)?lookup\s+table)'
+        r'\s+(?:the\s+)?(?:lookup\s+table\s+)?["\x60]?([A-Za-z_][A-Za-z0-9_.-]*?)["\x60]?'
+        r'(?:\s*,?\s+(?:otherwise|or|if missing|if not found)\s+(?:(?:return|use|default to)\s+)?(.+?))?\.?',
+        rule.strip(), re.I)
+    if not match:
+        return rule
+    fallback = match[2]
+    args = ['${' + source + '}', json.dumps(match[1])]
+    if fallback and fallback.lower() not in ('fail', 'raise an error'):
+        try:
+            value = json.loads(fallback)
+        except ValueError:
+            value = fallback
+        if type(value) not in (str, bool, float, int) or (type(value) is float and not math.isfinite(value)):
+            raise ValueError('Use a text, boolean or numeric lookup fallback.')
+        args.append(json.dumps(value, ensure_ascii=False))
+    return 'LOOKUP(' + ', '.join(args) + ')'
 
 
 def workbook_expression(text, resolve, primary, target_type, *, tables=None, used_tables=None):

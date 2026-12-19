@@ -17,12 +17,24 @@ test('AI Router accepts structured business keys and both Pub/Sub acknowledgemen
  const validation=await readFile(new URL('../src/mappingValidation.ts',import.meta.url),'utf8');
  const {validateMapping}=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(validation,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
  const subscriber=context.activityContract({type:'pubsub',config:{operation:'subscribe'}});
+ for(const field of ['sourceTopic','subscription'])assert.ok(subscriber.configuration.some(item=>item.key===field));
  const paths=subscriber.output.map(field=>'Pub-Sub-Subscriber.'+field.key);
  for(const name of ['AckID','ackId'])assert.equal(validateMapping('${Pub-Sub-Subscriber.'+name+'}','string',paths),'');
  assert.match(validateMapping('${Pub-Sub-Subscriber.invalid}','string',paths),/Source field not found/);
  const payload=context.activityContract({type:'log',config:{operation:'write'}}).input.find(field=>field.key==='payload');
  assert.equal(validateMapping(JSON.stringify({'Order.order_id':'${Parse-Source-AI.structuredDocument.Order.order_id}'}),payload.type,paths),'');
  assert.ok(validateMapping('unquoted text',payload.type,paths));
+});
+test('Check Control Totals exposes batch inputs, routing and diagnostics',()=>{
+ const node={type:'basic',config:{operation:'control_totals'}};
+ const contract=context.activityContract(node);
+ const keys=fields=>Array.from(fields,item=>item.key);
+ assert.deepEqual(keys(contract.configuration),['amountPath','onMismatch']);
+ assert.equal(contract.input.find(field=>field.key==='records').required,true);
+ const inputs=keys(context.runtimeMappableInputs(node,contract));
+ for(const field of ['records','expectedCount','expectedTotal','tolerance'])assert.ok(inputs.includes(field));
+ assert.deepEqual(keys(contract.output),['valid','actualCount','actualTotal','difference','reason','errors']);
+ assert.equal(contract.errors[0].type,'ControlTotalError');
 });
 test('parse and render defaults are configurable alongside dynamic Input overrides',()=>{
  for(const [type,operation,key] of [

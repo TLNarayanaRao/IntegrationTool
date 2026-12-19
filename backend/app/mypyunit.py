@@ -234,6 +234,12 @@ class Probes:
             )) and all(Probes.inline_json_contract(config.get(key))
                        for key in ('targetSchemaText', 'targetSchema', 'sourceSchemaText', 'sourceSchema'))
                     and set(inputs) <= {'source', 'payload'})
+        if kind == 'basic' and config.get('operation') == 'join_records':
+            return set(inputs) <= {'records', 'referenceRows', 'recordKey', 'referenceKey', 'joinMode'}
+        if kind == 'basic' and config.get('operation') == 'compare_records':
+            return set(inputs) <= {'previousRows', 'currentRows', 'recordKey'}
+        if kind == 'basic' and config.get('operation') == 'control_totals':
+            return set(inputs) <= {'records','expectedCount','expectedTotal','amountPath','tolerance','onMismatch'}
         if kind == 'call_task':
             return not config.get('spawn') and 'spawn' not in inputs
         return kind in {'start', 'end', 'catch', 'throw', 'rethrow', 'log'}

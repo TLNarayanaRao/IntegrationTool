@@ -139,8 +139,8 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
   const sourceList = useId();
   const targetList = useId();
   const bindingInput = useRef<HTMLInputElement>(null);
-  const selectedSource = schemas.find((schema: any) => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
-  const selectedTarget = schemas.find((schema: any) => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
+  const selectedSource = (schemas.find((schema: any) => schema.id === config.sourceSchemaId) ?? schemas.find((schema: any) => schema.name === config.sourceSchemaId));
+  const selectedTarget = (schemas.find((schema: any) => schema.id === config.targetSchemaId) ?? schemas.find((schema: any) => schema.name === config.targetSchemaId));
   const [sourceId, setSourceId] = useState(selectedSource?.id || config.sourceSchemaId || "inline"),
     [targetId, setTargetId] = useState(selectedTarget?.id || config.targetSchemaId || "inline");
   const [sourceText, setSourceText] = useState((selectedSource ? selectedSchemaText(selectedSource.content,config.sourceSchemaText) : "") || config.sourceSchemaText || schemaText(config.sourceSchema));
@@ -181,7 +181,7 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     toolkitConfig.onMappingError,toolkitConfig.maxExecutionMs,toolkitConfig.maxIterations,toolkitConfig.maxOutputSizeKb,customFunctions]);
   useEffect(()=>()=>previewRequest.current?.abort(),[]);
   const assetPath = (id: string) => {
-    const asset = id === "inline" ? undefined : schemas.find((item: any) => item.id === id || item.name === id);
+    const asset = id === "inline" ? undefined : (schemas.find((item: any) => item.id === id) ?? schemas.find((item: any) => item.name === id));
     return asset?.source_path || asset?.name || "";
   };
   const sourceSchemaPath = assetPath(sourceId) || toolkitConfig.xmlSourceSchemaPath || "", targetSchemaPath = assetPath(targetId) || toolkitConfig.xmlTargetSchemaPath || "";

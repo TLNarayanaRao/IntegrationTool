@@ -355,6 +355,76 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(self.client.put(endpoint,json=edit).json(),{'revision':3})
         self.assertEqual(self.client.get(endpoint).json()['tables']['Countries'],{})
 
+    def test_upload_preserves_independent_previous_version(self):
+        other = self.upload(package_bytes(version="1.2.3.previous")).json()
+        self.assertEqual(self.upload().status_code, 200)
+        self.assertTrue((main.stored_package_path(other) / "manifest.json").is_file())
+
+    def test_nested_manifests_are_not_deployments(self):
+        data = io.BytesIO(package_bytes())
+        with zipfile.ZipFile(data, "a") as archive:
+            archive.writestr("assets/manifest.json", '{"artifact":"embedded","version":"2"}')
+        self.assertEqual(self.upload(data.getvalue()).status_code, 200)
+        self.assertEqual([item["packageId"] for item in main.package_inventory()], ["orders:1.2.3"])
+
+    def test_failed_inventory_commit_restores_package(self):
+        original = self.upload().json()
+        write = main.write_json
+        def fail_index(path, value):
+            if path == main.PACKAGES_FILE:
+                raise OSError("Inventory write failed")
+            return write(path, value)
+        with patch.object(main, "write_json", side_effect=fail_index):
+            self.assertGreaterEqual(self.upload(package_bytes(target="cloud")).status_code, 400)
+        self.assertEqual(main.read_json(main.stored_package_path(original) / "manifest.json", {})["target"], "on-prem")
+        self.assertEqual(main.package_inventory()[0]["sha256"], original["sha256"])
+
+    def test_failed_delete_retains_package(self):
+        original = self.upload().json()
+        with patch.object(main, "write_json", side_effect=OSError("Inventory write failed")):
+            with self.assertRaises(OSError):
+                main._commit_package_change(main.stored_package_path(original), None, [])
+        self.assertTrue((main.stored_package_path(original) / "manifest.json").is_file())
+        self.assertEqual(main.package_inventory(), [original])
+
+    def test_legacy_package_replacement_keeps_original_storage(self):
+        root = main.PACKAGES_DIR / "orders" / "1.2.3"
+        with zipfile.ZipFile(io.BytesIO(package_bytes())) as archive:
+            archive.extractall(root)
+        first = main.package_inventory()
+        self.assertEqual(len(first), 1)
+        updated = self.upload(package_bytes(target="cloud")).json()
+        self.assertEqual(main.stored_package_path(updated), root)
+        self.assertEqual(main.read_json(root / "manifest.json", {})["target"], "cloud")
+        self.assertEqual(main.package_inventory(), [updated])
+
+    def test_package_storage_aliases_are_not_overwrites(self):
+        original = self.upload(package_bytes(version="1.0-QA")).json()
+        for version in ("1.0-qa", "1.0+QA"):
+            self.assertEqual(self.upload(package_bytes(version=version)).status_code, 409)
+        self.assertEqual(main.package_inventory(), [original])
+
+    def test_concurrent_uploads_preserve_inventory_and_history(self):
+        from concurrent.futures import ThreadPoolExecutor
+        versions = [f"1.0.{n}" for n in range(12)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda version: self.upload(package_bytes(version=version)), versions))
+        self.assertTrue(all(response.status_code == 200 for response in results))
+        self.assertCountEqual([item["version"] for item in main.read_json(main.PACKAGES_FILE, [])], versions)
+        self.assertEqual(len(main.read_json(main.REVISIONS_FILE, [])), len(versions))
+
+    def test_concurrent_revisions_after_history_trimming(self):
+        from concurrent.futures import ThreadPoolExecutor
+        main.write_json(main.REVISIONS_FILE, [{"assetType":"deployment", "assetId":"orders", "revision":517}])
+        def save(n):
+            main.audit("save", str(n))
+            return main.record_revision("deployment", "orders", "save", {"n":n}, actor="qa", team_id="orders")["revision"]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            self.assertCountEqual(pool.map(save, range(24)), range(518, 542))
+        self.assertEqual(len(main.read_json(main.REVISIONS_FILE, [])), 25)
+        self.assertCountEqual([item["target"] for item in main.read_json(main.AUDIT_FILE, []) if item["action"] == "save"],
+                              [str(n) for n in range(24)])
+
     def test_package_delete_blocks_deployments_then_removes_archive(self):
         package = self.upload().json()
         url = f"/api/packages/orders/1.2.3?teamId={package['teamId']}"
@@ -607,6 +677,11 @@ class AdministratorTests(unittest.TestCase):
         uploaded_b = self.client.post("/api/packages", headers=headers_b, files={"file":("orders.mpkg", package_bytes(), "application/zip")})
         self.assertEqual(uploaded_a.json()["teamId"], team_a["id"])
         self.assertEqual(uploaded_b.json()["teamId"], team_b["id"])
+        path = "/api/packages/orders/1.2.3"
+        self.assertEqual(self.client.get(path).status_code, 409)
+        self.assertEqual(self.client.delete(path).status_code, 409)
+        self.assertEqual(self.client.get(path + "/environments/dev").status_code, 409)
+        self.assertEqual(self.client.get(path, params={"teamId":team_b["id"]}).json()["teamId"], team_b["id"])
         self.assertEqual(len(self.client.get("/api/packages", headers=headers_a).json()), 1)
         self.assertEqual(len(self.client.get("/api/packages", headers=headers_b).json()), 1)
         self.assertEqual(len(self.client.get("/api/packages").json()), 2)

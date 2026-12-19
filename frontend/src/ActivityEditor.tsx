@@ -1293,7 +1293,7 @@ export function activityContract(n: any): Contract {
     return {
       configuration: configs[op] || [resource],
       input: receiving ? (op === "get" ? [d("topic", "Dynamic topic override"), d("partition", "Dynamic partition", "integer"), d("offset", "Dynamic offset", "long")] : []) : [d("message", "Kafka record value", "object|string|binary", true), d("key", "Kafka record key", "string|binary"), d("headers", "Kafka headers", "object"), d("topic", "Dynamic topic override"), d("partitionId", "Dynamic partition", "integer")],
-      output: receiving ? [d("messages", "Kafka records", "array"), d("count", "Record count", "integer"), d("topic", "Topic"), d("partition", "Partition", "integer"), d("offset", "Offset", "long"), d("timestamp", "Record timestamp", "dateTime"), d("headers", "Record headers", "object"), d("ackId", "Manual acknowledgement handle")] : [d("messageId", "Generated record ID"), d("topic", "Topic"), d("queued", "Accepted by the local Kafka producer", "boolean"), d("deliveryConfirmed", "Broker delivery confirmed before completion", "boolean"), d("publishLatencyMs", "Publisher activity latency in milliseconds", "number"), d("partition", "Broker partition (confirmation mode)", "integer"), d("offset", "Broker offset (confirmation mode)", "long"), d("timestamp", "Record timestamp", "dateTime")],
+      output: receiving ? [d("messages", "Kafka records", "array"), d("count", "Record count", "integer"), d("topic", "Topic"), d("partition", "Partition", "integer"), d("offset", "Offset", "long"), d("timestamp", "Record timestamp", "dateTime"), d("headers", "Record headers", "object"), d("ackId", "Manual acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array")] : [d("messageId", "Generated record ID"), d("topic", "Topic"), d("queued", "Accepted by the local Kafka producer", "boolean"), d("deliveryConfirmed", "Broker delivery confirmed before completion", "boolean"), d("publishLatencyMs", "Publisher activity latency in milliseconds", "number"), d("partition", "Broker partition (confirmation mode)", "integer"), d("offset", "Broker offset (confirmation mode)", "long"), d("timestamp", "Record timestamp", "dateTime")],
       errors: [
         { type: "KafkaConnectionException", description: "The Kafka connection or broker is unavailable." },
         { type: "KafkaSerializationException", description: "The record key or value could not be serialized/deserialized." },
@@ -1307,9 +1307,9 @@ export function activityContract(n: any): Contract {
     const resource = { ...f("resourceId", "Google Pub/Sub connection", "resource"), resourceType: "pubsub", required: true };
     const receiving = op === "subscribe";
     return {
-      configuration: receiving ? [resource, f("projectId", "Project ID override"), f("subscription", "Subscription ID"), f("maxMessages", "Maximum message fetch count", "number"), { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: ["Auto", "Client"] }, f("receiveTimeout", "Receive timeout (seconds)", "number"), f("sequenceKey", "Sequence key expression"), f("customJobId", "Custom job ID expression")] : [resource, f("projectId", "Project ID override"), f("topic", "Topic ID"), f("orderingKey", "Ordering key"), f("waitForDelivery", "Wait for Google confirmation", "boolean", "Off queues through the persistent batched gRPC publisher for maximum throughput. Enable only when the flow requires Google's message ID."), f("publishTimeout", "Publish timeout (seconds)", "number"), f("batchMaxMessages", "Batch maximum messages", "number"), f("batchMaxBytes", "Batch maximum bytes", "number"), f("batchDelayThresholdMilliseconds", "Batch delay threshold (ms)", "number")],
+      configuration: receiving ? [resource, f("projectId", "Project ID override"), f("subscription", "Subscription ID"), f("sourceTopic", "Source topic (reference)", "text", "Use a subscription connected to this topic. Pub/Sub pulls messages by subscription ID."), f("maxMessages", "Maximum message fetch count", "number"), { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: ["Auto", "Client"] }, f("receiveTimeout", "Receive timeout (seconds)", "number"), f("sequenceKey", "Sequence key expression"), f("customJobId", "Custom job ID expression")] : [resource, f("projectId", "Project ID override"), f("topic", "Topic ID"), f("orderingKey", "Ordering key"), f("waitForDelivery", "Wait for Google confirmation", "boolean", "Off queues through the persistent batched gRPC publisher for maximum throughput. Enable only when the flow requires Google's message ID."), f("publishTimeout", "Publish timeout (seconds)", "number"), f("batchMaxMessages", "Batch maximum messages", "number"), f("batchMaxBytes", "Batch maximum bytes", "number"), f("batchDelayThresholdMilliseconds", "Batch delay threshold (ms)", "number")],
       input: receiving ? [] : [d("data", "Message data", "string|binary", true, "Data or at least one attribute is required."), d("attributes", "Message attributes", "object"), d("topic", "Dynamic Topic ID")],
-      output: receiving ? [d("MessageID", "Google message ID"), d("PublishTime", "Publish time", "dateTime"), d("Data", "Message data"), d("Attributes", "Message attributes", "object"), d("AckID", "Client acknowledgement handle"), d("ackId", "Acknowledgement handle"), d("messages", "Received messages", "array"), d("count", "Message count", "integer")] : [d("TopicName", "Published topic name"), d("MessageID", "Google or local queued message ID"), d("providerMessageId", "Google message ID when confirmation is enabled"), d("queued", "Accepted by local publisher", "boolean"), d("deliveryConfirmed", "Confirmed by Google", "boolean"), d("publishLatencyMs", "Activity enqueue latency (ms)", "number")],
+      output: receiving ? [d("MessageID", "Google message ID"), d("PublishTime", "Publish time", "dateTime"), d("Data", "Message data"), d("Attributes", "Message attributes", "object"), d("AckID", "Client acknowledgement handle"), d("ackId", "Acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("messages", "Received messages", "array"), d("count", "Message count", "integer")] : [d("TopicName", "Published topic name"), d("MessageID", "Google or local queued message ID"), d("providerMessageId", "Google message ID when confirmation is enabled"), d("queued", "Accepted by local publisher", "boolean"), d("deliveryConfirmed", "Confirmed by Google", "boolean"), d("publishLatencyMs", "Activity enqueue latency (ms)", "number")],
       errors: receiving ? [{ type: "GooglePubSubPluginException", description: "The subscriber could not receive or acknowledge the message." }, { type: "GooglePubSubConnectionException", description: "The Google Pub/Sub connection is unavailable." }] : [{ type: "GooglePublisherException", description: "The message could not be published." }, { type: "GooglePubSubConnectionException", description: "The Google Pub/Sub connection is unavailable." }, { type: "PublisherInvalidInputException", description: "Publisher requires message data or at least one attribute." }],
     };
   }
@@ -1827,13 +1827,36 @@ export function activityContract(n: any): Contract {
       empty: { configuration: [], input: [], output: [d("payload", "Unchanged payload", "object")], errors: [] },
       assign: { configuration: [f("variable", "Variable", "taskVariable", "Select a Task Variable or a local variable in an enclosing group.")], input: [d("value", "Assigned value", "any", true)], output: [d("name", "Variable name"), d("value", "Assigned value", "any")], errors: commonErrors.slice(2) },
       get_process_variable: { configuration: [f("variable", "Variable", "taskVariable", "Select a variable in the activity’s current scope.")], input: [d("default", "Default value", "any")], output: [d("name", "Variable name"), d("value", "Variable value", "any")], errors: commonErrors.slice(2) },
+      join_records: {
+        configuration: [f("recordKey", "Record key", "text", "Dotted path such as customer.id. Defaults to id."),
+          f("referenceKey", "Reference key", "text", "Unique field in each reference row. Defaults to the record key."),
+          {...f("joinMode", "Join mode", "select", "Left keeps unmatched rows with a null match. Inner omits them."), options:["Left","Inner"]}],
+        input: [d("records", "Records", "array", true), d("referenceRows", "Reference rows", "array", true)],
+        output: [d("joined","Record and match pairs","array"), d("matchedCount","Matched rows","integer"), d("unmatchedCount","Unmatched rows","integer")],
+        errors: [{type:"InvalidInputException",description:"Check key paths, arrays, join mode and reference key uniqueness."}]
+      },
+      compare_records: {
+        configuration: [f("recordKey", "Record key", "text", "Unique dotted path in both snapshots. Defaults to id.")],
+        input: [d("previousRows", "Previous snapshot", "array", true), d("currentRows", "Current snapshot", "array", true)],
+        output: [d("inserted","Inserted rows","array"), d("updated","Before and after pairs","array"), d("deleted","Deleted rows","array"), d("unchangedCount","Unchanged rows","integer")],
+        errors: [{type:"InvalidInputException",description:"Each snapshot must be an array of objects with unique, nonblank keys."}]
+      },
+      control_totals: {
+        configuration: [f("amountPath", "Amount field", "text", "Relative path in each record, such as pricing.net. Leave empty for an array of numbers or count only."),
+          {...f("onMismatch", "On mismatch", "select", "Fail raises ControlTotalError. Report returns valid and errors for conditional routing."), options:["Fail","Report"]}],
+        input: [d("records", "Records", "array", true), d("expectedCount", "Expected count", "integer", false, "Map the declared number of records. Supply at least one expected value."),
+          d("expectedTotal", "Expected total", "any", false, "Map a decimal amount or numeric text from the batch header or trailer."), d("tolerance", "Absolute tolerance", "any", false, "Defaults to zero. The boundary is inclusive.")],
+        output: [d("valid","Checks passed","boolean"),d("actualCount","Record count","integer"),
+          d("actualTotal","Calculated total"),d("difference","Actual minus expected"),d("reason","Mismatch reason"),d("errors","Errors","array")],
+        errors: [{type:"ControlTotalError",description:"A count, amount or tolerance was invalid, or the batch did not reconcile."}]
+      },
       split_records: {configuration:[f("batchSize", "Records per batch", "number")], input:[d("payload", "Records", "array")], output:[d("batches", "Record batches", "array"),d("count", "Record count", "integer")], errors:[{type:"InvalidInputException",description:"Records or batch size are invalid."}]},
       deduplicate: {configuration:[f("stateFile", "Durable state file", "text"), {...f("namespace", "Message namespace", "text", "Use the same namespace for claims, receipts and replay."), required:true}, f("maxStateSizeMb", "State capacity (MB)", "number"), f("leaseSeconds", "Claim lease (seconds)", "number")], input:[d("messageKey", "Stable message key", "string"),d("payload", "Message payload", "any")], output:[d("accepted", "Claim accepted", "boolean"),d("duplicate", "Duplicate delivery", "boolean"),d("messageKey", "Message key", "string"),d("claimToken", "Claim token", "string"),d("status", "Claim status", "string"),d("payload", "Message payload", "any")], errors:[{type:"MessageStateException",description:"Durable state could not be read or written."}]},
       message_receipt: {configuration:[f("stateFile", "Durable state file", "text"), {...f("namespace", "Message namespace", "text", "Use the same namespace for claims, receipts and replay."), required:true}, f("maxStateSizeMb", "State capacity (MB)", "number"), {...f("action", "Receipt action", "select", "Complete after downstream work; fail retains the message for explicit replay."), options:["complete","fail"]},f("retentionSeconds", "Completed-key retention (seconds)", "number")], input:[d("messageKey", "Message key", "string"),d("claimToken", "Claim token", "string"),d("error", "Failure reason", "string")], output:[d("messageKey", "Message key", "string"),d("status", "Receipt status", "string")], errors:[{type:"MessageStateException",description:"Claim token is missing, stale or expired."}]},
       replay_messages: {configuration:[f("stateFile", "Durable state file", "text"), {...f("namespace", "Message namespace", "text", "Use the same namespace for claims, receipts and replay."), required:true}, f("maxStateSizeMb", "State capacity (MB)", "number"), {...f("action", "Replay action", "select", "List failed/expired messages or explicitly requeue one key. No downstream work runs automatically."), options:["list","requeue","purge"]},f("limit", "Maximum replay records", "number")], input:[d("messageKey", "Key to requeue", "string")], output:[d("messages", "Replay candidates", "array"),d("count", "Candidate count", "integer")], errors:[{type:"MessageStateException",description:"Message is not eligible for replay or state is unavailable."}]},
       aggregate_messages: {configuration:[f("stateFile", "Durable state file", "text"), {...f("namespace", "Message namespace", "text", "Use the same namespace for claims, receipts and replay."), required:true}, f("maxStateSizeMb", "State capacity (MB)", "number"),{...f("action", "Aggregation action", "select", "Append a message; flush emits a partial group only after its timeout."), options:["append","flush"]},f("expectedCount", "Completion count", "number"),f("maxGroupItems", "Maximum group records", "number"),f("timeoutSeconds", "Group timeout (seconds)", "number")], input:[d("correlationKey", "Correlation key", "string"),d("messageId", "Stable message ID", "string"),d("payload", "Message payload", "any")], output:[d("ready", "Group ready for delivery", "boolean"),d("records", "Completed group records", "array"),d("count", "Group count", "integer"),d("timedOut", "Group timed out", "boolean"),d("status", "Group status", "string")], errors:[{type:"MessageStateException",description:"Correlation, completion settings or capacity are invalid."}]},
       checkpoint: { configuration: [f("checkpointName", "Checkpoint name", "text", "Optional logical name stored in runtime execution metadata."), f("includeProcessState", "Include process state", "boolean")], input: [], output: [d("checkpointId", "Checkpoint ID"), d("timestamp", "Checkpoint timestamp", "dateTime")], errors: [{ type: "CheckpointException", description: "The process state could not be persisted." }] },
-      sleep: { configuration: [f("duration", "Duration", "number"), { ...f("unit", "Unit", "select"), options: ["milliseconds", "seconds", "minutes"] }], input: [d("duration", "Dynamic duration", "number")], output: [d("sleptMilliseconds", "Elapsed delay", "integer")], errors: [{ type: "INTERRUPTED", description: "The wait was interrupted or cancelled." }] },
+      sleep: { configuration: [f("duration", "Duration", "number"), { ...f("unit", "Unit", "select"), options: ["milliseconds", "seconds", "minutes"] }], input: [d("duration", "Dynamic duration", "number")], output: [d("sleptMilliseconds", "Elapsed delay", "integer")], errors: [{ type: "InvalidInputException", description: "Enter a finite nonnegative duration and select a supported time unit." }, { type: "INTERRUPTED", description: "The wait was interrupted or cancelled." }] },
       get_context: { configuration: [], input: [], output: [d("taskId", "Task ID"), d("activityId", "Activity ID"), d("environment", "Environment"), d("correlationId", "Correlation ID")], errors: [] },
       set_context: { configuration: [], input: [d("values", "Context values", "object", true)], output: [d("context", "Updated process context", "object")], errors: commonErrors.slice(2) },
       get_shared_variable: { configuration: [], input: [], output: [d("name", "Variable name"), d("value", "Shared value", "any")], errors: [] },
@@ -1865,7 +1888,7 @@ export function formatSchemaOutputFields(node: any, fields: DataField[]): DataFi
 function activitySchemaAsset(node: any, schemas: any[]) {
   if (node.config?.schemaText && !node.config?.schemaId) return undefined;
   const id = node.config?.schemaId || (node.type === "flat" ? sharedDataFormat(node.config?.dataFormatId, schemas)?.schemaId : "");
-  return schemas.find((schema: any) => schema.id === id || schema.name === id);
+  return (schemas.find((schema: any) => schema.id === id) ?? schemas.find((schema: any) => schema.name === id));
 }
 
 function activitySchemaText(node: any, schemas: any[]): string {
@@ -1875,7 +1898,7 @@ function activitySchemaText(node: any, schemas: any[]): string {
 }
 
 function sharedDataFormat(id: string, schemas: any[]) {
-  const selected = schemas.find((schema: any) => schema.id === id || schema.name === id);
+  const selected = (schemas.find((schema: any) => schema.id === id) ?? schemas.find((schema: any) => schema.name === id));
   try {
     const format = JSON.parse(selected?.content || "null")?.dataFormat;
     return format && typeof format === "object" && !Array.isArray(format) ? format : undefined;
@@ -1883,7 +1906,7 @@ function sharedDataFormat(id: string, schemas: any[]) {
 }
 
 function sharedDataFormatMappings(id: string, schemas: any[]): Record<string, string> {
-  const asset = schemas.find((item: any) => item.id === id || item.name === id);
+  const asset = (schemas.find((item: any) => item.id === id) ?? schemas.find((item: any) => item.name === id));
   try {
     const mapping = JSON.parse(asset?.content || "{}").inputMappings?.["formatOptions.delimiter"];
     return typeof mapping === "string" && /^\$\{properties\.bw\.dataFormat\.[A-Za-z0-9_.-]+\}$/.test(mapping)
@@ -2073,7 +2096,7 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
   if (node.type === "avro") {
     const parsing = node.config.operation === "parse";
     const schemaId = (parsing && node.config.avroReaderSchemaId) || node.config.avroSchemaId;
-    const asset = schemas.find(item => item.id === schemaId || item.name === schemaId);
+    const asset = (schemas.find(item => item.id === schemaId) ?? schemas.find(item => item.name === schemaId));
     if (!asset) return contract;
     try {
       const record = avroMappingSchema(asset.content);
@@ -2099,6 +2122,7 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
     if (node.config?.outputSchema) {
       const payload = node.config.outputSchema;
       const output = schemaDataFields(payload);
+      if (node.config.mapRootDirectly) return { ...contract, input: output, output };
       const input = payload.type === "array"
         ? schemaDataFields({ ...payload, type: "object", properties: { payload } })
         : [d("payload", "Payload", payload.type || (output.length ? "object" : "any")),
@@ -3692,6 +3716,12 @@ export function mappingCompletionPaths(sources: any[] = [], extraPaths: string[]
   if (cached) return extraPaths.length ? [...cached,...extraPaths] : cached;
   const paths = ["input", "last", ...(sources || []).flatMap((source: ActivitySource) => {
     const root = source.reference || activityReferenceName(source.activity.name);
+    // Native Parse JSON returns the document itself. Its single placeholder
+    // describes the whole output, not a closed schema with a "value" key.
+    const config = source.activity.config;
+    if (source.activity.type === "json" && config?.operation === "parse" &&
+        !config.schemaId && !config.schemaText && source.fields.length === 1 &&
+        source.fields[0].key === "value" && source.fields[0].type === "json") return [root];
     const fields = dataTreeRows(source.fields);
     return [root, ...fields.map(field => `${root}.${field.path}`), ...fields.map(field => `activities.${source.activity.id}.output.${field.path}`),
       ...(source.activity.type === "start" ? dataTreeRows(source.inputFields ?? source.fields).map(field => `input.${field.path}`) : []),
@@ -4718,7 +4748,7 @@ function RepeatingDropDialog({ drop, close, finish }: { drop: RepeatingDrop; clo
 }
 
 function mapperSourceSchemaFields(config: any, schemas: any[]) {
-  const asset = schemas.find(schema => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
+  const asset = (schemas.find(schema => schema.id === config.sourceSchemaId) ?? schemas.find(schema => schema.name === config.sourceSchemaId));
   return transformSchemaFields({targetSchemaText: asset ? selectedSchemaText(asset.content, config.sourceSchemaText) : config.sourceSchemaText,
     targetSchema: config.sourceSchema, schemaPath: asset?.source_path || asset?.name, schemaDocuments: schemas});
 }
@@ -4909,7 +4939,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
   }}><TransformInputEditor config={{ ...config, mappings: draftMappings, sourceCoercions: draftSourceCoercions }} schemas={schemas} editorTitle={editorTitle} properties={properties} sources={sources} runtimeVariables={runtimeVariables} setMappings={setDraftMappings} setSourceCoercions={setSourceCoercions && setDraftSourceCoercions} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} expanded/></ExpandedInputMappingDialog>}</>;
 }
 function mapperSchemaFields(config: any, schemas: any[]) {
-  const asset = schemas.find(schema => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
+  const asset = (schemas.find(schema => schema.id === config.targetSchemaId) ?? schemas.find(schema => schema.name === config.targetSchemaId));
   return transformSchemaFields(asset ? {...config, targetSchemaText: selectedSchemaText(asset.content,config.targetSchemaText), schemaPath: asset.source_path || asset.name,
     schemaDocuments: schemas} : config);
 }
@@ -4936,8 +4966,8 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
 type MappingTestDiagnostic = { target?: string; source?: string; message: string; functions?: string[] };
 
 function TransformMapTestEditor({ task, config, schemas = [], customFunctions = [], setConfig }: any) {
-  const selectedTarget = schemas.find((schema: any) => schema.id === config.targetSchemaId || schema.name === config.targetSchemaId);
-  const selectedSource = schemas.find((schema: any) => schema.id === config.sourceSchemaId || schema.name === config.sourceSchemaId);
+  const selectedTarget = (schemas.find((schema: any) => schema.id === config.targetSchemaId) ?? schemas.find((schema: any) => schema.name === config.targetSchemaId));
+  const selectedSource = (schemas.find((schema: any) => schema.id === config.sourceSchemaId) ?? schemas.find((schema: any) => schema.name === config.sourceSchemaId));
   const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content, config.targetSchemaText)
     : config.targetSchemaText || (typeof config.targetSchema === "string" ? config.targetSchema : "");
   const sourceSchemaText = selectedSource ? selectedSchemaText(selectedSource.content, config.sourceSchemaText) : config.sourceSchemaText;

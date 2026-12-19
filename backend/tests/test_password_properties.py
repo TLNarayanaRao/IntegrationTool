@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 import zipfile
 
@@ -120,11 +121,16 @@ class PasswordPropertyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.directory / PASSWORD_KEY_FILE).exists())
 
     def test_concurrent_first_use_preserves_one_key(self):
+        start = Barrier(8, timeout=15)
+
         def encrypt(index):
+            start.wait()
             return PasswordCipher(self.directory).encrypt(str(index))
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            tokens = list(pool.map(encrypt, range(24)))
+        with patch.object(Fernet, 'generate_key', wraps=Fernet.generate_key) as generate:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                tokens = list(pool.map(encrypt, range(24)))
+            generate.assert_called_once_with()
         cipher = PasswordCipher(self.directory)
         self.assertEqual([cipher.decrypt(token) for token in tokens], [str(index) for index in range(24)])
         self.assertEqual(list(self.directory.iterdir()), [self.directory / PASSWORD_KEY_FILE])

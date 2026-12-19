@@ -36,6 +36,18 @@
     "ready": true
   },
   {
+    "id": "join-compare-orders",
+    "name": "Join Records and Compare Record Sets",
+    "category": "Data transformation",
+    "description": "Enrich two order snapshots with customer tiers. Run with {} for one insert, update, deletion and unchanged order, plus one unmatched customer.",
+    "activities": [
+      "Join Records",
+      "Compare Record Sets"
+    ],
+    "file": "/samples/join-compare-orders.json",
+    "ready": true
+  },
+  {
     "id": "file-batch-readers",
     "name": "File Batch Readers",
     "category": "File",

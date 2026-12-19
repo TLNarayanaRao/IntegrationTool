@@ -387,15 +387,35 @@ def _xml(value: Any) -> str:
     return ET.tostring(build(name, item), encoding='unicode')
 
 
+def csv_objects(lines, reset_record=None):
+    reader = csv.reader(lines, strict=True)
+    fields = None
+    try:
+        for values in reader:
+            if reset_record:
+                reset_record()
+            if not values:
+                continue
+            if fields is None:
+                fields = values
+                if any(not name.strip() for name in fields):
+                    raise ScriptTransformError('CSV input headers must be nonempty')
+                if len(set(fields)) != len(fields):
+                    raise ScriptTransformError('Duplicate CSV input headers')
+                continue
+            if len(values) != len(fields):
+                raise ScriptTransformError(f'CSV record field count does not match its header at line {reader.line_num}')
+            yield dict(zip(fields, values))
+    except csv.Error as exc:
+        raise ScriptTransformError(f'Invalid CSV at line {reader.line_num}: {exc}') from exc
+
+
 def _csv(value: Any) -> str:
     rows = value if isinstance(value, list) else [value]
     if not rows: return ''
     if not all(isinstance(row, dict) for row in rows):
         raise ScriptTransformError('CSV output requires an object or an array of objects')
-    fields: list[str] = []
-    for row in rows:
-        for key in row:
-            if key not in fields: fields.append(str(key))
+    fields = list(dict.fromkeys(key for row in rows for key in row))
     stream = io.StringIO(newline='')
     writer = csv.DictWriter(stream, fieldnames=fields, lineterminator='\n')
     writer.writeheader(); writer.writerows(rows)
@@ -430,7 +450,8 @@ def _decode_payload(value: Any, mime_type: str) -> Any:
         except etree.XMLSyntaxError as exc: raise ScriptTransformError(f'Invalid XML input: {exc}') from exc
         if root.getroottree().docinfo.doctype: raise ScriptTransformError('XML DTDs are disabled in transforms')
         return {root.tag: convert(root)}
-    if mime in ('text/csv', 'application/csv'): return list(csv.DictReader(io.StringIO(text)))
+    if mime in ('text/csv', 'application/csv'):
+        return list(csv_objects(io.StringIO(text.removeprefix('\ufeff'), newline='')))
     return text
 
 

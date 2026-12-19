@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .retry_policy import retry_boolean as flag
 
 import json
 import hashlib
@@ -251,7 +252,7 @@ def create_client(client_class, config: dict[str, Any], *, publisher: bool | Non
                   max_latency=max(0.001, float(batch_delay) / 1000),
             )
             publisher_kwargs["publisher_options"] = pubsub_v1.types.PublisherOptions(
-                enable_message_ordering=bool(config.get("enableMessageOrdering", False)),
+                enable_message_ordering=flag(config.get("enableMessageOrdering", False)),
                 flow_control=pubsub_v1.types.PublishFlowControl(
                     message_limit=max(1, int(config.get("flowControlMaxMessages") or 1000)),
                     byte_limit=max(1024, int(config.get("flowControlMaxBytes") or 10485760)),

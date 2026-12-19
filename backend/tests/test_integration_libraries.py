@@ -16,7 +16,8 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app import integration_libraries as libraries, main
-from app.models import Project
+from app.models import Activity, Project, SharedResource
+from app.runtime import WorkflowRuntime
 
 
 def starter(project_id):
@@ -56,6 +57,269 @@ class IntegrationLibraryTests(unittest.TestCase):
             'project': project, 'library_id': release.id, 'version': release.version,
             'alias': alias, 'sha256': libraries.digest(release), **options,
         })
+
+    def test_competing_publication_cannot_overwrite_a_committed_release(self):
+        original = libraries.sample_libraries()[0].model_copy(update={'id':'concurrent'})
+        changed = original.model_copy(update={'name':'Other release'})
+        libraries.save_release(original)
+        # Simulate another process committing just after the initial read.
+        with patch.object(libraries, 'catalog_release', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'different content'):
+                libraries.save_release(changed)
+            self.assertEqual(libraries.save_release(original), original)
+        self.assertEqual(libraries.catalog_release(original.id, original.version), original)
+        self.assertFalse(list(self.root.rglob('*.tmp')))
+
+    def test_mapping_data_is_not_an_asset_selector(self):
+        release = libraries.sample_libraries()[0]
+        project = Project(id='client', name='Client')
+        pin = libraries.LibraryPin(alias='ops', library=release.model_dump(), sha256=libraries.digest(release))
+        project = libraries.pinned_project(project, [pin])
+        target = next(t for t in project.tasks if t.id == libraries.asset_id('ops', 'write-log'))
+        mappings = {'taskId':target.name, 'payload.taskId':target.name, 'payload':{'taskId':target.name},
+                    'payload.resourceId':'mina-library-external--business-key'}
+        config = project.tasks[0].activities[-1].config
+        config['inputMappings'] = json.loads(json.dumps(mappings))
+        call = Activity(id='call', name='Call', type='call_task', config={'taskId':target.name})
+        project.tasks[0].activities.insert(1, call)
+        libraries.validate_project_references(project)
+        self.assertEqual(call.config['taskId'], target.id)
+        self.assertEqual(config['inputMappings'], mappings)
+
+    def test_library_rewrites_expressions_but_preserves_business_ids(self):
+        source = Project(id='source', name='Source', resources=[
+            dict(id=key, name=key, type='jdbc', config={}) for key in ('db', 'unrelated')])
+        source.tasks[0].activities[-1].config['inputMappings'] = {
+            'result.resourceId':'db', 'result.connectionId':'unrelated', 'result.taskId':'main',
+            'result.tenant':'${properties.tenant}'}
+        release = libraries.publish(source, 'lib', 'Lib', '1.0.0', '', {'tasks':['main'], 'resources':['db']})
+        self.assertEqual([r.id for r in release.resources], ['db'])
+        pin = libraries.LibraryPin(alias='ops', library=release.model_dump(), sha256=libraries.digest(release))
+        project = libraries.pinned_project(Project(id='consumer', name='Consumer'), [pin])
+        target = libraries.asset_id('ops', 'main')
+        caller = project.tasks[0].activities[0]
+        caller.type = 'call_task'
+        caller.config = {'taskId':target, 'dynamicTaskId':'${properties.route}'}
+        project.properties['qa'].append(libraries.EnvironmentProperty(key='route', value='other'))
+        project.tasks.append(project.tasks[0].model_copy(update={'id':'other', 'name':'Other', 'activities':[], 'transitions':[]}))
+        self.assertEqual(libraries.unbound_settings(project, 'local', 'main'), ['library.ops.tenant'])
+        self.assertEqual(libraries.unbound_settings(project, 'qa', 'main'), [])
+        config = next(t for t in project.tasks if t.id == target).activities[-1].config
+        self.assertEqual(config['inputMappings'], {
+            'result.resourceId':'db', 'result.connectionId':'unrelated', 'result.taskId':'main',
+            'result.tenant':'${properties.library.ops.tenant}'})
+
+    def test_private_subtask_can_only_be_republished_through_its_public_entry(self):
+        source = Project(id='author', name='Author', tasks=[
+            dict(id='entry', name='Entry', kind='subtask', activities=[
+                dict(id='invoke', name='Invoke', type='call_task', config={'taskId':'helper'})]),
+            dict(id='helper', name='Helper', kind='subtask')])
+        release = libraries.publish(source, 'common', 'Common', '1.0.0', '', {'tasks':['entry']})
+        pin = libraries.LibraryPin(alias='common', library=release.model_dump(), sha256=libraries.digest(release))
+        consumer = libraries.pinned_project(Project(id='client', name='Client'), [pin])
+        call = Activity(id='call', type='call_task', name='Call', config={'taskId':'Entry'})
+        consumer.tasks[0].activities.append(call)
+        public = libraries.publish(consumer, 'wrapper', 'Wrapper', '1.0.0', '', {'tasks':['main']})
+        self.assertEqual(len(public.tasks), 3)
+        for reference in ('Helper', libraries.asset_id('common', 'helper')):
+            call.config['taskId'] = reference
+            with self.assertRaisesRegex(ValueError, 'unknown Sub Task'):
+                libraries.publish(consumer, 'wrapper', 'Wrapper', '1.0.0', '', {'tasks':['main']})
+
+    def test_static_connection_cannot_fall_through_to_consumer(self):
+        project = Project(id='source', name='Source', tasks=[
+            dict(id='read', name='Read', kind='subtask', activities=[
+                dict(id='query', name='Query', type='jdbc', config={'operation':'query','resourceId':'db'})])])
+        def publish():
+            return libraries.publish(project, 'orders', 'Orders', '1.0.0', '', {'tasks':['read']})
+        with self.assertRaisesRegex(ValueError, 'Read / Query.*missing library connection: db'):
+            publish()
+        project.resources.append(SharedResource(id='db', type='jdbc', name='DB'))
+        release = publish()
+        self.assertEqual([r.id for r in release.resources], ['db'])
+        pin = libraries.LibraryPin(alias='orders', library=release.model_dump(), sha256=libraries.digest(release))
+        consumer = libraries.pinned_project(Project(id='client', name='Client', resources=[
+            dict(id='db', type='jdbc', name='Other')]), [pin])
+        task = next(t for t in consumer.tasks if t.library_origin)
+        self.assertEqual(task.activities[0].config['resourceId'], libraries.asset_id('orders', 'db'))
+        project.tasks[0].activities[0].config['resourceId'] = '${properties.selected}'
+        self.assertEqual(publish().settings[0].key, 'selected')
+
+    def test_catalog_isolates_corrupt_and_misfiled_releases(self):
+        release = libraries.sample_libraries()[0].model_copy(update={'id': 'good'})
+        libraries.save_release(release)
+        directory = self.root / 'catalog' / 'bad'
+        directory.mkdir()
+        (directory / '1.0.0.json').write_text('broken')
+        (directory / '1.1.0.json').write_text(release.model_dump_json())
+        with self.assertLogs('app.integration_libraries', 'WARNING'):
+            self.assertEqual([item.id for item in libraries.catalog()].count('good'), 1)
+            self.assertIsNone(libraries.catalog_release('bad', '1.1.0'))
+            with self.assertRaisesRegex(ValueError, 'unreadable'):
+                libraries.save_release(release.model_copy(update={'id': 'bad'}))
+        self.assertEqual((directory / '1.0.0.json').read_text(), 'broken')
+
+    def test_library_function_id_cannot_shadow_a_local_function(self):
+        release = libraries.LibraryRelease(id='lib', name='Lib', version='1.0.0',
+            exports={'resources':['db']}, resources=[dict(id='db', type='jdbc', name='Database')],
+            custom_functions=[dict(id='internal', name='helper', expression='1')])
+        pin = libraries.LibraryPin(alias='shared', library=release.model_dump(), sha256=libraries.digest(release))
+        first = libraries.pinned_project(Project(id='one', name='One'), [pin])
+        function_id = first.custom_functions[0].id
+        other = Project(id='two', name='Two', custom_functions=[
+            dict(id=function_id, name='different', expression='2')])
+        with self.assertRaisesRegex(ValueError, 'existing function identifier'):
+            libraries.pinned_project(other, [pin])
+        self.assertEqual(other.custom_functions[0].expression, '2')
+
+    def test_last_pin_removal_clears_private_functions_and_optional_bindings(self):
+        release = libraries.LibraryRelease(id='db', name='DB', version='1.0.0',
+            exports={'resources': ['db']}, resources=[{'id':'db','type':'jdbc','name':'Database'}],
+            settings=[{'key': 'url'}], properties={'local': {'url': 'demo.db'}},
+            custom_functions=[{'id': 'f', 'name': 'hidden', 'expression': '"private body"'}])
+        libraries.save_release(release)
+        owner = Project(id='user', name='User', properties={'local': [
+            {'key': 'library.sql.unrelated', 'value': 'keep'}]})
+        with TestClient(main.app) as client:
+            view = self.attach(client, owner.model_dump(), release, 'sql').json()['project']
+            self.assertNotIn('private body', str(view))
+            for clear in (True, False):
+                result = client.post('/api/libraries/remove', json={
+                    'project': view, 'alias': 'sql', 'clear_bindings': clear})
+                self.assertEqual(result.status_code, 200, result.text)
+                updated = result.json()
+                self.assertFalse(updated['custom_functions'])
+                self.assertFalse(updated.get('library_lookup_tables'))
+                for props in updated['properties'].values():
+                    self.assertEqual(any(row['key'] == 'library.sql.url' for row in props), not clear)
+                self.assertIn('library.sql.unrelated', {row['key'] for row in updated['properties']['local']})
+            view['tasks'][0]['activities'][-1]['config'] = {'inputMappings': {'result': '${properties.library.sql.url}'}}
+            self.assertEqual(client.post('/api/libraries/remove', json={
+                'project': view, 'alias': 'sql', 'clear_bindings': True}).status_code, 400)
+            self.assertEqual(client.post('/api/libraries/remove', json={
+                'project': view, 'alias': 'missing'}).status_code, 404)
+
+    def test_table_data_never_published_or_imported(self):
+        owner = Project(id='owner', name='Owner', lookup_tables={'Codes': {'*': {'x': 'PRIVATE_ROW'}}})
+        with self.assertRaisesRegex(ValueError, 'belong to projects'):
+            libraries.publish(owner, 'codes', 'Codes', '1.0.0', '', {'lookup_tables': ['Codes']})
+        owner.tasks[0].activities[-1].config = {'lookupTables': {'Codes': {'x':'PRIVATE_ROW'}}}
+        with self.assertRaisesRegex(ValueError, 'Move the activity tables'):
+            libraries.publish(owner, 'codes', 'Codes', '1.0.0', '', {'tasks':[owner.tasks[0].id]})
+        raw = libraries.sample_libraries()[0].model_dump()
+        raw['lookup_tables'] = owner.lookup_tables
+        raw['exports']['lookup_tables'] = ['Codes']
+        import hashlib
+        payload = libraries.canonical(raw)
+        checksum = hashlib.sha256(payload).hexdigest()
+        buf = io.BytesIO()
+        with ZipFile(buf, 'w') as bundle:
+            bundle.writestr('library.json', payload)
+            bundle.writestr('manifest.json', json.dumps({'format':libraries.FORMAT, 'formatVersion':1, 'sha256':checksum}))
+        with TestClient(main.app) as client:
+            response = client.post('/api/libraries/install', files={'file':('old.mlib', buf.getvalue())})
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('belong to projects', response.text)
+        # An already saved pin remains verifiable but cannot supply table data.
+        project = Project(id='saved', name='Saved', libraries=[{'alias':'old','sha256':checksum,'library':raw}])
+        self.assertTrue(libraries.studio_project(project)['libraries'][0]['requires_republish'])
+        self.assertNotIn('requires_republish', libraries.studio_project(project, workspace=True)['libraries'][0])
+        self.assertFalse(project.lookup_tables)
+        self.assertFalse(WorkflowRuntime.lookup_scope({'project':project}))
+        with self.assertRaisesRegex(ValueError, 'belong to projects'):
+            libraries.archive_bytes(libraries.saved_release(project.libraries[0]))
+
+    def test_shared_variable_protects_schema_from_removal(self):
+        release = libraries.sample_libraries()[0]
+        with TestClient(main.app) as client:
+            view = self.attach(client, Project(id='app', name='App').model_dump(), release, 'ops').json()['project']
+            view['shared_variables'] = [{'name': 'fault', 'id': 'fault', 'schema_id': view['schemas'][0]['id']}]
+            response = client.post('/api/libraries/remove', json={'project': view, 'alias': 'ops'})
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('unavailable library asset', response.text)
+
+    def test_nested_default_credential_and_invalid_transition(self):
+        release = libraries.sample_libraries()[1].model_dump()
+        release['properties'] = {'local': {'database-path': {'rows': [{'url': 'https://example.org?token=private'}]}}}
+        with self.assertRaisesRegex(ValueError, 'Credentials'):
+            libraries.LibraryRelease.model_validate(release)
+        raw = libraries.sample_libraries()[0].model_dump()
+        raw['tasks'][0]['transitions'][0]['target'] = 'missing'
+        with self.assertRaisesRegex(ValueError, 'missing activity'):
+            libraries.LibraryRelease.model_validate(raw)
+
+    def test_local_defaults_roundtrip_and_consumer_overrides(self):
+        source = Project(id='author', name='Author', active_environment='qa', properties={
+            'local': [{'key': 'url', 'value': 'local.db'}, {'key': 'extra', 'data_type': 'json', 'value': {'items': []}},
+                      {'key': 'count', 'data_type': 'integer', 'value': 0},
+                      {'key': 'enabled', 'data_type': 'boolean', 'value': False},
+                      {'key': 'credential', 'value': 'must-stay-private'},
+                      {'key': 'unused', 'value': 'not-exported'}],
+            'qa': [{'key': 'url', 'value': 'qa.db'}],
+        }, resources=[{'id': 'db', 'name': 'DB', 'type': 'jdbc', 'config': {
+            'url': '${properties.url}', 'password': '${properties.credential}', 'driver': 'sqlite'}}])
+        release = libraries.publish(source, 'database', 'Database', '1.0.0', '', {'resources': ['db']},
+                                    extra_settings=['extra', 'enabled', 'count'])
+        release = libraries.read_archive(libraries.archive_bytes(release))
+        self.assertEqual(release.properties, {'local': {
+            'url': 'local.db', 'count': 0, 'enabled': False, 'extra': {'items': []}}})
+        for excluded in ('qa.db', 'must-stay-private', 'not-exported'):
+            self.assertNotIn(excluded, release.model_dump_json())
+        libraries.save_release(release)
+        consumer = Project(id='client', name='Client', properties={
+            'qa': [{'key': 'library.sql.url', 'value': 'override.db'}], 'custom': []})
+        with TestClient(main.app) as client:
+            response = self.attach(client, consumer.model_dump(), release, 'sql')
+            self.assertEqual(response.status_code, 200, response.text)
+            view = response.json()['project']
+            self.assertEqual(view['resources'][0]['library_origin']['alias'], 'sql')
+            self.assertTrue(view['resources'][0]['library_origin']['public'])
+            defaults = {p['key']: p['value'] for p in view['libraries'][0]['profile_defaults']}
+            self.assertEqual(defaults['library.sql.url'], 'local.db')
+            self.assertEqual(defaults['library.sql.credential'], '')
+            for name, items in view['properties'].items():
+                props = {p['key']: p['value'] for p in items}
+                self.assertEqual(props['library.sql.url'], 'override.db' if name == 'qa' else 'local.db')
+                self.assertEqual(props['library.sql.credential'], '')
+                self.assertIs(props['library.sql.enabled'], False)
+                self.assertEqual(props['library.sql.count'], 0)
+            release.version = '1.1.0'
+            release.properties['local']['url'] = 'new.db'
+            libraries.save_release(release)
+            upgraded = self.attach(client, view, release, 'sql').json()['project']
+            self.assertEqual(upgraded['properties'], view['properties'])
+            self.assertEqual(len(upgraded['resources']), 1)
+            reopened = libraries.studio_project_input(upgraded)
+            self.assertEqual(len(reopened.resources), 1)
+            self.assertEqual(reopened.resources[0].config['url'], '${properties.library.sql.url}')
+
+    def test_existing_password_cannot_be_downgraded_by_a_library(self):
+        release = libraries.sample_libraries()[1]
+        libraries.save_release(release)
+        consumer = Project(id='guard', name='Guard', properties={'local': [
+            {'key': 'library.db.database-path', 'data_type': 'password', 'value': 'private'}]})
+        with TestClient(main.app) as client:
+            result = self.attach(client, consumer.model_dump(), release, 'db')
+            self.assertEqual(result.status_code, 400)
+            self.assertIn('Clear the password binding', result.text)
+            self.assertNotIn('private', result.text)
+
+    def test_library_rejects_secret_defaults_and_additional_profiles(self):
+        raw = libraries.sample_libraries()[1].model_dump()
+        self.assertNotIn('properties', raw)
+        for default in ({'qa': {}}, {'local': {'undeclared': 1}},
+                        {'local': {'database-path': 'https://name:pass@example.org'}},
+                        {'local': {'database-path': 'https://example.org?token=private'}}):
+            with self.assertRaises(ValueError):
+                libraries.LibraryRelease.model_validate({**raw, 'properties': default})
+
+    def test_studio_rejects_production_execution(self):
+        project = starter('guard')
+        with TestClient(main.app) as client, patch('app.main.get_project', return_value=project):
+            for route in ('run', 'debug', 'mypyunit'):
+                for environment in ('production', 'Prod', ' PRODUCTION '):
+                    result = client.post(f'/api/projects/guard/{route}', json={'environment': environment, 'task_id': 'main'})
+                    self.assertEqual(result.status_code, 403, result.text)
 
     def test_reuse_two_projects_in_studio_run_debug_and_all_deployment_archives(self):
         operations, connections = libraries.sample_libraries()
@@ -126,7 +390,65 @@ class IntegrationLibraryTests(unittest.TestCase):
                         self.assertEqual(response.status_code, 200, response.text)
                         self.check_runtime_package(response.content, archive, name)
 
-    def check_runtime_package(self, data, kind, expected):
+    def test_deployment_reimport_restores_pins_after_studio_save_and_reexport(self):
+        project = starter('reimport')
+        pins = [libraries.LibraryPin(alias=alias, library=release.model_dump(), sha256=libraries.digest(release))
+                for alias, release in zip(('ops','connections'), libraries.sample_libraries())]
+        project = libraries.pinned_project(project, pins)
+        database = self.root / 'qa.sqlite'
+        with closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE environment (name TEXT)')
+            db.execute("INSERT INTO environment VALUES ('qa-result')")
+            db.commit()
+        next(row for row in project.properties['qa'] if row.key == 'library.connections.database-path').value = str(database)
+        archive = main.build_deployment_archive(project, 'on-prem', ['qa'], ['main'], 'mpkg', set())[0]
+        url = '/api/projects/reimport'
+        with TestClient(main.app) as client:
+            response = client.post('/api/projects/import', files={'file':('reimport.mpkg',archive)})
+            self.assertEqual(response.status_code, 200, response.text)
+            draft = response.json()
+            self.assertEqual(draft['active_environment'], 'qa')
+            self.assertEqual([p['sha256'] for p in draft['libraries']], [p.sha256 for p in pins])
+            self.assertFalse(any(t['activities'] for t in draft['tasks'] if t.get('library_origin')))
+            self.assertEqual(client.put(url,json=draft).status_code, 200)
+            workspace = client.get(url+'/export')
+            self.assertEqual(workspace.status_code, 200)
+            with ZipFile(io.BytesIO(workspace.content)) as bundle:
+                self.assertEqual(len(json.loads(bundle.read('project.json'))['libraries']), 2)
+                self.assertFalse(any('mina-library-' in name for name in bundle.namelist()))
+            saved = client.get(url).json()
+            for mutation in ('checksum', 'missing'):
+                invalid = io.BytesIO()
+                with ZipFile(io.BytesIO(archive)) as source, ZipFile(invalid, 'w') as out:
+                    manifest = json.loads(source.read('manifest.json'))
+                    if mutation == 'checksum':
+                        manifest['libraries'][0]['sha256'] = '0' * 64
+                    else:
+                        manifest['libraries'].clear()
+                    for name in source.namelist():
+                        out.writestr(name, json.dumps(manifest) if name == 'manifest.json' else source.read(name))
+                rejected = client.post('/api/projects/import', files={'file': ('bad.mpkg', invalid.getvalue())})
+                self.assertEqual(rejected.status_code, 400)
+                self.assertIn('library reference mismatch', rejected.text)
+                self.assertEqual(client.get(url).json(), saved)
+            launch = {'task_id':'main', 'environment':'qa'}
+            run = client.post(url+'/run',json=launch).json()
+            self.assertEqual(run['status'], 'completed', run)
+            self.assertIn('qa-result',str(run['output']))
+            session = client.post(url+'/debug',json={**launch,'pause_at_entry':True}).json()
+            debug = client.post('/api/debug/'+session['sessionId']+'/action',json={'action':'continue'}).json()
+            self.assertEqual(debug['status'],'completed',debug)
+            self.assertEqual(debug['output'],run['output'])
+            for fmt in ('mpkg', 'python-engine'):
+                package = client.get(url+'/package', params={'archive':fmt,'environment':'qa','starters':'main'})
+                self.assertEqual(package.status_code,200)
+                with ZipFile(io.BytesIO(package.content)) as bundle:
+                    self.assertEqual(len(json.loads(bundle.read('manifest.json'))['libraries']), 2)
+
+                if fmt == 'python-engine':
+                    self.check_runtime_package(package.content, fmt, 'qa-result', 'qa')
+
+    def check_runtime_package(self, data, kind, expected, environment='local'):
         with ZipFile(io.BytesIO(data)) as archive:
             manifest = json.loads(archive.read('manifest.json'))
             self.assertEqual({item['id'] for item in manifest['libraries']}, {'operations', 'enterprise-connections'})
@@ -148,11 +470,11 @@ print(json.dumps(result.output))
 """
             else:
                 script = """
-import asyncio, json
+import asyncio, json, sys
 from application.main import run_task
-print(json.dumps(asyncio.run(run_task('main', {}, 'local'))))
+print(json.dumps(asyncio.run(run_task('main', {}, sys.argv[1]))))
 """
-            result = subprocess.run([sys.executable, '-c', script], cwd=folder, env=os.environ,
+            result = subprocess.run([sys.executable, '-c', script, environment], cwd=folder, env=os.environ,
                                     capture_output=True, text=True, timeout=25)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(expected, result.stdout)
@@ -193,6 +515,43 @@ print(json.dumps(asyncio.run(run_task('main', {}, 'local'))))
             self.assertEqual({item['id'] for item in first['tasks']}, {item['id'] for item in upgraded['tasks']})
             restored = self.attach(client, upgraded, release, 'ops', allow_breaking=True).json()['project']
             self.assertEqual(restored['libraries'][0]['sha256'], libraries.digest(release))
+
+    def test_library_resolves_each_call_once_without_changing_source(self):
+        project = Project(id='calls', name='Calls', tasks=[
+            dict(id='parent', name='Parent', kind='subtask', activities=[
+                dict(id='call', name='Call', type='call_task', config={'taskId':'Child', 'dynamicTaskId':'second'})]),
+            dict(id='first', name='Child', kind='subtask'),
+            dict(id='second', name='Alternate', kind='subtask')])
+        with patch.object(libraries, 'find_subtask', wraps=libraries.find_subtask) as resolve:
+            release = libraries.publish(project, 'calls', 'Calls', '1.0.0', '', {'tasks':['parent']})
+            self.assertEqual(resolve.call_count, 2)
+        imported = libraries.read_archive(libraries.archive_bytes(release))
+        self.assertEqual({task.id for task in imported.tasks}, {'first','second','parent'})
+        config = next(t for t in imported.tasks if t.id == 'parent').activities[0].config
+        self.assertEqual(config, {'taskId':'first', 'dynamicTaskId':'second'})
+        self.assertEqual(project.tasks[0].activities[0].config['taskId'], 'Child')
+        project.tasks.append(project.tasks[0].model_copy(update={'id':'PARENT'}))
+        with self.assertRaisesRegex(ValueError, 'Duplicate identifiers'):
+            libraries.publish(project, 'calls', 'Calls', '1.0.0', '', {'tasks':['parent']})
+
+    def test_library_reference_validation_indexes_calls_and_skips_empty_targets(self):
+        project = Project(id='calls', name='Calls', tasks=[
+            dict(id='parent', name='Parent', kind='starter', activities=[
+                dict(id=f'c{i}', name=f'Call{i}', type='call_task',
+                     config={'taskId':'first', 'dynamicTaskId':''}) for i in range(100)]),
+            dict(id='first', name='Child', kind='subtask')])
+        with patch.object(libraries, 'find_subtask', wraps=libraries.find_subtask) as resolve:
+            libraries.validate_project_references(project)
+            self.assertLessEqual(resolve.call_count, 2)
+            self.assertTrue(all(call.kwargs.get('by_id') for call in resolve.call_args_list))
+
+    def test_library_dependency_does_not_choose_last_duplicate_source_path(self):
+        project = Project(id='contracts', name='Contracts', schemas=[
+            dict(id='root', name='root.json', content='{"$ref":"types/base.json#/item"}'),
+            dict(id='a', name='a.json', source_path='types/base.json', content='{}'),
+            dict(id='b', name='b.json', source_path='types/base.json', content='{}')])
+        with self.assertRaisesRegex(ValueError, 'Ambiguous library schema path'):
+            libraries.publish(project, 'contracts', 'Contracts', '1.0.0', '', {'schemas':['root']})
 
     def test_publish_includes_referenced_schemas_and_omits_unrelated_assets(self):
         prefix = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
@@ -318,6 +677,30 @@ print(json.dumps(asyncio.run(run_task('main', {}, 'local'))))
         task = next(item for item in view['tasks'] if item.get('library_origin'))
         self.assertEqual(task['activities'], [])
         self.assertEqual(task['library_contract']['input']['properties']['Record']['properties']['orderId']['type'], 'string')
+
+    def test_package_local_schemas_survive_library_export_and_attachment(self):
+        source = Project(id='schemas', name='Schemas', schemas=[
+            dict(id=folder+name, name=name+'.json', package_path=folder,
+                 content=json.dumps({'$ref':'Type.json'} if name=='Order' else {'title':folder}))
+            for folder in ('In', 'Out') for name in ('Type', 'Order')])
+        for exports in (['InOrder'], ['InOrder', 'OutOrder']):
+            release = libraries.publish(source, 'contracts', 'Contracts', '1.0.0', '', {'schemas':exports})
+            restored = libraries.read_archive(libraries.archive_bytes(release))
+            self.assertEqual({s.source_path for s in restored.schemas},
+                             {key[:-5]+'/'+name+'.json' for key in exports for name in ('Order','Type')})
+            pin = libraries.LibraryPin(alias='shared', library=restored.model_dump(), sha256=libraries.digest(restored))
+            installed = libraries.pinned_project(Project(id='client', name='Client'), [pin])
+            self.assertEqual(len({s.source_path for s in installed.schemas}), 2 * len(exports))
+            order = next(s for s in installed.schemas if s.source_path.endswith('/In/Order.json'))
+            config = installed.tasks[0].activities[0].config
+            config['schemaId'] = order.name
+            if len(exports) > 1:
+                with self.assertRaisesRegex(ValueError, 'Ambiguous library schema name'):
+                    libraries.validate_project_references(installed)
+                config['schemaId'] = order.id
+            libraries.validate_project_references(installed)
+            self.assertEqual(config['schemaId'], order.id)
+        self.assertTrue(all(not item.source_path for item in source.schemas))
 
     def test_publisher_includes_data_format_and_transitive_schema_dependencies(self):
         xsd = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>'

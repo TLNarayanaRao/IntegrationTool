@@ -25,6 +25,43 @@ class TaskRuntimeTests(unittest.TestCase):
         finally:
             self.client.delete(f"/api/projects/{project['id']}")
 
+    def test_duplicate_json_fields_never_redirect_import_or_overwrite_mappings(self):
+        project = self.project()
+        url = '/api/projects/' + project['id']
+        self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
+        before = self.client.get(url).json()
+        try:
+            descriptor = json.dumps({**project, 'name':'Overwritten'})
+            repeated = '{"id":"different",' + descriptor[1:]
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, 'w') as out:
+                out.writestr('manifest.json', '{"format":"mina-project","format":"mina-project"}')
+                out.writestr('project.json', descriptor)
+            for name, data in [('duplicate.json', repeated), ('duplicate.mpackage', archive.getvalue()),
+                               ('nested.json', '{"packaging":{"name":"first","name":"second"},' + descriptor[1:])]:
+                result = self.client.post('/api/projects/import', files={'file':(name,data)})
+                self.assertEqual(result.status_code, 400)
+                self.assertIn('Duplicate JSON field', result.text)
+                self.assertEqual(self.client.get(url).json(), before)
+        finally:
+            self.client.delete(url)
+
+    def test_workspace_manifest_cannot_redirect_import_to_another_saved_id(self):
+        project = self.project()
+        url = '/api/projects/' + project['id']
+        self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
+        try:
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw, 'w') as out:
+                out.writestr('manifest.json', json.dumps({'format':'mina-project', 'projectId':'unrelated'}))
+                out.writestr('project.json', json.dumps({**project, 'name':'Replaced'}))
+            result = self.client.post('/api/projects/import', files={'file':('wrong.mpackage', raw.getvalue())})
+            self.assertEqual(result.status_code, 400)
+            self.assertIn('different project IDs', result.text)
+            self.assertEqual(self.client.get(url).json()['name'], project['name'])
+        finally:
+            self.client.delete(url)
+
     def test_deployment_explorer_uses_read_only_projection(self):
         calls = []
         class ControlPlaneClient:
@@ -300,6 +337,25 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertEqual(manifest['starterTaskIds'], ['main'])
             self.assertEqual(manifest['includedTaskIds'], ['main', 'child'])
         self.client.delete('/api/projects/task-runtime-test')
+
+    def test_package_omits_open_unselected_task_from_legacy_process_and_secrets(self):
+        from app.main import Project, build_deployment_archive, packaging_task_closure
+        payload = self.project()
+        payload['tasks'].append(dict(id='other', name='Other', kind='starter', activities=[
+            dict(id='private', name='EXCLUDED-MARKER', type='http', config={'password':'do-not-package'})]))
+        payload['active_task_id'] = 'other'
+        project = Project.model_validate(payload)
+        selected, _, _ = packaging_task_closure(project, ['main'], ['qa'])
+        self.assertEqual(selected.process.id, 'main')
+        selected.tasks[0].activities.clear()
+        self.assertTrue(project.tasks[0].activities)
+        self.assertEqual(project.process.id, 'other')
+        raw = build_deployment_archive(project, 'on-prem', ['qa'], ['main'], 'mpkg', set())[0]
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            descriptor = archive.read('application/project.json')
+            self.assertNotIn(b'EXCLUDED-MARKER', descriptor)
+            self.assertEqual(json.loads(descriptor)['process']['id'], 'main')
+            self.assertNotIn(b'process.activities', archive.read('deployment/secrets.required.json'))
 
     def test_package_scope_previews_selected_profiles_without_saving_the_draft(self):
         payload = self.project()
@@ -637,6 +693,56 @@ class TaskRuntimeTests(unittest.TestCase):
                     for field in ('headers.Authorization', 'headers.X-API-Key', 'customHeaders[0].headerValue',
                                   'customHeaders[1].value', 'serviceAccountJson', 'password'):
                         self.assertIn('resources.k1.config.' + field, required)
+
+    def test_same_schema_name_across_packages_round_trips(self):
+        from app.main import Project, build_deployment_archive
+        from app.project_import import read_project_source
+        data = self.project()
+        data['schemas'] = [dict(id=folder, name='Order.json', package_path=folder,
+                                content=json.dumps({'folder':folder})) for folder in ('In', 'Out')]
+        project = Project.model_validate(data)
+        with patch('app.main.get_project', return_value=project):
+            response = self.client.get('/api/projects/task-runtime-test/export')
+        self.assertEqual(response.status_code, 200)
+        for fmt in ('workspace','mpkg','zip','ear'):
+            raw = response.content if fmt == 'workspace' else build_deployment_archive(
+                project, 'on-prem', ['local'], None, fmt, set())[0]
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                names = archive.namelist()
+                self.assertEqual(len(names), len({name.casefold() for name in names}))
+                prefix = '' if fmt == 'workspace' else 'application/'
+                for folder in ('In', 'Out'):
+                    self.assertEqual(json.loads(archive.read(f'{prefix}schemas/{folder}/Order.json')), {'folder':folder})
+            restored = Project.model_validate_json(read_project_source(raw)[0])
+            self.assertEqual(restored.schemas, project.schemas)
+
+    def test_portable_import_and_duplicate_id_guards(self):
+        from app.main import Project, build_deployment_archive, HTTPException
+        from app.project_import import read_project_source
+        for conflict in ('PROJECT.json','project.json/file.json'):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, 'w') as archive:
+                archive.writestr('manifest.json', '{"format":"mina-project"}')
+                archive.writestr('project.json', '{}')
+                archive.writestr(conflict, '{}')
+            with self.assertRaisesRegex(ValueError, 'Conflicting archive path'):
+                read_project_source(output.getvalue())
+        project = Project.model_validate(self.project())
+        project.tasks.append(project.tasks[0].model_copy())
+        for fmt in ('mpkg','python-engine'):
+            with self.assertRaises(HTTPException) as error:
+                build_deployment_archive(project, 'on-prem', ['local'], None, fmt, set())
+            self.assertIn('Duplicate task ID', error.exception.detail)
+
+    def test_deep_packaging_closure_and_cycle(self):
+        from app.main import Project, packaging_task_ids
+        tasks = [dict(id=f't{i}', name=f'Task{i}', kind='subtask' if i else 'starter',
+                      activities=[dict(id='call', name='Call', type='call_task',
+                                       config={'taskId':f't{i+1}' if i < 1499 else 't1'})]) for i in range(1500)]
+        project = Project(id='deep', name='Deep', tasks=tasks)
+        roots, included = packaging_task_ids(project, None, None)
+        self.assertEqual(roots, ['t0'])
+        self.assertEqual(included, [t.id for t in project.tasks])
 
     def test_package_rejects_ambiguous_paths_and_permits_nested_schemas(self):
         from app.main import build_deployment_archive, Project, HTTPException

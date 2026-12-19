@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 from typing import Any
 from xml.sax.saxutils import escape
 from .xml_names import legacy_name
+from .retry_policy import retry_boolean as flag
 from .java_bridge import JavaBridgeError, invoke as invoke_java, start_sap_listener, start_sap_worker, SapJcoListener, SapJcoWorker
 
 
@@ -771,7 +772,7 @@ class SapAdapter:
 
     def _jco_call(self, cfg: dict, function_name: str, arguments: dict | None = None, tables: dict | None = None, changing: dict | None = None) -> dict:
         protocol = str(cfg.get('transactionProtocol') or cfg.get('idocInputMode') or '').strip().lower()
-        transactional = bool(cfg.get('transactional')) or protocol in ('trfc', 'qrfc', 't-rfc', 'q-rfc')
+        transactional = flag(cfg.get('transactional')) or protocol in ('trfc', 'qrfc', 't-rfc', 'q-rfc')
         if protocol in ('qrfc', 'q-rfc') and not str(cfg.get('queueName') or '').strip():
             raise ValueError('qRFC IDoc delivery requires a SAP queue name')
         values = {
@@ -779,8 +780,8 @@ class SapAdapter:
             'functionName': function_name,
             'transactional': str(transactional).lower(),
             'transactionProtocol': protocol or 'srfc',
-            'autoCommit': str(bool(cfg.get('autoCommit'))).lower(),
-            'contextEnd': str(bool(cfg.get('contextEnd'))).lower(),
+            'autoCommit': str(flag(cfg.get('autoCommit'))).lower(),
+            'contextEnd': str(flag(cfg.get('contextEnd'))).lower(),
         }
         if cfg.get('queueName'): values['queueName'] = cfg.get('queueName')
         table_values = dict(tables or {})
@@ -817,8 +818,8 @@ class SapAdapter:
                     # individual activities must not commit the shared LUW.
                     values['autoCommit'] = 'false'
                     result = session_worker.request('call', values, float(cfg.get('timeoutSeconds') or 30) + 5)
-                    if cfg.get('contextEnd'):
-                        result.update(session_worker.request('commit' if cfg.get('autoCommit') else 'end', timeout=15))
+                    if flag(cfg.get('contextEnd')):
+                        result.update(session_worker.request('commit' if flag(cfg.get('autoCommit')) else 'end', timeout=15))
                         with self._state_lock: self.sessions.pop(str(cfg.get('sessionID') or ''), None)
                         session_worker.close()
                     return result
@@ -1217,25 +1218,25 @@ class SapAdapter:
         if operation == 'dynamic_connection':
             self._prune_sessions()
             session_id = cfg.get('sessionID') or str(uuid.uuid4())
-            if cfg.get('terminateConnection'):
+            if flag(cfg.get('terminateConnection')):
                 with self._state_lock: session = self.sessions.pop(session_id, None)
                 if session and session.get('worker'):
-                    action = 'commit' if cfg.get('commitOnTerminate') and session.get('transactional') else ('rollback' if session.get('transactional') else 'end')
+                    action = 'commit' if flag(cfg.get('commitOnTerminate')) and session.get('transactional') else ('rollback' if session.get('transactional') else 'end')
                     try: session['worker'].request(action, timeout=15)
                     finally: session['worker'].close()
                 return {'sessionID':session_id,'terminated':True,'transactional':bool(session and session.get('transactional')),
-                        'committed': bool(session and session.get('transactional') and cfg.get('commitOnTerminate'))}
+                        'committed': bool(session and session.get('transactional') and flag(cfg.get('commitOnTerminate')))}
+            timeout_ms = max(1000, int(float(cfg.get('contextTimeout') or cfg.get('timeout') or 600000)))
+            maximum_sessions = max(1, min(10000, int(cfg.get('maximumDynamicSessions') or 1024)))
             worker = None
             if self._mode(cfg) != 'mock':
                 worker_values = {**self._jco_values(cfg), 'destinationName': f"dynamic-{session_id}"}
                 worker = start_sap_worker(cfg, worker_values)
                 try:
                     worker.request('ping', timeout=float(cfg.get('timeoutSeconds') or 30) + 5)
-                    if cfg.get('transactional'): worker.request('begin', timeout=10)
+                    if flag(cfg.get('transactional')): worker.request('begin', timeout=10)
                 except Exception:
                     worker.close(); raise
-            timeout_ms = max(1000, int(float(cfg.get('contextTimeout') or cfg.get('timeout') or 600000)))
-            maximum_sessions = max(1, min(10000, int(cfg.get('maximumDynamicSessions') or 1024)))
             with self._state_lock:
                 if session_id in self.sessions:
                     if worker: worker.close()
@@ -1243,8 +1244,8 @@ class SapAdapter:
                 if session_id not in self.sessions and len(self.sessions) >= maximum_sessions:
                     if worker: worker.close()
                     raise RuntimeError(f'SAP dynamic connection limit ({maximum_sessions}) has been reached')
-                self.sessions[session_id] = {'config': dict(cfg), 'worker':worker, 'transactional': bool(cfg.get('transactional')), 'expiresAt': time.monotonic() + timeout_ms / 1000}
-            return {'sessionID':session_id,'connected':True,'transactional':bool(cfg.get('transactional'))}
+                self.sessions[session_id] = {'config': dict(cfg), 'worker':worker, 'transactional': flag(cfg.get('transactional')), 'expiresAt': time.monotonic() + timeout_ms / 1000}
+            return {'sessionID':session_id,'connected':True,'transactional':flag(cfg.get('transactional'))}
         session_id = cfg.get('sessionID') or (payload.get('sessionID') if isinstance(payload, dict) else None)
         if session_id:
             self._prune_sessions()

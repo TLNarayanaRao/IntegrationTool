@@ -1,4 +1,6 @@
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import tempfile
 import unittest
@@ -14,6 +16,46 @@ from app.runtime import WorkflowRuntime
 
 
 class ProjectLoggingTests(unittest.TestCase):
+    def test_colliding_project_names_stay_isolated_after_lru_eviction_and_reopen(self):
+        with tempfile.TemporaryDirectory() as root, patch("app.project_logging._MAX_HANDLERS", 2), \
+                patch("app.project_logging._handlers", {}):
+            try:
+                def write(index):
+                    name = ("Order Sync", "Order-Sync", "Order/Sync")[index % 3]
+                    append_project_logs(f"id{index%3}", name, [
+                        {"message":str(index), "projectId":"wrong", "project":"wrong"}], root)
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(write, range(30)))
+                close_project_log_handlers()
+                files = set()
+                for index in range(3):
+                    identity = f"id{index}"
+                    entries = read_project_logs(identity, "Order-Sync", configured_directory=root)
+                    self.assertEqual({int(row["message"]) for row in entries}, set(range(index, 30, 3)))
+                    self.assertTrue(all(row["projectId"] == identity for row in entries))
+                    files.add(project_log_info(identity, "Order-Sync", root)["path"])
+                self.assertEqual(len(files), 3)
+            finally:
+                close_project_log_handlers()
+
+    def test_bounded_tail_handles_unicode_and_mixed_legacy_logs(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"Shared"/"Shared.log"
+            path.parent.mkdir()
+            legacy = [{"projectId":str(i%2), "message":str(i)} for i in range(100)]
+            path.write_text("".join(json.dumps(row)+"\n" for row in legacy), encoding="utf8")
+            try:
+                text = "漢字"*50000 + "\u2028end"
+                append_project_logs("1", "Shared", [{"message":text}], root)
+                close_project_log_handlers("1")
+                with patch("app.project_logging.json.loads", wraps=json.loads) as decode:
+                    rows = read_project_logs("1", "Shared", 3, root)
+                    self.assertEqual([row["message"] for row in rows], ["97", "99", text])
+                    self.assertEqual(decode.call_count, 4)
+                self.assertEqual(read_project_logs("0", "Shared", 1, root)[0]["message"], "98")
+            finally:
+                close_project_log_handlers("1")
+
     def test_single_batch_preserves_order_and_rotates_at_utf8_byte_limit(self):
         project_id = 'batch-log-test'
         messages = [f'{index} ' + '温' * 100 for index in range(8)]

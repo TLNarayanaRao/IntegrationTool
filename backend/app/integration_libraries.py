@@ -2,21 +2,24 @@
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 import binascii
 import hashlib
 import io
 import json
+import logging
 import os
 import posixpath
 import re
 import zipfile
 import zlib
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, model_validator
 
 from .models import LookupResources, validate_lookup_resources, CustomFunction, EnvironmentProperty, LibraryPin, Project, SchemaAsset, SharedResource, TaskDefinition, find_subtask
 
@@ -48,18 +51,31 @@ class LibraryRelease(BaseModel):
     tasks: list[TaskDefinition] = Field(default_factory=list, max_length=500)
     resources: list[SharedResource] = Field(default_factory=list, max_length=500)
     schemas: list[SchemaAsset] = Field(default_factory=list, max_length=500)
-    lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
     exports: dict[str, list[str]] = Field(default_factory=dict)
+    # Empty for old releases so their pinned checksums remain unchanged.
+    properties: dict[str, dict[str, Any]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     settings: list[LibrarySetting] = Field(default_factory=list, max_length=500)
     dependencies: list[dict[str, str]] = Field(default_factory=list)
     custom_functions: list[CustomFunction] = Field(default_factory=list, max_length=500, exclude_if=lambda value: not value)
 
+    @model_validator(mode='before')
+    @classmethod
+    def reject_embedded_tables(cls, raw, info: ValidationInfo):
+        if isinstance(raw, dict) and raw.get('lookup_tables') and not (info.context or {}).get('saved_pin'):
+            raise ValueError('Lookup tables belong to projects. Republish without embedded tables.')
+        return raw
+
     @model_validator(mode='after')
-    def validate_release(self):
-        validate_lookup_resources(self.lookup_tables)
-        if set(self.exports.get('lookup_tables', [])) != set(self.lookup_tables):
-            raise ValueError('Library lookup selection does not match its tables.')
-        if not self.lookup_tables and not any(self.exports.get(category) for category in ASSETS):
+    def validate_release(self, info: ValidationInfo):
+        saved = (info.context or {}).get('saved_pin')
+        if not saved:
+            require_project_tables(self)
+        legacy = getattr(self, 'lookup_tables', {})
+        if saved:
+            validate_lookup_resources(legacy)
+            if set(self.exports.get('lookup_tables', [])) != set(legacy):
+                raise ValueError('Invalid legacy library table selection.')
+        if not legacy and not any(self.exports.get(category) for category in ASSETS):
             raise ValueError('Select at least one public task, connection, or schema.')
         if self.exports.keys() - set(ASSETS) - {'lookup_tables'}:
             raise ValueError('Invalid library export category.')
@@ -85,8 +101,16 @@ class LibraryRelease(BaseModel):
         if any(task.kind != 'subtask' for task in self.tasks):
             raise ValueError('Libraries can contain callable Sub Tasks. Starter Tasks belong in consuming projects.')
         task_ids = {task.id for task in self.tasks}
+        resource_ids = {resource.id for resource in self.resources}
         for task in self.tasks:
             for activity in task.activities:
+                # A dangling ID would otherwise bind to an unrelated connection
+                # of the same name in the consuming project. Preserve saved pins
+                # and runtime-selected connections for existing deployments.
+                resource = activity.config.get('resourceId')
+                if (not saved and isinstance(resource, str) and resource.strip()
+                        and '${' not in resource and resource not in resource_ids):
+                    raise ValueError(f'{task.name} / {activity.name} references a missing library connection: {resource}.')
                 if activity.type != 'call_task':
                     continue
                 targets = [str(activity.config[key]) for key in ('taskId', 'dynamicTaskId') if activity.config.get(key)]
@@ -100,11 +124,121 @@ class LibraryRelease(BaseModel):
             raise ValueError('Library custom functions must have unique valid names.')
         documents = [document for schema in self.schemas if (document := data_format_document(schema))]
         documents.extend(function.expression for function in self.custom_functions)
+        sensitive = set()
         for config in [*configs(self.tasks, self.resources), *documents]:
-            validate_credentials(config)
+            sensitive.update(validate_credentials(config))
+        if self.properties.keys() - {'local'}:
+            raise ValueError('A library can only publish local properties.')
+        defaults = self.properties.get('local', {})
+        if defaults.keys() - set(keys):
+            raise ValueError('Undeclared library property default.')
+        for setting in self.settings:
+            if setting.key in defaults:
+                value = defaults[setting.key]
+                if setting.data_type == 'password' or setting.key in sensitive or not safe_default(setting.key, value):
+                    raise ValueError('Credentials cannot be published as library defaults.')
+                EnvironmentProperty(key=setting.key, value=value, data_type=setting.data_type)
         if property_keys(self.tasks, self.resources, documents) - set(keys):
             raise ValueError('Library references undeclared properties.')
         return self
+
+
+class _SavedRelease(LibraryRelease):
+    # Existing pins need the original bytes to verify their checksum.
+    lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+
+def require_project_tables(release):
+    if getattr(release, 'lookup_tables', None) or release.exports.get('lookup_tables') or any(
+        activity.config.get('lookupTables') for task in release.tasks for activity in task.activities
+    ):
+        raise ValueError('Lookup tables belong to projects. Republish this library without embedded tables.')
+
+
+def saved_release(pin):
+    release = _SavedRelease.model_validate(pin.library, context={'saved_pin': True})
+    if digest(release) != pin.sha256:
+        raise ValueError(f'Library {pin.alias!r} does not match its pinned checksum.')
+    return release
+
+
+LOOKUP_OPERATIONS = {'lookuptable', 'requirelookup', 'lookupif', 'reverselookup'}
+
+
+def migrate_lookup_expression(config, replacements):
+    parts = []
+    offset = 0
+    # Scan once. Ignore quoted text and commas inside nested function calls.
+    stack = []
+    previous = ''
+    for token in re.finditer(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[\w:-]+|\S""", config):
+        value = token[0]
+        if value in ('(', '[', '{'):
+            stack.append([previous.lower() if value == '(' else '', 0])
+        elif value in (')', ']', '}'):
+            if stack:
+                stack.pop()
+        elif stack and value == ',':
+            stack[-1][1] += 1
+        elif stack and stack[-1][0] in LOOKUP_OPERATIONS and stack[-1][1] == 1 and value[0] in ("'", '"'):
+            key = replacements.get(value[1:-1])
+            if key is not None:
+                parts.extend((config[offset:token.start()], value[0] + key + value[0]))
+                offset = token.end()
+        previous = value
+    return ''.join(parts) + config[offset:]
+
+
+def migrate_saved_tables(data):
+    """Convert the previous derived table snapshot into editable project data."""
+    current = data.get('lookup_tables', {})
+    legacy = data['library_lookup_tables']
+    if not isinstance(current, dict) or not isinstance(legacy, dict):
+        raise ValueError('Invalid saved lookup table snapshot.')
+    tables = dict(current)
+    if any(not isinstance(key, str) for key in legacy):
+        raise ValueError('Invalid saved lookup table snapshot.')
+    replacements = {}
+    for qualified, layers in legacy.items():
+        alias, separator, name = qualified.partition(':')
+        if not separator or not alias or not name:
+            raise ValueError('Invalid saved lookup table name.')
+        # An existing project definition wins. Keep differing old values
+        # available for explicit qualified references under a distinct key.
+        key = name
+        # Python considers False == 0 and True == 1. JSON values must keep
+        # their original types when otherwise identical tables collide.
+        incoming = canonical(layers)
+        if key in tables and canonical(tables[key]) != incoming:
+            key = f'{alias}.{name}'[:120]
+            index = 2
+            while key in tables and canonical(tables[key]) != incoming:
+                suffix = f'.{index}'
+                key = f'{alias}.{name}'[:120-len(suffix)] + suffix
+                index += 1
+        tables.setdefault(key, layers)
+        replacements[qualified] = key
+
+    def convert(value):
+        if isinstance(value, list):
+            return [convert(item) for item in value]
+        if isinstance(value, dict):
+            obj = {k: convert(v) for k, v in value.items()}
+            if str(obj.get('name', '')).lower() in LOOKUP_OPERATIONS:
+                args = obj.get('args')
+                if isinstance(args, list) and args and isinstance(args[0], str):
+                    args[0] = replacements.get(args[0], args[0])
+            return obj
+        if isinstance(value, str) and 'lookup' in value.lower():
+            return migrate_lookup_expression(value, replacements)
+        return value
+
+    result = {**data, 'lookup_tables': tables}
+    result.pop('library_lookup_tables')
+    for field in ('tasks', 'process', 'custom_functions', 'resources'):
+        if field in data:
+            result[field] = convert(data[field])
+    return result
 
 
 def relative_schema_path(value: str) -> str:
@@ -114,26 +248,45 @@ def relative_schema_path(value: str) -> str:
     return path.as_posix()
 
 
-def configs(tasks, resources):
+def configs(tasks, resources, *, selectors=False):
     for task in tasks:
         yield task.input_schema
         yield task.output_schema
         yield from ({'schemaId': variable.schema_id} for variable in task.task_variables if variable.schema_id)
-        yield from (activity.config for activity in task.activities)
+        for activity in task.activities:
+            # Preserve the activity kind when walking selectors. Start and End
+            # map entire documents, including top-level business identifiers.
+            if selectors and activity.type in ('start', 'end'):
+                yield {activity.type: activity.config}
+            else:
+                yield activity.config
         yield from (group.config for group in task.groups)
         yield from (edge.condition for edge in task.transitions)
     yield from (resource.config for resource in resources)
 
 
-def strings(value, key=''):
+def reference_field(parent, key):
+    # Payload fields such as payload.taskId are business data, even when
+    # their values happen to match an installed asset. Expressions within
+    # mappings still need property, activity and function substitutions.
+    if parent is None or parent in ('payload', 'mappings', 'properties', 'lookupTables', 'testCases'):
+        return None
+    if parent in ('start', 'end') and key == 'inputMappings':
+        return None
+    if parent == 'inputMappings' and ('.' in key or asset_category(key) is None):
+        return None
+    return key
+
+
+def strings(value, key='', *, selectors=False):
     if isinstance(value, str):
         yield key, value
     elif isinstance(value, list):
         for child in value:
-            yield from strings(child, key)
+            yield from strings(child, key, selectors=selectors)
     elif isinstance(value, dict):
         for field, child in value.items():
-            yield from strings(child, field)
+            yield from strings(child, reference_field(key, field) if selectors else field, selectors=selectors)
 
 
 def custom_function_dependencies(configs, functions):
@@ -188,7 +341,9 @@ def resolved_schema_reference(reference: str, source: str, paths: dict, names: d
     return paths.get(relative) or names.get(path)
 
 
-def asset_category(field: str) -> str | None:
+def asset_category(field: str | None) -> str | None:
+    if not field:
+        return None
     field = field.rsplit('.', 1)[-1].lower()
     if field in ('taskid', 'dynamictaskid'):
         return 'tasks'
@@ -256,6 +411,23 @@ def validate_credentials(config):
     return sensitive_keys
 
 
+def safe_default(key, value):
+    if SECRET.search(key) or re.search(r'(?i)serviceaccount(json)?$|privatekeypem$', key):
+        return False
+    if isinstance(value, dict) and any(not safe_default(str(k), v) for k, v in value.items()):
+        return False
+    if isinstance(value, list) and any(not safe_default('', child) for child in value):
+        return False
+    if isinstance(value, str) and re.search(
+        r'(?i)mina-password:|-----BEGIN [^\n]*PRIVATE KEY|(?:^|[?&;])(?:password|pwd|token|api[_-]?key|access_token|secret)=', value
+    ):
+        return False
+    try:
+        return not validate_credentials({'default': value})
+    except ValueError:
+        return False
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')
 
@@ -268,10 +440,10 @@ def summary(release: LibraryRelease) -> dict:
     return {
         'id': release.id, 'name': release.name, 'version': release.version, 'description': release.description,
         'sha256': digest(release), 'dependencies': release.dependencies,
-        'settings': [item.model_dump() for item in release.settings],
+        'settings': [{**item.model_dump(), 'hasDefault': item.key in release.properties.get('local', {})}
+                     for item in release.settings],
         'exports': {category: [{'id': asset.id, 'name': asset.name} for asset in getattr(release, category)
-                               if asset.id in release.exports.get(category, [])] for category in ASSETS} | (
-            {'lookup_tables': [{'id': name, 'name': name} for name in release.lookup_tables]} if release.lookup_tables else {}),
+                               if asset.id in release.exports.get(category, [])] for category in ASSETS},
     }
 
 
@@ -289,6 +461,7 @@ def archive_key() -> bytes | None:
 
 
 def archive_bytes(release: LibraryRelease) -> bytes:
+    require_project_tables(release)
     payload = canonical(release.model_dump(mode='json'))
     if len(payload) > MAX_LIBRARY_BYTES:
         raise ValueError('Integration Library exceeds the maximum size.')
@@ -352,25 +525,47 @@ def read_archive(raw: bytes) -> LibraryRelease:
     return release
 
 
-def publish(project: Project, identity: str, name: str, version: str, description: str, exports: dict) -> LibraryRelease:
-    names = sorted(set(exports.get('lookup_tables', [])))
-    if set(names) - project.lookup_tables.keys():
-        raise ValueError('Unknown project lookup table.')
+def publish(project: Project, identity: str, name: str, version: str, description: str, exports: dict, *, extra_settings=()) -> LibraryRelease:
+    if exports.get('lookup_tables'):
+        raise ValueError('Lookup tables belong to projects. Publish only subtasks, connections and schemas.')
     if exports.keys() - set(ASSETS) - {'lookup_tables'}:
         raise ValueError('Invalid library export category.')
     selected = {category: set(exports.get(category, [])) for category in ASSETS}
     by_id = {category: {asset.id: asset for asset in getattr(project, category)} for category in ASSETS}
+    for category, index in by_id.items():
+        if len({key.casefold() for key in index}) != len(getattr(project, category)):
+            raise ValueError(f'Duplicate identifiers in {category}. Resolve conflicts before publishing.')
+    # Preserve package-local references when projects have the same schema
+    # filename in several packages. Keep explicit source paths authoritative.
+    names = {}
+    for schema in project.schemas:
+        names.setdefault(schema.name.casefold(), []).append(schema)
+    scoped = {item.package_path for group in names.values() if len(group) > 1
+              for item in group if not item.source_path}
+    for schema in project.schemas:
+        if schema.package_path in scoped and not schema.source_path:
+            by_id['schemas'][schema.id] = schema.model_copy(update={
+                'source_path': f'{schema.package_path}/{relative_schema_path(schema.name)}'})
+
+    def named_schema(value):
+        matches = [item for item in names.get(value.casefold(), ()) if item.name == value]
+        if len(matches) > 1:
+            raise ValueError(f'Ambiguous schema name {value!r}. Select a schema by ID before publishing.')
+        return matches[0].id if matches else None
+
     public = {category: sorted(selected[category]) for category in ASSETS}
-    if names:
-        public['lookup_tables'] = names
     for category in ASSETS:
         if selected[category] - by_id[category].keys():
             raise ValueError(f'The selected {category} no longer exist in the project.')
         if any(by_id[category][key].library_origin for key in selected[category]):
             raise ValueError('Publish project-owned assets. Referenced library assets are included as private dependencies.')
     pending = list(selected['tasks'])
+    # Resolve calls once on private copies. Never resolve an absent dynamic
+    # target by scanning all tasks for a matching display name.
+    published = {}
     while pending:
-        task = by_id['tasks'][pending.pop()]
+        task = by_id['tasks'][pending.pop()].model_copy(deep=True)
+        published[task.id] = task
         if task.kind != 'subtask':
             raise ValueError(f'{task.name} is a Starter Task. Publish a Sub Task instead.')
         for activity in task.activities:
@@ -382,24 +577,18 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
                     continue
                 if '${' in value:
                     raise ValueError(f'{activity.name} needs a fixed library task target before publishing.')
-                target = find_subtask(project.tasks, value)
+                target = find_subtask(project.tasks, value, caller_id=task.id, by_id=by_id['tasks'])
                 if not target:
                     raise ValueError(f'{activity.name} references an unknown Sub Task.')
+                activity.config[field] = target.id
                 if target.id not in selected['tasks']:
                     selected['tasks'].add(target.id)
                     pending.append(target.id)
-    tasks = [by_id['tasks'][key].model_copy(deep=True) for key in sorted(selected['tasks'])]
-    for task in tasks:
-        for activity in task.activities:
-            if activity.type == 'call_task':
-                for field in ('taskId', 'dynamicTaskId'):
-                    target = find_subtask(project.tasks, str(activity.config.get(field) or ''))
-                    if target:
-                        activity.config[field] = target.id
-    pending_configs = list(configs(tasks, []))
+    tasks = [published[key] for key in sorted(published)]
+    pending_configs = list(configs(tasks, [], selectors=True))
     pending_configs.extend(by_id['resources'][key].config for key in selected['resources'])
     while pending_configs:
-        for field, value in strings(pending_configs.pop()):
+        for field, value in strings(pending_configs.pop(), selectors=True):
             category = asset_category(field)
             if category == 'resources' and value in by_id['resources']:
                 if value not in selected['resources']:
@@ -409,18 +598,19 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
                 if value in by_id['schemas']:
                     selected['schemas'].add(value)
                 else:
-                    schema = next((item for item in project.schemas if item.name == value), None)
-                    if schema:
-                        selected['schemas'].add(schema.id)
+                    schema_id = named_schema(value)
+                    if schema_id:
+                        selected['schemas'].add(schema_id)
     # Only include the schemas reached by exports or local include/import paths.
     schema_paths = {}
-    for item in project.schemas:
+    for item in by_id['schemas'].values():
         try:
-            schema_paths[relative_schema_path(item.source_path or item.name)] = item.id
+            path = relative_schema_path(item.source_path or item.name)
         except ValueError:
             if item.id in selected['schemas']:
                 raise
-    schema_names = {item.name: item.id for item in project.schemas}
+            continue
+        schema_paths[path] = item.id if path not in schema_paths else None
     pending_schemas = list(selected['schemas'])
 
     def include_schema(identity):
@@ -429,7 +619,13 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
             pending_schemas.append(identity)
 
     def include_reference(reference: str, source: str):
-        include_schema(resolved_schema_reference(reference, source, schema_paths, schema_names))
+        path = unquote(reference.split('#', 1)[0]).replace('\\', '/')
+        if not path or path.startswith('/') or ':' in path:
+            return
+        location = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
+        if location in schema_paths and schema_paths[location] is None:
+            raise ValueError(f'Ambiguous library schema path {location!r}. Use distinct source paths.')
+        include_schema(schema_paths.get(location) or named_schema(path))
 
     def include_schema_references(text: str, source: str = ''):
         for reference in schema_references(text):
@@ -447,26 +643,39 @@ def publish(project: Project, identity: str, name: str, version: str, descriptio
         if document := data_format_document(item):
             for field, reference in strings(document):
                 if asset_category(field) == 'schemas':
-                    include_schema(reference if reference in by_id['schemas'] else schema_names.get(reference))
+                    include_schema(reference if reference in by_id['schemas'] else named_schema(reference))
     resources = [by_id['resources'][key] for key in sorted(selected['resources'])]
     schemas = [by_id['schemas'][key] for key in sorted(selected['schemas'])]
     functions = custom_function_dependencies(configs(tasks, resources), project.custom_functions)
-    profile = {value.key: value.data_type for values in project.properties.values() for value in values}
+    for task in tasks:
+        for activity in task.activities:
+            if activity.config.get('lookupTables'):
+                raise ValueError(f'Move the activity tables in {task.name} / {activity.name} to project resources before publishing.')
+    profile = {value.key: value for value in project.properties.get('local', [])}
+    defaults = {}
     settings = []
     documents = [document for schema in schemas if (document := data_format_document(schema))]
     documents.extend(function.expression for function in functions)
     sensitive = set().union(*(validate_credentials(config) for config in [*configs(tasks, resources), *documents]))
-    for key in sorted(property_keys(tasks, resources, documents)):
-        settings.append({'key': key, 'data_type': 'password' if key in sensitive else profile.get(key, 'string'), 'required': True})
+    if set(extra_settings) - profile.keys():
+        raise ValueError('Choose additional library settings from local properties.')
+    referenced = property_keys(tasks, resources, documents)
+    for key in sorted(referenced | set(extra_settings)):
+        prop = profile.get(key)
+        kind = prop.data_type if prop else 'string'
+        if key in sensitive or kind == 'password' or not safe_default(key, prop.value if prop else ''):
+            kind = 'password'
+        elif prop:
+            defaults[key] = deepcopy(prop.value)
+        settings.append({'key': key, 'data_type': kind, 'required': key in referenced})
     dependencies = [pin_info(pin) for pin in project.libraries if any(
         asset.library_origin and asset.library_origin['alias'] == pin.alias for asset in [*tasks, *resources, *schemas]
     )]
     return LibraryRelease(id=identity, name=name, version=version, description=description, exports=public,
-                          lookup_tables={name: project.lookup_tables[name] for name in names},
                           tasks=[task.model_copy(update={'library_origin': None}) for task in tasks],
                           resources=[item.model_copy(update={'library_origin': None}) for item in resources],
                           schemas=[item.model_copy(update={'library_origin': None}) for item in schemas],
-                          settings=settings, dependencies=dependencies,
+                          settings=settings, properties={'local': defaults}, dependencies=dependencies,
                           custom_functions=[function.model_copy(update={'library_origin': None}) for function in functions])
 
 
@@ -510,6 +719,21 @@ def studio_project(project: Project, *, workspace=False) -> dict:
     view = project.model_dump(exclude={'process', 'tasks', 'resources', 'schemas', 'libraries'})
     view['custom_functions'] = [function.model_dump() for function in project.custom_functions if not function.library_origin]
     view['libraries'] = [pin_reference(pin) for pin in project.libraries]
+    if not workspace:
+        # New profiles in the designer must use release defaults, never the
+        # consumer's current environment or its bound secrets.
+        for ref, pin in zip(view['libraries'], project.libraries):
+            if pin.library.get('lookup_tables') or any(
+                step.get('config', {}).get('lookupTables')
+                for task in pin.library.get('tasks', []) for step in task.get('activities', [])
+            ):
+                ref['requires_republish'] = True
+            defaults = pin.library.get('properties', {}).get('local', {})
+            ref['profile_defaults'] = [
+                {'key': setting_key(pin.alias, item['key']), 'data_type': item.get('data_type', 'string'),
+                 'value': deepcopy(defaults.get(item['key'], ''))}
+                for item in pin.library.get('settings', [])
+            ]
     view['tasks'] = [task.model_dump() for task in project.tasks if not task.library_origin]
     view['resources'] = [asset.model_dump() for asset in project.resources if not asset.library_origin or (
         not workspace and asset.library_origin['public'])]
@@ -518,7 +742,9 @@ def studio_project(project: Project, *, workspace=False) -> dict:
     if view['active_task_id'] not in {task['id'] for task in view['tasks']}:
         view['active_task_id'] = view['tasks'][0]['id'] if view['tasks'] else ''
     if not workspace:
-        schema_lookup = {key: asset for asset in project.schemas for key in (asset.name, asset.id)}
+        schema_lookup = {asset.id: asset for asset in project.schemas}
+        for asset in project.schemas:
+            schema_lookup.setdefault(asset.name, asset)
         schema_documents = tuple((asset.source_path or asset.name, asset.content) for asset in project.schemas
                                  if (asset.source_path or asset.name).lower().endswith('.xsd'))
         for task in project.tasks:
@@ -543,7 +769,7 @@ def resolve_pin(raw: dict, project_id: str = '') -> LibraryPin:
     identity, version = pin.library.get('id'), pin.library.get('version')
     if not isinstance(identity, str) or not isinstance(version, str):
         raise ValueError('Integration Library reference is missing an ID or version.')
-    release = catalog_release(identity, version)
+    release = catalog_release(identity, version, saved_pin=True)
     if release is not None and digest(release) == pin.sha256:
         return pin.model_copy(update={'library': release.model_dump(mode='json')})
     if isinstance(project_id, str) and project_id:
@@ -576,30 +802,59 @@ def setting_key(alias: str, key: str) -> str:
     return f'library.{alias}.{key}'
 
 
+def _library_task_resolver(project: Project):
+    # Keep both indices local to this project snapshot. Repeated calls must
+    # never reuse a previous project's targets after a library upgrade.
+    by_id = {task.id: task for task in project.tasks}
+    resolved = {}
+
+    def resolve(reference):
+        if not reference or '${' in reference:
+            return None
+        if reference not in resolved:
+            resolved[reference] = find_subtask(project.tasks, reference, caller_id='', by_id=by_id)
+        return resolved[reference]
+
+    return resolve
+
+
 def normalize_project_references(project: Project) -> None:
     """Store stable identifiers for references to installed public assets."""
+    resolve = _library_task_resolver(project)
     schema_ids = {asset.id for asset in project.schemas}
-    schema_names = {asset.name: asset.id for asset in project.schemas if asset.library_origin and asset.name not in schema_ids}
+    schema_names = {}
+    seen = set()
+    ambiguous = set()
+    for asset in project.schemas:
+        if asset.name in schema_ids:
+            continue
+        if asset.name in seen:
+            ambiguous.add(asset.name)
+        seen.add(asset.name)
+        if asset.library_origin:
+            schema_names[asset.name] = asset.id
 
     def normalize(value, field=''):
         if isinstance(value, dict):
             for key, child in value.items():
-                value[key] = normalize(child, key)
+                value[key] = normalize(child, reference_field(field, key))
         elif isinstance(value, list):
             for index, child in enumerate(value):
                 value[index] = normalize(child, field)
         elif isinstance(value, str):
             category = asset_category(field)
             if category == 'tasks':
-                target = find_subtask(project.tasks, value.strip())
+                target = resolve(value.strip())
                 if target and target.library_origin:
                     return target.id
             elif category == 'schemas':
-                return schema_names.get(value, value)
+                if value in schema_names and value in ambiguous:
+                    raise ValueError(f'Ambiguous library schema name {value!r}. Select a schema by ID.')
+                return schema_names.get(value) or value
         return value
 
     for config in configs([task for task in project.tasks if not task.library_origin],
-                          [resource for resource in project.resources if not resource.library_origin]):
+                          [resource for resource in project.resources if not resource.library_origin], selectors=True):
         normalize(config)
 
 
@@ -607,7 +862,8 @@ def pinned_project(project: Project, pins: list[LibraryPin]) -> Project:
     project = project.model_copy(deep=True)
     normalize_project_references(project)
     payload = project.model_dump()
-    payload.pop('library_lookup_tables', None)
+    # No materialization runs after the last pin is removed.
+    payload['custom_functions'] = [fn for fn in payload['custom_functions'] if not fn.get('library_origin')]
     payload['libraries'] = [pin.model_dump() for pin in pins]
     for category in ASSETS:
         payload[category] = [asset for asset in payload[category] if not asset.get('library_origin')]
@@ -616,20 +872,19 @@ def pinned_project(project: Project, pins: list[LibraryPin]) -> Project:
 
 
 def materialize(project: Project) -> None:
-    project.library_lookup_tables = {}
     for category in ASSETS:
         setattr(project, category, [asset for asset in getattr(project, category) if not asset.library_origin])
     project.custom_functions = [function for function in project.custom_functions if not function.library_origin]
+    # Index once per project. Imported identifiers must not shadow local
+    # objects or assets already allocated to another pin.
+    occupied = {category: {item.id.casefold() for item in getattr(project, category)} for category in ASSETS}
+    function_keys = {key.casefold() for fn in project.custom_functions for key in (fn.id, fn.name)}
     used_aliases = set()
     for pin in project.libraries:
         if pin.alias in used_aliases:
-            raise ValueError(f'Library alias {pin.alias!r} is already in use.')
+            raise ValueError(f'Library {pin.alias!r} is already in use.')
         used_aliases.add(pin.alias)
-        release = LibraryRelease.model_validate(pin.library)
-        if digest(release) != pin.sha256:
-            raise ValueError(f'Library {pin.alias!r} does not match its pinned checksum.')
-        for name, table in release.lookup_tables.items():
-            project.library_lookup_tables[f'{pin.alias}:{name}'] = table
+        release = saved_release(pin)
         details = pin_info(pin)
         ids = {category: {asset.id: asset_id(pin.alias, asset.id) for asset in getattr(release, category)}
                for category in ASSETS}
@@ -637,8 +892,9 @@ def materialize(project: Project) -> None:
         scope = f'Libraries/{pin.alias}'
         function_names = {function.name: 'mina-lib-' + hashlib.sha256(
             f'{pin.alias}/{function.name}'.encode()).hexdigest()[:32] for function in release.custom_functions}
-        if function_names.keys() and set(function_names.values()).intersection(function.name for function in project.custom_functions):
+        if function_keys.intersection(function_names.values()):
             raise ValueError(f'Library {pin.alias!r} conflicts with an existing function identifier.')
+        function_keys.update(function_names.values())
         task_activities = {
             task.id: {activity.id: 'lib-' + hashlib.sha256(
                 f'{ids["tasks"][task.id]}/{activity.id}'.encode()).hexdigest()[:20]
@@ -648,7 +904,7 @@ def materialize(project: Project) -> None:
 
         def rewrite(value: Any, active: dict[str, str], field: str = '') -> Any:
             if isinstance(value, dict):
-                return {key: rewrite(child, active, key) for key, child in value.items()}
+                return {key: rewrite(child, active, reference_field(field, key)) for key, child in value.items()}
             if isinstance(value, list):
                 return [rewrite(child, active, field) for child in value]
             if not isinstance(value, str):
@@ -692,11 +948,12 @@ def materialize(project: Project) -> None:
 
         for category in ASSETS:
             collection = getattr(project, category)
-            existing = {asset.id.casefold() for asset in collection}
+            existing = occupied[category]
             for original in getattr(release, category):
                 identity = ids[category][original.id]
                 if identity.casefold() in existing:
                     raise ValueError(f'Library {pin.alias!r} conflicts with an existing asset identifier.')
+                existing.add(identity.casefold())
                 asset = original.model_copy(deep=True)
                 asset.id = identity
                 asset.package_path = f'{scope}/{asset.package_path}'
@@ -706,7 +963,8 @@ def materialize(project: Project) -> None:
                     aliases = {**{activity.name: activity_ids[activity.id] for activity in asset.activities}, **activity_ids}
                     for activity in asset.activities:
                         activity.id = activity_ids[activity.id]
-                        activity.config = rewrite(activity.config, aliases)
+                        activity.config.pop('lookupTables', None)
+                        activity.config = rewrite(activity.config, aliases, activity.type)
                     for group in asset.groups:
                         group.config = rewrite(group.config, aliases)
                         group.member_activity_ids = [activity_ids[key] for key in group.member_activity_ids]
@@ -736,38 +994,57 @@ def materialize(project: Project) -> None:
             for setting in release.settings:
                 key = setting_key(pin.alias, setting.key)
                 if key not in existing:
-                    profile.append(EnvironmentProperty(key=key, data_type=setting.data_type))
+                    default = release.properties.get('local', {}).get(setting.key, '')
+                    profile.append(EnvironmentProperty(key=key, value=deepcopy(default), data_type=setting.data_type))
                 else:
                     index = existing[key]
                     if profile[index].data_type != setting.data_type:
+                        # A changed binding must never turn an existing credential into plaintext.
+                        if profile[index].data_type == 'password' and profile[index].value not in (None, ''):
+                            raise ValueError(f'Clear the password binding {key} before changing its type.')
                         profile[index] = EnvironmentProperty(key=key, value=profile[index].value, data_type=setting.data_type)
 
 
-def unbound_settings(project: Project, environment: str, task_id: str | None = None) -> list[str]:
+def reachable_tasks(project: Project, environment: str, task_id: str | None):
+    """Follow profile-selected calls for Studio's transport and library checks."""
+    if task_id is None:
+        return project.tasks
     values = {value.key: value.value for value in project.properties.get(environment, [])}
     tasks = {task.id: task for task in project.tasks}
-    selected = set(tasks) if task_id is None else ({task_id} if task_id in tasks else set())
-    pending = list(selected) if task_id else []
+    selected = {task_id} if task_id in tasks else set()
+    pending = list(selected)
     while pending:
-        for activity in tasks[pending.pop()].activities:
+        caller = tasks[pending.pop()]
+        for activity in caller.activities:
             if activity.type != 'call_task':
                 continue
-            for field in ('taskId', 'dynamicTaskId'):
-                reference = str(activity.config.get(field) or '')
+            # A nonempty profile-selected target replaces the fixed fallback
+            # at runtime. Do not require credentials for the inactive route.
+            reference = str(activity.config.get('dynamicTaskId') or '')
+            if match := PROPERTY.fullmatch(reference):
+                reference = str(values.get(match[1]) or '')
+            if not reference or '${' in reference:
+                reference = str(activity.config.get('taskId') or '')
                 if match := PROPERTY.fullmatch(reference):
                     reference = str(values.get(match[1]) or '')
-                target = find_subtask(project.tasks, reference.strip())
-                if target and target.id not in selected:
-                    selected.add(target.id)
-                    pending.append(target.id)
-    selected_tasks = [tasks[key] for key in sorted(selected)]
+            target = find_subtask(project.tasks, reference.strip(), caller_id=caller.id, by_id=tasks)
+            if target and target.id not in selected:
+                selected.add(target.id)
+                pending.append(target.id)
+    return [task for task in project.tasks if task.id in selected]
+
+
+def unbound_settings(project: Project, environment: str, task_id: str | None = None) -> list[str]:
+    selected_tasks = reachable_tasks(project, environment, task_id)
+    values = {value.key: value.value for value in project.properties.get(environment, [])}
     available = {'resources': {resource.id: resource for resource in project.resources},
-                 'schemas': {key: schema for schema in project.schemas for key in (schema.name, schema.id)}}
+                 'schemas': {schema.name: schema for schema in project.schemas}}
+    available['schemas'].update({schema.id: schema for schema in project.schemas})
     used = {'resources': {}, 'schemas': {}}
     documents = []
-    pending_configs = list(configs(selected_tasks, []))
+    pending_configs = list(configs(selected_tasks, [], selectors=True))
     while pending_configs:
-        for key, value in strings(pending_configs.pop()):
+        for key, value in strings(pending_configs.pop(), selectors=True):
             category = asset_category(key)
             if category not in available:
                 continue
@@ -791,7 +1068,7 @@ def unbound_settings(project: Project, environment: str, task_id: str | None = N
 
 
 def broken_exports(previous: LibraryRelease, current: LibraryRelease) -> list[str]:
-    changes = [f'Removed lookup table {name}' for name in previous.lookup_tables if name not in current.lookup_tables]
+    changes = []
     def contracts(release):
         assets = {item.id: item for item in release.schemas}
         paths = {relative_schema_path(item.source_path or item.name): item.id for item in release.schemas}
@@ -847,14 +1124,29 @@ def broken_exports(previous: LibraryRelease, current: LibraryRelease) -> list[st
             elif old_contracts[category](old) != new_contracts[category](item):
                 changes.append(f'{old.name} has a changed {category} contract.')
     old_settings = {item.key: (item.data_type, item.required) for item in previous.settings}
+    for key in sorted(old_settings.keys() - {item.key for item in current.settings}):
+        changes.append(f'{key} is no longer declared. Existing project values will be retained.')
     for item in current.settings:
         if old_settings.get(item.key) != (item.data_type, item.required) and (item.required or item.key in old_settings):
             changes.append(f'{item.key} has a new or changed binding.')
     return changes
 
 
+def remove_bindings(project, pin):
+    keys = {setting_key(pin.alias, setting['key']) for setting in pin.library.get('settings', [])}
+    documents = [fn.expression for fn in project.custom_functions]
+    documents.extend(asset.content for asset in project.schemas)
+    used = keys.intersection(property_keys(project.tasks, project.resources, documents))
+    if used:
+        raise ValueError('Keep properties still in use: ' + ', '.join(sorted(used)))
+    for rows in project.properties.values():
+        rows[:] = [row for row in rows if row.key not in keys]
+
+
 def validate_project_references(project: Project, previous: Project | None = None) -> None:
     normalize_project_references(project)
+    resolve = _library_task_resolver(previous or project)
+    current_target = _library_task_resolver(project) if previous else resolve
     available = {category: {asset.id: asset for asset in getattr(project, category)} for category in ASSETS}
     values: dict[str, set[str]] = {}
     for profile in project.properties.values():
@@ -863,8 +1155,13 @@ def validate_project_references(project: Project, previous: Project | None = Non
                 values.setdefault(item.key, set()).add(item.value)
     tasks = [task for task in project.tasks if not task.library_origin]
     resources = [resource for resource in project.resources if not resource.library_origin]
-    for config in configs(tasks, resources):
-        for field, value in strings(config):
+    references = list(configs(tasks, resources, selectors=True))
+    references.extend({'schemaId': item.schema_id} for item in project.shared_variables if item.schema_id)
+    references.extend(item.expression for item in project.custom_functions if not item.library_origin)
+    references.extend(document for asset in project.schemas if not asset.library_origin
+                      and (document := data_format_document(asset)))
+    for config in references:
+        for field, value in strings(config, selectors=True):
             category = asset_category(field)
             if not category:
                 continue
@@ -872,10 +1169,10 @@ def validate_project_references(project: Project, previous: Project | None = Non
             for reference in selectors:
                 reference = reference.strip()
                 if category == 'tasks':
-                    target = find_subtask((previous or project).tasks, reference)
+                    target = resolve(reference)
                     if target and target.library_origin:
                         if reference != target.id and previous and match:
-                            current = find_subtask(project.tasks, reference)
+                            current = current_target(reference)
                             if not current or current.id != target.id:
                                 raise ValueError(f'Update the library task name used by {match[1]} to the stable task ID {target.id}.')
                         reference = target.id
@@ -892,34 +1189,68 @@ def catalog_location():
 
 
 def catalog() -> list[LibraryRelease]:
-    stored = [LibraryRelease.model_validate_json(path.read_bytes())
-              for path in sorted(catalog_location().glob('*/*.json'))]
-    return [*sample_libraries(), *stored]
+    releases = sample_libraries()
+    for path in sorted(catalog_location().glob('*/*.json')):
+        release = _read_catalog_file(path)
+        if release is not None:
+            releases.append(release)
+    return releases
 
 
-def catalog_release(identity: str, version: str) -> LibraryRelease | None:
+def _read_catalog_file(path, *, saved_pin=False):
+    try:
+        release = (_SavedRelease if saved_pin else LibraryRelease).model_validate_json(
+            path.read_bytes(), context={'saved_pin': saved_pin})
+        if (release.id, release.version) != (path.parent.name, path.stem):
+            raise ValueError('Catalog identity mismatch')
+        return release
+    except (ValueError, OSError, RecursionError):
+        logging.getLogger(__name__).warning('Skipping unreadable library release %s', path)
+        return None
+
+
+def catalog_release(identity: str, version: str, *, saved_pin=False) -> LibraryRelease | None:
     if not re.fullmatch(IDENTITY, identity) or not re.fullmatch(VERSION, version):
         return None
     for release in sample_libraries():
         if (release.id, release.version) == (identity, version):
             return release
     path = catalog_location() / identity / f'{version}.json'
-    return LibraryRelease.model_validate_json(path.read_bytes()) if path.is_file() else None
+    return _read_catalog_file(path, saved_pin=saved_pin) if path.is_file() else None
 
 
 def save_release(release: LibraryRelease) -> LibraryRelease:
-    from .store import STORE_LOCK, write_json
-    payload = release.model_dump(mode='json')
-    if len(canonical(payload)) > MAX_LIBRARY_BYTES:
+    require_project_tables(release)
+    from .store import STORE_LOCK
+    payload = canonical(release.model_dump(mode='json'))
+    if len(payload) > MAX_LIBRARY_BYTES:
         raise ValueError('Integration Library exceeds the maximum size.')
     with STORE_LOCK:
         previous = catalog_release(release.id, release.version)
-        if previous:
-            if digest(previous) != digest(release):
-                raise ValueError('This library version already exists with different content. Publish a new version.')
-            return previous
-        write_json(catalog_location() / release.id / f'{release.version}.json', payload)
-    return release
+        if previous is None:
+            path = catalog_location() / release.id / f'{release.version}.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # STORE_LOCK protects threads only. Publish the complete file
+            # without replacing a version committed by another process.
+            temporary = NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False)
+            try:
+                with temporary:
+                    temporary.write(payload)
+                try:
+                    if os.name == 'nt':
+                        os.rename(temporary.name, path)
+                    else:
+                        os.link(temporary.name, path)
+                    return release
+                except FileExistsError:
+                    previous = _read_catalog_file(path)
+                    if previous is None:
+                        raise ValueError('This catalog entry is unreadable. Restore it before publishing this version.') from None
+            finally:
+                Path(temporary.name).unlink(missing_ok=True)
+        if digest(previous) != hashlib.sha256(payload).hexdigest():
+            raise ValueError('This library version already exists with different content. Publish a new version.')
+        return previous
 
 
 def sample_libraries() -> list[LibraryRelease]:

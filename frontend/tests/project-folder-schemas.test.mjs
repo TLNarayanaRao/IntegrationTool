@@ -73,3 +73,32 @@ test('desktop and browser project folders retain sample kind and stable mapping 
   await assert.rejects(saveDesktop(null, { path: path.join(folder, 'Collision'), project: bad }), /same folder file name/);
   await assert.rejects(saveBrowser(folder, bad), /same folder file name/);
 });
+
+test('package-local schema names and code files remain independent across folder saves', async t => {
+  const root = await fs.promises.mkdtemp(path.join(tmpdir(), 'mina-roundtrip-'));
+  t.after(() => fs.promises.rm(root, { recursive:true, force:true }));
+  const schemas = ['Inbound', 'Outbound'].map(pkg => ({
+    package_path:pkg, id:pkg, name:'Order.json', source_path:'', content:JSON.stringify({pkg})
+  }));
+  const project = {id:'test', tasks:[], resources:[], schemas, properties:{local:[]}, packaging:{}};
+  const browser = await saveBrowser(root, project);
+  assert.deepEqual(JSON.parse(JSON.stringify(readProjectFolder(browser).project.schemas)), schemas);
+  const activities = schemas.map(({id}) => {
+    const source = path.join(root, id, 'helper.py');
+    fs.mkdirSync(path.dirname(source));
+    fs.writeFileSync(source, id);
+    return {id, config:{artifactPath:source}};
+  });
+  project.tasks = [{id:'main', activities}];
+  const folder = path.join(root, 'Desktop');
+  for (let pass=0; pass<2; pass++) {
+    await saveDesktop(null, {path:folder, project});
+    const loaded = readProjectFolder(folder).project;
+    for (const a of loaded.tasks[0].activities) assert.equal(fs.readFileSync(a.config.artifactPath, 'utf8'), a.id);
+    project.tasks = loaded.tasks;
+    project.tasks[0].activities.reverse();
+  }
+  project.properties = {qa:[], QA:[]};
+  await assert.rejects(saveDesktop(null, {path:folder, project}), /same folder file name/);
+  await assert.rejects(saveBrowser(root, project), /same folder file name/);
+});

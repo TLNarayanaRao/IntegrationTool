@@ -1,0 +1,286 @@
+{
+  "id": "sample-join-compare-orders",
+  "name": "Join Records and Compare Record Sets",
+  "description": "Enrich two order snapshots with customer tiers. Run with {} for one insert, update, deletion and unchanged order, plus one unmatched customer.",
+  "active_environment": "local",
+  "active_task_id": "main",
+  "packaging": {
+    "artifact_name": "join-compare-orders",
+    "version": "1.0.0",
+    "format": "mpkg"
+  },
+  "tasks": [
+    {
+      "id": "main",
+      "name": "Reconcile-Orders",
+      "kind": "subtask",
+      "package_path": "Orders",
+      "description": "Enrich two order snapshots with customer tiers. Run with {} for one insert, update, deletion and unchanged order, plus one unmatched customer.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "previousOrders": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "currentOrders": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "previousOrders",
+          "data_type": "array",
+          "value": [
+            {
+              "id": 101,
+              "customer": 1,
+              "qty": 1
+            },
+            {
+              "id": 102,
+              "customer": 2,
+              "qty": 4
+            },
+            {
+              "id": 103,
+              "customer": 1,
+              "qty": 2
+            }
+          ]
+        },
+        {
+          "name": "currentOrders",
+          "data_type": "array",
+          "value": [
+            {
+              "id": 101,
+              "customer": 1,
+              "qty": 3
+            },
+            {
+              "id": 103,
+              "customer": 1,
+              "qty": 2
+            },
+            {
+              "id": 104,
+              "customer": 3,
+              "qty": 5
+            }
+          ]
+        },
+        {
+          "name": "customers",
+          "data_type": "array",
+          "value": [
+            {
+              "id": 1,
+              "tier": "Gold"
+            },
+            {
+              "id": 2,
+              "tier": "Silver"
+            }
+          ]
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 65,
+            "y": 145
+          },
+          "config": {}
+        },
+        {
+          "id": "Join-Previous",
+          "name": "Join-Previous",
+          "type": "basic",
+          "position": {
+            "x": 280,
+            "y": 145
+          },
+          "config": {
+            "operation": "join_records",
+            "recordKey": "customer",
+            "referenceKey": "id",
+            "joinMode": "Left",
+            "inputMappings": {
+              "records": "coalesce(${input.previousOrders}, ${vars.previousOrders})",
+              "referenceRows": "coalesce(${input.customers}, ${vars.customers})"
+            }
+          }
+        },
+        {
+          "id": "Join-Current",
+          "name": "Join-Current",
+          "type": "basic",
+          "position": {
+            "x": 495,
+            "y": 145
+          },
+          "config": {
+            "operation": "join_records",
+            "recordKey": "customer",
+            "referenceKey": "id",
+            "joinMode": "Left",
+            "inputMappings": {
+              "records": "coalesce(${input.currentOrders}, ${vars.currentOrders})",
+              "referenceRows": "coalesce(${input.customers}, ${vars.customers})"
+            }
+          }
+        },
+        {
+          "id": "Compare-Orders",
+          "name": "Compare-Orders",
+          "type": "basic",
+          "position": {
+            "x": 710,
+            "y": 145
+          },
+          "config": {
+            "operation": "compare_records",
+            "recordKey": "record.id",
+            "inputMappings": {
+              "previousRows": "${Join-Previous.joined}",
+              "currentRows": "${Join-Current.joined}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 925,
+            "y": 145
+          },
+          "config": {
+            "inputMappings": {
+              "matched": "${Join-Current.matchedCount}",
+              "unmatched": "${Join-Current.unmatchedCount}",
+              "inserted": "${Compare-Orders.inserted}",
+              "updated": "${Compare-Orders.updated}",
+              "deleted": "${Compare-Orders.deleted}",
+              "unchanged": "${Compare-Orders.unchangedCount}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Step-0",
+          "source": "Start",
+          "target": "Join-Previous",
+          "type": "success"
+        },
+        {
+          "id": "Step-1",
+          "source": "Join-Previous",
+          "target": "Join-Current",
+          "type": "success"
+        },
+        {
+          "id": "Step-2",
+          "source": "Join-Current",
+          "target": "Compare-Orders",
+          "type": "success"
+        },
+        {
+          "id": "Step-3",
+          "source": "Compare-Orders",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "demo",
+      "name": "Run-Order-Demo",
+      "kind": "starter",
+      "package_path": "Orders",
+      "description": "Run the example once using the built-in sample arrays.",
+      "activities": [
+        {
+          "id": "timer",
+          "type": "timer",
+          "name": "Start-Demo",
+          "config": {
+            "operation": "schedule",
+            "scheduleMode": "dateTime",
+            "scheduledDateTime": "2022-01-01T00:00:00Z",
+            "runOnceOnLocalStart": true,
+            "repeatEnabled": false
+          },
+          "position": {
+            "x": 80,
+            "y": 150
+          }
+        },
+        {
+          "id": "call",
+          "name": "Reconcile-Orders",
+          "type": "call_task",
+          "position": {
+            "x": 285,
+            "y": 150
+          },
+          "config": {
+            "taskId": "main",
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "finish",
+          "name": "Finish",
+          "type": "end",
+          "position": {
+            "x": 490,
+            "y": 150
+          },
+          "config": {
+            "inputMappings": {
+              "result": "${activities.call.output}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "invoke",
+          "source": "timer",
+          "target": "call",
+          "type": "success"
+        },
+        {
+          "id": "complete",
+          "source": "call",
+          "target": "finish",
+          "type": "success"
+        }
+      ]
+    }
+  ],
+  "resources": [],
+  "properties": {
+    "local": []
+  }
+}

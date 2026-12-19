@@ -1,3 +1,4 @@
+import RecordPreview from "./RecordPreview";
 import FileUtilities from "./FileUtilities";
 import ScheduleLab from "./ScheduleLab";
 import PayloadBudget from "./PayloadBudget";
@@ -22,6 +23,9 @@ export default function DeveloperToolDialogs({ tool, example, onClose, onDownloa
 }) {
   const input = example?.input;
   switch (tool) {
+    case "record-join":
+    case "record-diff":
+      return <RecordPreview tool={tool} initial={input} onClose={onClose}/>;
     case "xml":
     case "json":
       return <FileUtilities initialMode={tool} onClose={onClose}

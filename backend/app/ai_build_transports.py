@@ -59,6 +59,43 @@ TARGET_VERB = (r'(?:publish(?:ed|ing)?|sen(?:d(?:ing)?|t)|post|forward|deliver|w
                r'\s+(?:to|into|via|onto)|invoke|call')
 
 
+_BROKER_NAME = (r'\s*(?:(?:name|id)\b\s*)?(?:(?:which|that)\s+)?'
+                r'(?:(?:is|named|called)\b\s*)?[:=]?\s*'
+                r'(?:"([^"\r\n]+)"|[\x27\x60]([^\x27\x60\r\n]+)[\x27\x60]|([\w][\w./-]*))')
+
+
+def broker_name(text, prefix):
+    for match in re.finditer(r'\b(?:' + prefix + r')\b' + _BROKER_NAME, text, re.I):
+        if NEGATED.search(text[max(0, match.start()-40):match.start()]):
+            continue
+        quoted, other, bare = match.groups()[-3:]
+        if quoted or other:
+            return quoted or other
+        value = bare.rstrip('.')
+        if value.lower() not in {'and','then','for','with','using','to','from','as','on','in','named','called',
+                                 'name','which','that','is','the','a','or','of','id','subscription','topic','connected','should','must','will','for'}:
+            return value
+    return ''
+
+
+def broker_instructions(text):
+    # Infer a broker only from an explicit protocol segment of a qualified topic.
+    def qualify(match):
+        name = broker_name(match[0], r'topic')
+        protocol = re.search(r'(?:^|[._-])(pubsub|kafka)(?:[._-]|$)', name, re.I)
+        if not protocol:
+            return match[0]
+        return match['cue'] + protocol[1] + ' ' + match['topic']
+    text = re.sub(r'(?P<cue>\b(?:from|source)\s+(?:the\s+)?)(?P<topic>topic\b' + _BROKER_NAME + ')',
+                  qualify, text, flags=re.I)
+    return re.sub(r'\buse\s+(?:the\s+)?(?=(?:kafka|(?:gcp\s+)?pub\s*[/ -]?\s*sub)\s+topic\b'
+                  r'(?![^,;\n]*\b(?:to receive|to read|as source|as the source|to consume)\b)\s+(?:name\b|which\s+is\b|called\b|named\b))', 'publish to ', text, flags=re.I)
+
+
+def subscriber_topic(text):
+    return broker_name(text, r'(?:from|on|source|subscribe to)\s+(?:the\s+)?(?:(?:gcp|google cloud)\s+)?pub\s*[/ -]?\s*sub\s+topic')
+
+
 def named_destination(text, kind, direction):
     """Read broker-qualified names without confusing input and output on the same broker."""
     protocol = {
@@ -70,15 +107,7 @@ def named_destination(text, kind, direction):
     if not protocol:
         return ''
     cue = r'from|on|consume|receive|listen to|source' if direction == 'source' else r'to|into|onto|target'
-    pattern = (rf'\b(?:{cue})\s+(?:an?\s+|the\s+)?{protocol}\s+(?:(?:named|called)\s+)?'
-               r'''(?:["'`]([^"'\r\n`]+)["'`]|([\w][\w.-]*))''')
-    for match in re.finditer(pattern, text, re.I):
-        if NEGATED.search(text[max(0, match.start()-40):match.start()]):
-            continue
-        value = match[1] or match[2].rstrip('.')
-        if match[1] or value.lower() not in {'and', 'then', 'for', 'with', 'using', 'to', 'from', 'as', 'on', 'in', 'named', 'called'}:
-            return value
-    return ''
+    return broker_name(text, rf'(?:{cue})\s+(?:an?\s+|the\s+)?{protocol}')
 
 
 def _choices(direction):

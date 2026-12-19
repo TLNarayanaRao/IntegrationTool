@@ -383,6 +383,17 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
     transactions = explicit_transactions or schema_transactions
     stage_rules = (assets or {}).get('stageRules', {})
     rule_context = _rule_context(stage_rules)
+    controls = (assets or {}).get('controlTotals')
+    if controls:
+        rule_context.add('request')
+        config, paths = controls
+        details = []
+        if 'expectedCount' in paths:
+            details.append(f"count against {paths['expectedCount']}")
+        if 'expectedTotal' in paths:
+            details.append(f"sum of {config['amountPath'] or 'values'} against {paths['expectedTotal']} within {config['tolerance']}")
+        proposal.setdefault('planningDecisions', []).append(
+            f"Check {paths['records']} before enrichment ({', '.join(details)}). Reject mismatches before publication.")
     early_rules, deferred_rules = {}, {}
     for name, rules in stage_rules.items():
         for rule in rules:
@@ -684,7 +695,18 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                         output_contract['value'] = {}
                 steps = [start, *stages[name], node(f'{name}-End', 'end', {'inputMappings': outputs})]
             stage_edges = linear(steps)
-            if rules := early_rules.get(name):
+            rules = early_rules.get(name, [])
+            if controls and name == 'Validations':
+                check = node('Check-Control-Totals', 'basic', controls[0])
+                finish = steps[-1]
+                finish['config']['inputMappings']['value'] = _ref(start['id'])
+                mismatch = (_ref(check['id'], 'valid') + ' = false', 'Batch control totals did not reconcile')
+                steps, stage_edges = _rule_steps(name, check, finish, [mismatch, *rules], node, edge)
+                rejected = next(step for step in steps if step['type'] == 'end' and step is not finish)
+                rejected['config']['inputMappings']['reason'] = _ref(check['id'], 'reason')
+                steps.insert(0, start)
+                stage_edges.insert(0, edge(start, check))
+            elif rules:
                 steps, stage_edges = _rule_steps(name, start, steps[-1], rules, node, edge)
             if name == 'Enrichment' and deferred_rules:
                 lookup, finish = steps[-2:]
@@ -709,7 +731,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
                               **working, 'description': 'Transformed data for publication.'}} if name == 'Publication' else {})}),
                           'output_schema': interface(output_contract)}
             project['tasks'].append(stage_task)
-            if early_rules.get(name) and policy_tasks is not None:
+            if policy_tasks is not None and (early_rules.get(name) or (controls and name == 'Validations')):
                 policy_tasks.append(stage_task)
             with_enrichment = name in ('Transformation', 'Publication') and bool(stages['Enrichment'])
             bindings = {'payload': '${input}'}
@@ -741,7 +763,7 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
         main_steps = [main_start, *calls, main_end]
         main_edges = linear(main_steps)
         for name, gate, enabled in (('Filters', filters, early_rules.get('Filters')),
-                                    ('Validation', validations, early_rules.get('Validations')),
+                                    ('Validation', validations, controls or early_rules.get('Validations')),
                                     ('Enrichment', enrichment, deferred_rules)):
             if not enabled:
                 continue
@@ -781,11 +803,11 @@ def apply_stages(proposal, requirement, assets=None, *, policy_tasks=None):
             terminal['config'].setdefault('inputMappings', {'result': result})
         router_flow = [entry, *router_steps, main, *router_logs, *confirms, terminal]
         router_edges = linear(router_flow)
-        if stage_rules and any(stage_rules.values()):
+        if controls or any(stage_rules.values()):
             junction = router_flow[-2]
             router_edges[-1]['type'] = 'success_no_match'
             for name, status, code in (('Filters', 'filtered', 204), ('Validations', 'validation-failed', 422)):
-                if not stage_rules.get(name):
+                if not stage_rules.get(name) and not (controls and name == 'Validations'):
                     continue
                 rejected = node(status, 'http_response', {'operation': 'response', 'statusCode': code,
                                 'inputMappings': {'body': '""' if code == 204 else _ref(main['id'])}}) if terminal['type'] == 'http_response' else node(
@@ -855,7 +877,10 @@ async def test_policy_samples(tasks, samples):
             if task.id in needs_enrichment and 'enrichment' not in envelope:
                 error = f'{task.name} reads enrichment fields. Supply enrichment in the JSON fixture.'
                 break
-            result = await runtime.run(task, envelope, project=preview)
+            inputs = envelope
+            if task.activities[0].config.get('mapRootDirectly') and isinstance(fixture['request'], dict):
+                inputs = {**fixture['request'], **{k:envelope[k] for k in ('transactionId','enrichment') if k in envelope}}
+            result = await runtime.run(task, inputs, project=preview)
             if result.status != 'completed':
                 error = f'{task.name} could not evaluate this fixture.'
                 break

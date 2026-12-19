@@ -14,6 +14,12 @@ Relative values are resolved beneath the Mina data directory. Environment variab
 
 `<Mina data directory>/logs/<project-name>/<project-name>.log`
 
+When project names produce the same folder name, the first project keeps the original filename. Studio adds a stable suffix to the other project's filename. Keep the hidden `.mina-log-owner` file with the folder when moving logs. It contains a hash of the owner's project ID and a flag for older logs. Studio filters older mixed records by project ID. It leaves existing files on disk unchanged. Use separate `runtime.logDirectory` values to separate environments of the same project.
+
+The log viewer reads the newest records first and displays the selected window in chronological order. The disk view defaults to 1,000 entries and accepts up to 10,000 per request. The runtime keeps up to 128 log files open and reopens older files on demand. Deleting a project releases its log handles and preserves the files.
+
+Execution history retains up to 1,500 path events per execution. If several visible activities fail, the summary points to the most recent activity error. Earlier errors remain in the retained path.
+
 Log and audit timestamps use Arizona time by default (`America/Phoenix`, shown
 with the `-07:00` offset). Set `MINA_LOG_TIMEZONE` to another IANA timezone
 when a deployment requires a different display timezone. Scheduler and token
@@ -29,4 +35,4 @@ Packaged desktop installations place the Mina data directory under the Studio us
 - `MINA_PROJECT_LOG_MAX_BYTES`: maximum bytes per active or archived file; default `10485760` (10 MB).
 - `MINA_PROJECT_LOG_BACKUP_COUNT`: number of rolling archives; default `4`.
 
-Run, Debug, and both Python archive formats honor **Automatic payload logging**. Enable it for an activity or set the environment property `advanced.logPayload`, which activities can override. Passwords and secrets should never be deliberately mapped into log messages.
+Run, Debug, and Engine Python honor **Automatic payload logging**. Enable it for an activity or set the environment property `advanced.logPayload`, which activities can override. Passwords and secrets should never be deliberately mapped into log messages.

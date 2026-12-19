@@ -107,6 +107,8 @@ def routing_cases(project, examples, baselines=None):
             case = {'name': f'{router["name"]} · {outcome}', 'task': router['id'], 'traceInvocations': True,
                     'input': request if isinstance(request, dict) else {'value': request},
                     'mocks': mocks, 'verifyOrder': order, 'verify': verify}
+            if fixture.get('checkName','').startswith('Mismatched '):
+                case['name'] += ' · ' + fixture['checkName']
             if selected is not None:
                 case['name'] += ' · ' + ('match' if selected == 0 else 'otherwise')
             if outcome != 'accepted':
@@ -266,7 +268,8 @@ def retry_cases(project, cases):
 
 def add_routing_suite(proposal, stage_rules=None, route_condition=None):
     tests = proposal.get('generatedRuleTests', [])
-    examples = [(test['expectedOutcome'], json.loads(test['fixture'])) for test in tests if test['status'] == 'passed']
+    examples = [(test['expectedOutcome'], {**json.loads(test['fixture']), 'checkName':test['name']})
+                for test in tests if test['status'] == 'passed']
     if not proposal.get('inferredRules') and not tests and not proposal.get('ruleCoverageGaps'):
         examples = [('accepted', {'request': {'orderId': 'DEMO-101', 'amount': 25, 'status': 'NEW'}})]
     if route_condition:

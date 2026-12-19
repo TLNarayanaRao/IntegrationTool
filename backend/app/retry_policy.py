@@ -231,7 +231,7 @@ class ActivityCircuits:
         self._capacity = capacity
         self._clock = clock
 
-    def _enter(self, key):
+    def begin(self, key):
         with self._lock:
             now = self._clock()
             state = self._records.get(key)
@@ -249,7 +249,12 @@ class ActivityCircuits:
             state.active += 1
             return _CircuitAttempt(state, state.generation, state.probe, stops_retry=state.probe)
 
-    def _finish(self, key, ticket, plan, failed):
+    def allows_retry(self, ticket):
+        # Another in-flight request can trip the circuit during backoff.
+        with self._lock:
+            return not ticket.probe and ticket.generation == ticket.state.generation
+
+    def finish(self, key, ticket, plan, failed):
         with self._lock:
             state = ticket.state
             state.active -= 1
@@ -281,7 +286,7 @@ class ActivityCircuits:
     @contextmanager
     def attempt(self, key, plan, report):
         try:
-            ticket = self._enter(key)
+            ticket = self.begin(key)
         except CircuitOpenError:
             report('blocked')
             raise
@@ -294,6 +299,6 @@ class ActivityCircuits:
                 failed = True
             raise
         finally:
-            target = self._finish(key, ticket, plan, failed)
+            target = self.finish(key, ticket, plan, failed)
             if target:
                 report(target)

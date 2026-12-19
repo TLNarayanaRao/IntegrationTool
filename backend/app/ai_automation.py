@@ -37,6 +37,17 @@ def extract(text, tables=None):
     for i in range(0, len(parts), 4):
         keep = []
         for line in parts[i].splitlines():
+            response = re.fullmatch(r'\s*([\w-]+)\s+(?:returns|responds with)\s+(?:a\s+)?JSON\s*:?\s*(\{.*\}|\[.*\])\.?\s*', line, re.I)
+            if response:
+                from .mapper_assistant import _sample
+                name, raw = response.groups()
+                if name in plan.setdefault('responses', {}):
+                    raise ValueError(f'Duplicate response example for {name}.')
+                try:
+                    plan['responses'][name] = _sample(json.loads(raw))
+                except (ValueError, RecursionError):
+                    raise ValueError(f'Provide a valid JSON response example for {name}.') from None
+                continue
             fallback = re.fullmatch(r'\s*(?:on|if) ([\w-]+) (?:returns )?HTTP (\d{3})[,:]? (?:return|use) (?:JSON )?(.+?)\.?\s*',line,re.I)
             if fallback:
                 name, status, literal = fallback.groups()
@@ -112,6 +123,10 @@ def extract(text, tables=None):
                     plan['branch'] = (condition, branch[2], branch[3])
                     for name in branch.group(2,3):
                         plan['steps'].setdefault(name, None)
+                    continue
+                body_link = re.fullmatch(rf'(?:use|pass|send) (?:the )?(?:enrichment\.)?((?!(?:the|a|an|its|this|that|each)\b)[\w-]+)(?:\.({PATH})| (?:output|result)) (?:as (?:the )?(?:input|body|request body) (?:of|for|to)|to) ([\w-]+)(?: as (?:the )?(?:input|body|request body))?',s,re.I)
+                if body_link:
+                    plan.setdefault('links',[]).append((body_link[1], body_link[2] or '', body_link[3], 'body'))
                     continue
                 binding = re.fullmatch(rf'(?:use|pass) (?:enrichment\.)?([\w-]+)\.({PATH}) (?:as|to) ([\w-]+)\.({NAME})',s,re.I)
                 if binding:
@@ -230,7 +245,7 @@ def extract(text, tables=None):
         parts[i] = '\n'.join(keep) + '\n'
     if plan.get('autoParallel') and plan.get('blocks'):
         raise ValueError('Choose automatic scheduling or explicitly named parallel groups.')
-    if any(plan.get(k) for k in ('links','handlers','autoParallel','blocks')) and not plan['steps']:
+    if any(plan.get(k) for k in ('links','handlers','autoParallel','blocks','responses')) and not plan['steps']:
         raise ValueError('Define named lookup steps before binding their results.')
     if 'script' in plan:
         if not plan.get('custom'):
@@ -489,11 +504,11 @@ def checked_fallback(plan, name, code, literal):
     """Check required lookup paths without changing the supplied business values."""
     from copy import deepcopy
     value = deepcopy(literal)
-    for source,path,_,_ in plan.get('links',[]):
-        if named_step(plan,source)!=name:
+    for source,path,target,field in plan.get('links',[]):
+        if source.lower() == 'request' or named_step(plan,source)!=name:
             continue
         node = value
-        for key in path.split('.'):
+        for key in path.split('.') if path else ():
             if isinstance(node,list) and key.isdecimal() and len(key)<8 and int(key)<len(node):
                 node = node[int(key)]
             elif isinstance(node,dict):
@@ -506,7 +521,7 @@ def checked_fallback(plan, name, code, literal):
                 node = node[key]
             else:
                 raise ValueError(f'{name} HTTP {code} fallback needs the downstream field {path}.')
-        if node is None or isinstance(node,(dict,list)):
+        if node is None or (isinstance(node,(dict,list)) and field != 'body'):
             raise ValueError(f'Provide a scalar {path} for the {name} HTTP {code} fallback.')
     return value
 
@@ -519,7 +534,7 @@ def schedule_reads(plan, calls):
     dependencies = {name:set() for name in nodes}
     for source, _, target, _ in plan.get('links',[]):
         target = named_step(plan,target)
-        if target in nodes:
+        if target in nodes and source.lower() != 'request':
             dependencies[target].add(named_step(plan,source))
     ordered, blocks, pending = [], [], []
     def flush():
@@ -593,29 +608,39 @@ def connect_lookups(plan, tasks, calls, alternatives, outputs):
     deps = {n:set() for n in nodes}
     used = set()
     for source, path, target, field in plan['links']:
-        source, target = named_step(plan,source), named_step(plan,target)
-        if source not in outputs or not plan['steps'][source] or plan['steps'][source][0] not in ('GET','SELECT'):
-            raise ValueError('Choose an unconditional GET or SELECT result for '+source)
-        if unit(source)==unit(target):
+        incoming = source.lower() == 'request'
+        target = named_step(plan,target)
+        if not incoming:
+            source = named_step(plan,source)
+            if source not in outputs or not plan['steps'][source]:
+                raise ValueError('Choose an unconditional result for '+source)
+        if not incoming and unit(source)==unit(target):
             raise ValueError('Dependent steps cannot run in the same parallel block or reference themselves.')
         activity = next((a for a in tasks[target]['activities'] if a['type'] in ('jdbc','http')),None)
         if not activity:
             raise ValueError('Define a SQL or HTTPS step for '+target)
         bindings = activity['config']['inputMappings']
         key = ('parameters.' if activity['type']=='jdbc' else 'pathParameters.')+field
+        if activity['type'] == 'http' and field == 'body' and 'body' in bindings:
+            key = 'body'
+            activity['config']['requireMappedBody'] = True
         if key not in bindings or (target,key) in used:
             raise ValueError(f'Expected one declared URI or SQL parameter for {target}.{field}.')
         used.add((target,key))
+        if incoming:
+            bindings[key] = '${input.request' + ('.' + path if path else '') + '}'
+            continue
         if target not in alternatives:
             deps[unit(target)].add(unit(source))
         call = alternatives[target] if target in alternatives else nodes[unit(target)]
         args = call['config']['inputMappings']
         args.pop('payload',None)
-        args.update(request='${input.request}',original='${input.original}',transactionId='${input.transactionId}')
         slot = 'lookup'+str(len(used))
-        args[slot] = _ref('Call-'+unit(source),(source+'.' if source in parallel else '')+path)
+        plan.setdefault('slots', {})[slot] = (source, path, target, field)
+        args[slot] = _ref('Call-'+unit(source), '.'.join(filter(None, [source if source in parallel else '', path])))
         bindings[key] = '${input.'+slot+'}'
-        plan['fixes'].append(f'Bound {source}.{path} to {target}.{field}.')
+        origin = source + ('.' + path if path else '')
+        plan['fixes'].append(f'Bound {origin} to {target}.{field}.')
         plan.setdefault('dependencies',{}).setdefault(source,set()).add(target)
     # A write (or an incomplete step) is an ordering barrier.
     names = list(nodes)
@@ -639,42 +664,14 @@ def connect_lookups(plan, tasks, calls, alternatives, outputs):
         plan['fixes'].append('Reordered dependent reads: '+' → '.join(ordered))
 
 
-def propagate_request(plan, tasks):
-    """Give generated lookup and gather tasks the same document as Enrichment."""
-    from copy import deepcopy
-    parent = tasks['Enrichment']
-    start = parent['activities'][0]['config']
-    if not start.get('outputSchema'):
-        return
-    children = {tasks[n]['id']:tasks[n] for n in [*plan['steps'],*plan['waves']]}
-    # Process gather calls before their branches so each branch can reference
-    # the extra lookup slots received by the gather task.
-    for caller in [parent, *(tasks[n] for n in plan['waves'])]:
-        for call in caller['activities']:
-            if call['type']!='call_task':
-                continue
-            cfg = call['config']
-            child = children.get(cfg['taskId'])
-            if not child:
-                continue
-            bindings = cfg['inputMappings']
-            if bindings == {'payload':'${input}'}:
-                bindings = {key:'${input.'+key+'}' for key in caller['input_schema']['properties']}
-                cfg['inputMappings'] = bindings
-            schema = deepcopy(parent['input_schema'])
-            for key in bindings:
-                schema['properties'].setdefault(key,{'description':'Result from an earlier lookup.'})
-            child['input_schema'] = schema
-            child['activities'][0]['config'] = deepcopy(start)
-    plan['fixes'].append('Forwarded the parsed request to each lookup Start, including parallel branches.')
-
-
 def apply(plan, proposal, assets):
     from .ai_build_stages import _step, _ref
     # A provider may retry finalization. Keep inferred URI links local to this attempt.
     plan['dependencies'] = {}
     plan['waves'] = {}
     plan['recoveries'] = {}
+    plan['slots'] = {}
+    plan['contractChecks'] = []
     plan = {**plan,'links':list(plan.get('links',[]))}
     project = proposal['project']
     tasks = {t['name']:t for t in project['tasks']}
@@ -803,10 +800,11 @@ def apply(plan, proposal, assets):
                 inputs.pop('payload', None)
                 inputs.update(request='${input.request}',original='${input.original}',transactionId='${input.transactionId}',
                               enrichment='${activities.Enrichment.output.data}')
-        plan['fixes'].append('Connected named subtasks in Enrichment and passed their results to Transformation and Publication.')
-    if calls:
-        propagate_request(plan,tasks)
+        plan['fixes'].append('Connected named subtasks in Enrichment and exposed their results to downstream mappings.')
     add_variables(plan, project, tasks, assets)
+    if calls:
+        from .ai_task_contracts import wire_steps
+        wire_steps(plan, tasks, named_step)
     # Resolve a sole declared target for legacy Get/Assign suggestions. Do
     # not guess between multiple resources or override dynamic selections.
     for task in tasks.values():
@@ -906,6 +904,8 @@ def branch_tests(project, plan):
         parallel_tests(project,plan,wave,names)
     if plan and plan.get('dependencies'):
         dependency_tests(project,plan)
+        from .ai_task_contracts import contract_tests
+        contract_tests(project, plan)
     if not plan or not plan.get('branch'):
         return
     condition, yes, no = plan['branch']

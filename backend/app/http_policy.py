@@ -2,12 +2,15 @@
 from __future__ import annotations
 import hashlib, ipaddress, json, math, random, re, secrets, threading, time, urllib.parse
 from collections import OrderedDict
+from dataclasses import dataclass
+from .retry_policy import ActivityCircuits, CircuitCapacityError, CircuitOpenError
 from contextvars import ContextVar
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from urllib.request import parse_http_list
 
-_LOCK=threading.RLock();_CIRCUITS={};_RATES={};_JWKS={};_REDIS={}
+_LOCK=threading.RLock();_RATES={};_JWKS={};_REDIS={}
+_HTTP_CIRCUITS = ActivityCircuits()
 trace_context = ContextVar('mina_http_trace', default=None)
 _HTTP_CACHE = OrderedDict()
 _HTTP_CACHE_GENERATION = {}
@@ -313,27 +316,38 @@ def rate_limit(cfg, remote):
             count,deadline=_RATES.get(key,(0,(bucket+1)*window));count+=1;_RATES[key]=(count,deadline)
     if count>limit:raise fault('HTTP request rate limit exceeded','HTTP_RATE_LIMIT',429,{'Retry-After':str(ttl)})
 
+@dataclass(frozen=True)
+class _HttpAttempt:
+    key: str
+    ticket: object
+    threshold: int
+    cooldown: float
+
+    def allows_retry(self):
+        return _HTTP_CIRCUITS.allows_retry(self.ticket)
+
+
 def circuit_enter(cfg, route):
     from .http_transport import number
-    threshold=int(number(cfg,'circuitFailureThreshold',0,0,10000))
-    if not threshold:return None
-    key=key_for(cfg,route)
-    with _LOCK:
-        if key not in _CIRCUITS and len(_CIRCUITS)>=4096:raise fault('Circuit breaker capacity exceeded')
-        state=_CIRCUITS.setdefault(key,{'failures':0,'until':0,'probe':False})
-        now=time.monotonic()
-        if state['until']>now or state['probe']:raise fault('HTTP circuit is open','HTTP_CIRCUIT_OPEN',503)
-        if state['until']:state['probe']=True
-    return key
+    threshold = number(cfg, 'circuitFailureThreshold', 0, 0, 10000)
+    if not threshold:
+        return None
+    if not threshold.is_integer():
+        raise fault('Circuit failure threshold must be a whole number')
+    cooldown = number(cfg, 'circuitResetSeconds', 30, 1, 86400)
+    key = key_for(cfg, route)
+    try:
+        return _HttpAttempt(key, _HTTP_CIRCUITS.begin(key), int(threshold), cooldown)
+    except CircuitCapacityError:
+        raise fault('Circuit breaker capacity exceeded') from None
+    except CircuitOpenError:
+        raise fault('HTTP circuit is open', 'HTTP_CIRCUIT_OPEN', 503) from None
 
-def circuit_result(cfg,key,failed):
-    if key is None:return
-    from .http_transport import number
-    with _LOCK:
-        state=_CIRCUITS[key];state['probe']=False
-        if not failed:state.update(failures=0,until=0);return
-        state['failures']+=1
-        if state['failures']>=number(cfg,'circuitFailureThreshold',5,1):state['until']=time.monotonic()+number(cfg,'circuitResetSeconds',30,1,86400)
+
+def circuit_result(cfg, attempt, failed):
+    if attempt is not None:
+        _HTTP_CIRCUITS.finish(attempt.key, attempt.ticket, attempt, failed)
+
 
 def retry_delay(cfg,attempt,response=None):
     from .http_transport import number, boolean
@@ -345,8 +359,11 @@ def retry_delay(cfg,attempt,response=None):
             try:wait=float(raw)
             except ValueError:
                 try:wait=parsedate_to_datetime(raw).timestamp()-time.time()
-                except (ValueError,TypeError,OverflowError):wait=0
-            if math.isfinite(wait):return min(maximum,max(delay,wait,0))
+                except (ValueError,TypeError,OverflowError,OSError):wait=0
+            # A server-specified minimum must never be shortened to our local cap.
+            if wait > maximum:
+                return None
+            if math.isfinite(wait):return max(delay,wait,0)
     return random.uniform(delay/2,delay) if boolean(cfg.get('retryJitter'),True) else delay
 
 def retryable(cfg,method,headers,status):

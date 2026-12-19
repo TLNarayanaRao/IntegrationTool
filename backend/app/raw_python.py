@@ -81,7 +81,8 @@ SUPPORTED = {
     *((('basic', operation) for operation in ('deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'))),
     *(('basic', operation) for operation in ('compress_payload', 'decompress_payload', 'transcode_payload_text',
                                              'pack_zip_payload', 'unpack_zip_payload')),
-    ('basic', 'watermark_read'), ('basic', 'watermark_save'),
+    ('basic', 'join_records'), ('basic', 'compare_records'),
+    ('basic', 'control_totals'), ('basic', 'watermark_read'), ('basic', 'watermark_save'),
     *((('basic', operation) for operation in ('s3_list', 's3_get', 's3_put', 's3_event', 'sqs_send', 'sqs_receive', 'sqs_ack', 'cdc_receive', 'cdc_ack'))),
     *((('basic', operation) for operation in ('asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'))),
     *((('basic', operation) for operation in ('edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
@@ -193,6 +194,15 @@ def _project_capabilities(project: dict) -> set[str]:
     return capabilities
 
 
+def _schema_index(assets):
+    # Match runtime resolution for stable IDs and legacy filename selectors.
+    index = {asset['id']: asset for asset in assets if asset.get('id')}
+    for asset in assets:
+        if asset.get('name'):
+            index.setdefault(asset['name'], asset)
+    return index
+
+
 def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
     """Return the transitive resource and schema closure for selected tasks.
 
@@ -249,8 +259,7 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
                 collect(resource.get('config') or {}, str(resource.get('type') or ''))
     selected_resources = [resource for resource in resources if str(resource.get('id') or '') in referenced_ids]
     schema_references: set[str] = set()
-    known_schemas = {str(schema.get('id') or ''): schema for schema in project.get('schemas') or []}
-    known_schemas.update({str(schema.get('name') or ''): schema for schema in project.get('schemas') or []})
+    known_schemas = _schema_index(project.get('schemas') or [])
     dynamic_schema_reference = False
     def collect_schemas(value, key=''):
         nonlocal dynamic_schema_reference
@@ -648,11 +657,7 @@ def validate_export_mappings(project: dict) -> None:
     spec = importlib.util.spec_from_file_location('_export_mapper_validation', Path(__file__).with_name('mapper.py'))
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
-    schemas = {}
-    for schema in project.get('schemas', []):
-        for reference in (schema.get('id'), schema.get('name')):
-            if reference:
-                schemas.setdefault(reference, schema.get('content'))
+    schemas = {key: asset.get('content') for key, asset in _schema_index(project.get('schemas', [])).items()}
     failures = []
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
@@ -751,7 +756,7 @@ def _has_mapper_xsd_projection(project):
         from runpy import run_path
         has_repeating_xml_compositor = run_path(str(Path(__file__).with_name('xml_names.py')))['has_repeating_xml_compositor']
 
-    schemas = project.get('schemas', [])
+    schemas = _schema_index(project.get('schemas', []))
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
             if activity.get('type') not in ('mapper', 'transform', 'ai_transform'):
@@ -764,7 +769,7 @@ def _has_mapper_xsd_projection(project):
                    for case in config.get('testCases') or []):
                 return True
             reference = config.get('targetSchemaId')
-            selected = next((asset for asset in schemas if reference and reference in (asset.get('id'), asset.get('name'))), None)
+            selected = schemas.get(reference) if reference else None
             schema = selected.get('content') if selected else config.get('targetSchema') or config.get('targetSchemaText')
             if _linked_xsd(schema) or has_repeating_xml_compositor(schema):
                 return True
@@ -784,7 +789,7 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
                 kinds.update(_sap_messaging_sources(cfg))
     # The runtime's write-precondition branch is HTTP-only. HTTP transport
     # still links its policy module transitively for every real HTTP client.
-    optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'http_policy', 'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state'}
+    optional = set(ENGINE_CAPABILITY_MODULES.values()) | {'http_policy', 'transform_engine', 'event_contracts', 'platform_connectors', 'trading_partner', 'file_batches', 'payload_codecs', 'watermark_state', 'control_totals', 'record_tools'}
     pending = {'runtime', 'models', 'mapper', 'time_utils'}
     optional.add('delivery_recovery')
     if any(a.get('config', {}).get('deliveryRecovery') for t in project.get('tasks', []) for a in t.get('activities', [])):
@@ -799,6 +804,10 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
         pending.add('event_contracts')
     if operations & {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
         pending.add('payload_codecs')
+    if operations & {'join_records', 'compare_records'}:
+        pending.add('record_tools')
+    if 'control_totals' in operations:
+        pending.add('control_totals')
     if operations & {'watermark_read', 'watermark_save'}:
         pending.add('watermark_state')
     if any(operation.startswith(('s3_', 'sqs_', 'cdc_')) for operation in operations):
@@ -878,15 +887,17 @@ def _selected_asset_schema(source, snapshot):
     return module.inherit_schema_selection(source,snapshot)
 
 
-def _mapper_schema_config(config, schemas, activity_name):
+def _mapper_schema_config(config, schemas, activity_name, index=None):
+    if index is None:
+        index = _schema_index(schemas)
     if config.get('targetSchemaId'):
         schema_id = config['targetSchemaId']
-        selected = next((asset for asset in schemas if schema_id in (asset.get('id'), asset.get('name'))), None)
+        selected = index.get(schema_id)
         if not selected: raise ValueError(f'{activity_name}: selected DataCompose target schema was not found')
         config.update(targetSchema={}, targetSchemaText=_selected_asset_schema(selected['content'],config.get('targetSchemaText')),
                       xmlTargetSchemaPath=selected.get('source_path') or selected['name'])
     if config.get('generatedXmlBinding') and config.get('sourceSchemaId'):
-        source = next((asset for asset in schemas if config['sourceSchemaId'] in (asset.get('id'), asset.get('name'))), None)
+        source = index.get(config['sourceSchemaId'])
         if source and source.get('content'):
             config['sourceSchemaText'] = _selected_asset_schema(source['content'], config.get('sourceSchemaText'))
     if (config.get('xmlStylesheet') or config.get('generatedXmlBinding') or config.get('sourceCoercions') or config.get('nativeXmlOutput')
@@ -900,12 +911,13 @@ def _transformation_tools(project, package):
     """Ship portable regression and JSONL tools only for transformation tasks."""
     assets = {}
     schemas = project.get('schemas', [])
+    index = _schema_index(schemas)
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
             if activity.get('type') != 'mapper': continue
             config = {key:value for key,value in _runtime_activity_config(activity).items() if key not in {'templateHistory','contractBaseline','lastTestOutput','sampleInput'}}
             config['customFunctions'] = list({item['name']: item for item in [*config.get('customFunctions', []), *project.get('custom_functions', [])]}.values())
-            _mapper_schema_config(config, schemas, activity.get('name'))
+            _mapper_schema_config(config, schemas, activity.get('name'), index)
             assets[f"{task['id']}/{activity['id']}"] = config
     if not assets: return {}
     root = Path(__file__).parent
@@ -913,7 +925,7 @@ def _transformation_tools(project, package):
     if any('expectedXml' in case for config in assets.values() for case in config.get('testCases') or [] if isinstance(case, dict)):
         files[f'{package.replace(".", "/")}/ai_output_check.py'] = (root / 'ai_output_check.py').read_bytes()
     prefix = f'from {package}.transformation import run_cases, execute_batches\nASSETS = {assets!r}\n'
-    if project.get('lookup_tables') or project.get('library_lookup_tables'):
+    if project.get('lookup_tables'):
         prefix += """from application.project import build_project
 from application.engine.runtime import WorkflowRuntime
 _project = build_project()
@@ -976,6 +988,8 @@ def _engine_names(items, prefix):
     """Stable Python bindings even when display names collide after sanitization."""
     names, used, counts = {}, set(), {}
     for item in items:
+        if item['id'] in names:
+            raise ValueError(f"Duplicate identifier {item['id']!r} in Python export")
         label = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', str(item.get('name') or item['id']))
         stem = prefix + _identifier(label).lower()[:64]
         number = counts.get(stem, 0) + 1
@@ -1090,11 +1104,10 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     remain external licensed dependencies of the target data plane.
     """
     project = dict(_normalize_transform_project(project))
-    for key in ('lookup_tables', 'library_lookup_tables'):
-        if project.get(key):
-            project[key] = {name: {env: entries for env, entries in layers.items()
-                                   if env == '*' or env in (profiles or {'local': []})}
-                            for name, layers in project[key].items()}
+    if project.get('lookup_tables'):
+        project['lookup_tables'] = {name: {env: entries for env, entries in layers.items()
+                                           if env == '*' or env in (profiles or {'local': []})}
+                                    for name, layers in project['lookup_tables'].items()}
     validate_export_mappings(project)
     source_root = Path(__file__).parent
     support = source_root / 'raw_python_support'
@@ -1148,7 +1161,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     profile_lines = ',\n        '.join(
         f'{name!r}: [{", ".join(_python_call("EnvironmentProperty", value, ("key", "value", "data_type")) for value in values)}]'
         for name, values in profiles.items())
-    project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'active_environment', 'active_task_id', 'shared_variables', 'lookup_tables', 'library_lookup_tables'), 4).rsplit('\n', 1)[0] + '\n'
+    project_header = _python_call('Project', project_fields, ('id', 'name', 'description', 'active_environment', 'active_task_id', 'shared_variables', 'lookup_tables'), 4).rsplit('\n', 1)[0] + '\n'
     files['application/project.py'] = (
         '"""Typed Python application assembly; no Mina descriptor is loaded."""\n'
         'from .engine.models import CustomFunction, EnvironmentProperty, Project, SchemaAsset, SharedResource\n'

@@ -12,11 +12,59 @@ MAX_IMPORT_BYTES = int(os.environ.get('MINA_MAX_IMPORT_MB', '64')) * 1024 * 1024
 MAX_IMPORT_FILES = 10000
 
 
+def validate_member_paths(names):
+    # Use a component trie to catch file/directory conflicts in either
+    # order, without generating every possible full path prefix.
+    tree = {}
+    for name in names:
+        parts = name.rstrip('/').split('/')
+        parent = tree
+        for index, part in enumerate(parts):
+            if not part or part in ('.', '..') or part.endswith((' ', '.')) or '\\' in part or ':' in part:
+                raise ValueError(f'Invalid project archive path: {name}')
+            key = part.casefold()
+            if index == len(parts) - 1 and not name.endswith('/'):
+                if key in parent:
+                    raise ValueError(f'Conflicting archive path: {name}. Choose distinct file and folder names.')
+                parent[key] = None
+            else:
+                parent = parent.setdefault(key, {})
+                if parent is None:
+                    raise ValueError(f'Conflicting archive path: {name}. Choose distinct file and folder names.')
+
+
 def project_payload(raw: bytes, filename: str = '') -> bytes:
     return read_project_source(raw, filename)[0]
 
 
+def _descriptor(payload: bytes) -> dict:
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'Duplicate JSON field in project archive: {key!r}')
+            result[key] = value
+        return result
+
+    document = json.loads(payload, object_pairs_hook=unique_fields)
+    if not isinstance(document, dict):
+        raise ValueError('Project or manifest must be a JSON object')
+    return document
+
+
 def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
+    payload, source = _read_source(raw, filename, decoded=False)
+    if isinstance(payload, dict):
+        payload = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    return payload, source
+
+
+def read_project_document(raw: bytes, filename: str = '') -> tuple[dict, str]:
+    payload, source = _read_source(raw, filename, decoded=True)
+    return (payload if isinstance(payload, dict) else _descriptor(payload)), source
+
+
+def _read_source(raw: bytes, filename: str, *, decoded: bool) -> tuple[bytes | dict, str]:
     if filename.lower().endswith('.ifpkg'):
         raise ValueError('Unsupported deployment package. Export the project as .mpkg.')
     if len(raw) > MAX_IMPORT_BYTES: raise ValueError('Project upload exceeds the configured size limit')
@@ -29,6 +77,9 @@ def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
         if len(members) > MAX_IMPORT_FILES: raise ValueError('Project archive contains too many files')
         names = [member.filename for member in members]
         if len(set(names)) != len(names): raise ValueError('Project archive contains duplicate file names')
+        if 'manifest.json' in names:
+            # MINA packages must resolve to the same files on every host.
+            validate_member_paths(names)
         def read(name):
             member = archive.getinfo(name)
             if member.file_size > MAX_IMPORT_BYTES: raise ValueError(f'{name} exceeds the configured size limit')
@@ -42,12 +93,55 @@ def read_project_source(raw: bytes, filename: str = '') -> tuple[bytes, str]:
             if sum(member.file_size for member in relevant) > MAX_IMPORT_BYTES:
                 raise ValueError('Process and schema files exceed the configured size limit')
             return bw_project({member.filename: read(member.filename) for member in relevant}, filename), 'import'
-        manifest = json.loads(read('manifest.json'))
-        if not isinstance(manifest, dict): raise ValueError('Project manifest must be an object')
+        manifest = _descriptor(read('manifest.json'))
         package_format = manifest.get('format')
-        if package_format in {'mina-project', 'integration-fabric-project'}: return read('project.json'), 'package'
-        if package_format == 'mina-deployment': return read('application/project.json'), 'import'
+        if package_format in {'mina-project', 'integration-fabric-project'}:
+            payload = read('project.json')
+            document = _descriptor(payload)
+            if 'projectId' in manifest and manifest['projectId'] != document.get('id'):
+                raise ValueError('The workspace manifest and project have different project IDs.')
+            return (document if decoded else payload), 'package'
+        if package_format == 'mina-deployment':
+            return _deployment_for_studio(read('application/project.json'), manifest), 'import'
         raise ValueError('Unsupported project package')
+
+
+def _deployment_for_studio(payload: bytes, manifest: dict) -> dict:
+    # Runtime deployments inline library implementations. Restore the exact
+    # pins before Studio hides those implementations behind public interfaces.
+    project = _descriptor(payload)
+    if manifest.get('applicationId', project.get('id')) != project.get('id'):
+        raise ValueError('The deployment manifest and application have different project IDs.')
+    releases = manifest.get('libraries', [])
+    if not isinstance(releases, list) or len(releases) > 32:
+        raise ValueError('Invalid deployment library list.')
+    pins = {}
+    for release in releases:
+        if not isinstance(release, dict) or not all(isinstance(release.get(k), str) and release[k]
+                                                   for k in ('alias', 'id', 'version', 'sha256')):
+            raise ValueError('Incomplete deployment library reference.')
+        alias = release['alias']
+        if alias in pins:
+            raise ValueError(f'Duplicate deployment library alias: {alias}')
+        pins[alias] = release
+    for category in ('tasks', 'resources', 'schemas', 'custom_functions'):
+        for item in project.get(category, []):
+            origin = item.get('library_origin')
+            if not origin:
+                continue
+            alias = origin.get('alias') if isinstance(origin, dict) else origin
+            if alias not in pins or (isinstance(origin, dict) and any(
+                    origin.get(k) != pins[alias][k] for k in ('id', 'version', 'sha256'))):
+                raise ValueError(f'Deployment library reference mismatch for {alias!r}.')
+    if pins:
+        project['libraries'] = [
+            {'alias':alias, 'sha256':pin['sha256'], 'library':{'id':pin['id'], 'version':pin['version']}}
+            for alias, pin in pins.items()]
+    profiles = project.get('properties') or {}
+    if project.get('active_environment') not in profiles:
+        project['active_environment'] = next((key for key in profiles
+            if key.strip().casefold() not in ('prod', 'production')), 'local')
+    return project
 
 
 def bw_project(files: dict[str, bytes], filename: str) -> bytes:

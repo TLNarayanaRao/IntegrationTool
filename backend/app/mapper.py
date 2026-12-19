@@ -1521,13 +1521,20 @@ def _any_item_condition(condition, resolve):
     """Evaluate one filter row against the same item at each repeated path."""
     paths = {}
     def collect(ref):
-        if ref.startswith('${input.request.'):
-            paths[ref] = ref[len('${input.request.'):-1].split('.')
+        if ref.startswith('${input.'):
+            paths[ref] = ref[len('${input.'):-1].split('.')
         return ref
     rewrite_references(condition, collect)
     if not paths:
         return evaluate_condition(condition, resolve)
-    request = resolve('${input.request}')
+    if any(parts[0] == 'request' for parts in paths.values()):
+        # Preserve legacy resolvers that only expose the request subtree.
+        paths = {ref: parts[1:] for ref, parts in paths.items() if parts[0] == 'request'}
+        request = resolve('${input.request}')
+    else:
+        # Resolve only the referenced roots. Rule preview resolvers accept
+        # individual paths and need not expose the full input envelope.
+        request = {key: resolve('${input.' + key + '}') for key in {p[0] for p in paths.values()}}
 
     def descend(pending, values):
         while pending:
@@ -1613,7 +1620,7 @@ def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
         left_text, right_text = text[:index].strip(), text[index + len(operator):].strip()
         if not left_text or not right_text: raise ValueError('Missing comparison operand')
         left, right = resolve(left_text), resolve(right_text)
-        if _item and type(right) in (int, float) and left_text.startswith('${input.request.'):
+        if _item and type(right) in (int, float) and left_text.startswith('${input.'):
             # XML samples often expose numeric text. Quoted literals still compare as text.
             if isinstance(left, str) and re.fullmatch(r'[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', left.strip()):
                 left, right = Decimal(left.strip()), Decimal(str(right))

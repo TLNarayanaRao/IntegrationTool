@@ -41,7 +41,14 @@ test('Python package validation checks a subtask only in profiles that can call 
   const declaration=ast.statements.find(statement=>statement.declarationList?.declarations.some(
     item=>item.name.getText(ast)==='validateProjectDefinition'));
   const validate=ts.transpileModule(declaration.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const names=await readFile(new URL('../src/studioObjectName.ts',import.meta.url),'utf8');
+  const {studioEnvironmentEnabled}=await import('data:text/javascript;base64,'+Buffer.from(
+    ts.transpileModule(names,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
+  assert.equal(studioEnvironmentEnabled('PROD'),false);
+  assert.equal(studioEnvironmentEnabled('production'),false);
+  assert.equal(studioEnvironmentEnabled('pre'),true);
   const definition=vm.runInNewContext(validate+'\nvalidateProjectDefinition',{
+    studioEnvironmentEnabled,
     validateTaskDefinition:(_project,task,environment)=>task.id==='database-task'&&!['qa',undefined].includes(environment)
       ? [{id:'missing-connection',severity:'error',message:'Database connection is missing'}] : [],
     propertyReferences:config=>config?.keys || [],
@@ -57,4 +64,27 @@ test('Python package validation checks a subtask only in profiles that can call 
     taskIdsByEnvironment:{local:['starter'],qa:['starter','database-task'],broken:['starter','database-task']}};
   const issues=definition(project,scope);
   assert.deepEqual(Array.from(issues,item=>item.id),['broken:missing-connection','mapping-broken-database']);
+});
+
+test('schemaless Parse JSON returns the document itself to downstream mappings', () => {
+  const declaration = ast.statements.find(s => s.name?.text === 'mappingCompletionPaths');
+  const compiled = ts.transpileModule(declaration.getText(ast).replace('export ', ''), {
+    compilerOptions: {target: ts.ScriptTarget.ES2022}
+  }).outputText;
+  const pathsFor = vm.runInNewContext(compiled + '\nmappingCompletionPaths', {
+    completionPathCache: new WeakMap(),
+    dataTreeRows: fields => fields.map(field => ({path: field.key})),
+    activityReferenceName: name => name,
+  });
+  const source = {activity: {type: 'json', id: 'parse', name: 'Parse-JSON', config: {operation: 'parse'}},
+    distance: 1, fields: [{key: 'value', type: 'json'}]};
+  const dynamic = pathsFor([source]);
+  assert.equal(validateMapping('string(coalesce(${Parse-JSON.transactionId}, uuid()))', 'string', dynamic), '');
+  assert.equal(validateMapping('${last.orders[0].id}', 'string', dynamic), '');
+  assert.match(validateMapping('${Other.id}', 'string', dynamic), /Unknown mapping source/);
+  const bound = pathsFor([{...source, fields: [...source.fields, {key: 'orders.id', type: 'string'}]}]);
+  assert.equal(validateMapping('${Parse-JSON.orders[0].id}', 'string', bound), '');
+  assert.match(validateMapping('${Parse-JSON.orders[0].typo}', 'string', bound), /Source field not found/);
+  const declared = pathsFor([{...source, activity: {...source.activity, config: {operation: 'parse', schemaId: 's'}}}]);
+  assert.match(validateMapping('${Parse-JSON.typo}', 'string', declared), /Source field not found/);
 });

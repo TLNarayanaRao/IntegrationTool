@@ -652,7 +652,8 @@ def request(cfg,connection=None):
     gate=_acquire_route(client,route,timeout.pool)
     circuit=None;failed=False
     try:
-        for attempt in range(retries+1+int(renew_once)):
+        attempt = 0
+        for send_index in range(retries+1+int(renew_once)):
             try:
                 if time.monotonic()>=deadline:raise HTTPFault('HTTP activity timeout','HTTP_TIMEOUT',504)
                 pairs=[(key,item) for key,value in headers.items() for item in (value if isinstance(value,list) else [value])]
@@ -686,8 +687,13 @@ def request(cfg,connection=None):
                 if cached is None and cache_only:
                     raise HTTPFault('No fresh cached response is available','HTTP_CACHE_MISS',504)
                 if cached is None:
-                    if attempt == 0:
+                    if send_index == 0:
                         circuit=circuit_enter(cfg,route)
+                        if circuit is not None and circuit.ticket.probe:
+                            retries = 0
+                            renew_once = False
+                    elif circuit is not None and not circuit.allows_retry():
+                        raise HTTPFault('HTTP circuit opened during retry', 'HTTP_CIRCUIT_OPEN', 503)
                     response=client.send(req,auth=auth,follow_redirects=follow,stream=True)
                 else:
                     response=cached
@@ -719,9 +725,12 @@ def request(cfg,connection=None):
                         invalidate_shared_cache(cfg, req)
                     if attempt<retries and retryable(cfg,method,headers,response.status_code):
                         delay=retry_delay(cfg,attempt,response)
-                        response.close()
-                        if time.monotonic()+delay>=deadline:raise HTTPFault('HTTP retry exceeds activity timeout','HTTP_TIMEOUT',504)
-                        time.sleep(delay);continue
+                        if delay is not None:
+                            response.close()
+                            if time.monotonic()+delay>=deadline:raise HTTPFault('HTTP retry exceeds activity timeout','HTTP_TIMEOUT',504)
+                            attempt += 1
+                            time.sleep(delay)
+                            continue
                     accepted = any(start <= response.status_code <= end for start, end in accepted_status_ranges)
                     if boolean(cfg.get('raiseForStatus'), True) and not accepted:
                         raise http_status_fault(response.status_code, response.headers)
@@ -791,6 +800,7 @@ def request(cfg,connection=None):
             except (httpx.ConnectError,httpx.ConnectTimeout):
                 if attempt>=retries:raise HTTPFault('HTTP connection failed','HTTP_CONNECTIVITY',502) from None
                 delay=retry_delay(cfg,attempt)
+                attempt += 1
                 if time.monotonic()+delay>=deadline:raise HTTPFault('HTTP retry exceeds activity timeout','HTTP_TIMEOUT',504)
                 time.sleep(delay)
             except httpx.TimeoutException:raise HTTPFault('HTTP request timed out','HTTP_TIMEOUT',504) from None

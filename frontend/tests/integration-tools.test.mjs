@@ -51,7 +51,7 @@ test('Tools is sorted and Samples covers every menu option', async () => {
     assert.ok(commands.includes(`label: "${label}"`), label);
     assert.ok(!windowCommands.includes(`label: "${label}"`), label);
   }
-  const added = ['TCP Port Check', 'JSON Pointer Inspector', 'Line Ending Converter', 'Query String Builder', 'Checksum', 'UUID Generator'];
+  const added = ['TCP Port Check', 'JSON Pointer Inspector', 'Line Ending Converter', 'Query String Builder', 'Checksum', 'UUID Generator', 'Record Join Preview', 'Record Set Diff'];
   assert.deepEqual([...menuTools.matchAll(/label: "([^"]+)"/g)].map(([, label]) => label), added);
   assert.equal((main.match(/\.sort\(\(left, right\) => left\.label\.localeCompare\(right\.label, "en"\)\);/g) || []).length, 2);
   const sampleSource = await readFile(new URL('../src/toolSamples.ts', import.meta.url), 'utf8');

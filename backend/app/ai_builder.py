@@ -303,13 +303,15 @@ def _review_proposal(proposal, *, model_generated=False, planned=False):
     if not isinstance(raw.get('tasks'), list) or not raw['tasks'] or (proposal['scope'] == 'task' and len(raw['tasks']) != 1):
         raise ValueError('The proposed design must contain a task for the selected scope')
     sections = ('name', 'description', 'tasks', 'resources', 'schemas', 'packaging')
+    if not model_generated:
+        sections += ('lookup_tables',)
     if planned and not model_generated:
         sections += ('shared_variables', 'properties')
     project = Project.model_validate({**{key: raw[key] for key in sections if key in raw}, 'id': 'ai-preview'})
     if model_generated:
         review_activities(project.tasks, model_generated=True, resources=project.resources if proposal['scope'] == 'project' else None)
     for objects, label in ((project.tasks, 'task'), (project.resources, 'connection'), (project.schemas, 'schema')):
-        ids = {item.id for item in objects if item.id.strip()}
+        ids = {item.id.casefold() for item in objects if item.id.strip()}
         if len(ids) != len(objects):
             raise ValueError(f'The proposed design has missing or duplicate {label} identifiers')
     for task in project.tasks:
@@ -367,6 +369,8 @@ def _review_proposal(proposal, *, model_generated=False, planned=False):
 
 def local_proposal(requirement: str, scope: str, current_task: dict | None = None, *, source_is_story=False) -> dict[str, Any]:
     plan_text = requirement if source_is_story else re.sub(r'```.*?```', ' ', requirement, flags=re.DOTALL)
+    from .ai_build_transports import broker_instructions, subscriber_topic, broker_name
+    plan_text = broker_instructions(plan_text)
     lower = plan_text.lower()
     selected = []
     declared_sources, requested_targets, unresolved = transport_intent(plan_text)
@@ -515,6 +519,11 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
                 field, label_pattern = options[kind]
                 if value := _declared_setting(plan_text, label_pattern) or named_destination(plan_text, kind, direction):
                     config[field] = value
+            if kind == 'pubsub' and direction == 'source':
+                if topic := subscriber_topic(plan_text):
+                    config['sourceTopic'] = topic
+                if subscription := broker_name(plan_text, 'subscription'):
+                    config.setdefault('subscription', subscription)
             settings = {
                 'path': r'(?<!source )(?<!target )(?:file\s+)?path', 'destination': r'destination(?:\s+path)?',
                 'filePath': r'(?:source\s+file|workbook\s+path)',
@@ -650,7 +659,8 @@ async def generate(
 ) -> dict[str, Any]:
     key = os.getenv('OPENAI_API_KEY')
     plan_text = requirement if source_is_story else re.sub(r'```.*?```', ' ', requirement, flags=re.DOTALL)
-    sources, targets, unresolved = transport_intent(plan_text)
+    from .ai_build_transports import broker_instructions
+    sources, targets, unresolved = transport_intent(broker_instructions(plan_text))
     # An unresolved transport is a local, editable draft, even if a model is configured.
     if not key or unresolved:
         try:

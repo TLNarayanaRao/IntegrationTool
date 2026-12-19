@@ -16,7 +16,7 @@ class Echo(BaseHTTPRequestHandler):
     def do_POST(self):
         raw=self.rfile.read(int(self.headers.get('Content-Length',0)))
         if self.path.startswith('/mime-output'):
-            body,kind=mime_body({'mimePart':[{'mimeHeaders':{'content-type':'text/plain'},'textContent':'reply'},{'binaryContent':base64.b64encode(b'\x00\xff').decode()}]},100000)
+            body,kind=mime_body({'mimePart':[{'mimeHeaders':{'content-type':'text/plain'},'textContent':'reply'},{'mimeHeaders':{'content-disposition':'attachment; filename="../../report.bin"', 'content-id':'<file1>'},'binaryContent':base64.b64encode(b'\x00\xff').decode()}]},100000)
         else:
             body=json.dumps({'path':self.path,'method':self.command,'headers':{key.lower():self.headers.get_all(key) for key in self.headers},'body':raw.decode()}).encode();kind='application/json'
         self.send_response(200);self.send_header('Content-Type',kind)
@@ -81,9 +81,29 @@ class RequestTreeTests(unittest.TestCase):
             result=request({'RestInputRequest':root});body=result['body'];self.assertEqual(body['headers']['x-a'],['one']);self.assertEqual(body['headers']['x-b'],['two'])
             message=BytesParser(policy=policy.default).parsebytes(('Content-Type: '+body['headers']['content-type'][0]+'\r\n\r\n').encode()+body['body'].encode())
             parts=list(message.iter_parts());self.assertEqual(len(parts),3);self.assertEqual(parts[0].get_payload(decode=True),b'hello');self.assertEqual(parts[1].get_payload(decode=True),b'\x00\xff');self.assertEqual(parts[2].get_payload(decode=True),b'file payload')
+    def test_attachment_names_in_http_and_rest_flows(self):
+        from backend.tests import test_python_mapper_parity as parity
+        check = parity.PythonMapperParityTests()
+        for kind, operation in [('http', 'request'), ('rest', 'invoke')]:
+            with self.subTest(kind=kind):
+                project = check.project(input_mappings={
+                    'result.name': '${last.RestOutputResponse.mimeEnvelopeElement.mimePart[2].fileName}'})
+                project['resources'] = [dict(id='client', name='Client', type='http',
+                                             config={'connectorMode': 'client', 'baseUrl': self.base})]
+                task = project['tasks'][0]
+                task['activities'].insert(1, dict(id='Fetch', name='Fetch', type=kind,
+                    config=dict(operation=operation, resourceId='client', url='/mime-output', requestModel='tree')))
+                task['transitions'] = [dict(id='a', source='Start', target='Fetch'),
+                                       dict(id='b', source='Fetch', target='End')]
+                expected = {'name': 'report.bin'}
+                check.assert_studio(project, {}, expected)
+                check.assert_exports(project, {}, expected, test_zip=True)
+
     def test_multipart_response_decodes_into_output_tree(self):
         result=request({'RestInputRequest':{'Config':{'requestURI':self.base+'/mime-output'}}})
         parts=result['RestOutputResponse']['mimeEnvelopeElement']['mimePart'];self.assertEqual(parts[0]['textContent'],'reply');self.assertEqual(base64.b64decode(parts[1]['binaryContent']),b'\x00\xff')
+        self.assertEqual(parts[1]['fileName'], 'report.bin')
+        self.assertEqual(parts[1]['mimeHeaders']['content-id'], '<file1>')
     def test_invalid_header_pairs_and_mime_choices_fail_before_sending(self):
         for headers in ({'DynamicHeaders':[{'name':'Accept','value':'a'},{'name':'accept','value':'b'}]},{'DynamicHeaders':[{'name':'Bad\r\nName','value':'x'}]},{'DynamicHeaders':[{'name':'X-Name','value':'é'}]},{'DynamicHeaders':[{'name':'X-Name'}]}):
             with self.assertRaises(HTTPFault):request({'RestInputRequest':{'Config':{'requestURI':self.base},'Headers':headers}})

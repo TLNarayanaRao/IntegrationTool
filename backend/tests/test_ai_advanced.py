@@ -134,13 +134,13 @@ class AdvancedAutomationTests(unittest.TestCase):
                                     'ackId':runtime.register_acknowledgement('kafka','fixture')}
                         result = await runtime.run(router,{},resources,props,project=p,environment='qa',
                             entry_activity_id=router.activities[0].id,event_output=event())
-                        self.assertEqual(result.status,'completed')
+                        self.assertEqual(result.status,'completed',result.logs)
                         trace = result.task_outputs[publication.id]
                         expected = {'orderId':'ORD42'}
                         if ext=='xml':
                             expected = {'result':expected}
                         self.assertNotIn('request',trace['input'])
-                        self.assertEqual(trace['input']['value'],expected)
+                        self.assertEqual(trace['input'] if ext == 'xml' else trace['input']['value'],expected)
                         self.assertEqual(trace['activities'][publication.activities[0].id]['output'],expected)
                         debugger = DebugManager(runtime)
                         session = debugger.start(p,router.id,{},resources,props,[],environment='qa',pause_on_error=False)['sessionId']
@@ -198,7 +198,8 @@ assert r.status=='completed',r.status
                     self.assertEqual([(t.name,a.type) for t in project.tasks for a in t.activities
                                       if a.config.get('operation')=='parse'],[('Router',kind.lower())])
                     for t in project.tasks[1:]:
-                        shape = t.input_schema['properties']['value' if t.name=='Publication' else 'request']
+                        direct = attached and kind == 'XML'
+                        shape = t.input_schema if direct else t.input_schema['properties']['value' if t.name=='Publication' else 'request']
                         self.assertEqual(shape['type'],'object')
                         if attached:
                             self.assertIn('orders',shape['properties'])
@@ -214,7 +215,11 @@ assert r.status=='completed',r.status
                         self.assertEqual(result.status,'completed',result.logs[-2:])
                         for task in project.tasks[1:]:
                             trace = result.task_outputs[task.id]
-                            self.assertEqual(trace['input']['value' if task.name=='Publication' else 'request'],expected,task.name)
+                            if direct:
+                                self.assertEqual(trace['input']['orders'],expected['orders'],task.name)
+                                self.assertNotIn('request', trace['input'])
+                            else:
+                                self.assertEqual(trace['input']['value' if task.name=='Publication' else 'request'],expected,task.name)
                             self.assertEqual(trace['activities'][task.activities[0].id]['output'],expected,task.name)
                         if not attached:
                             return
@@ -242,7 +247,11 @@ r=asyncio.run(RUNTIME.run(t,{}, {v.id:v for v in p.resources},{v.key:v.value for
     project=p,environment='qa',entry_activity_id=t.activities[0].id,event_output=event))
 assert r.status=='completed', r.status
 for task in p.tasks[1:]:
-    assert r.task_outputs[task.id]['input']['value' if task.name=='Publication' else 'request']==json.loads(sys.argv[3]),task.name
+    data=r.task_outputs[task.id]['input']
+    if sys.argv[2].startswith('<'):
+        assert data['orders']==json.loads(sys.argv[3])['orders'],task.name
+    else:
+        assert data['value' if task.name=='Publication' else 'request']==json.loads(sys.argv[3]),task.name
 """
                         result=subprocess.run([sys.executable,'-I','-c',script,str(path),body,json.dumps(expected)],
                             cwd=folder,timeout=45,env=dict(os.environ,MINA_SECRET_FILE='',MINA_SECRET_VALUES=''),

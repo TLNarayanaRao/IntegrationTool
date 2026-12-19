@@ -1,4 +1,4 @@
-import { activityReferenceName, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
+import { studioEnvironmentEnabled, activityReferenceName, resolveWorkspaceSubtask, type NamedPackageObject } from "./studioObjectName";
 import { activityMappingRules, dataComposeRuleList } from "./mapperLoopMappings";
 import type { InputTarget } from "./inputTargetNavigation";
 import type { StudioLocation, NavigationPackage } from "./studioNavigation";
@@ -62,6 +62,7 @@ export function projectSearchIndex(project: SearchProject, packages: Partial<Rec
     });
   }
   for (const [environment, properties] of Object.entries(project.properties)) {
+    if (!studioEnvironmentEnabled(environment)) continue;
     for (const property of properties) results.push({
       key: JSON.stringify(["property", environment, property.key]), name: property.key, kind: "Property",
       detail: `${environment}.properties`, location: {kind: "property", environment, key: property.key},
@@ -134,7 +135,7 @@ function activityReferences(project: SearchProject, target: ActivityReferenceTar
 
 export function projectReferences(project: SearchProject, target: ReferenceTarget): ProjectSearchRow[] {
   if (target.kind === "activity") return activityReferences(project, target);
-  const profiles = Object.entries(project.properties).map(([environment, entries]) =>
+  const profiles = Object.entries(project.properties).filter(([name]) => studioEnvironmentEnabled(name)).map(([environment, entries]) =>
     [environment, new Map(entries.map(item => [item.key, item.value]))] as const);
   const results: ProjectSearchRow[] = [];
   const assets = target.kind === "resource" ? project.resources : target.kind === "schema" ? project.schemas : [];

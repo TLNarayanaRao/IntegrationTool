@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from . import ai_automation
+from . import ai_automation, ai_control_totals
 
 from .ai_activity_catalog import activity_review
 from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, inline_field_mappings, prepare_assets, references, test_mapping_samples
 from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, test_policy_samples
 from .ai_builder import QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
 from .ai_rule_inference import generate_policy_samples
+from .ai_workbook_rules import inline_lookups
 from .ai_build_tests import add_routing_suite
 from .ai_delivery import compile_delivery, extract_delivery, extract_recovery, guard_routers, protect_delivery
 from .ai_publication_route import apply_fanout, apply_route, extract_fanout, extract_route, merge_destinations
@@ -48,9 +49,79 @@ def _publication_inputs(project):
                 publication['input_schema']['properties'].pop(field,None)
 
 
+def _bind_schema_roots(project, assets):
+    """Use the selected XSD root at each task boundary, leaving transport metadata separate."""
+    from .ai_build_stages import _replace
+
+    tasks = {t['id']: t for t in project['tasks']}
+    callers = {a['config'].get('taskId'): a for t in tasks.values() for a in t['activities']
+               if a['type'] == 'call_task'}
+    main = next((t for t in tasks.values() if t['name'] == 'Main' and t['id'] in callers), None)
+    if not main:
+        return
+    stages = [tasks[a['config']['taskId']] for a in main['activities']
+              if a['type'] == 'call_task' and a['config'].get('taskId') in tasks]
+    for task in reversed([main, *stages]):
+        start = task['activities'][0]
+        cfg = start['config']
+        publication = task['name'] == 'Publication'
+        target = publication and 'target' in assets
+        contract = assets['target' if target else 'source']
+        schemas = assets.get('contracts') or assets['filterSchemas']
+        if contract[3] != 'xml' or cfg.get('outputSchemaId') != schemas[int(target)]['id']:
+            continue
+        props = cfg.get('outputSchema', {}).get('properties', {})
+        if len(props) != 1:
+            continue
+        root = next(iter(props))
+        field = 'value' if publication else 'request'
+        call = callers[task['id']]['config']['inputMappings']
+        inputs = task['input_schema']['properties']
+        if field not in call or field not in inputs or root in ('payload','request','value','transactionId','original','enrichment'):
+            continue
+        expression = call.pop(field)
+        if not publication and task is not main:
+            expression = '${input}'
+        call[root] = expression[:-1] + '.' + root + '}'
+        inputs.pop(field)
+        inputs[root] = props[root]
+        cfg['inputMappings'] = {root: '${input.' + root + '}'}
+        cfg['mapRootDirectly'] = True
+        # Start emits the document alone. Downstream expressions that need the
+        # whole document must never include correlation or enrichment fields.
+        for section in ('activities', 'transitions', 'groups'):
+            if section in task:
+                section_data = _replace(task[section], 'input.' + field + '.' + root, 'input.' + root)
+                task[section] = _replace(section_data, 'input.' + field, 'activities.' + start['id'] + '.output')
+        for key in ('original', 'transactionId'):
+            if key not in inputs:
+                continue
+            if not any('${input.' + key in str(task.get(s)) for s in ('activities','transitions','groups')):
+                inputs.pop(key)
+                call.pop(key, None)
+        if publication:
+            transform = next((t for t in stages if t['name'] == 'Transformation'), None)
+            if transform:
+                end = transform['activities'][-1]['config'].get('inputMappings', {})
+                if set(end) == {'value.document'}:
+                    document = end.pop('value.document')
+                    # End unwraps a sole result binding. Preserve a real XML element named result.
+                    end[root] = document if root == 'result' else document[:-1] + '.' + root + '}'
+                    transform['output_schema'] = cfg['outputSchema']
+                    transform_id = callers[transform['id']]['id']
+                    prefix = 'activities.' + transform_id + '.output'
+                    for activity in main['activities']:
+                        bindings = activity['config'].get('inputMappings', {})
+                        bindings.update(_replace(bindings, prefix + '.value.document', prefix))
+
+
 async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
     staged = request.scope == 'project' or request.router_framework
-    prompt, automation = ai_automation.extract(request.requirement, request.database_tables) if staged else (request.requirement, None)
+    prompt, reference_tables = inline_lookups(request.requirement)
+    prompt, totals = ai_control_totals.extract(prompt)
+    if totals and not staged:
+        raise ValueError('Batch reconciliation needs Add Tasks or Replace Project.')
+    prompt, automation = ai_automation.extract(prompt, request.database_tables) if staged else (prompt, None)
     prompt, recovery = extract_recovery(prompt)
     prompt, delivery, automatic = extract_delivery(prompt)
     handler = None
@@ -104,6 +175,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     mapping_samples = [sample for sample in samples if not sample.expected_outcome]
     policy_samples = [sample for sample in samples if sample.expected_outcome]
     mentioned = references(requirement)
+    if reference_tables and not (explicit_mappings or request.design_assets or mentioned):
+        raise ValueError('Supply source and target contracts and a mapping for the lookup table.')
     has_files = bool(request.design_assets or mentioned or request.design_file_roles or explicit_mappings)
     if not staged and (has_files or declared_rules or samples):
         raise ValueError('Select Add Tasks or Replace Project to use design files, rule declarations or sample tests.')
@@ -111,8 +184,16 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     assets = await asyncio.to_thread(prepare_assets, requirement, request.design_assets,
                                      saved.schemas if saved else (), project_dir(saved.id) if saved else None,
                                      declared_rules=declared_rules, file_roles=request.design_file_roles,
-                                     inline_mappings=explicit_mappings) if has_files or declared_rules else None
+                                     inline_mappings=explicit_mappings, inline_tables=reference_tables) if has_files or declared_rules else None
+    if totals:
+        assets = assets or {}
+        assets['controlTotals'] = ai_control_totals.bind(totals, assets['source'][0] if assets.get('source') else None)
+        if not assets.get('source') and not re.search(r'\bparse (?:the )?(?:json|xml)\b',requirement,re.I):
+            if inbound := re.search(r'\b(?:receive|consume|ingest) (json|xml) from\b',requirement,re.I):
+                requirement += '\nParse '+inbound[1]+'.'
     has_mapping = bool(assets and 'contracts' in assets)
+    if reference_tables and not has_mapping:
+        raise ValueError('Lookup tables require a source and target mapping.')
     book_plan = (assets or {}).get('delivery')
     if delivery and book_plan and (delivery[0] not in (None, book_plan[0]) or delivery[1] != book_plan[1]):
         raise ValueError('The delivery collection or batch size conflicts with the workbook Delivery Plan.')
@@ -131,7 +212,7 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     if mapping_samples and not has_mapping:
         raise ValueError('Add source and target design contracts to test a generated mapping.')
     stage_rules = (assets or {}).get('stageRules', {})
-    has_rules = any(stage_rules.values())
+    has_rules = bool(totals) or any(stage_rules.values())
     if policy_samples and not has_rules:
         raise ValueError('Add at least one filter or validation rule to check a rule outcome.')
     automatic_sample = assets.get('sourceSample') if has_mapping and not mapping_samples else None
@@ -149,6 +230,22 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             for activity in task['activities']:
                 if activity['type'] in ('native_map', 'transform', 'ai_transform'):
                     activity['type'] = 'mapper'
+        # Explicit broker names take precedence over model guesses.
+        from .ai_build_transports import broker_instructions, broker_name, named_destination, subscriber_topic
+        broker_text = broker_instructions(re.sub(r'```.*?```', ' ', requirement, flags=re.S))
+        activities = [a for t in proposal['project']['tasks'] for a in t['activities']]
+        senders = [a for a in activities if a['type'] == 'kafka' and a['config'].get('operation') == 'publish']
+        if len(senders) == 1 and (topic := named_destination(broker_text, 'kafka', 'target')):
+            senders[0]['config']['topic'] = topic
+        receivers = [a for a in activities if a['type'] == 'pubsub' and a['config'].get('operation') == 'subscribe']
+        if len(receivers) == 1 and (topic := subscriber_topic(broker_text)):
+            config = receivers[0]['config']
+            config['sourceTopic'] = topic
+            config.pop('topic', None)
+            if subscription := broker_name(broker_text, 'subscription'):
+                config['subscription'] = subscription
+            elif config.get('subscription') == topic:
+                config.pop('subscription')
         # Keep the established EMS/JMS confirmed-delivery recipe. Other
         # generated starters use the same source-specific settlement as normal builds.
         if confirmed and any((activity['type'], activity['config'].get('operation')) in QUEUE_RECEIVERS
@@ -161,7 +258,8 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
                 # the stage compiler folds its activities into Transformation.
                 project = proposal['project']
                 task = next(item for item in project['tasks'] if item['id'] == MAPPING_TASK_ID)
-                sample_design = {'project': {'tasks': [task], 'schemas': project['schemas']}}
+                sample_design = {'project': {'tasks': [task], 'schemas': project['schemas'],
+                                             'lookup_tables': project.get('lookup_tables', {})}}
         if staged:
             _review_proposal(proposal)
             policy_tasks.clear()
@@ -180,9 +278,14 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             if automation:
                 ai_automation.apply(automation, proposal, assets)
             _publication_inputs(proposal['project'])
+            if has_mapping or (assets and assets.get('filterSchemas')):
+                _bind_schema_roots(proposal['project'], assets)
             if delivery or automatic or request.router_framework or fanout or recovery or automation:
                 guard_routers(proposal)
         checked = _review_proposal(proposal, planned=bool(automation))
+        if staged:
+            from .ai_task_contracts import infer_custom_inputs
+            infer_custom_inputs(checked)
         if declared_rules:
             checked.setdefault('planningDecisions', []).append(f'Compile {len(declared_rules)} inline rule(s) before workbook rules in each stage.')
         # Inline rules precede workbook rules in each stage, including schema-qualified fields.
@@ -243,6 +346,9 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
         checked['mappingReview'] = assets.get('mappingReview', [])
     if has_rules:
         generated, gaps = await asyncio.to_thread(generate_policy_samples, stage_rules, assets['source'][0] if assets.get('source') else None)
+        if totals:
+            generated = list(ai_control_totals.fixtures(assets['controlTotals'], generated))
+            gaps = [gap for gap in gaps if gap['outcome'] not in ('accepted', 'validation-failed')]
         tests = await test_policy_samples(policy_tasks, generated)
         checked['generatedRuleTests'] = [{**result, 'fixture': sample.content} for result, sample in zip(tests, generated)]
         checked['ruleCoverageGaps'] = gaps
@@ -258,6 +364,10 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
     if automatic_sample:
         [result] = await test_mapping_samples(sample_design, [automatic_sample], assets['target'][0])
         checked['automaticSampleResult'] = result
+        profiles = {env for layers in assets.get('lookupTables', {}).values() for env in layers} - {'*', 'local'}
+        for profile in sorted(profiles):
+            [check] = await test_mapping_samples(sample_design, [automatic_sample], assets['target'][0], environment=profile)
+            checked.setdefault('profileSampleResults', []).append({**check, 'name': f'{automatic_sample.name} ({profile})'})
     if staged:
         if use_properties or deadline:
             from .ai_resilience import configure_retry_options

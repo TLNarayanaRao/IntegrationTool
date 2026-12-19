@@ -1,12 +1,14 @@
-import { archiveFormats, savedArchiveFormat, archiveName, changeArchivePath, destinationError } from "./archiveFormats";
+import { savedArchiveFormat, archiveName } from "./archiveFormats";
 import ExecutionDock from "./ExecutionDock";
-import ExecutionHistory from "./ExecutionHistory";
+import "./execution-history.css";
 import { debugShortcut, debugShortcuts } from "./debugShortcuts";
 import ExecutionLogView, { type ExecutionLogEntry } from "./ExecutionLogView";
 import { endpointRequestFile } from "./endpointRequests";
 import RuntimeStatus from "./RuntimeStatus";
 import ModalLayer from "./ModalLayer";
-import MypyUnitDialog, {type MypyUnitDraft} from "./MypyUnitDialog";
+import "./mypyunit-editor.css";
+import "./resilience-lab.css";
+import type { MypyUnitDraft } from "./MypyUnitDialog";
 import {remapSuiteActivities, type ProjectTestSuites} from "./mypyUnitProjectSuites";
 import {mypyUnitSampleCards} from "./mypyUnitSampleCards";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
@@ -16,36 +18,33 @@ import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
 import { recordStudioDiagnostic } from "./studioDiagnostics";
 import StudioMenu from "./StudioMenu";
 import ViewportMenu from "./ViewportMenu";
-import DeploymentExplorer from "./DeploymentExplorer";
 import "./workspace-tabs.css";
 import IntegrationLibraries, { type LibraryDialogMode, type LibraryOrigin, type LibraryPin } from "./IntegrationLibraries";
-import EventContracts from "./EventContracts";
-import DebugTraceDialog from "./DebugTraceDialog";
-import { breakpointKey, toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
-import DebugInputCases from "./DebugInputCases";
+import { toggleBreakpointRules, type DebugBreakpointPhase, type DebugBreakpointRule } from "./debugBreakpoints";
+import "./debug-input-cases.css";
 import ExecutionSetupDialog from "./ExecutionSetupDialog";
 import { propertyReferences, type LaunchOptions, type SetupMode, type SubtaskInputFormat, type TaskLaunch } from "./executionSetup";
-import ApiBlueprint from "./ApiBlueprint";
+import "./api-blueprint.css";
 import JiraStoryDialog, { jiraInsertionTransitions, type JiraProjectSeed, type JiraStoryChange } from "./JiraStoryDialog";
-import { appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas } from "./aiDraftTasks";
+import { validateAiDraftIds, appendAiDraftTasks, mergeAiSuites, reuseAiDraftSchemas, rebindAiAssets } from "./aiDraftTasks";
 import { closeTaskEditors, rememberClosedTaskEditors, type CloseEditorsMode } from "./taskEditors";
 import StudioCommands, { type StudioCommand } from "./StudioCommands";
-import { isEventActivity, starterMode, taskEntryActivities, taskEntryLabels, taskEntryMode } from "./taskEntry";
+import { isEventActivity, starterMode, taskEntryActivities, taskEntryMode } from "./taskEntry";
 import { configureRouterSample, isRouterSample, routerTemplateFile } from "./routerSample";
 import TaskEntryIcon from "./TaskEntryIcon";
 import ActivityIcon from "./ActivityIcon";
 import { activityIconAsset, builtInActivityLabel, connectionIconUrl } from "./studioIcons";
-import { newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
+import { studioEnvironmentEnabled, newStudioId, resolveWorkspaceSubtask, schemaObjectName, studioNameKey, studioObjectName, workspaceNameConflict } from "./studioObjectName";
 import { isTaskSelectionChange, locationKey, navigationIndex, recentNavigationEntries, rememberLocation, type StudioLocation, type StudioNavigation } from "./studioNavigation";
 import { ArrowLeft, ArrowRight, Binary, CalendarClock, Clock, Fingerprint, Focus, Hash, Link2, Maximize, Ruler, Server, Wrench } from "lucide-react";
 import EditorNavigation, { RecentLocations } from "./EditorNavigation";
-import ProjectSearch from "./ProjectSearchDialog";
+import "./project-search.css";
 import { describeGroupWiring, groupCatalog, groupCategories, groupTypes, type GroupType } from "./groupDesigner";
 import type { InputTargetRequest } from "./InputTargetSearch";
 import type { InputTarget } from "./inputTargetNavigation";
 import ValidationReview, { type ValidationIssue } from "./ValidationReview";
 import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./projectSearch";
-import ExecutionAnalytics from "./ExecutionAnalytics";
+import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
 import {Table2} from "lucide-react";
@@ -61,6 +60,7 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  LibraryBig,
   Boxes,
   Bug,
   Cable,
@@ -116,19 +116,19 @@ import TransitionConditionEditor, { renameTransitionReference } from "./Transiti
 import { activityCircuitDefaults, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, newEndpointDraft, type EndpointConfig } from "./HttpEndpointSetup";
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
-import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, artifactNamePattern, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
+import { DEFAULT_PACKAGE, PackageDialog as ObjectPackageDialog, PackageTree, packagePath, packagePaths, renamedPackagePath, type PackageCatalog, type PackageCategory } from "./ProjectPackages";
 import HomeRoutes from "./HomeRoutes";
 import ThemeBackdrop, { isDynamicTheme, isStillTheme, themeScene } from "./ThemeBackdrop";
 import ActivityPicker from "./ActivityPicker";
 import CanvasMagnifier from "./CanvasMagnifier";
 import { centeredCanvasScroll, fitCanvasView, MAX_CANVAS_ZOOM, MIN_MANUAL_CANVAS_ZOOM, type CanvasPoint } from "./canvasViewport";
 import DataNodeIcon from "./DataNodeIcon";
-import DebugActivityTree from "./DebugActivityTree";
 import DebugJobData from "./DebugJobData";
-import DebugPayloadEditor from "./DebugPayloadEditor";
 import { copyTask } from "./copyTask";
 import { repairCopiedTask } from "./repairCopiedTask";
-import DeveloperToolDialogs from "./DeveloperToolDialogs";
+import "./developer-tools.css";
+import "./file-utilities.css";
+import "./file-utilities-layout.css";
 import ToolSampleCards from "./ToolSampleCards";
 import type { DeveloperTool, ToolSample } from "./toolSamples";
 import { PASSWORD_PREFIX } from "./PasswordTool";
@@ -159,6 +159,20 @@ import "./plain-themes.css";
 import "./workspace-themes.css";
 import "./dynamic-themes.css";
 import "./configuration-layout.css";
+import { deferredDialog } from "./deferredDialog";
+
+const PackageDialog = deferredDialog(() => import("./PackageDialog"));
+const DebugToolsDialog = deferredDialog(() => import("./DebugToolsDialog"));
+const ExecutionHistory = deferredDialog(() => import("./ExecutionHistory"));
+const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
+const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
+const DebugTraceDialog = deferredDialog(() => import("./DebugTraceDialog"));
+const EventContracts = deferredDialog(() => import("./EventContracts"));
+const ApiBlueprint = deferredDialog(() => import("./ApiBlueprint"));
+const ExecutionAnalytics = deferredDialog(() => import("./ExecutionAnalytics"));
+const DeveloperToolDialogs = deferredDialog(() => import("./DeveloperToolDialogs"));
+const ProjectSearch = deferredDialog(() => import("./ProjectSearchDialog"));
+
 const Braces = DataNodeIcon;
 const EDITABLE_CONTROL_SELECTOR =
   'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [contenteditable="true"], [role="textbox"], [data-keyboard-input="true"]';
@@ -325,7 +339,6 @@ export type Project = {
   packaging: Record<string, any>;
   schemas: SchemaDoc[];
   lookup_tables?: LookupTables;
-  library_lookup_tables?: LookupTables;
   shared_variables?: SharedVariable[];
   object_packages?: PackageCatalog;
   custom_functions: Array<{ id: string; name: string; parameters: string[]; expression: string; description?: string }>;
@@ -743,6 +756,9 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "message_receipt", label: "Message Receipt", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "replay_messages", label: "Replay Messages", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "aggregate_messages", label: "Aggregate Messages", asset: "general-checkpoint.svg" },
+      { type: "basic", operation: "control_totals", label: "Check Control Totals", asset: "general-checkpoint.svg" },
+      { type: "basic", operation: "join_records", label: "Join Records", asset: "general-checkpoint.svg" },
+      { type: "basic", operation: "compare_records", label: "Compare Record Sets", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "split_records", label: "Split Records", asset: "general-checkpoint.svg" },
       { type: "basic", operation: "sleep", label: "Sleep", asset: "general-sleep.svg" },
       { type: "basic", operation: "get_shared_variable", label: "Get Shared Variable", asset: "general-shared-get.svg" },
@@ -1131,6 +1147,7 @@ const seedAddedProtocols = (previous: Project | undefined, next: Project): Proje
   if (current?.resources !== next.resources) {
     const oldResources = new Map(current?.resources.map(resource => [resource.id, resource.type]));
     for (const resource of next.resources) {
+      if (resource.library_origin) continue;
       const type = connectorType(resource.type);
       if (oldResources.get(resource.id) !== resource.type && !addedResources.has(type)) {
         addedResources.set(type, resource);
@@ -1281,6 +1298,15 @@ const formatRuntimeOutput = (record: any) => {
   if (typeof output === "string") return output;
   return JSON.stringify(output, null, 2);
 };
+function RuntimeOutputRow({record}: {record: any}) {
+  const [expanded, setExpanded] = useState(false);
+  const text = useMemo(() => expanded ? formatRuntimeOutput(record) : undefined, [expanded, record]);
+  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary><span>{record.name}</span><small>{record.type}</small></summary>
+    {expanded && <pre>{text}</pre>}
+  </details>;
+}
+
 const initial: Project = {
   id: "order-integration",
   name: "Order-Integration",
@@ -1298,7 +1324,7 @@ const initial: Project = {
     version: "1.0.0",
     format: "mpkg",
     target: "on-prem",
-    environment: "production",
+    environment: "local",
   },
   schemas: [],
   custom_functions: [],
@@ -1455,6 +1481,10 @@ const normalizeProject = (value: any): Project => {
     ({...variable, id: sharedVariableKey(variable)})) : undefined;
   next.custom_functions = Array.isArray(source.custom_functions) ? source.custom_functions : [];
   next.properties = source.properties && typeof source.properties === "object" ? source.properties : structuredClone(envs);
+  if (!next.active_environment || !studioEnvironmentEnabled(next.active_environment) || !next.properties[next.active_environment]) {
+    next.active_environment = next.properties.local ? "local" : Object.keys(next.properties).find(studioEnvironmentEnabled) || "local";
+    if (!next.properties[next.active_environment]) next.properties = {...next.properties, local: newEnvironmentProperties()};
+  }
   return normalizeObjectNames(next);
 };
 const validateTaskDefinition = (project: Project, task: Task, environment = project.active_environment): ValidationIssue[] => {
@@ -1655,7 +1685,7 @@ type PackageValidationScope = {
 const validateProjectDefinition = (project: Project, scope?: PackageValidationScope) => {
   const includedIds = scope && new Set(scope.includedTaskIds);
   const tasks = includedIds ? project.tasks.filter(task => includedIds.has(task.id)) : project.tasks;
-  const taskIdsByEnvironment = new Map(scope?.environments.map(environment =>
+  const taskIdsByEnvironment = new Map(scope?.environments.filter(studioEnvironmentEnabled).map(environment =>
     [environment, new Set(scope.taskIdsByEnvironment?.[environment] ?? scope.includedTaskIds)]));
   const issues = scope ? tasks.flatMap(task => scope.environments.flatMap(environment =>
     taskIdsByEnvironment.get(environment)?.has(task.id) ? validateTaskDefinition(project, task, environment).map(issue => ({
@@ -1674,7 +1704,7 @@ const validateProjectDefinition = (project: Project, scope?: PackageValidationSc
     if (previous && activity.config.functionName) issues.push({ id: `sap-listener-${task.id}-${activity.id}`, severity: "error", category: "SAP RFC/BAPI", message: `${activity.name} duplicates ${previous.name} for the same SAP connection and RFC/BAPI.`, remedy: "Use one listener registration for each RFC/BAPI and SAP server connection.", taskId: task.id, activityId: activity.id });
     else sapRegistrations.set(key, { taskId: task.id, activityId: activity.id, name: activity.name });
   }));
-  const environments = Object.entries(project.properties).filter(([name]) => !scope || scope.environments.includes(name));
+  const environments = Object.entries(project.properties).filter(([name]) => studioEnvironmentEnabled(name) && (!scope || scope.environments.includes(name)));
   const canonical = new Set((project.properties.local || environments[0]?.[1] || []).map((item) => item.key));
   environments.forEach(([environment, properties]) => {
     const keys = new Set(properties.map((item) => item.key));
@@ -1744,7 +1774,8 @@ type WorkspaceActions = {
 type ExecutionBatch = { id: string; mode: "run" | "debug"; active: boolean; tasks: {taskId: string; name: string; packagePath?: string; status: string}[]; view?: any };
 
 function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; entry?: WorkspaceEntry; appearance: WorkspaceAppearance }) {
-  const initialProject = entry?.project || initial;
+  const initialProject = entry?.project && !studioEnvironmentEnabled(entry.project.active_environment)
+    ? normalizeProject(entry.project) : entry?.project || initial;
   const initialSelection = initialProject.tasks.find(task => task.id === initialProject.active_task_id)?.activities[0]?.id || "";
   const [project, setProjectState] = useState<Project>(initialProject),
     [selected, setSelected] = useState(initialSelection),
@@ -1756,6 +1787,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       Tasks: true,
       Resources: true,
       Connections: true,
+      Libraries: true,
       SharedVariables: true,
       TaskVariables: true,
       Packaging: true,
@@ -1884,7 +1916,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [dragPreview, setDragPreview] = useState<{ projectId: string; taskId: string; positions: Record<string, Node['position']> } | null>(null);
   const [libraryDialogMode, setLibraryDialogMode] = useState<LibraryDialogMode | null>(null);
   const [eventContractsOpen, setEventContractsOpen] = useState(false);
-  const openLibraries = (mode: LibraryDialogMode) => {
+  const [libraryAlias, setLibraryAlias] = useState("");
+  const openLibraries = (mode: LibraryDialogMode, alias = "") => {
+    setLibraryAlias(alias);
     setMenu(null);
     setLibraryDialogMode(mode);
   };
@@ -2016,9 +2050,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setTaskVariablesFor(owner.id);
   };
   const [lookupOpen,setLookupOpen] = useState(false);
-  const lookups = useMemo(()=>resolvedTables(project.lookup_tables, project.library_lookup_tables,
+  const lookups = useMemo(()=>resolvedTables(project.lookup_tables,
     project.active_environment, node?.config?.lookupTables),
-    [project.lookup_tables,project.library_lookup_tables,project.active_environment,node?.config?.lookupTables]);
+    [project.lookup_tables,project.active_environment,node?.config?.lookupTables]);
   const [sharedVariablesOpen, setSharedVariablesOpen] = useState(false);
   const upsertSapIdocSchema = (idoc: any) => {
     if (!idoc?.schema || !idoc?.idocType) return "";
@@ -2239,7 +2273,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [project.id, batchId, batchTaskId, batchActive]);
   useEffect(() => {
+    if (busy && launchingExecutionMode === "debug" && !debugState?.sessionId) return;
     if (batchId || selectedBatchTask.current || finishedDebug || (!busy && !endpoints.length && !debugState?.sessionId)) return;
+    const controller = new AbortController();
     let cancelled = false;
     let refreshing = false;
     const refreshRuntime = async () => {
@@ -2248,7 +2284,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const attempt = executionAttempt.current;
       const revision = debugActionRevision.current;
       try {
-        const response = await fetch(debugState?.sessionId ? `/api/debug/${debugState.sessionId}` : `/api/projects/${project.id}/runtime-state`);
+        const pause = debugState?.pauseToken ? `?known_pause=${encodeURIComponent(debugState.pauseToken)}` : "";
+        const url = debugState?.sessionId ? `/api/debug/${debugState.sessionId}${pause}`
+          : `/api/projects/${project.id}/runtime-state?detail=${busy ? "pending" : "live"}`;
+        const response = await fetch(url, {signal: controller.signal});
+        if (response.status === 204) return;
         if (cancelled || attempt !== executionAttempt.current || revision !== debugActionRevision.current) return;
         if (!response.ok) {
           // Uvicorn restarts clear in-memory debugger sessions. The browser
@@ -2276,8 +2316,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     };
     void refreshRuntime();
     const timer = window.setInterval(refreshRuntime, 750);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [project.id, busy, endpoints.length, debugState?.sessionId, finishedDebug, batchId]);
+    return () => { cancelled = true; controller.abort(); window.clearInterval(timer); };
+  }, [project.id, busy, launchingExecutionMode, endpoints.length, debugState?.sessionId, debugState?.pauseToken, finishedDebug, batchId]);
   useEffect(() => {
     let frame = 0;
     let preview: typeof dragPreview = null;
@@ -2556,6 +2596,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
   };
   const navigateTo = (location: StudioLocation) => {
+    if (location.kind === "resource") {
+      const origin = project.resources.find(item => item.id === location.id)?.library_origin;
+      if (origin?.public) { openLibraries("install", origin.alias); return; }
+    }
     if (!isNavigationAvailable(location)) return;
     applyNavigation(location);
     recordNavigation(location);
@@ -3190,15 +3234,24 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     };
     const taskPaths = saved.tasks.map((item: any) => `tasks/${item.id}.json`);
     const resourcePaths = saved.resources.map((item: any) => `resources/connections/${item.id}.json`);
+    const schemaPathsSeen = new Set<string>(), repeatedPaths = new Set<string>();
+    for (const item of saved.schemas) {
+      const key = (item.source_path || item.name).toLowerCase();
+      if (schemaPathsSeen.has(key)) repeatedPaths.add(key);
+      schemaPathsSeen.add(key);
+    }
     const schemaParts = saved.schemas.map(item => {
-      const parts = String(item.source_path || item.name).split("/");
+      const source = item.source_path || item.name;
+      const parts = (repeatedPaths.has(source.toLowerCase()) ? (item.package_path || "Default") + "/" + source : source).split("/");
       if (parts.some(part => !part || part === "." || part === ".." || /[\\:]/.test(part))) throw new Error(`Invalid schema path: ${item.name}`);
       return ["schemas", ...parts];
     });
     const schemaPaths = schemaParts.map(parts => parts.join("/"));
     const pathsWithMetadata = schemaPaths.flatMap(path => [path.toLowerCase(), `${path.toLowerCase()}.meta.json`]);
-    if (new Set(pathsWithMetadata).size !== pathsWithMetadata.length) throw new Error("Two schemas resolve to the same folder file name.");
     const propertyPaths = Object.keys(saved.properties).map((environment) => `properties/${environment}.json`);
+    const paths = [...pathsWithMetadata, ...taskPaths, ...resourcePaths, ...propertyPaths];
+    if (new Set(paths.map(path => path.toLowerCase())).size !== paths.length)
+      throw new Error("Two project objects resolve to the same folder file name.");
     const metadata: any = { ...saved, tasks: undefined, resources: undefined, schemas: undefined, properties: undefined, packaging: undefined, process: undefined, layout: { version: 1, tasks: taskPaths, resources: resourcePaths, schemas: schemaPaths, properties: propertyPaths, packaging: "packaging/packaging.json" } };
     await Promise.all(saved.tasks.map((item: any) => write(["tasks", `${item.id}.json`], JSON.stringify(item, null, 2))));
     await Promise.all(saved.resources.map((item: any) => write(["resources", "connections", `${item.id}.json`], JSON.stringify(item, null, 2))));
@@ -3451,6 +3504,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (!editorOpen && typeof requestedTaskId !== "string") { setLogs([{level: "INFO", message: "Open a task from Project Explorer before running it."}]); return; }
       const taskId = typeof requestedTaskId === "string" ? requestedTaskId : task.id;
       const environment = launch?.environment || project.active_environment;
+      if (!studioEnvironmentEnabled(environment)) { setLogs([{level:"ERROR", message:"Production is disabled in Studio."}]); return; }
       const target = project.tasks.find(item => item.id === taskId);
       if (target?.kind === "subtask" && !launch?.testSubtask) {
         openExecutionSetup("subtask", taskId);
@@ -3493,6 +3547,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       selectedBatchTask.current = ""; setExecutionBatch(null);
       const taskId = typeof requestedTaskId === "string" ? requestedTaskId : task.id;
       const environment = launch?.environment || project.active_environment;
+      if (!studioEnvironmentEnabled(environment)) { setLogs([{level:"ERROR", message:"Production is disabled in Studio."}]); return; }
       setExecutionEnvironment(environment);
       if (!editorOpen || project.active_task_id !== taskId) selectTask(taskId);
       setAutoExecutionPanel(true); setExecutionPanelOpen(true); setMonitorMode("normal");
@@ -3939,7 +3994,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (type === "task" && id) { if (project.tasks.length === 1) { setLogs([{ level: "WARN", message: "A project must keep at least one Task." }]); return; } const remaining = project.tasks.filter((item) => item.id !== id); setProject((current) => ({ ...current, tasks: remaining, active_task_id: current.active_task_id === id ? remaining[0].id : current.active_task_id })); }
     if (type === "resource") setProject((current) => ({ ...current, resources: current.resources.filter((item) => item.id !== id) }));
     if (type === "schema") setProject((current) => ({ ...current, schemas: current.schemas.filter((item) => item.id !== id) }));
-    if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties)[0] || "local" : current.active_environment }; });
+    if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties).find(studioEnvironmentEnabled) || "local" : current.active_environment }; });
   };
   const explorerRefresh = async () => { setWorkStatus("Refreshing project workspace…"); try { const response = await fetch(`/api/projects/${project.id}`); if (response.ok) { setProject(normalizeProject(await response.json())); setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]); } } finally { setWorkStatus(""); } };
   const explorerPackagePaths = (category: PackageCategory) => packagePaths(project.object_packages?.[category], project[category]);
@@ -4092,10 +4147,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           const visible = Object.values(executionOutputs).filter((record: any) => !["start", "end", "log"].includes(record.type));
           return !!visible.length && <details className="runtime-outputs" open>
           <summary>EXECUTED PATH OUTPUTS <b>{visible.length}</b></summary>
-          {visible.map((record: any) => <details key={record.activityId}>
-            <summary><span>{record.name}</span><small>{record.type}</small></summary>
-            <pre>{formatRuntimeOutput(record)}</pre>
-          </details>)}
+          {visible.map((record: any) => <RuntimeOutputRow key={record.activityId} record={record}/>)}
         </details>})()}
         </div><ExecutionLogView
           key={savedLogView ? "saved" : "execution"}
@@ -4179,6 +4231,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Query String Builder", detail: "Encode URL parameters with repeated names and empty values", icon: Link2, action: () => setDeveloperTool("query") },
       { label: "Checksum", detail: "Calculate and verify SHA-2 hashes for text or files", icon: Hash, action: () => setDeveloperTool("checksum") },
       { label: "UUID Generator", detail: "Generate random version 4 UUIDs for test data and correlation IDs", icon: Fingerprint, action: () => setDeveloperTool("uuid") },
+      { label: "Record Join Preview", detail: "Match a batch against reference rows using a key", icon: Link2, action: () => setDeveloperTool("record-join") },
+      { label: "Record Set Diff", detail: "Find inserted, updated and deleted records between snapshots", icon: Database, action: () => setDeveloperTool("record-diff") },
       ...toolCommands,
   ].sort((left, right) => left.label.localeCompare(right.label, "en"));
   const helpCommands: StudioCommand[] = [
@@ -4428,7 +4482,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
             }
           >
             {Object.keys(project.properties).map((x) => (
-              <option key={x}>{x}</option>
+              <option key={x} disabled={!studioEnvironmentEnabled(x)}>{x}</option>
             ))}
           </select>
         </div>
@@ -4525,9 +4579,36 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                     <small>{r.type}</small>
                   </button>
                 )}/>}
+              {open.Connections && project.resources.filter(r => r.library_origin?.public).map(r => (
+                <button type="button" key={r.id} className="tree-row indent3"
+                  title={`${r.name} · Imported from library ${r.library_origin!.alias} ${r.library_origin!.version} · Read only`}
+                  onClick={() => openLibraries("install", r.library_origin!.alias)}>
+                  <ResourceVendorIcon type={r.type} role={r.config?.connectorMode}/>
+                  <span className="explorer-item-name">{r.name}</span>
+                  <small style={{maxWidth:"45%", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap"}}>Library · {r.library_origin!.alias}</small>
+                </button>
+              ))}
+              <button type="button" className="tree-row indent2" aria-expanded={!!open.Libraries}
+                onClick={() => setOpen(o => ({...o, Libraries: !o.Libraries}))}>
+                {open.Libraries ? <ChevronDown/> : <ChevronRight/>}
+                <LibraryBig/> Libraries <small>{project.libraries?.length || 0}</small>
+              </button>
+              {open.Libraries && <>
+                <button type="button" className="tree-row indent3" onClick={() => openLibraries("install")}>
+                  <Download/> Import Integration Library
+                </button>
+                {project.libraries?.map(pin => (
+                  <button type="button" key={pin.alias} className="tree-row indent3"
+                    title={`${pin.library.name} · ${pin.alias} · ${pin.library.version}`}
+                    onClick={() => openLibraries("install", pin.alias)}>
+                    <BookOpen/><span className="explorer-item-name">{pin.library.name} ({pin.alias})</span>
+                    <small>{pin.library.version}</small>
+                  </button>
+                ))}
+              </>}
               <button type="button" className="tree-row indent2" onClick={()=>setLookupOpen(true)}>
                 <Table2/><span className="explorer-item-name">Lookup Tables</span>
-                <small>{Object.keys(project.lookup_tables || {}).length + Object.keys(project.library_lookup_tables || {}).length}</small>
+                <small>{Object.keys(project.lookup_tables || {}).length}</small>
               </button>
               <button className="tree-row indent2" aria-expanded={!!open.SharedVariables}
                 onClick={() => setOpen(current => ({...current, SharedVariables: !current.SharedVariables}))}>
@@ -4614,6 +4695,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           {open.Properties &&
             Object.keys(project.properties).map((name) => (
               <button
+                disabled={!studioEnvironmentEnabled(name)}
+                title={studioEnvironmentEnabled(name) ? name : "Production properties are disabled in Studio"}
                 className={`tree-row indent2 property-file ${project.active_environment === name ? "environment-active" : ""}`}
                 key={name}
                 onContextMenu={(e) => { e.preventDefault(); setMenu({ type: "property", id: name, x: e.clientX, y: e.clientY }); }}
@@ -4624,7 +4707,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
               >
                 <PropertiesIcon aria-hidden="true"/>
                 {name}.properties
-                <small>{project.properties[name].length}</small>
+                <small>{studioEnvironmentEnabled(name) ? project.properties[name].length : "Disabled"}</small>
               </button>
             ))}
         </div>
@@ -5095,8 +5178,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       {commandsOpen && <StudioCommands groups={commandGroups} onClose={() => setCommandsOpen(false)}/>}
       {projectSearch && <ProjectSearch key={project.id} project={project} initialTarget={projectSearch.target}
         onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}/>}
-      {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode}
-        onChange={updated => setProject(current => current.id === updated.id ? normalizeProject(updated) : current)}
+      {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode} initialAlias={libraryAlias}
+        onChange={updated => {
+          setProject(current => current.id === updated.id ? normalizeProject(updated) : current);
+          setOpen(o => ({...o, Resources: true, Libraries: true, Connections: true}));
+        }}
         onClose={() => setLibraryDialogMode(null)} />}
       {eventContractsOpen && <EventContracts onClose={() => setEventContractsOpen(false)} onDownload={browserDownload}
         onApply={node?.type === "basic" && node.config.operation === "asyncapi_validate" ? configuration => {
@@ -5105,7 +5191,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setActiveTab("configuration");
           setEventContractsOpen(false);
         } : undefined}/>}
-      {mypyUnitOpen && <MypyUnitDialog taskId={project.active_task_id} tasks={project.tasks} retryProperties={project.properties} environment={project.active_environment} environments={Object.keys(project.properties)}
+      {mypyUnitOpen && <MypyUnitDialog onClose={() => setMypyUnitOpen(false)} taskId={project.active_task_id} tasks={project.tasks} retryProperties={project.properties} environment={project.active_environment} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)}
         initialSuite={entry?.mypyUnitSuite} draft={mypyUnitDraft} projectSuites={project.test_suites ?? {}}
         setProjectSuites={suites => setProject(current => {
           const next = {...current};
@@ -5128,7 +5214,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       }}/>}
       {analyticsOpen && <ExecutionAnalytics key={project.id} projectId={project.id} projectName={project.name} tasks={project.tasks} logs={logs} runtimeState={runtimeState} debugState={debugState} onClose={() => setAnalyticsOpen(false)} onInspect={(taskId: string, activityId: string) => { const target = project.tasks.find(item => item.id === taskId && item.activities.some(activity => activity.id === activityId)) || project.tasks.find(item => item.activities.some(activity => activity.id === activityId)); if (target) { selectTask(target.id, activityId); setAnalyticsOpen(false); } }}/>}
       {historyProject === project.id && <ExecutionHistory key={project.id} projectId={project.id}
-        taskIds={project.tasks.filter(item => !item.library_origin).map(item => item.id)} environments={Object.keys(project.properties)} busy={executionActive}
+        taskIds={project.tasks.filter(item => !item.library_origin).map(item => item.id)} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} busy={executionActive}
         onClose={() => setHistoryProject(undefined)} onInspect={(taskId, activityId) => {
           if (!logActivityIndex.get(taskId)?.has(activityId)) return false;
           selectTask(taskId, activityId); setHistoryProject(undefined); return true;
@@ -5426,7 +5512,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
         />
       )}
-      {propertyEditor && (
+      {propertyEditor && studioEnvironmentEnabled(propertyEditor) && (
         <PropertyEditor
           initialProperty={propertySearchKey.current}
           environment={propertyEditor}
@@ -5442,7 +5528,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           }}
         />
       )}
-      {packageOpen && <PackageDialog key={project.id} packaging={project.packaging} environments={Object.keys(project.properties)} properties={project.properties} tasks={project.tasks} onClose={() => setPackageOpen(false)} onPackage={buildDeploymentPackage} onDeploy={deployDeploymentPackage}/>}
+      {packageOpen && <PackageDialog key={project.id} packaging={project.packaging} environments={Object.keys(project.properties).filter(studioEnvironmentEnabled)} properties={project.properties} tasks={project.tasks} onClose={() => setPackageOpen(false)} onPackage={buildDeploymentPackage} onDeploy={deployDeploymentPackage}/>}
       {groupEditor && (groupEditor === "new" ? newGroup : task.groups?.some(item => item.id === groupEditor)) && <GroupEditor key={groupEditor === "new" ? newGroup?.draft.id : groupEditor}
         isNew={groupEditor === "new"} group={groupEditor === "new" ? newGroup?.draft : (task.groups || []).find(item => item.id === groupEditor)}
         groups={(task.groups || []).map(item => groupEditor === "new" && newGroup?.children.includes(item.id)
@@ -5520,12 +5606,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onClose={() => setCreateName(null)} onSave={(name: string) => { setCreateName(null); newProject(name); }}/>}
       {createName === "environment" && <RenameApplication creating entity="environment" name=""
         normalizeName={(value: string) => studioObjectName(value).toLowerCase()}
-        validateName={(name: string) => Object.keys(project.properties).some(key => studioNameKey(key) === studioNameKey(name)) ? "An environment with this name already exists." : ""}
+        validateName={(name: string) => !studioEnvironmentEnabled(name) ? "Production is disabled in Studio." : Object.keys(project.properties).some(key => studioNameKey(key) === studioNameKey(name)) ? "An environment with this name already exists." : ""}
         onClose={() => setCreateName(null)} onSave={(name: string) => {
-          setProject(current => ({...current, properties: {...current.properties, [name]: newEnvironmentProperties([
-            ...current.resources.map(resource => resource.type),
-            ...current.tasks.flatMap(task => task.activities.map(activity => activity.type)),
-          ])}}));
+          setProject(current => ({...current, properties: {...current.properties, [name]: [
+            ...newEnvironmentProperties([
+              ...current.resources.filter(resource => !resource.library_origin).map(resource => resource.type),
+              ...current.tasks.flatMap(task => task.activities.map(activity => activity.type)),
+            ]),
+            ...structuredClone((current.libraries || []).flatMap(pin => pin.profile_defaults || [])),
+          ]}}));
           setCreateName(null);
         }}/>}
       {renameOpen && (
@@ -5553,6 +5642,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           normalizeName={renamedCategory === "schemas" ? (value: string) => schemaObjectName(value, renamedObject?.name) : studioObjectName}
           validateName={(name: string) => renamedCategory && renamedObject
             ? workspaceNameConflict(project, name, packagePath(renamedObject.package_path), {category:renamedCategory,id:renamedObject.id})
+            : !studioEnvironmentEnabled(name) ? "Production is disabled in Studio."
             : Object.keys(project.properties).some(key => key !== renameExplorerItem.id && studioNameKey(key) === studioNameKey(name)) ? "An environment with this name already exists." : ""}
           onClose={() => setRenameExplorerItem(null)}
           onSave={(name: string) => {
@@ -5893,6 +5983,7 @@ type AIProposal = {
   planningDecisions?: string[];
   sampleVerification?: AISampleResult;
   sampleResults?: (AISampleResult & { name: string })[];
+  profileSampleResults?: (AISampleResult & {name:string})[];
   automaticSampleResult?: AISampleResult & { name: string };
   inferredRules?: { stage: string; condition: string; description: string; location: string }[];
   generatedRuleTests?: (AISampleResult & { name: string; expectedOutcome: AIRuleOutcome; fixture: string })[];
@@ -5933,6 +6024,7 @@ function MappingReview({rows}: {rows: NonNullable<AIProposal['mappingReview']>})
 
 function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode: AIProjectDraft["scope"], destination: string): AIProjectDraft {
   const generated = proposal.project;
+  validateAiDraftIds(generated);
   const scoped = mode === "task", replacingProject = mode === "project";
   const routerReplacement = scoped && proposal.scope === "project" && generated.tasks[0]?.name === "Router";
   if ((!routerReplacement && proposal.scope !== (scoped ? "task" : "project")) || !generated.tasks.length ||
@@ -5982,30 +6074,28 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
   }
   const schemaCandidates = reuseAiDraftSchemas(savedSchemas, generated.schemas || [], schemaIds);
   const schemas = mergeAssets(savedSchemas, schemaCandidates, schemaIds, true);
-  const rebind = (value: any, field = ""): any => {
-    if (typeof value === "string") {
-      if (/(?:resource|connection)id$/i.test(field)) return resourceIds.get(value) ?? value;
-      if (/schemaid$/i.test(field)) return schemaIds.get(value) ?? value;
-      return value;
-    }
-    if (Array.isArray(value)) return value.map(item => rebind(item, field));
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, rebind(item, key)]));
-    return value;
-  };
+  const rebind = (value: any) => rebindAiAssets(value, resourceIds, schemaIds);
+  for (const resource of resources) resource.config = rebind(resource.config);
   const generatedTasks = generated.tasks.map((item, index) => ({
     ...item,
-    ...(scoped && index === 0 ? { id: task.id, name: task.name, package_path: task.package_path,
+    ...(scoped && index === 0 ? { id: routerReplacement ? item.id : task.id, name: task.name, package_path: task.package_path,
       input_schema: Object.keys(item.input_schema || {}).length ? item.input_schema : task.input_schema,
       output_schema: Object.keys(item.output_schema || {}).length ? item.output_schema : task.output_schema } : {}),
-    activities: item.activities.map(activity => ({ ...activity, config: rebind(activity.config) })),
+    ...(item.task_variables && { task_variables: rebind(item.task_variables) }),
+    activities: item.activities.map(activity => {
+      const config = rebind(activity.config);
+      if ((activity.type === "start" || activity.type === "end") && activity.config.inputMappings)
+        config.inputMappings = activity.config.inputMappings;
+      return { ...activity, config };
+    }),
     groups: item.groups?.map(group => ({ ...group, config: rebind(group.config) })),
   }));
-  if (replacingProject && generatedTasks.some(item => savedTasks.some(saved => saved.id === item.id))) {
+  if (replacingProject && generatedTasks.some(item => savedTasks.some(saved => saved.id.toLowerCase() === item.id.toLowerCase()))) {
     throw new Error("A generated task identifier conflicts with an installed integration library.");
   }
   const added = routerReplacement ? appendAiDraftTasks({
     tasks: savedTasks.filter(item => item.id !== task.id), resources: [...savedResources, ...resources], schemas: [...savedSchemas, ...schemas],
-  }, generatedTasks, task.package_path || "Default") : mode === "append" ? appendAiDraftTasks({
+  }, generatedTasks, task.package_path || "Default", task) : mode === "append" ? appendAiDraftTasks({
     tasks: savedTasks, resources: [...savedResources, ...resources], schemas: [...savedSchemas, ...schemas],
   }, generatedTasks, destination) : generatedTasks;
   if (routerReplacement) {
@@ -6013,7 +6103,7 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
     added[0].name = task.name;
   }
   const shared_variables = [...(current.shared_variables || [])];
-  for (const variable of generated.shared_variables || []) {
+  for (const variable of rebind(generated.shared_variables || []) as SharedVariable[]) {
     const prior = shared_variables.find(v => v.id === variable.id || (v.scope === variable.scope && v.name === variable.name));
     if (!prior) shared_variables.push(variable);
     else if (prior.id !== variable.id || prior.name !== variable.name || prior.scope !== variable.scope ||
@@ -6035,8 +6125,22 @@ function prepareAiDraft(current: Project, task: Task, proposal: AIProposal, mode
     }
     return [env, rows];
   }));
+  const owns = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+  const tables = {...current.lookup_tables};
+  for (const [name, layers] of Object.entries(generated.lookup_tables ?? {})) {
+    const existing = owns(tables, name) ? tables[name] : undefined;
+    if (existing) {
+      const same = Object.keys(existing).length === Object.keys(layers).length &&
+        Object.entries(layers).every(([env, rows]) => owns(existing, env) &&
+          Object.keys(existing[env]).length === Object.keys(rows).length &&
+          Object.entries(rows).every(([key, value]) => owns(existing[env], key) && existing[env][key] === value));
+      if (!same) throw new Error(`Lookup table ${name} already exists with different entries. Reconcile it in Resources or rename the workbook table and its references.`);
+    }
+    Object.defineProperty(tables, name, {value:layers, enumerable:true, configurable:true, writable:true});
+  }
   const candidate: Project = {
     ...current,
+    ...(generated.lookup_tables && {lookup_tables:tables}),
     shared_variables,
     properties,
     ...(replacingProject ? {
@@ -6417,6 +6521,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const legacyTest = preview?.proposal.sampleVerification;
   const automaticSample = preview?.proposal.automaticSampleResult;
   const sampleResults = [...(preview?.proposal.sampleResults ?? (legacyTest ? [{ name: "Sample input", ...legacyTest }] : [])),
+    ...(preview?.proposal.profileSampleResults ?? []),
     ...(automaticSample ? [{ ...automaticSample, name: `${automaticSample.name} (source example)` }] : [])];
   const sampleFailures = sampleResults.filter(result => result.status === "failed").length;
   const generatedTests = preview?.proposal.generatedRuleTests ?? [];
@@ -6503,6 +6608,22 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <small>When you generate, Studio reads table and column names and reuses this connection for named database steps. Use Find for lookups.</small>
           </label>}
           <details>
+            <summary>Pass an intermediate document to a custom task</summary>
+            <p>Describe a response with synthetic JSON. AI Build uses its structure to map a field or a repeating object into the next task. Check the generated Call Sub Task and Start inputs before running.</p>
+            <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
+              setRequirement([
+                "Receive JSON from Kafka topic orders.in.",
+                "Customer: GET https://integration.example.org/customers/{customerId}",
+                'Customer returns JSON {"profile":{"id":12,"addresses":[{"zip":"12345"}]}}',
+                "Notify: POST https://integration.example.org/notify",
+                "Pass Customer.profile to Notify as input.",
+                "POST https://integration.example.org/orders"
+              ].join("\n"));
+              setPreview(null); setError("");
+            }}>Use intermediate document example</button>
+            <small>Start with an empty prompt to use this example. Replace the sample endpoints. Publication keeps the transformed document.</small>
+          </details>
+          <details>
             <summary>Schedule dependent lookups and handle missing records</summary>
             <p>Let AI Build group independent reads. Only the specified HTTP status uses the sample fallback. Review the business value before running.</p>
             <button type="button" disabled={busy || !!requirement.trim()} onClick={() => {
@@ -6572,6 +6693,21 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <p>Download the example, attach it under Add design files and select Build from workbook. Leave the prompt blank for a reusable subtask or describe the source and destination.</p>
             <a href="/samples/ai-build-orders.xlsx" download>Download order mapping and filters</a>
           </details>}
+          <details>
+            <summary>Reconcile a batch before publication</summary>
+            <p>Attach a source schema and say “Reconcile batch totals” to infer the fields. Or use explicit paths as shown below. A mismatch stops publication.</p>
+            <pre>{"Check the count of lines against lineCount.\nValidate that the sum of lines.amount matches total within 0.01."}</pre>
+            <button type="button" disabled={busy} onClick={() => {
+              setRequirement(current => [current.trim(), "Check the count of lines against lineCount.", "Validate that the sum of lines.amount matches total within 0.01."].filter(Boolean).join("\n"));
+              setPreview(null); setError("");
+            }}>Append example checks</button>
+          </details>
+          <details>
+            <summary>Translate codes with reusable lookup tables</summary>
+            <p>Attach source and target files with the fields below, then add these lines to your instructions. Replace the paths and values to match your data.</p>
+            <pre>{'Lookup table Codes: {"A":"Active","I":"Inactive"}\nLookup table Codes for qa: {"A":"Test"}\nMap field status to label using look up in Codes, otherwise return "Unknown"'}</pre>
+            <small>Or attach a Lookup Codes worksheet with Key, Value and optional Environment columns. AI Build adds referenced tables under Resources and tests the source example for each supplied profile.</small>
+          </details>
           <label>Add design files
             <small>Attach a source JSON, XML or XSD file to show parsed fields in subtasks. Add a target schema and workbook for field mappings.</small>
             <input type="file" multiple accept=".xsd,.xml,.json,.schema,.xlsx" disabled={busy} onChange={event => {
@@ -6806,239 +6942,6 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       </footer>
     </div>;
   return newProject ? content : <ModalLayer className="modal-backdrop">{content}</ModalLayer>;
-}
-const deploymentArtifactChoices: Record<string, { key: string; label: string; detail: string }[]> = {
-  cloud: [
-    { key: "dockerfile", label: "Dockerfile", detail: "OCI runtime image build" },
-    { key: "configmap", label: "ConfigMap YAML", detail: "Selected environment values" },
-    { key: "secret", label: "Secret YAML", detail: "Empty credential placeholders" },
-    { key: "deployment", label: "Deployment YAML", detail: "Pods, probes, resources and replicas" },
-    { key: "service", label: "Service YAML", detail: "Expose the configured listener port" },
-    { key: "hpa", label: "Horizontal scaling YAML", detail: "CPU-based autoscaling" },
-    { key: "package", label: "Kustomize package", detail: "Kustomization and package metadata" },
-  ],
-  "on-prem": [
-    { key: "application", label: "Application descriptor", detail: "Administrator deployment configuration" },
-    { key: "environment", label: "Environment properties", detail: "Non-secret selected environment values" },
-    { key: "administrator", label: "Administrator deploy script", detail: "Deploy, scale and optional startup" },
-    { key: "systemd", label: "systemd service", detail: "Linux service installation unit" },
-    { key: "install", label: "Install script", detail: "Create directories and copy runtime files" },
-    { key: "readme", label: "Deployment guide", detail: "Generated on-premises deployment steps" },
-  ],
-};
-function PackageDialog({ packaging, environments, properties, tasks, onClose, onPackage, onDeploy }: any) {
-  const initialTarget = packaging?.target || "on-prem";
-  const starterTasks = (tasks || []).filter((task: Task) => task.kind === "starter");
-  const initialChoices = deploymentArtifactChoices[initialTarget] || deploymentArtifactChoices["on-prem"];
-  const savedArtifacts = Array.isArray(packaging?.artifacts) ? packaging.artifacts.filter((key: string) => initialChoices.some((choice) => choice.key === key)) : [];
-  const secretValuesFor = (environment: string) => Object.fromEntries((properties?.[environment] || []).filter((property: any) => /password|passwd|secret|token|private.?key|credential|service.?account/i.test(String(property.key)) && property.value !== undefined && property.value !== null && String(property.value) !== "").map((property: any) => [property.key, String(property.value)]));
-  const savedProfiles = environments.filter((name: string) => packaging?.environments?.includes(name));
-  const profiles = savedProfiles.length ? savedProfiles : [packaging?.environment, "production", environments[0]].filter(name => environments.includes(name)).slice(0, 1);
-  const initialDeploymentEnvironment = [packaging?.deploymentEnvironment, packaging?.environment].find(name => profiles.includes(name)) || profiles[0] || "";
-  const [draft, setDraft] = useState<any>({
-    artifact_name: packaging?.artifact_name || "integration-application",
-    version: packaging?.version || "1.0.0",
-    target: initialTarget,
-    starterTaskIds: Array.isArray(packaging?.starterTaskIds) && packaging.starterTaskIds.length ? packaging.starterTaskIds.filter((id: string) => starterTasks.some((task: Task) => task.id === id)) : starterTasks.map((task: Task) => task.id),
-    environments: profiles,
-    format: savedArchiveFormat(packaging?.format).id,
-    outputPath: "",
-    artifacts: savedArtifacts.length ? savedArtifacts : initialChoices.map((choice) => choice.key),
-    image: packaging?.image || "",
-    replicas: packaging?.replicas || 1,
-    minimumReplicas: packaging?.minimumReplicas || 1,
-    maximumReplicas: packaging?.maximumReplicas || 3,
-    cpuTargetPercent: packaging?.cpuTargetPercent || 70,
-    serviceType: packaging?.serviceType || "ClusterIP",
-    containerPort: packaging?.containerPort ?? 0,
-    instances: packaging?.instances || 1,
-    startOnBoot: packaging?.startOnBoot || false,
-    gracefulShutdownSeconds: packaging?.gracefulShutdownSeconds || 60,
-    installRoot: packaging?.installRoot || "",
-    windowsInstallRoot: packaging?.windowsInstallRoot || "",
-    controlPlaneUrl: "http://127.0.0.1:9080",
-    credential: "",
-    verifyTls: true,
-    caCertificatePath: "",
-    teamId: "",
-    deploymentEnvironment: initialDeploymentEnvironment,
-    dataPlaneId: initialTarget === "cloud" ? "" : "localhost",
-    capabilityId: "",
-    namespace: "default",
-    secretsText: JSON.stringify(secretValuesFor(initialDeploymentEnvironment), null, 2),
-  });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [targetCatalog, setTargetCatalog] = useState<any>({ dataPlanes: [], capabilities: [] });
-  const [discovering, setDiscovering] = useState(false);
-  const update = (key: string, value: any) => {
-    const reset = ["controlPlaneUrl", "credential", "teamId", "verifyTls", "caCertificatePath"].includes(key);
-    if (reset) setTargetCatalog({ dataPlanes: [], capabilities: [] });
-    setDraft((current: any) => ({ ...current, [key]: value, ...(reset ? { capabilityId: "" } : {}) }));
-  };
-  const updateDeploymentEnvironment = (value: string) => setDraft((current: any) => ({ ...current, deploymentEnvironment: value, secretsText: JSON.stringify(secretValuesFor(value), null, 2) }));
-  const chooseTarget = (target: string) => setDraft((current: any) => current.target === target ? current : ({ ...current, target, dataPlaneId: target === "cloud" ? "" : "localhost", namespace: "default", capabilityId: "", artifacts: deploymentArtifactChoices[target].map((choice) => choice.key) }));
-  const toggleArtifact = (key: string) => setDraft((current: any) => ({ ...current, artifacts: current.artifacts.includes(key) ? current.artifacts.filter((value: string) => value !== key) : [...current.artifacts, key] }));
-  const changeProfiles = (names: string[]) => {
-    const deploymentEnvironment = names.includes(draft.deploymentEnvironment) ? draft.deploymentEnvironment : names[0] || "";
-    setDraft((current: any) => ({ ...current, environments: names, deploymentEnvironment,
-      ...(current.deploymentEnvironment === deploymentEnvironment ? {} : { secretsText: JSON.stringify(secretValuesFor(deploymentEnvironment), null, 2) }) }));
-  };
-  const toggleEnvironment = (name: string) => changeProfiles(draft.environments.includes(name) ? draft.environments.filter((value: string) => value !== name) : [...draft.environments, name]);
-  const toggleStarter = (id: string) => setDraft((current: any) => ({ ...current, starterTaskIds: current.starterTaskIds.includes(id) ? current.starterTaskIds.filter((value: string) => value !== id) : [...current.starterTaskIds, id] }));
-  const selectedFormat = savedArchiveFormat(draft.format);
-  const { extension } = selectedFormat;
-  const pythonArchive = extension === "pympkg";
-  const archiveFilename = archiveName(draft.artifact_name || "integration-application", draft.version || "1.0.0", draft.target, draft.format);
-  const changeFormat = (format: string) => {
-    setError("");
-    setDraft((current: any) => ({ ...current, format, outputPath: changeArchivePath(current.outputPath, current.format, format) }));
-  };
-  const browseArchiveOutput = async () => {
-    if (!window.minaDesktop?.selectArchiveOutput) return;
-    setError("");
-    try {
-      const selected = await window.minaDesktop.selectArchiveOutput({
-        title: "Choose archive output file",
-        filename: archiveFilename,
-        filters: [{ name: selectedFormat.label, extensions: [extension] }],
-      });
-      if (selected) update("outputPath", selected);
-    } catch (failure: any) {
-      setError(failure?.message || "Unable to select the archive output file.");
-    }
-  };
-  const compatiblePlanes = targetCatalog.dataPlanes.filter((plane: any) => draft.target === "cloud" ? plane.type === "kubernetes" : plane.type !== "kubernetes");
-  const selectedPlane = compatiblePlanes.find((plane: any) => plane.id === draft.dataPlaneId);
-  const runtimeCapabilitiesFor = (dataPlaneId: string) => targetCatalog.capabilities.filter((capability: any) => capability.type === "integration-runtime" && capability.dataPlaneId === dataPlaneId);
-  // A data plane can retain namespaces that were used by an earlier capability.
-  // Deployment must use the namespace currently backed by an Integration Runtime,
-  // not a stale value in the data-plane registration record.
-  const namespacesFor = (plane: any) => {
-    const capabilityNamespaces = [...new Set(runtimeCapabilitiesFor(plane?.id || "").map((capability: any) => String(capability.namespace || "").trim()).filter(Boolean))];
-    return capabilityNamespaces.length ? capabilityNamespaces : (plane?.namespaces || []);
-  };
-  const deployableNamespaces = namespacesFor(selectedPlane);
-  const compatibleCapabilities = runtimeCapabilitiesFor(draft.dataPlaneId).filter((capability: any) => capability.namespace === draft.namespace);
-  const discoverTargets = async () => {
-    const invalid = destinationError(draft.controlPlaneUrl);
-    if (invalid) { setError(invalid); return; }
-    setError(""); setDiscovering(true);
-    const controller = new AbortController(), timeout = window.setTimeout(() => controller.abort(), 20000);
-    try {
-      const response = await fetch("/api/control-plane/deployment-targets", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ controlPlaneUrl: draft.controlPlaneUrl, credential: draft.credential, verifyTls: draft.verifyTls, caCertificatePath: draft.caCertificatePath, teamId: draft.teamId }) });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail || "Unable to load Control Plane targets.");
-      if (result.canDeploy === false) throw new Error("This access key can view deployments. Use an Application Manager key to deploy.");
-      setTargetCatalog(result);
-      const planes = result.dataPlanes.filter((plane: any) => draft.target === "cloud" ? plane.type === "kubernetes" : plane.type !== "kubernetes");
-      const selected = planes.find((plane: any) => plane.id === draft.dataPlaneId) || planes[0];
-      if (selected) {
-        const selectedCapabilities = result.capabilities.filter((capability: any) => capability.type === "integration-runtime" && capability.dataPlaneId === selected.id);
-        const capabilityNamespaces = [...new Set(selectedCapabilities.map((capability: any) => String(capability.namespace || "").trim()).filter(Boolean))];
-        const discoveredNamespaces = capabilityNamespaces.length ? capabilityNamespaces : (selected.namespaces || []);
-        const matchingNamespace = discoveredNamespaces.includes(draft.namespace)
-          ? draft.namespace
-          : selectedCapabilities.find((capability: any) => discoveredNamespaces.includes(capability.namespace))?.namespace
-            || selectedCapabilities[0]?.namespace
-            || discoveredNamespaces[0]
-            || "default";
-        setDraft((current: any) => ({ ...current, dataPlaneId: selected.id, namespace: matchingNamespace, capabilityId: "" }));
-      }
-    } catch (failure: any) { setError(failure?.name === "AbortError" ? "Control Plane target discovery timed out after 20 seconds." : failure?.message || "Unable to load Control Plane targets."); }
-    finally { window.clearTimeout(timeout); setDiscovering(false); }
-  };
-  const build = async (deploy: boolean) => {
-    if (busy || discovering) return;
-    setError("");
-    const artifactName = studioObjectName(draft.artifact_name);
-    if (!artifactNamePattern.test(artifactName)) { setError("Artifact name may contain letters, numbers, dots, dashes, and underscores."); return; }
-    if (!/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(draft.version.trim())) { setError("Use a semantic version such as 1.0.0 or 1.0.0-beta.1."); return; }
-    if (selectedFormat.id !== draft.format) { setError("Choose a supported archive format."); return; }
-    if (!pythonArchive && !draft.artifacts.length) { setError("Select at least one deployment artifact."); return; }
-    if (!draft.environments.length) { setError("Select at least one environment profile."); return; }
-    if (!draft.starterTaskIds.length) { setError("Select at least one Starter Task to package."); return; }
-    const requestedExtension = `.${extension}`;
-    if (!deploy && draft.outputPath.trim() && (!draft.outputPath.trim().toLowerCase().endsWith(requestedExtension) || draft.outputPath.trim().split(/[\\/]/).pop().length <= requestedExtension.length)) { setError(`Archive output file must end with ${requestedExtension}.`); return; }
-    if (deploy) {
-      const invalid = destinationError(draft.controlPlaneUrl);
-      if (invalid) { setError(invalid); return; }
-      if (!draft.dataPlaneId.trim() || (compatiblePlanes.length && !selectedPlane)) { setError("Choose a data plane for the selected target."); return; }
-      if (!draft.namespace.trim() || (deployableNamespaces.length && !deployableNamespaces.includes(draft.namespace))) { setError("Choose a valid destination namespace."); return; }
-      const count = draft.target === "cloud" ? draft.replicas : draft.instances;
-      if (!Number.isInteger(count) || count < 1) { setError("Enter a positive whole number of instances or replicas."); return; }
-    }
-    if (deploy && !draft.environments.includes(draft.deploymentEnvironment)) { setError("Choose one of the packaged environment profiles for deployment."); return; }
-    setBusy(true);
-    const request = { ...draft, artifact_name: artifactName, version: draft.version.trim(), format: selectedFormat.id,
-      dataPlaneId: draft.dataPlaneId.trim(), namespace: draft.namespace.trim() };
-    if (deploy) delete request.outputPath;
-    try { await (deploy ? onDeploy(request) : onPackage(request)); }
-    catch (failure: any) { setError(failure?.message || "Package generation failed."); }
-    finally { setBusy(false); }
-  };
-  return <ModalLayer className="modal-backdrop"><div className="package-modal">
-    <header><div><Package/><b>Build deployment package</b><small>Choose how this integration will run</small></div><button aria-label="Close" disabled={busy} onClick={onClose}>×</button></header>
-    <main>
-      <label>Artifact name<input value={draft.artifact_name} onChange={(event) => update("artifact_name", event.target.value)}/></label>
-      <label>Version<input value={draft.version} onChange={(event) => update("version", event.target.value)}/></label>
-      <label className="package-format">Archive format
-        <select disabled={busy} value={draft.format} onChange={event => changeFormat(event.target.value)}>
-          {archiveFormats.map(item => <option key={item.id} value={item.id}>{item.label} (.{item.extension})</option>)}
-        </select>
-        <small aria-live="polite">{selectedFormat.description}</small>
-      </label>
-      <div className="package-targets">
-        <button className={draft.target === "on-prem" ? "selected" : ""} onClick={() => chooseTarget("on-prem")}><HardDrive/><span><b>On-premises Windows / Linux</b><small>{pythonArchive ? "Run Python on a Windows or Linux host" : "Administrator, PowerShell, systemd, and runtime deployment assets"}</small></span></button>
-        <button className={draft.target === "cloud" ? "selected" : ""} onClick={() => chooseTarget("cloud")}><Cloud/><span><b>Cloud / Kubernetes</b><small>{pythonArchive ? "Run Python on a Kubernetes data plane" : "OCI image inputs and Kubernetes deployment descriptors"}</small></span></button>
-      </div>
-      <section className="package-starters"><header><span><b>TASK ENTRY POINTS</b><small>Select the deployable entry points. Called Sub Tasks are discovered recursively and included automatically; unrelated Sub Tasks are excluded.</small></span><button type="button" onClick={() => update("starterTaskIds", starterTasks.map((task: Task) => task.id))}>Select all</button></header><div>{starterTasks.map((task: Task) => <label key={task.id} className={draft.starterTaskIds.includes(task.id) ? "selected" : ""}><input type="checkbox" checked={draft.starterTaskIds.includes(task.id)} onChange={() => toggleStarter(task.id)}/><span><b>{task.name}</b><small>{task.description || taskEntryLabels[taskEntryMode(task)]}</small></span></label>)}</div>{!starterTasks.length && <p>No task entry points are available. Create a Starter Task before packaging.</p>}</section>
-      <section className="package-environments"><header><span><b>ENVIRONMENT PROFILES</b><small>The application is common; configuration and secret files are generated separately for every selected profile.</small></span><button type="button" onClick={() => changeProfiles(environments)}>Select all</button></header><div>{environments.map((name: string) => <label key={name} className={draft.environments.includes(name) ? "selected" : ""}><input type="checkbox" checked={draft.environments.includes(name)} onChange={() => toggleEnvironment(name)}/><span><b>{name}</b><small>{draft.environments.includes(name) ? "Included" : "Not packaged"}</small></span></label>)}</div></section>
-      <label className="package-output-path">Archive output file <small>Export saves here. Deploy sends the archive directly to Control Plane.</small><span><input value={draft.outputPath} onChange={(event) => update("outputPath", event.target.value)} placeholder={window.minaDesktop ? `C:\\Exports\\${archiveFilename}` : "Your browser will save this archive in its configured Downloads folder."} disabled={!window.minaDesktop}/>{window.minaDesktop && <button type="button" onClick={browseArchiveOutput}><FolderOpen/>Browse</button>}</span></label>
-      {!pythonArchive && <section className="package-artifacts">
-        <header><span><b>SELECT DEPLOYMENT FILES</b><small>Core application, tasks, resources, schemas, and secret requirements are always included.</small></span><button type="button" onClick={() => update("artifacts", deploymentArtifactChoices[draft.target].map((choice) => choice.key))}>Select all</button></header>
-        <div>{deploymentArtifactChoices[draft.target].map((choice) => <label key={choice.key} className={draft.artifacts.includes(choice.key) ? "selected" : ""}><input type="checkbox" checked={draft.artifacts.includes(choice.key)} onChange={() => toggleArtifact(choice.key)}/><span><b>{choice.label}</b><small>{choice.detail}</small></span></label>)}</div>
-      </section>}
-      {draft.target === "cloud" ? <section className="package-runtime-options">
-        <h3>Cloud runtime configuration</h3>
-        {!pythonArchive && <label>Container image<input value={draft.image} onChange={(event) => update("image", event.target.value)} placeholder={`mina/${draft.artifact_name}:${draft.version}`}/></label>}
-        {!pythonArchive && <label>Primary Service port<input type="number" min="1" max="65535" placeholder="Use listener port" value={draft.containerPort || ""} onChange={(event) => update("containerPort", Number(event.target.value))}/></label>}
-        <label>Initial replicas<input type="number" min="1" value={draft.replicas} onChange={(event) => update("replicas", Number(event.target.value))}/></label>
-        {!pythonArchive && <label>Minimum replicas<input type="number" min="1" value={draft.minimumReplicas} onChange={(event) => update("minimumReplicas", Number(event.target.value))}/></label>}
-        {!pythonArchive && <label>Maximum replicas<input type="number" min="1" value={draft.maximumReplicas} onChange={(event) => update("maximumReplicas", Number(event.target.value))}/></label>}
-        {!pythonArchive && <label>CPU target %<input type="number" min="1" max="100" value={draft.cpuTargetPercent} onChange={(event) => update("cpuTargetPercent", Number(event.target.value))}/></label>}
-        {!pythonArchive && <label>Service type<select value={draft.serviceType} onChange={(event) => update("serviceType", event.target.value)}><option>ClusterIP</option><option>NodePort</option><option>LoadBalancer</option></select></label>}
-      </section> : <section className="package-runtime-options">
-        <h3>On-premises runtime configuration</h3>
-        <label>Runtime instances<input type="number" min="1" value={draft.instances} onChange={(event) => update("instances", Number(event.target.value))}/></label>
-        {!pythonArchive && <label>Graceful shutdown (seconds)<input type="number" min="1" value={draft.gracefulShutdownSeconds} onChange={(event) => update("gracefulShutdownSeconds", Number(event.target.value))}/></label>}
-        {!pythonArchive && <label>Install root<input value={draft.installRoot} onChange={(event) => update("installRoot", event.target.value)} placeholder={`/opt/mina/apps/${draft.artifact_name}`}/></label>}
-        {!pythonArchive && <label>Windows install root<input value={draft.windowsInstallRoot} onChange={(event) => update("windowsInstallRoot", event.target.value)} placeholder={`C:\\ProgramData\\MINA\\apps\\${draft.artifact_name}`}/></label>}
-        <label className="package-toggle"><input type="checkbox" checked={!!draft.startOnBoot} onChange={(event) => update("startOnBoot", event.target.checked)}/> Start application after Administrator deployment</label>
-      </section>}
-      <section className="package-runtime-options package-control-plane">
-        <h3>Direct Control Plane deployment <button type="button" onClick={discoverTargets} disabled={discovering || busy}>{discovering ? "Loading…" : "Load deployment targets"}</button></h3>
-        <label>Control Plane URL<input value={draft.controlPlaneUrl} onChange={(event) => update("controlPlaneUrl", event.target.value)} placeholder="https://control-plane.example.com"/></label>
-        <label>Access key<input type="password" value={draft.credential} onChange={(event) => update("credential", event.target.value)} placeholder="Not saved in the project"/></label>
-        <label>Delivery team ID (optional)<input value={draft.teamId} onChange={(event) => update("teamId", event.target.value)} placeholder="technology-team"/></label>
-        <label>Deployment environment<select value={draft.deploymentEnvironment} onChange={(event) => updateDeploymentEnvironment(event.target.value)}>{draft.environments.map((name: string) => <option key={name}>{name}</option>)}</select></label>
-        <label>Data plane{compatiblePlanes.length ? <select value={draft.dataPlaneId} onChange={(event) => { const plane = compatiblePlanes.find((item: any) => item.id === event.target.value); const capabilityNamespaces = [...new Set(targetCatalog.capabilities.filter((capability: any) => capability.type === "integration-runtime" && capability.dataPlaneId === plane?.id).map((capability: any) => String(capability.namespace || "").trim()).filter(Boolean))]; setDraft((current: any) => ({ ...current, dataPlaneId: event.target.value, namespace: capabilityNamespaces[0] || plane?.namespaces?.[0] || "default", capabilityId: "" })); }}>{compatiblePlanes.map((plane: any) => <option key={plane.id} value={plane.id}>{plane.name} · {plane.id}</option>)}</select> : <input value={draft.dataPlaneId} onChange={(event) => update("dataPlaneId", event.target.value)} placeholder={draft.target === "cloud" ? "kubernetes-prod" : "localhost"}/>}</label>
-        <label>Runtime capability{compatibleCapabilities.length ? <select value={draft.capabilityId} onChange={(event) => update("capabilityId", event.target.value)}><option value="">Auto-select</option>{compatibleCapabilities.map((capability: any) => <option key={capability.id} value={capability.id}>{capability.name} · {capability.version}</option>)}</select> : <input value={draft.capabilityId} onChange={(event) => update("capabilityId", event.target.value)} placeholder="Auto-select in namespace"/>}</label>
-        <label>Namespace{deployableNamespaces.length ? <select value={draft.namespace} onChange={(event) => setDraft((current: any) => ({ ...current, namespace: event.target.value, capabilityId: "" }))}>{deployableNamespaces.map((name: string) => <option key={name}>{name}</option>)}</select> : <input value={draft.namespace} onChange={(event) => update("namespace", event.target.value)} placeholder="default"/>}</label>
-        <label>CA certificate path (optional)<input value={draft.caCertificatePath} onChange={(event) => update("caCertificatePath", event.target.value)} placeholder="Corporate CA PEM file"/></label>
-        <label className="package-toggle"><input type="checkbox" checked={!!draft.verifyTls} onChange={(event) => update("verifyTls", event.target.checked)}/> Verify Control Plane TLS certificate</label>
-        <label className="package-secrets">Deployment secrets (JSON)<textarea value={draft.secretsText} onChange={(event) => update("secretsText", event.target.value)} spellCheck={false} placeholder={'{"database.password":"value"}'}/><small>Sent securely to the Control Plane and never written to the project or archive.</small></label>
-      </section>
-      <div className="package-preview"><Package/><span><b>{archiveFilename}</b><small>{draft.starterTaskIds.length} starter{draft.starterTaskIds.length === 1 ? "" : "s"} · {draft.environments.length} environment profile{draft.environments.length === 1 ? "" : "s"} · related Sub Tasks resolved automatically</small></span></div>
-      <p className="package-security"><ShieldCheck/> Direct Control Plane deployment securely sends configured environment secrets. Downloaded archives remain sanitized and contain only the required secret-key manifest.</p>
-    </main>
-    {error && <div role="alert" className="package-error"><AlertTriangle/>{error}</div>}
-    <footer>
-      <button disabled={busy} onClick={onClose}>Cancel</button>
-      <button disabled={busy || discovering} onClick={() => build(false)}>Export</button>
-      <button className="primary" disabled={busy || discovering} onClick={() => build(true)}>Deploy</button>
-    </footer>
-  </div></ModalLayer>;
 }
 function StudioRibbon(props: any) {
   const command = (label: string, Icon: any, action: (() => void) | undefined, disabled = false, emphasis = false, title = label) =>
@@ -8677,158 +8580,6 @@ function ConnectionConfig({ resource, update }: any) {
       </label>
     </div>
   );
-}
-
-function DebugToolsDialog({ state, tasks, activities, rules, watches, pauseOnError, act, onApply, onClose, onDownload, offline = false, initialSection = 5 }: any) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const section = dialogRef.current?.querySelectorAll<HTMLElement>(".debug-tool-section")[initialSection];
-    section?.scrollIntoView({ block: "start" });
-    section?.querySelector<HTMLElement>("input, textarea, select")?.focus({ preventScroll: true });
-  }, [initialSection]);
-  const [ruleDraft, setRuleDraft] = useState<DebugBreakpointRule[]>(rules);
-  const hitCounts = useMemo(() => new Map<string, number>((state.breakpointHits || []).map(
-    (hit: Pick<DebugBreakpointRule, 'task_id' | 'activity_id' | 'phase'> & { count: number }) => [breakpointKey(hit), hit.count])), [state.breakpointHits]);
-  const patchRule = (key: string, patch: Partial<DebugBreakpointRule>) => setRuleDraft(current => current.map(rule => breakpointKey(rule) === key ? { ...rule, ...patch } : rule));
-  const [watchText, setWatchText] = useState((watches || []).join("\n"));
-  const [pauseDraft, setPauseDraft] = useState(!!pauseOnError);
-  const [expression, setExpression] = useState("${last}");
-  const [editPath, setEditPath] = useState("vars.value");
-  const [editValue, setEditValue] = useState("");
-  const parsedWatches = watchText.split(/\r?\n/).map((item: string) => item.trim()).filter(Boolean);
-  const apply = async () => {
-    setToolError(""); setToolMessage("");
-    if (ruleDraft.some(rule => !Number.isInteger(rule.every) || rule.every < 1 || rule.every > 1000000)) {
-      setToolError("Choose a whole number from 1 to 1,000,000 for Every N matches.");
-      return;
-    }
-    const next = { rules: ruleDraft, watches: parsedWatches, pauseOnError: pauseDraft };
-    setToolBusy(true);
-    try {
-      if (offline || await act("configure", { breakpoint_rules: next.rules, watches: next.watches, pause_on_error: next.pauseOnError })) {
-        onApply(next);
-        setToolMessage("Debugger settings applied.");
-      } else setToolError("The debugger could not apply these settings.");
-    } finally { setToolBusy(false); }
-  };
-  const setRuntimeValue = async () => {
-    let value: any = editValue;
-    try { value = JSON.parse(editValue); } catch {}
-    await runTool("set_value", { path: editPath, value });
-  };
-  const [testActivity, setTestActivity] = useState(state.currentActivityId || activities[0]?.id || "");
-  const [testTask, setTestTask] = useState(state.currentTaskId || tasks[0]?.id || "");
-  const drafts = useRef<Record<string, any>>({});
-  const [testInput, setTestInput] = useState(JSON.stringify(state.variables?.last ?? {}, null, 2));
-  const [testFields, setTestFields] = useState("{}");
-  const [payloadFormat, setPayloadFormat] = useState("json");
-  const [assertion, setAssertion] = useState("");
-  const [testTimeout, setTestTimeout] = useState("10");
-  const [toolError, setToolError] = useState("");
-  const [toolMessage, setToolMessage] = useState("");
-  const [toolBusy, setToolBusy] = useState(false);
-  const selectedProcess = tasks.find((item: any) => item.id === testTask);
-  const entryCandidates = selectedProcess?.activities.filter((item: any) => !selectedProcess.transitions.some((edge: any) => edge.target === item.id)) || [];
-  const entryActivity = selectedProcess?.activities.find((item: any) => item.type === "start") || (entryCandidates.length === 1 ? entryCandidates[0] : null);
-  const selectedTestActivity = selectedProcess?.activities.find((item: any) => item.id === testActivity) || (!testActivity ? entryActivity : null);
-  const selectTestTarget = (taskId: string, activityId: string) => {
-    drafts.current[JSON.stringify([testTask, testActivity])] = { testInput, testFields, payloadFormat, assertion, testTimeout };
-    const draft = drafts.current[JSON.stringify([taskId, activityId])];
-    setTestTask(taskId); setTestActivity(activityId);
-    setTestInput(draft?.testInput ?? "{}"); setTestFields(draft?.testFields ?? "{}");
-    setPayloadFormat(draft?.payloadFormat ?? "json"); setAssertion(draft?.assertion ?? "");
-    setTestTimeout(draft?.testTimeout ?? "10");
-    setToolError(""); setToolMessage("");
-  };
-  const runTool = async (action: string, options: Record<string, any>) => {
-    setToolError(""); setToolMessage(""); setToolBusy(true);
-    try {
-      const result = await act(action, options);
-      if (!result) throw new Error("Debugger action failed. Close this dialog to see the debugger message.");
-      if (action === "test_activity" && ["failed", "assertion_failed"].includes(result.lastActivityTest?.status)) throw new Error(result.lastActivityTest.error || "Output assertion failed. See the test result below.");
-      setToolMessage(action === "set_value" || action === "load_task_input" ? "Value updated. Check Live Variables below." : "Debugger action completed.");
-    } catch (error: any) { setToolError(error.message || "Debugger action failed"); }
-    finally { setToolBusy(false); }
-  };
-  const test = (action: string) => {
-    try {
-      const fields = JSON.parse(testFields);
-      if (!fields || Array.isArray(fields) || typeof fields !== "object") throw new Error("Field overrides must be a JSON object.");
-      if (!selectedTestActivity) throw new Error("Select an activity in this process before testing.");
-      const timeout = Number(testTimeout);
-      if (action === "test_activity" && (timeout < 0.1 || timeout > 60 || !Number.isFinite(timeout))) throw new Error("Choose a timeout between 0.1 and 60 seconds.");
-      void runTool(action, { task_id: testTask, activity_id: selectedTestActivity.id, value: payloadFormat === "text" ? testInput : JSON.parse(testInput), fields, assertion,
-        ...(action === "test_activity" ? { timeout_seconds: timeout } : {}) });
-    } catch (error: any) { setToolError(error.message || "Check the activity test inputs."); }
-  };
-  const formatted = (value: any) => value === undefined ? "(not available)" : JSON.stringify(value, null, 2);
-  return <ModalLayer className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div ref={dialogRef} role="dialog" aria-modal="true" aria-label={offline ? "Debug Breakpoints" : "Debug and Activity Testing"} className={`runtime-modal debug-tools-dialog${offline ? ' debug-settings-only' : ''}`}>
-    <header><span><Bug/><span><b>{offline ? "Debug Breakpoints" : "Debug & Activity Testing"}</b>{!offline && <small>Preview mapped inputs, test one activity, or supply a mock result</small>}</span></span><button aria-label="Close debug tools" onClick={onClose}>×</button></header>
-    <main>
-      <section className="debug-tool-section"><h3>BREAKPOINTS AND LOGPOINTS</h3>
-        <label className="debug-check"><input type="checkbox" checked={pauseDraft} onChange={(event) => setPauseDraft(event.target.checked)}/> Pause when an activity throws an error</label>
-        {ruleDraft.length ? ruleDraft.map(rule => {
-          const key = breakpointKey(rule);
-          const owner = tasks.find((item: Task) => item.id === rule.task_id);
-          const activity = owner?.activities.find((item: Node) => item.id === rule.activity_id);
-          const count = hitCounts.get(key) || 0;
-          return <fieldset key={key} className="debug-breakpoint-rule"><legend>{owner?.name || rule.task_id} / {activity?.name || rule.activity_id} · {rule.phase === 'before' ? 'Before' : 'After'}</legend>
-            <label>Action<select value={rule.mode} onChange={event => patchRule(key, { mode: event.target.value as DebugBreakpointRule['mode'] })}><option value="pause">Pause</option><option value="log">Log only</option></select></label>
-            <label>Every N matches<input type="number" min="1" max="1000000" step="1" value={rule.every || ""} onChange={event => patchRule(key, { every: Number(event.target.value) })}/></label>
-            <label className="debug-breakpoint-expression">Condition<input value={rule.condition} maxLength={4096} placeholder="Optional, e.g. ${last.amount} > 100" onChange={event => patchRule(key, { condition: event.target.value })}/></label>
-            {rule.mode === 'log' && <label className="debug-breakpoint-expression">Log expression<input value={rule.log_expression} maxLength={4096} placeholder="Optional, e.g. ${last.orderId}" onChange={event => patchRule(key, { log_expression: event.target.value })}/></label>}
-            <small>{count} {count === 1 ? 'match' : 'matches'} this session</small>
-            <button type="button" onClick={() => setRuleDraft(current => current.filter(item => breakpointKey(item) !== key))}>Remove rule</button>
-          </fieldset>;
-        }) : <p>Add a breakpoint from an activity’s context menu. Use Log only to record a match without pausing.</p>}
-      </section>
-      {!offline && <><section className="debug-tool-section"><h3>WATCH EXPRESSIONS</h3><textarea value={watchText} onChange={(event) => setWatchText(event.target.value)} placeholder={'One expression per line\n${last.orderId}\n${vars.retryCount}'}/><div className="debug-watch-results">{(state.watchValues || []).map((item: any) => <article key={item.expression}><code>{item.expression}</code><pre>{item.error || formatted(item.value)}</pre></article>)}</div></section>
-      <section className="debug-tool-section"><h3>LIVE VARIABLES</h3>
-        <div className="debug-task-variables">
-          <h4 className="resource-icon-label"><TaskVariableIcon aria-hidden="true"/>Task Variables</h4>
-          {state.currentTaskId && ["paused", "running"].includes(state.status) &&
-            <p>{tasks.find((item: Task) => item.id === state.currentTaskId)?.name || state.currentTaskId}
-              {state.activeThreadId ? ` · Thread ${state.activeThreadId}` : ""}</p>}
-          {state.taskVariables?.length ? state.taskVariables.map((variable: any) =>
-            <DebugPayloadEditor key={variable.name} title={`${variable.name} · ${variable.dataType}`} value={variable.value} icon={<TaskVariableIcon aria-hidden="true"/>}/>)
-            : <p>No declared Task Variables in the active scope.</p>}
-        </div>
-        <div className="debug-task-variables">
-          <h4 className="resource-icon-label"><SharedVariableIcon/>Shared Variables</h4>
-          <div className="debug-variable-grid">
-            <article><h5 className="resource-icon-label"><SharedVariableIcon scope="application"/>Application Shared Variables</h5><pre>{formatted(state.sharedVariables?.application ?? {})}</pre></article>
-            <article><h5 className="resource-icon-label"><SharedVariableIcon scope="job"/>Job Shared Variables</h5><pre>{formatted(state.sharedVariables?.job ?? {})}</pre></article>
-          </div>
-        </div>
-        <div className="debug-variable-grid"><DebugPayloadEditor title="INPUT" value={state.variables?.input}/><DebugPayloadEditor title="LAST OUTPUT" value={state.variables?.last}/><DebugPayloadEditor title="VARIABLES" value={state.variables?.vars}/><DebugPayloadEditor title="PROCESS CONTEXT" value={state.variables?.context}/></div>
-      </section>
-      <section className="debug-tool-section debug-evaluate"><h3>EVALUATE</h3><div><input value={expression} onChange={(event) => setExpression(event.target.value)} placeholder="${last.customer.id}"/><button onClick={() => act("evaluate", { expression })}>Evaluate</button></div>{state.lastEvaluation && <pre>{state.lastEvaluation.error || formatted(state.lastEvaluation.value)}</pre>}</section>
-      <section className="debug-tool-section debug-edit"><h3>EDIT PAUSED VALUE</h3><p>Replace input or last with an object, array, text, or null. Use Assign to update declared Task Variables.</p><div><input aria-label="Debug value path" value={editPath} onChange={(event) => setEditPath(event.target.value)} placeholder="input, last, or input.field"/><input aria-label="Debug value" value={editValue} onChange={(event) => setEditValue(event.target.value)} placeholder='JSON or text value'/><button disabled={state.status !== "paused" || toolBusy} onClick={setRuntimeValue}>Set value</button></div></section>
-      <section className="debug-tool-section debug-activity-test"><h3>ACTIVITY TEST BENCH</h3><p>Pause first. Preview resolves mappings without executing. Run once uses isolated test data and leaves the paused flow in place. Real connector, file, and script actions can change external systems. Work already started can continue after the timeout.</p>
-        <div className="debug-test-workspace">
-        <DebugActivityTree tasks={tasks} taskId={testTask} activityId={testActivity} busy={toolBusy} onSelect={selectTestTarget}/>
-        <div className="debug-test-inputs">
-        <h3>{selectedProcess?.name || "Select a process"}{testActivity && selectedTestActivity ? ` / ${selectedTestActivity.name}` : " / Process input"}</h3>
-        <DebugInputCases key={JSON.stringify([state.sessionId, testTask])} sessionId={state.sessionId} taskId={testTask}
-          currentTaskId={state.currentTaskId} currentActivityId={state.currentActivityId} paused={state.status === "paused"}
-          liveListener={!!state.listenerMode} busy={toolBusy} onDownload={onDownload}
-          onLoad={input => {setPayloadFormat("json"); setTestInput(formatted(input)); setToolError(""); setToolMessage("Case loaded into the Test Bench.");}}
-          onApply={(action, task_id, activity_id, value) => {void runTool(action, {task_id, activity_id, value});}}/>
-        {!testActivity && <p>{entryActivity ? `Process input is supplied to entry activity “${entryActivity.name}”. Run once tests that activity only; it does not run the entire process.` : "This process has no unique entry activity. Select an activity from the tree."}</p>}
-        <label>Payload format<select value={payloadFormat} onChange={event => setPayloadFormat(event.target.value)}><option value="json">JSON (object, array, or scalar)</option><option value="text">Raw text / XML</option></select></label>
-        <label>Test payload / mock output<textarea value={testInput} onChange={event => setTestInput(event.target.value)} spellCheck={false}/></label>
-        <label>Input field overrides (JSON object; applied after mappings)<textarea value={testFields} onChange={event => setTestFields(event.target.value)} placeholder={'{"message":"test", "destination":"test.queue"}'} spellCheck={false}/></label>
-        <label>Output assertion (optional)<input value={assertion} onChange={event => setAssertion(event.target.value)} placeholder="${last.count} > 0"/></label>
-        <label>Run-once timeout (seconds)<input type="number" min="0.1" max="60" step="0.1" value={testTimeout} onChange={event => setTestTimeout(event.target.value)}/></label>
-        <div className="debug-test-actions"><button disabled={state.status !== "paused" || toolBusy || !selectedTestActivity} onClick={() => test("preview_activity")}>Preview inputs</button><button disabled={state.status !== "paused" || toolBusy || !selectedTestActivity} onClick={() => test("test_activity")}>Run once (real)</button><button disabled={state.status !== "paused" || state.pausePhase === "after" || toolBusy || testTask !== state.currentTaskId || selectedTestActivity?.id !== state.currentActivityId} onClick={() => test("mock_step")}>Use mock output & step</button><button disabled={toolBusy} onClick={() => { selectTestTarget(state.currentTaskId, state.currentActivityId || ""); setPayloadFormat("json"); setTestInput(formatted(state.variables?.last)); }}>Load paused activity</button></div>
-        {state.lastActivityTest && <><h3>LAST TEST RESULT</h3><pre>{formatted(state.lastActivityTest)}</pre></>}
-        {!!state.testHistory?.length && <details><summary>Recent test results ({state.testHistory.length})</summary><pre>{formatted(state.testHistory)}</pre></details>}
-        </div></div>
-      </section></>}
-      {toolError && <p role="alert" className="editor-error">{toolError}</p>}{toolMessage && <p role="status">{toolMessage}</p>}
-      {state.lastException && <section className="debug-tool-section debug-exception"><h3>LAST EXCEPTION</h3><pre>{formatted(state.lastException)}</pre></section>}
-    </main><footer>{!offline && <span>Pause reason: <b>{state.pauseReason || "none"}</b></span>}<button onClick={onClose}>Close</button><button className="primary" disabled={toolBusy} onClick={apply}>Apply debugger settings</button></footer>
-  </div></ModalLayer>;
 }
 
 function DebugRibbon({ state, act, stop, openLogs, openJobData, openTools, runToSelected, canRunTo, openTrace, inspectCurrent }: any) {

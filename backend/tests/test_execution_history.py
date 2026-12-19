@@ -67,6 +67,35 @@ class ExecutionHistoryTests(unittest.TestCase):
             self.assertFalse(history['replayAvailable'])
             self.assertNotIn('replay', history)
 
+    def test_replay_budget_counts_utf8_bytes_and_stops_before_large_tail(self):
+        class Unreadable(dict):
+            def items(self):
+                raise AssertionError('Oversized input was traversed after reaching the limit')
+        with patch.object(execution_history, 'INPUT_LIMIT', 6):
+            self.assertEqual(execution_history.retained_input('éé'), 'éé')
+            self.assertIs(execution_history.retained_input('ééé'), execution_history._MISSING)
+            self.assertIsNone(execution_history.replay_input([123456, Unreadable(a=1)], enabled=True))
+
+    def test_run_and_debug_label_only_retained_events_and_report_latest_error(self):
+        from types import SimpleNamespace
+        model = project('orders', {'id':'main','name':'Main','kind':'starter'})
+        events = [dict(taskId='main', activityId=str(i), kind='activity', durationMs=1,
+                       level='ERROR' if i in (1, 8) else 'INFO', message=str(i)) for i in range(10)]
+        events.insert(5, dict(taskId='internal', kind='activity', level='ERROR', message='private'))
+        result = SimpleNamespace(run_id='run', status='failed', logs=events, started_at='', ended_at='')
+        trace = SimpleNamespace(events=events, capture=True, sequence=13, started_at='')
+        with isolated_history(), patch.object(execution_history, 'PATH_LIMIT', 3), \
+                patch.object(execution_history, 'label_event', wraps=execution_history.label_event) as label:
+            execution_history.save_run(model, model.tasks[0], 'local', result)
+            execution_history.save_debug(dict(project=model, environment='local', id='debug', entryTaskId='main',
+                                              listenerMode=False, status='failed', logs=events, trace=trace))
+            self.assertEqual(label.call_count, 8)
+            for mode, omitted in [('run',7), ('debug',9)]:
+                saved = execution_history.get_execution('orders', mode)
+                self.assertEqual(saved['failure']['activityId'], '8')
+                self.assertEqual(saved['omitted'], omitted)
+                self.assertEqual([event['activityId'] for event in saved['path']], ['7','8','9'])
+
     def test_retention_and_size_limits(self):
         with isolated_history(), \
                 patch.object(execution_history, 'HISTORY_LIMIT', 2), patch.object(execution_history, 'PATH_LIMIT', 3):

@@ -252,6 +252,12 @@ def response_tree(response,raw,*,mime=None,has_body=True):
                 count[0]+=1
                 if count[0]>256:raise ValueError('MIME response exceeds 256 parts')
                 value={'mimeHeaders':{key.lower():value for key,value in part.items()}}
+                # Attachment names are remote metadata, never local filesystem paths.
+                filename = part.get_filename()
+                if filename:
+                    filename = re.sub(r'[\x00-\x1f\x7f]', '', filename.replace('\\', '/').rsplit('/', 1)[-1])
+                    if filename not in ('', '.', '..'):
+                        value['fileName'] = filename
                 if part.is_multipart():value['mimeEnvelopeElement']=unpack(part,depth+1)
                 else:
                     payload=part.get_payload(decode=True) or b''

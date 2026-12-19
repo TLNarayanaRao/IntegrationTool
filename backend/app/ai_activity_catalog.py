@@ -97,6 +97,8 @@ SOURCE_OUTPUTS = {
 EXTRA_REQUIREMENTS = {
     ('kafka', 'receive'): {'topic': 'Kafka source topic'},
     ('pubsub', 'publish'): {'topic': 'Pub/Sub target topic'},
+    ('pubsub', 'subscribe'): {'subscription': 'Pub/Sub subscription ID'},
+    ('kafka', 'publish'): {'topic': 'Kafka target topic'},
     ('http', 'request'): {'url': 'Request URL or shared base URL'},
     ('rest', 'invoke'): {'url': 'Request URL or shared base URL'},
     ('http', 'sse_read'): {'url': 'Event stream URL'},
@@ -133,6 +135,8 @@ def activity_review(project):
                 continue
             kind, op = row['type'], row['operation']
             required = {**row['required'], **EXTRA_REQUIREMENTS.get((kind, op), {})}
+            if kind == 'pubsub' and op == 'subscribe' and cfg.get('sourceTopic'):
+                required['subscription'] = f"Subscription ID connected to {cfg['sourceTopic']}"
             if kind == 'jdbc' and op not in ('metadata', 'health_check', 'truncate'):
                 required['sql'] = 'SQL statement'
             if kind == 'timer':

@@ -121,19 +121,24 @@ def safe(value: str) -> str:
 
 
 def audit(action: str, target: str = "administrator", outcome: str = "success", detail: str = "", *, actor: str = "administrator", team_id: str = TECHNOLOGY_TEAM_ID) -> None:
-    events = read_json(AUDIT_FILE, [])
-    events.append({"id": str(uuid4()), "time": now(), "actor": actor, "teamId": team_id, "action": action, "target": target, "outcome": outcome, "detail": detail})
-    write_json(AUDIT_FILE, events[-5000:])
+    with STATE_LOCK:
+        events = read_json(AUDIT_FILE, [])
+        events.append({"id": str(uuid4()), "time": now(), "actor": actor, "teamId": team_id, "action": action, "target": target, "outcome": outcome, "detail": detail})
+        write_json(AUDIT_FILE, events[-5000:])
 
 def record_revision(asset_type: str, asset_id: str, action: str, snapshot: dict, *, actor: str, team_id: str, detail: str = "") -> dict:
-    values = read_json(REVISIONS_FILE, [])
-    revision = {
-        "id": str(uuid4()), "revision": len([item for item in values if item.get("assetType") == asset_type and item.get("assetId") == asset_id]) + 1,
-        "time": now(), "assetType": asset_type, "assetId": asset_id, "teamId": team_id,
-        "action": action, "actor": actor, "detail": detail, "snapshot": snapshot,
-    }
-    values.append(revision); write_json(REVISIONS_FILE, values[-10000:])
-    return revision
+    with STATE_LOCK:
+        values = read_json(REVISIONS_FILE, [])
+        # The retained history is capped. Its length is not a revision counter.
+        previous = max((item.get("revision", 0) for item in values
+                        if item.get("assetType") == asset_type and item.get("assetId") == asset_id), default=0)
+        revision = {
+            "id": str(uuid4()), "revision": previous + 1,
+            "time": now(), "assetType": asset_type, "assetId": asset_id, "teamId": team_id,
+            "action": action, "actor": actor, "detail": detail, "snapshot": snapshot,
+        }
+        values.append(revision); write_json(REVISIONS_FILE, values[-10000:])
+        return revision
 
 
 def operator_process_instances(deployments: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -307,17 +312,18 @@ async def authenticate(request: Request, call_next):
 
 
 def secret_cipher() -> Fernet:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    configured = env_value("MINA_ADMIN_SECRET_KEY", "").encode()
-    if configured:
-        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(configured).digest()))
-    if not KEY_FILE.exists():
-        KEY_FILE.write_bytes(Fernet.generate_key())
-        try:
-            KEY_FILE.chmod(0o600)
-        except OSError:
-            pass
-    return Fernet(KEY_FILE.read_bytes().strip())
+    with STATE_LOCK:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        configured = env_value("MINA_ADMIN_SECRET_KEY", "").encode()
+        if configured:
+            return Fernet(base64.urlsafe_b64encode(hashlib.sha256(configured).digest()))
+        if not KEY_FILE.exists():
+            KEY_FILE.write_bytes(Fernet.generate_key())
+            try:
+                KEY_FILE.chmod(0o600)
+            except OSError:
+                pass
+        return Fernet(KEY_FILE.read_bytes().strip())
 
 
 def package_environments(manifest: dict) -> list[str]:
@@ -441,6 +447,11 @@ def inspect_archive(body: bytes) -> tuple[dict, list[tuple[str, bytes]]]:
 
 
 def package_inventory() -> list[dict]:
+    with STATE_LOCK:
+        return _package_inventory()
+
+
+def _package_inventory() -> list[dict]:
     values = read_json(PACKAGES_FILE, [])
     changed = False
     for value in values:
@@ -450,12 +461,25 @@ def package_inventory() -> list[dict]:
             value["storagePath"] = str(Path(artifact) / version); changed = True
     known = {(value.get("teamId"), value.get("packageId")) for value in values}
     discovered = False
-    for descriptor in PACKAGES_DIR.rglob("manifest.json") if PACKAGES_DIR.exists() else []:
-        manifest = read_json(descriptor, {})
-        package_id = f"{manifest.get('artifact', descriptor.parents[1].name)}:{manifest.get('version', descriptor.parent.name)}"
-        relative = descriptor.parent.relative_to(PACKAGES_DIR)
-        team_id = relative.parts[0] if len(relative.parts) >= 3 and any(team.get("id") == relative.parts[0] for team in read_json(TEAMS_FILE, [])) else TECHNOLOGY_TEAM_ID
-        if (team_id, package_id) not in known:
+    # Only package roots are deployable. Embedded assets can also contain manifests.
+    teams = {team["id"] for team in read_json(TEAMS_FILE, [])} | {TECHNOLOGY_TEAM_ID}
+    indexed = {Path(value["storagePath"]) for value in values}
+    for pattern in ("*/*/manifest.json", "*/*/*/manifest.json"):
+        for descriptor in PACKAGES_DIR.glob(pattern):
+            relative = descriptor.parent.relative_to(PACKAGES_DIR)
+            if relative in indexed or not descriptor.is_file():
+                continue
+            team_id = relative.parts[0] if len(relative.parts) == 3 else TECHNOLOGY_TEAM_ID
+            if team_id not in teams or (len(relative.parts) == 3 and (descriptor.parent.parent / "manifest.json").is_file()):
+                continue
+            manifest = read_json(descriptor, {})
+            if not isinstance(manifest, dict) or manifest.get("format") != "mina-deployment":
+                continue
+            artifact, version = relative.parts[-2:]
+            package_id = f"{artifact}:{version}"
+            if (team_id, package_id) in known:
+                continue
+            known.add((team_id, package_id))
             manifest.update(packageId=package_id, teamId=team_id, storagePath=str(relative), receivedAt=datetime.fromtimestamp(descriptor.stat().st_mtime, timezone.utc).isoformat(), status="VALIDATED", environments=package_environments(manifest))
             values.append(manifest)
             discovered = True
@@ -466,7 +490,7 @@ def package_inventory() -> list[dict]:
 def stored_package_path(item: dict) -> Path:
     target = (PACKAGES_DIR / item.get("storagePath", "")).resolve()
     root = PACKAGES_DIR.resolve()
-    if target != root and root not in target.parents: raise HTTPException(400, "Invalid package storage path")
+    if root not in target.parents or len(target.relative_to(root).parts) not in (2, 3): raise HTTPException(400, "Invalid package storage path")
     return target
 
 def package_task_inventory(item: dict) -> list[dict]:
@@ -812,11 +836,7 @@ def download_integration_library(library_id: str, version: str, request: Request
 
 @app.get("/api/packages/{artifact}/{version}")
 def get_package(artifact: str, version: str, request: Request, teamId: str | None = None):
-    package_id = f"{safe(artifact)}:{safe(version)}"
-    candidates = visible_assets(request, package_inventory(), teamId)
-    item = next((value for value in candidates if value.get("packageId") == package_id), None)
-    if not item:
-        raise HTTPException(404, "Package not found")
+    item = package_for_request(artifact, version, request, teamId)
     return {**item, "tasks": package_task_inventory(item)}
 
 
@@ -900,21 +920,45 @@ def ingest_activity_metrics(plane_id: str, deployment_id: str, payload: Activity
     return {'offset': activity_metrics.ingest(path, deployment_id, payload.model_dump())}
 
 
+def _commit_package_change(destination: Path, stage: Path | None, inventory: list[dict]) -> None:
+    """Caller holds STATE_LOCK. Keep rollback data outside the version namespace."""
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    backup = STAGING_DIR / uuid4().hex
+    if destination.exists():
+        destination.replace(backup)
+    try:
+        if stage is not None:
+            stage.replace(destination)
+        write_json(PACKAGES_FILE, inventory)
+    except Exception:
+        if stage is not None and not stage.exists():
+            destination.replace(stage)
+        if backup.exists():
+            backup.replace(destination)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
 @app.delete("/api/packages/{artifact}/{version}")
 def delete_package(artifact: str, version: str, request: Request, teamId: str | None = None):
+    with STATE_LOCK:
+        return _delete_package(artifact, version, request, teamId)
+
+
+def _delete_package(artifact, version, request, teamId):
     require_application_manager(request)
     artifact, version = safe(artifact), safe(version)
     package_id = f"{artifact}:{version}"
-    candidates = visible_assets(request, package_inventory(), teamId); package = next((item for item in candidates if item.get("packageId") == package_id), None)
-    if not package: raise HTTPException(404, "Package not found")
+    candidates_all = package_inventory()
+    package = package_for_request(artifact, version, request, teamId, inventory=candidates_all)
     asset_team = package.get("teamId", TECHNOLOGY_TEAM_ID)
     active = [item for item in read_json(DEPLOYMENTS_FILE, []) if item.get("packageId") == package_id and item.get("teamId", TECHNOLOGY_TEAM_ID) == asset_team and item.get("state") != "UNDEPLOYED"]
     if active:
         raise HTTPException(409, "Undeploy every deployment that uses this package first")
-    destination = PACKAGES_DIR / package.get("storagePath", str(Path(artifact) / version))
-    if destination.exists():
-        shutil.rmtree(destination)
-    write_json(PACKAGES_FILE, [item for item in package_inventory() if not (item.get("packageId") == package_id and item.get("teamId", TECHNOLOGY_TEAM_ID) == asset_team)])
+    destination = stored_package_path(package)
+    remaining = [item for item in candidates_all if (item["teamId"], item["packageId"]) != (asset_team, package_id)]
+    _commit_package_change(destination, None, remaining)
     caller = identity(request); audit("package.delete", package_id, actor=caller["name"], team_id=asset_team)
     record_revision("package", package_id, "package.delete", {"deleted":True}, actor=caller["name"], team_id=asset_team)
     return {"deleted": True, "packageId": package_id}
@@ -933,30 +977,31 @@ async def upload_package(request: Request, file: UploadFile = File(...), teamId:
     try:
         manifest, entries = inspect_archive(body)
         artifact, version = safe(manifest["artifact"]), safe(manifest["version"])
+        checked_name(artifact)
+        checked_name(version)
         stage.mkdir(parents=True)
         for name, content in entries:
             target = stage.joinpath(*PurePosixPath(name).parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         destination = PACKAGES_DIR / asset_team / artifact / version
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        backup = destination.with_name(destination.name + ".previous")
-        if backup.exists():
-            shutil.rmtree(backup)
-        if destination.exists():
-            destination.replace(backup)
-        try:
-            stage.replace(destination)
-        except Exception:
-            if backup.exists() and not destination.exists():
-                backup.replace(destination)
-            raise
-        if backup.exists():
-            shutil.rmtree(backup)
         record = {**manifest, "packageId": f"{artifact}:{version}", "teamId":asset_team, "storagePath":str(Path(asset_team) / artifact / version), "receivedAt": now(), "status": "VALIDATED", "sha256": hashlib.sha256(body).hexdigest(), "archiveBytes": len(body), "expandedBytes": sum(len(value) for _, value in entries), "fileCount": len(entries), "sourceFile": file.filename or "deployment.mpkg"}
-        write_json(PACKAGES_FILE, [item for item in package_inventory() if not (item.get("packageId") == record["packageId"] and item.get("teamId", TECHNOLOGY_TEAM_ID) == asset_team)] + [record])
-        caller = identity(request); audit("package.upload", record["packageId"], detail=f"Validated {len(entries)} files; sha256={record['sha256']}", actor=caller["name"], team_id=asset_team)
-        record_revision("package", record["packageId"], "package.upload", {"sha256":record["sha256"], "environments":record.get("environments", []), "starterTaskIds":record.get("starterTaskIds", []), "fileCount":record.get("fileCount")}, actor=caller["name"], team_id=asset_team, detail=file.filename or "deployment.mpkg")
+        with STATE_LOCK:
+            inventory = package_inventory()
+            for item in inventory:
+                if item["teamId"] != asset_team or item["packageId"].casefold() != record["packageId"].casefold():
+                    continue
+                if (item["packageId"] != record["packageId"] or
+                        (item.get("artifact", artifact), item.get("version", version)) != (manifest["artifact"], manifest["version"])):
+                    raise HTTPException(409, "Package name and version conflict with an existing storage path")
+                # Upgraded deployments may still refer to the original two-level layout.
+                destination = stored_package_path(item)
+                record["storagePath"] = item["storagePath"]
+            remaining = [item for item in inventory if (item["teamId"], item["packageId"]) != (asset_team, record["packageId"])]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _commit_package_change(destination, stage, remaining + [record])
+            caller = identity(request); audit("package.upload", record["packageId"], detail=f"Validated {len(entries)} files; sha256={record['sha256']}", actor=caller["name"], team_id=asset_team)
+            record_revision("package", record["packageId"], "package.upload", {"sha256":record["sha256"], "environments":record.get("environments", []), "starterTaskIds":record.get("starterTaskIds", []), "fileCount":record.get("fileCount")}, actor=caller["name"], team_id=asset_team, detail=file.filename or "deployment.mpkg")
         return record
     except HTTPException:
         raise
@@ -2254,11 +2299,17 @@ def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request
         audit(f"deployment.{action}", deployment_id, "failure", str(exc), actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
         raise HTTPException(500, f"Runtime adapter failed: {exc}") from exc
 
-def package_for_request(artifact: str, version: str, request: Request, team_id: str | None = None) -> dict:
+def package_for_request(artifact: str, version: str, request: Request, team_id: str | None = None,
+                        *, inventory: list[dict] | None = None) -> dict:
     package_id = f"{safe(artifact)}:{safe(version)}"
-    item = next((value for value in visible_assets(request, package_inventory(), team_id) if value.get("packageId") == package_id), None)
-    if not item: raise HTTPException(404, "Package not found")
-    return item
+    candidates = visible_assets(request, package_inventory() if inventory is None else inventory, team_id)
+    matches = [item for item in candidates if item.get("packageId") == package_id]
+    if not matches:
+        raise HTTPException(404, "Package not found")
+    if len(matches) > 1:
+        raise HTTPException(409, "Select the delivery team for this package version")
+    return matches[0]
+
 
 def public_profile_values(values: list[dict]) -> list[dict]:
     output, keys = [], set()
@@ -2314,6 +2365,11 @@ def export_environment_profile(artifact: str, version: str, environment: str, re
 
 @app.put("/api/packages/{artifact}/{version}/environments/{environment}")
 def update_environment_profile(artifact: str, version: str, environment: str, payload: ProfileUpdateRequest, request: Request, teamId: str | None = None):
+    with STATE_LOCK:
+        return _update_environment_profile(artifact, version, environment, payload, request, teamId)
+
+
+def _update_environment_profile(artifact, version, environment, payload, request, teamId):
     require_application_manager(request)
     package = package_for_request(artifact, version, request, teamId)
     if environment not in package_environments(package): raise HTTPException(404, "Environment profile not found")

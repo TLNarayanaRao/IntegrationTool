@@ -380,7 +380,8 @@ class DataFormats:
     @staticmethod
     def schema_content(schema_id, ctx):
         project = ctx.get('project')
-        schema = next((item for item in getattr(project, 'schemas', []) if item.id == schema_id or item.name == schema_id), None) if project and schema_id else None
+        from .models import find_schema
+        schema = find_schema(getattr(project, 'schemas', ()), schema_id)
         return schema.content if schema else ''
 
     def configured_schema(self, cfg, ctx):
@@ -399,7 +400,8 @@ class DataFormats:
             return ()
         project = ctx.get('project')
         assets = getattr(project, 'schemas', ())
-        selected = next((asset for asset in assets if cfg.get('schemaId') in (asset.id, asset.name)), None)
+        from .models import find_schema
+        selected = find_schema(assets, cfg.get('schemaId'))
         path = cfg.get('_formatSchemaPath') or ((selected.source_path or selected.name) if selected else '')
         documents = cfg.get('_formatSchemaAssets')
         if documents is None:
@@ -1075,8 +1077,8 @@ class DataFormats:
                 source = source.get('Rows', source)
                 if isinstance(source, dict): source = source.get('schema', source)
             if isinstance(source, dict) and len(source) == 1:
-                nested = next(iter(source.values()))
-                if isinstance(nested, list): source = nested
+                wrapped = next(iter(source.values()))
+                if isinstance(wrapped, list): source = wrapped
         records = source if isinstance(source, list) else [source]
         if any(not isinstance(record, dict) for record in records): raise ValueError('Render Data requires record objects')
         names = fields or list(records[0].keys() if records else [])

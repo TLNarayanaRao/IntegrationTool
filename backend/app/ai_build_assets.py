@@ -20,7 +20,7 @@ from .ai_builder import QUEUE_RECEIVERS
 from .ai_delivery import worksheet_plan
 from .ai_publication_route import worksheet_destinations
 from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
-from .ai_workbook_rules import (lookup_sheet_name, pipeline_expression, read_lookup_sheet, recalculate_expression,
+from .ai_workbook_rules import (lookup_instruction, lookup_sheet_name, pipeline_expression, read_lookup_sheet, recalculate_expression,
                                 repeating_rule, transformation_pipeline, workbook_expression)
 from .data_formats import DataFormats
 from .faults import MinaFault
@@ -209,7 +209,7 @@ def _closed_path_missing(schema, parts):
     return schema.get('additionalProperties') is False and not schema.get('patternProperties')
 
 
-def _check_rule_fields(condition, source_shape, location, *, infer=False):
+def _check_rule_fields(condition, source_shape, location, *, infer=False, structures=False):
     from .mapper_assistant import fields
     paths = None
 
@@ -219,10 +219,18 @@ def _check_rule_fields(condition, source_shape, location, *, infer=False):
         prefix = '${input.request.'
         if reference.startswith(prefix):
             path = reference[len(prefix):-1]
-            if infer and '.' not in path and path not in (source_shape.get('properties') or {}):
+            if infer and path not in (source_shape.get('properties') or {}) and not any(part.isdigit() for part in path.split('.')):
                 if paths is None:
-                    paths = {item['path'] for item in fields(source_shape)}
-                matches = sorted(key for key in paths if key.rsplit('.', 1)[-1] == path)
+                    paths = {item['path'] for item in fields(source_shape, include_structures=structures)}
+                if path in paths:
+                    return reference
+                matches = sorted(key for key in paths if key.endswith('.' + path))
+                if not matches:
+                    # Match natural field labels to camelCase, snake_case and hyphenated names.
+                    def normalized(value):
+                        return re.sub(r'[_-]', '', value.casefold())
+                    suffix = normalized(path)
+                    matches = sorted(key for key in paths if normalized(key) == suffix or normalized(key).endswith('.' + suffix))
                 if len(matches) > 1:
                     raise ValueError(f'{location}: ambiguous field {path}. Use a full path such as {matches[0]} or {matches[1]}.')
                 if matches:
@@ -544,7 +552,7 @@ def inline_field_mappings(requirement):
 
 
 def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=None, *, declared_rules=(), file_roles=None,
-                   inline_mappings=()):
+                   inline_mappings=(), inline_tables=None):
     stage_rules = {name: [] for name in RULE_SHEETS.values()}
     delivery = []
     destinations = []
@@ -758,7 +766,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     choices, transforms, calculations, origins, recalculations, collections = {}, {}, {}, {}, {}, {}
     workbook_rows = 0
     mapping_review = []
-    tables, used_tables = {}, {}
+    tables, used_tables = dict(inline_tables or {}), {}
     known_source, known_target = ({item['path']: item for item in fields(shape, include_structures=True)}
                                    for shape in (source_mapping, target_mapping))
     if books or inline_mappings:
@@ -775,6 +783,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
                     origin, destination = known_source[src], known_target[dst]
                     structural = 'object' in (origin['type'], destination['type'])
                     try:
+                        transform = lookup_instruction(transform, src)
                         repeat = repeating_rule(transform)
                     except ValueError as exc:
                         raise ValueError(f'{position} {row}: {exc}') from exc
@@ -908,7 +917,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     if len(json.dumps(used_tables, ensure_ascii=False).encode()) > 1024 * 1024:
         raise ValueError('Referenced lookup tables exceed 1 MiB. Reduce the table size.')
     for name, table in used_tables.items():
-        decisions.append(f'Embed lookup table {name} with {len(table)} entries in DataCompose.')
+        decisions.append(f'Create reusable lookup table {name} with {sum(map(len, table.values()))} entries under Resources.')
     for name in sorted(tables.keys() - used_tables.keys()):
         findings.append(f'Lookup table {name} is unused and was excluded.')
     decisions.extend(f'Infer the {role} contract from {schema_paths[name]}. Review fields, optionality, and repeats against representative data.'
@@ -1143,7 +1152,7 @@ def attach_mapping(proposal, assets, requirement=''):
     map_config = {'mappings': assets['rules'], 'sourceSchema': assets['sourceMapping'], 'validateOutput': True,
                   'sampleSource': {'format': parser_kind, 'rootArray': source_shape.get('type') == 'array'}}
     if assets.get('lookupTables'):
-        map_config['lookupTables'] = assets['lookupTables']
+        project['lookup_tables'] = assets['lookupTables']
     if source_kind == 'json' and assets['sourceMapping'] is not source_shape:
         map_config['sampleSource']['rootDocument'] = True
     if json_on_xsd:
@@ -1229,14 +1238,15 @@ def attach_mapping(proposal, assets, requirement=''):
     return proposal
 
 
-async def test_mapping_samples(proposal, samples, target_shape):
+async def test_mapping_samples(proposal, samples, target_shape, *, environment='local'):
     from .ai_output_check import first_output_difference
     from .models import Project
     from .runtime import WorkflowRuntime
 
     data = proposal['project']
     task = next(item for item in data['tasks'] if item['id'] == MAPPING_TASK_ID)
-    preview = Project(id='ai-mapping-preview', name='AI Mapping Preview', tasks=[task], schemas=data['schemas'])
+    preview = Project(id='ai-mapping-preview', name='AI Mapping Preview', tasks=[task], schemas=data['schemas'],
+                      lookup_tables=data.get('lookup_tables', {}), active_environment=environment)
     xml = next(activity['config'].get('nativeXmlOutput') for activity in task['activities'] if activity['type'] == 'mapper')
     if xml:
         # AI Build mapping paths wrap the selected XSD element in an object.

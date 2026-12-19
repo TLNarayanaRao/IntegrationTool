@@ -66,9 +66,8 @@ class HttpDatabaseResourceTests(unittest.TestCase):
         from app.schema_validation import schema_errors,_VALIDATION_BUDGET
         self.assertEqual(schema_errors(1,{'type':'integer'}),[])
         with patch('app.schema_validation.time.monotonic',side_effect=[0,6]):
-            with self.assertRaisesRegex(ValueError,'Invalid or unresolved') as failure:
+            with self.assertRaisesRegex(ValueError,'validation budget exceeded'):
                 schema_errors(1,{'type':'integer'})
-        self.assertIn('budget exceeded',str(failure.exception.__cause__))
         self.assertIsNone(_VALIDATION_BUDGET.get())
         self.assertEqual(schema_errors(1,{'type':'integer'}),[])
 

@@ -470,6 +470,142 @@ generated files without starting Python.
 The guide is local to the Studio host. Making it reachable on a shared enterprise URL requires publishing these static assets through your approved web server and access controls; this change does not create a public internet endpoint.
 ## AI Build
 
+### Pass an intermediate document to a custom task
+
+Use **AI Build → Pass an intermediate document to a custom task**. Define named HTTP or database steps and reference the producing step and field. For example, attach a source JSON sample containing customerId and orderId, then enter the following lines.
+
+```text
+Receive JSON from Kafka topic orders.in.
+Customer: GET https://integration.example.org/customers/{customerId}
+Customer returns JSON {"profile":{"id":12,"addresses":[{"zip":"12345"}]}}
+Notify: POST https://integration.example.org/notify
+Pass Customer.profile to Notify as input.
+POST https://integration.example.org/orders
+```
+
+Use synthetic examples with no credentials. The response line describes the result structure for the designer. It does not replace a live response. Replace the example URLs and configure connections before running.
+
+- Customer receives customerId. Notify receives the profile object and sends it as its HTTP body. An explicitly linked HTTP body that is absent or empty stops the request.
+- Use **Pass request.customer to Notify as input** for an object inside the parsed source. Use **Pass Customer output to Notify as input** for the complete lookup response.
+- Use **Use Inventory.rows.0.qty as Quote.quantity** for a SQL result bound to a URI or SQL parameter. Index zero selects the first row. Select a scalar for a URI parameter.
+- A parallel task passes each branch its own fields. A dependent step waits for its producer. Circular references and dependencies within the same parallel block are rejected.
+- Transformation can access the named results under enrichment. Publication keeps the transformed document. Attach the target contract and mappings when a different target structure is required.
+
+Review **Call Sub Task → Input**, the called **Start**, and **MYPYUnit → AI Intermediate contracts** for generated checks. A field with no declared response shape may remain untyped. Supply a response example to describe nested fields. Explicitly configured task interfaces take precedence.
+
+### Reconcile batch totals before delivery
+
+Open **AI Build → Reconcile a batch before publication**. Attach a JSON or XML example or an XSD and include “Reconcile batch totals.” in the requirement. Review the inferred collection, amount and declared fields before applying the draft. Choose explicit paths for ambiguous fields, currency conversions or totals including tax and fees. Reconciliation sums the amounts supplied and does not calculate tax or convert currencies.
+
+Example input
+
+```json
+{"lineCount":2,"total":"0.30","lines":[{"amount":"0.10"},{"amount":"0.20"}]}
+```
+
+Example requirements
+
+```text
+Host POST /orders using an HTTP Listener. Parse JSON.
+Check the count of lines against lineCount.
+Validate that the sum of lines.amount matches total within 0.01.
+Send to Kafka topic orders.out.
+```
+
+AI Build inserts **Check Control Totals** in Validation. Filters run first. A mismatch follows the validation-failed branch and skips publication. Generated HTTP flows return 422 for this outcome. Review the balanced and mismatch fixtures in MYPYUnit. Generated routing tests use simulated external calls. Configure real connections before deploying.
+
+For manual use drag **General → Check Control Totals** into a flow. Map Records to one array, then map Expected count, Expected total or both. Amount field is relative to each record, such as pricing.net. Leave it blank for numeric arrays or count-only checks. Values can be decimal text or numbers, including zero or negative amounts. Use decimal text for precision. Each value supports up to 38 significant digits and 18 decimal places. The absolute tolerance is inclusive and defaults to zero. Actual total and difference are returned as decimal text.
+
+On mismatch defaults to Fail, raising ControlTotalError. Report returns valid, reason and errors for custom routing. A malformed amount identifies the first invalid record without printing its value. Empty batches reconcile against zero. This activity checks the current array. For multiple reader batches, use a separate whole-file check or accumulate totals before comparing with the trailer.
+
+### HTTP connection retries and recovery
+
+For HTTP Request, REST API Invoke and SOAP requests, enabling respect for Retry-After prevents an early connection retry. If the server asks for a longer delay than the configured maximum, the activity handles the original response according to the configured status policy. A rejected OAuth session can be renewed once on eligible reads without consuming a connection retry.
+
+The connection circuit breaker allows one recovery request after cooldown. That probe does not retry or replay after authentication failure. Older requests still in flight cannot clear a newer failure. Healthy idle routes release their circuit entries. Activity-level retry settings remain separate from connection retries.
+
+### Multipart attachment names
+
+HTTP Request and REST API Invoke expose the attachment name through RestOutputResponse.mimeEnvelopeElement.mimePart.fileName when supplied by the sender. Directory prefixes are removed. Treat this as untrusted metadata and choose the local output path separately.
+
+### Tabular activity headers
+
+Render Data treats dotted keys as literal column names unless nested records are enabled. For example, a single column named customer.id stays intact in flat mode.
+
+Excel uses column numbers for blank headings, such as column2. Give each column a unique name. With nested headings enabled, avoid combining a field such as customer with customer.id. Excel reports the sheet and conflicting columns. Use positive whole numbers for row positions. Maximum rows is per sheet and zero reads all rows.
+
+Transform accepts UTF-8 CSV with or without a byte order mark. Both streaming and in-memory inputs require nonblank, unique headers and the same number of fields in every row. Quote multiline values and use an explicit empty cell for a missing value.
+
+### Empty and binary activity inputs
+
+Write File accepts an empty Base64 mapping for a zero-byte file. A missing or null direct binary source stops a file or S3 write before it can overwrite existing data. If you map both text and empty binary content, choose Binary to write the empty file. Create CloudEvent stores raw bytes in data_base64. Parse CloudEvent accepts a structured JSON object, text or UTF-8 bytes. A binary event retains its Base64 field when read.
+
+S3 Write Object accepts bytes, text, JSON or explicitly mapped Base64. Enable **Write only if the key does not exist** to prevent replacing an existing object. S3 Read Object checks the byte limit and verifies the downloaded size against ContentLength when available. Cloud limits and wait settings require whole numbers.
+
+### Task context and command inputs
+
+Get Process Context exposes a correlation ID in Run and Debug. An incoming correlationId or correlation_id takes precedence. A called task inherits its caller's ID when the mapped request omits both fields. Each Debug listener event without an ID gets its own. Checkpoint with process state enabled snapshots the current output, variables and context in memory for the execution.
+
+External Command accepts UTF-8 standard input or raw bytes. Output encoding applies to stdout, stderr and the output file. Specify a positive timeout in seconds (default 300), supply environment variables as an object or comma-separated NAME=value pairs, and provide a nonempty token for token splitting. Invalid settings are checked before the process starts.
+
+### Data lifetime between jobs
+
+Each root execution gets fresh task and activity output maps. Synchronous subtasks and branches can still use their current job's data. Job variables reset between deliveries. Application shared variables, durable watermarks and explicitly saved history retain their configured lifetimes.
+
+When Debug returns to listening, the last completed result remains available for inspection. Idle expressions cannot read it as a live activity or task. Stop clears the live frames and result maps. An intake failure releases unconfirmed workflow-managed deliveries.
+
+A cancelled JDBC connection attempt can take until the driver finishes opening before cleanup completes. A commit failure triggers a rollback attempt and the connection is closed. Idle critical-section locks are released when no caller holds or waits for them.
+
+### Local message redelivery
+
+In memory mode, a send captures the message at that point in the flow. Changing a delivered object does not change its contents on redelivery. When one job releases multiple unconfirmed messages together, they return to the front of each queue in delivery order. Confirmed messages stay removed. Separate jobs may finish in different orders. Live brokers apply their own delivery policies.
+
+### Mapping messages and Kafka offsets
+
+Messaging activities evaluate the input mapping once. Expression-like text inside the resulting message stays literal. In-memory AMQP queues are isolated by connection. Unconfirmed client deliveries return to that queue when the workflow ends.
+
+Kafka Send accepts a mapped partition ID, including zero. Kafka Get accepts a partition and an absolute offset. Mapped values override configured ranges and seek positions. An offset alone uses the configured partitions or partition zero. Current uses the consumer group's stored position. Custom ranges allow up to 10,000 assignments across topics. The first record supplies the batch metadata. Use messages for individual records. Memory mode consumes queued records and cannot replay previously removed records.
+
+### Confirming a batch of messages
+
+For Kafka manual acknowledgement or Pub/Sub client acknowledgement, map the receiver's **Batch acknowledgement handles** (`ackIds`) to **Confirm Message → Multiple acknowledgement handles** after successful processing. For a single message use `ackId`. Confirm each handle once. A blank, repeated or unknown handle fails validation before the first confirmation in that list. A provider failure can still occur after other confirmations have succeeded.
+
+Kafka advances each partition only through consecutive confirmed deliveries in that batch. If the third delivery is confirmed first, it waits for the earlier deliveries. An unconfirmed gap can cause later records to be delivered again. Make downstream writes idempotent. On job cleanup, unconfirmed Pub/Sub deliveries are released for redelivery and manual Kafka consumers close without committing past gaps.
+
+**Split Records** accepts a whole batch size from 1 through 10,000. A blank size defaults to 100. **Sleep** accepts a finite nonnegative duration in milliseconds, seconds or minutes. Message and correlation keys can include the number zero. To inspect failed messages without their bodies or error text, enable **Metadata only** in Replay Messages.
+
+### Join and compare record batches
+
+Open **Samples → Projects → Join Records and Compare Record Sets**. Run or debug **Reconcile-Orders** with `{}`. Both left joins attach customer tiers before comparing by `record.id`. Inspect End for inserted order 104 (unmatched customer), updated order 101 (quantity 1 to 3), deleted order 102 and one unchanged order (103). Two current orders matched customers.
+
+To test your own batches, supply `previousOrders`, `currentOrders` and `customers` as arrays in the initial JSON. Each order needs a unique `id` and a `customer` key. Customers use `id`. Omitted arrays use the sample task variables. Supply `[]` for an intentionally empty snapshot. The same customer list enriches both snapshots.
+
+Select **Run-Order-Demo** as the one-shot starter when packaging. It includes the Reconcile-Orders subtask automatically. For large test inputs, export the sample as Engine Python and run `python join-compare-orders.pympkg --task main --input-file orders.json` with the actual archive filename. Use a UTF-8 JSON file with the three arrays. This option also works with `--qualify-task`. Use either `--input` or `--input-file`. The file avoids command-line length limits and still loads the full batch in memory.
+
+Open **Samples → Tools** and click **Try Example** on **Record Join Preview** or **Record Set Diff**. Edit the sample JSON and run it to copy the output. Both tools send data to the configured Studio backend. Preview limits are 250,000 input characters and 1,000,000 output characters.
+
+- **General → Join Records** enriches orders using a customer list. Map the order array to Records and the customer array to Reference rows. Set Record key to `customer.id` and Reference key to `id`. Each joined item contains `record` and `match`. Left keeps missing matches as null. Inner skips those pairs. Route on `unmatchedCount` in either mode. Many orders may reference one customer, but each reference key must be unique.
+- **General → Compare Record Sets** takes two complete snapshots with unique keys. Map Previous snapshot and Current snapshot. Use `inserted` for new rows, `updated` for before/after pairs and `deleted` for removed rows. Check `unchangedCount` for rows without changes. Object field order is ignored and array order matters. A partial snapshot can report false deletions.
+
+Keys default to `id` and support dotted paths. String and numeric keys are distinct. Use strings for identifiers with leading zeros or high precision. Null, blank, missing and duplicate reference or snapshot keys raise InvalidInputException. These activities work in memory. Keep batches bounded, especially when many records match a large reference row.
+
+### Generate business rules and document mappings
+
+Write one instruction per sentence. For example, use these instructions with a shipment schema.
+
+```text
+Read the data from GCP Pub/Sub topic name: shipments.in.
+Subscription ID: shipments.worker.
+If lines.unitCost is below 5 then filter the record otherwise process it.
+Use the Kafka topic name which is shipments.out.
+```
+
+Use field names from your own schema. For example, a separate rule could say “Process the request only if isHazardous is false and warehouse_code is NY.” Unambiguous labels can match camelCase, underscored and hyphenated names. Qualify ambiguous paths with their parent names. Quote multiword literal values. A matching item in a repeating collection filters the whole request. Use the Condition column on a Filters worksheet for workbook rules.
+
+The Pub/Sub subscriber needs the subscription associated with the topic. Studio shows the source topic for reference. Review the subscription ID and broker connections before running. AI Build does not provision brokers.
+
+With selected XSDs, inspect the generated Start and Call Sub Task mappings for the document root. The transformation returns the target document for Publication. A direct root binding copies the subtree including repeated children. Existing projects retain their configured mappings. Generate a new draft to review revised bindings.
+
 To start a new project from the welcome screen, select **AI Build or Jira Story**.
 In the **AI Build** tab, enter a project name. Choose **Integration requirements**
 to generate and review a design, or choose **MINA template** to open an editable
@@ -710,13 +846,26 @@ Write these as literal text in **Transformation Rule**, without an Excel equals 
 | `LOOKUP(${lines.sku}, "Products")` | Report a mapping error for any unknown key. |
 | `IF(AND(${lines.active}, OR(${lines.total} >= 100, NOT(${lines.region} = "US"))), "Priority", "Standard")` | Select the output using multiple conditions within each record. |
 
-AND and OR accept two to eight boolean arguments and evaluate only as far as required. NOT accepts one. Only referenced tables are copied into the generated DataCompose activity. The workbook is unnecessary at runtime. Each table supports 5,000 entries and the combined embedded tables must fit in 1 MiB. Rebuild or edit the saved tables to change translations.
+AND and OR accept two to eight boolean arguments and evaluate only as far as required. NOT accepts one. AI Build creates only referenced tables in **Resources → Lookup tables**. The workbook is unnecessary at runtime. Each worksheet supports 5,000 entries and the combined generated tables must fit in 1 MiB.
+
+Optionally add an **Environment** column after Value. Blank and * define common values. Use local, dev, qa, pre or production for overrides. A key can appear once in each environment. The source example runs locally for each supplied profile when no separate mapping test input was supplied. This exercises the generated transformation without contacting any deployed environment.
+
+For a workbook-free example attach source JSON `{"status":"A"}` and target JSON `{"label":"Active"}`. Enter the following lines in AI Build.
+
+```text
+Host POST /orders using a REST receiver. Parse JSON. Transform the request and return JSON.
+Lookup table Codes: {"A":"Active","I":"Inactive"}
+Lookup table Codes for qa: {"A":"Test"}
+Map field status to label using look up in Codes, otherwise return "Unknown"
+```
+
+The common result is Active, the QA result is Test and an unmatched key returns Unknown. Omitting the fallback makes the lookup strict. You can also use the same plain-English rule in the Transformation Rule column. Quote text defaults, including numeric-looking identifiers. Use distinct names when defining separate tables. Studio blocks a conflicting table in the current project so you can resolve it before applying the draft.
 
 In **DataCompose → Map & Test → Lookup tables and execution limits**, choose or create a table, enter individual pairs or paste two columns without headers, and select the value type. Search to preview an exact match. A duplicate key stops the entire paste. Run the mapping again after editing. In the visual mapping dialog, use **Save mappings** to keep your edits. The advanced JSON editor remains available for complex values.
 
 In DataCompose or another activity input, use `requireLookup(${input.sku}, "Products")` to raise an error or `lookupTable(${input.sku}, "Products", "Unlisted")` to supply a default. Existing `lookupTable` expressions without a fallback still return null for missing keys.
 
-For other activities, open **Input → Lookup tables**, create the table and add its key/value pairs. Each activity owns its tables. A table created in DataCompose is unavailable to End or Call Sub Task unless you also define it there. An unknown table name raises an error even when a fallback is supplied.
+Use **Resources → Lookup tables** to share translations across DataCompose, End, Call Sub Task and other activities. Existing activity-local tables take precedence. Use Control Plane to override deployed project entries. An unknown table name raises an error even when a fallback is supplied.
 
 Input expressions evaluate only the selected branch of `ifThenElse`. Both `default` and `coalesce` stop at the first value that is neither null nor an empty string. For example, `coalesce(${input.description}, requireLookup(${input.sku}, "Products"))` only checks the table when the description is absent or empty. Zero and false are valid values.
 

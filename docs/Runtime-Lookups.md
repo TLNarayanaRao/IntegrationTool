@@ -16,7 +16,7 @@ Update Control Plane, the runtime and any remote agents. In Studio, define the t
 
 Application write permission is required. If someone else saved a change, refresh and review the latest values before retrying. Use Text for IDs with leading zeros, Number for numeric values and Boolean for true or false. Do not store credentials or private data. Audit events record the actor, table and revision without key or value.
 
-Each deployment and environment has its own overrides. They survive a worker restart. Deleting the deployment record deletes its overrides. An override takes precedence over the environment and base project values. Existing activity-local tables keep their precedence and library-owned tables stay separate. Jobs and their nested calls retain the snapshot from the start of execution.
+Each deployment and environment has its own overrides. They survive a worker restart. Deleting the deployment record deletes its overrides. An override takes precedence over the environment and base project values. Existing project activity-local tables keep their precedence. Reusable subtasks resolve table names against the consuming project. Jobs and their nested calls retain the snapshot from the start of execution.
 
 ## Deploy a new version or roll back
 

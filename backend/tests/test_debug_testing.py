@@ -21,6 +21,27 @@ class DebugTestingTests(unittest.IsolatedAsyncioTestCase):
                             {'id': 'b', 'source': 'log', 'target': 'end'}]}])
         self.session = self.manager.start(self.project, 'main', {'message': 'original'}, {}, {}, [])['sessionId']
 
+    async def test_paused_snapshot_only_reused_when_unchanged(self):
+        import httpx
+        from app import main
+        url = '/api/debug/' + self.session
+        with patch.object(main, 'debugger', self.manager):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://studio.test') as client:
+                token = (await client.get(url)).json()['pauseToken']
+                self.assertTrue(token)
+                old = {'known_pause': token}
+                unchanged = await client.get(url, params=old)
+                self.assertEqual((unchanged.status_code, unchanged.content), (204, b''))
+                await self.manager.action(self.session, 'evaluate', {'expression': '${input.message}'})
+                fresh = (await client.get(url, params=old)).json()
+                self.assertEqual(fresh['lastEvaluation']['value'], 'original')
+                self.assertNotEqual(fresh['pauseToken'], token)
+                view = await self.manager.action(self.session, 'configure', {'watches': ['${input.message}']})
+                self.assertIsNone(view['pauseToken'])
+                self.assertEqual((await client.get(url, params=old)).status_code, 200)
+                await self.manager.action(self.session, 'continue')
+                self.assertEqual((await client.get(url, params=old)).json()['status'], 'completed')
+
     async def rules(self, *rules):
         action = DebugAction(action='configure', breakpoint_rules=list(rules))
         return await self.manager.action(self.session, action.action, action.model_dump(exclude={'action'}, exclude_unset=True))

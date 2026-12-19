@@ -14,6 +14,10 @@ LEGACY_DB = DATA_DIR / 'mina.db'
 STORE_LOCK = threading.RLock()
 
 
+class WorkspaceReadError(ValueError):
+    """Safe to show in Studio without exposing saved configuration values."""
+
+
 def password_cipher() -> PasswordCipher:
     return PasswordCipher(DATA_DIR)
 
@@ -36,15 +40,31 @@ def project_dir(project_id: str) -> Path:
     if target.parent != root: raise ValueError('Invalid project id')
     return target
 
-def write_json(path: Path, value):
+def _project_id_conflict(folder: Path, project_id: str) -> str | None:
+    # Studio tabs are case-insensitive even on case-sensitive filesystems.
+    # Check new IDs against siblings, but avoid scanning on normal saves.
+    if not folder.exists() and folder.parent.exists():
+        return next((entry.name for entry in folder.parent.iterdir()
+                     if entry.name.casefold() == project_id.casefold() and entry.is_dir()), None)
+    if folder.name != project_id and folder.name.casefold() == project_id.casefold():
+        return folder.name
+    return None
+
+
+def write_json(path: Path, value, *, undo=None):
     encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     try:
-        # Studio saves the whole project model. Keep unchanged task and
-        # connection files out of the write/rename path on shared hosts.
-        if path.read_bytes() == encoded:
-            return
-    except OSError:
-        pass
+        previous = path.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    if previous == encoded:
+        return
+    _replace_bytes(path, encoded)
+    if undo is not None:
+        undo.append((path, previous))
+
+
+def _replace_bytes(path, encoded):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + f'.{uuid4().hex}.tmp')
     try:
@@ -93,53 +113,145 @@ def save_project(project: Project, *, enforce_names: bool = False) -> Project:
     for item in [*project.tasks, *project.resources]: safe_component(item.id)
     for items in (project.tasks, project.resources):
         if len({item.id.casefold() for item in items}) != len(items): raise ValueError('Task and resource identifiers must be unique within their collection')
+    # Match library and deployment ID checks before committing a workspace.
+    if len({schema.id.casefold() for schema in project.schemas}) != len(project.schemas):
+        raise ValueError('Schema identifiers must be unique across the project')
     clean_activity_policies(project)
     folder = project_dir(project.id); tasks_dir = folder / 'tasks'; resources_dir = folder / 'resources'
     descriptor = folder / 'project.json'
+    if conflict := _project_id_conflict(folder, project.id):
+        raise ValueError(f'Project ID {project.id!r} conflicts with existing project {conflict!r}.')
     try:
-        previous_properties = json.loads(descriptor.read_text(encoding='utf-8')).get('properties', {})
-    except (FileNotFoundError, json.JSONDecodeError):
-        previous_properties = {}
+        previous = json.loads(descriptor.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        previous = {}
+    if previous.get('id', project.id) != project.id:
+        raise ValueError('Saved project ID does not match the requested project.')
+    previous_properties = previous.get('properties', {})
     project = transform_passwords(project, password_cipher(), previous=previous_properties)
     metadata = project.model_dump(exclude={'tasks','resources','process'})
     if project.libraries:
         metadata['schemas'] = [item.model_dump() for item in project.schemas if not item.library_origin]
         metadata['custom_functions'] = [item.model_dump() for item in project.custom_functions if not item.library_origin]
-    active_task_files = set()
-    for task in project.tasks:
-        if project.libraries and task.library_origin: continue
-        path = tasks_dir / f'{safe_component(task.id)}.json'; write_json(path, task.model_dump()); active_task_files.add(path.resolve())
-    active_resource_files = set()
-    for resource in project.resources:
-        if project.libraries and resource.library_origin: continue
-        path = resources_dir / f'{safe_component(resource.id)}.json'; write_json(path, resource.model_dump()); active_resource_files.add(path.resolve())
-    for path in tasks_dir.glob('*.json') if tasks_dir.exists() else []:
-        if path.resolve() not in active_task_files: path.unlink()
-    for path in resources_dir.glob('*.json') if resources_dir.exists() else []:
-        if path.resolve() not in active_resource_files: path.unlink()
-    write_json(descriptor, metadata)
+    # The descriptor commits the save last. Keep only changed files in
+    # the undo log so metadata-only edits do not copy the entire workspace.
+    undo = []
+    try:
+        for category, directory in (('tasks', tasks_dir), ('resources', resources_dir)):
+            order = []
+            active = set()
+            for item in getattr(project, category):
+                if project.libraries and item.library_origin:
+                    continue
+                path = directory / f'{safe_component(item.id)}.json'
+                write_json(path, item.model_dump(), undo=undo)
+                active.add(path)
+                order.append(item.id)
+            metadata[category + '_order'] = order
+            for path in directory.glob('*.json'):
+                if path not in active:
+                    previous = path.read_bytes()
+                    path.unlink()
+                    undo.append((path, previous))
+        write_json(descriptor, metadata)
+    except Exception as error:
+        failures = []
+        for path, previous in reversed(undo):
+            try:
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _replace_bytes(path, previous)
+            except OSError:
+                failures.append(path.name)
+        if failures:
+            raise OSError('Save failed and could not restore: ' + ', '.join(failures)) from error
+        raise
     return project
+
+def _workspace_object(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, RecursionError):
+        raise WorkspaceReadError(f'Cannot read {path.name}. Check access or restore the saved file.') from None
+    if not isinstance(data, dict):
+        raise WorkspaceReadError(f'Expected a JSON object in {path.name}.')
+    return data
+
+
+def _workspace_items(directory: Path, order: list[str]) -> list[dict]:
+    # Keep external additions in filename order, after the saved items. Never
+    # let model defaults replace a missing task with an empty Main Subtask.
+    if not isinstance(order, list) or any(not isinstance(key, str) for key in order):
+        raise WorkspaceReadError(f'Invalid {directory.name} order in project.json.')
+    indexed = {}
+    seen = set()
+    for path in sorted(directory.glob('*.json')):
+        item = _workspace_object(path)
+        key = item.get('id', 'main' if directory.name == 'tasks' else None)
+        if not isinstance(key, str) or not key:
+            raise WorkspaceReadError(f'Missing identifier in {directory.name}/{path.name}.')
+        if key.casefold() in seen:
+            raise WorkspaceReadError(f'Duplicate identifier in {directory.name}/{path.name}. Check for copied files.')
+        seen.add(key.casefold())
+        indexed[key] = item
+    result = []
+    for key in order:
+        if key not in indexed:
+            raise WorkspaceReadError(f'Missing or repeated {directory.name} ID {key!r}. Check project.json and restore the corresponding file.')
+        result.append(indexed.pop(key))
+    result.extend(indexed.values())
+    return result
+
+
+def _has_workspace_files(folder: Path) -> bool:
+    return any(next((folder / category).glob('*.json'), None) for category in ('tasks', 'resources'))
+
 
 @synchronized
 def get_project(project_id: str, *, reveal_passwords=True) -> Project | None:
     folder = project_dir(project_id); descriptor = folder / 'project.json'
     if not descriptor.exists():
+        if _has_workspace_files(folder):
+            raise WorkspaceReadError(f'Missing project.json for {project_id}. Restore it before opening the project.')
         migrated = legacy_project(project_id)
         if migrated is None: return None
         saved = save_project(migrated)
         return transform_passwords(saved, password_cipher(), reveal=True) if reveal_passwords else saved
-    metadata = json.loads(descriptor.read_text(encoding='utf-8'))
-    metadata['tasks'] = [json.loads(path.read_text(encoding='utf-8')) for path in sorted((folder/'tasks').glob('*.json'))] if (folder/'tasks').exists() else []
-    metadata['resources'] = [json.loads(path.read_text(encoding='utf-8')) for path in sorted((folder/'resources').glob('*.json'))] if (folder/'resources').exists() else []
-    return transform_passwords(Project.model_validate(metadata), password_cipher(), reveal=reveal_passwords)
+    metadata = _workspace_object(descriptor)
+    if metadata.get('id') != project_id:
+        return None
+    for category in ('tasks', 'resources'):
+        metadata[category] = _workspace_items(folder / category, metadata.pop(category + '_order', []))
+    try:
+        project = Project.model_validate(metadata)
+    except ValueError:
+        raise WorkspaceReadError(f'Invalid saved configuration for {project_id}. Check the project, task and resource files.') from None
+    return transform_passwords(project, password_cipher(), reveal=reveal_passwords)
+
 
 @synchronized
-def list_projects(*, reveal_passwords=True) -> list[Project]:
+def list_projects(*, reveal_passwords=True, unavailable: list[str] | None = None) -> list[Project]:
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
-    projects = [item for folder in sorted(PROJECTS_DIR.iterdir()) if folder.is_dir() and (item := get_project(folder.name, reveal_passwords=reveal_passwords))]
-    known = {item.id for item in projects}
+    projects = []
+    known = set()
+    for folder in sorted(PROJECTS_DIR.iterdir()):
+        if not folder.is_dir():
+            continue
+        # Never restore an older database copy over an unreadable workspace.
+        known.add(folder.name.casefold())
+        try:
+            item = get_project(folder.name, reveal_passwords=reveal_passwords)
+        except ValueError:
+            if unavailable is None:
+                raise
+            unavailable.append(folder.name)
+            continue
+        if item:
+            projects.append(item)
     for item in legacy_projects():
-        if item.id not in known:
+        if item.id.casefold() not in known:
+            known.add(item.id.casefold())
             saved = save_project(item)
             projects.append(transform_passwords(saved, password_cipher(), reveal=True) if reveal_passwords else saved)
     return sorted(projects, key=lambda item: item.name.lower())
@@ -149,21 +261,26 @@ def list_project_summaries() -> list[dict[str, str]]:
     summaries = {}
     for descriptor in PROJECTS_DIR.glob('*/project.json'):
         try:
-            item = json.loads(descriptor.read_text(encoding='utf-8'))
-            if not isinstance(item.get('id'), str) or not isinstance(item.get('name'), str):
+            item = json.loads(descriptor.read_text(encoding='utf-8-sig'))
+            if item.get('id') != descriptor.parent.name or not isinstance(item.get('name'), str):
                 continue
             summaries[item['id']] = {'id': item['id'], 'name': item['name'],
                                      'environment': item.get('active_environment') or 'local'}
         except (OSError, ValueError, AttributeError):
             continue
     for item in legacy_projects():
-        summaries.setdefault(item.id, {'id': item.id, 'name': item.name, 'environment': item.active_environment})
+        folder = PROJECTS_DIR / item.id
+        if item.id not in summaries and not (folder / 'project.json').exists() and not _has_workspace_files(folder):
+            summaries[item.id] = {'id': item.id, 'name': item.name, 'environment': item.active_environment}
     return sorted(summaries.values(), key=lambda item: item['name'].casefold())
 
 
 @synchronized
 def delete_project(project_id: str) -> bool:
     folder = project_dir(project_id)
+    descriptor = folder / 'project.json'
+    if descriptor.is_file() and json.loads(descriptor.read_text(encoding='utf-8-sig')).get('id') != project_id:
+        return False
     deleted = folder.exists()
     if deleted: shutil.rmtree(folder)
     if LEGACY_DB.exists():
@@ -175,12 +292,30 @@ def delete_project(project_id: str) -> bool:
         except sqlite3.Error: pass
     return deleted
 
-def legacy_projects() -> list[Project]:
+def _legacy_rows(project_id: str | None = None) -> list[Project]:
     if not LEGACY_DB.exists(): return []
+    projects = []
     try:
         with closing(sqlite3.connect(LEGACY_DB)) as conn:
-            return [Project.model_validate_json(row[0]) for row in conn.execute('SELECT body FROM projects')]
-    except (sqlite3.Error, ValueError): return []
+            rows = (conn.execute('SELECT id, body FROM projects') if project_id is None else
+                    conn.execute('SELECT id, body FROM projects WHERE id = ?', (project_id,)))
+            for identity, body in rows:
+                try:
+                    if not isinstance(identity, str): continue
+                    safe_component(identity)
+                    project = Project.model_validate_json(body)
+                except (ValueError, TypeError):
+                    continue
+                if project.id == identity:
+                    projects.append(project)
+    except sqlite3.Error:
+        return []
+    return projects
+
+
+def legacy_projects() -> list[Project]:
+    return _legacy_rows()
+
 
 def legacy_project(project_id: str) -> Project | None:
-    return next((item for item in legacy_projects() if item.id == project_id), None)
+    return next(iter(_legacy_rows(project_id)), None)

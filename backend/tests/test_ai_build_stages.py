@@ -23,6 +23,14 @@ from backend.tests.test_ai_build_assets import asset, workbook
 
 
 class AIBuildStagesTests(unittest.TestCase):
+    def test_case_colliding_task_ids_rejected_before_preview(self):
+        proposal = local_proposal('Host POST /orders with a REST receiver and return JSON.', 'project')
+        first = proposal['project']['tasks'][0]
+        first['id'] = 'Order'
+        proposal['project']['tasks'].append({**deepcopy(first), 'id':'order', 'name':'Other'})
+        with self.assertRaisesRegex(ValueError, 'duplicate task identifiers'):
+            _review_proposal(proposal)
+
     def test_filter_transaction_requires_unambiguous_paths_and_decisions(self):
         _, rules = inline_rules('If order_status is paid then process the request, otherwise filter the transaction.')
         self.assertEqual(rules[0][1], 'not (${input.request.order_status} = "paid")')
@@ -346,8 +354,9 @@ async def main():
                         self.assertEqual(stage_input['value'], output['document'])
                         self.assertEqual(emitted, output['document'])
                     else:
-                        self.assertEqual(stage_input['request'], {'Order': sample}, task.name)
-                        self.assertEqual(stage_input['original'], event, task.name)
+                        self.assertEqual(stage_input['Order'], sample, task.name)
+                        self.assertNotIn('request', stage_input)
+                        self.assertNotIn('original', stage_input)
                         self.assertEqual(emitted['Order'], sample, task.name)
                     schema_id = entry.config['outputSchemaId']
                     linked = next(item for item in project.schemas if item.id == schema_id)

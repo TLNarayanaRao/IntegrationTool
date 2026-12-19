@@ -124,7 +124,10 @@ class JdkBuildComplianceTests(unittest.TestCase):
                             cwd=ROOT,env=environment,capture_output=True,text=True,timeout=30)
                         self.assertEqual(result.returncode,0,result.stderr)
                         received=json.loads(result.stdout)
-                        self.assertEqual(received,['--java-home',str(home.resolve())])
+                        # PowerShell preserves the supplied case. Windows may return different
+                        # casing for parent directories when Python resolves the same path.
+                        self.assertEqual(received, ['--java-home', str(home.absolute())])
+                        self.assertTrue(Path(received[1]).samefile(home))
                         self.assertEqual(builder.java_components(Path(folder)/'output',received[1])['name'],'Microsoft OpenJDK')
             # Also recover a path mangled by an older caller, without bypassing
             # any license, metadata or source checks.

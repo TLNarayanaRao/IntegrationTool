@@ -344,7 +344,7 @@ def send(config: dict, activity: dict) -> dict:
             channel.confirm_delivery()
             properties = pika.BasicProperties(message_id=message_id, content_type=activity.get("contentType"),
                 correlation_id=activity.get("correlationID"), type=activity.get("type"),
-                priority=int(activity.get("priority") or 4), expiration=str(ttl_ms) if ttl_ms else None,
+                priority=int(activity["priority"]) if activity.get("priority") not in (None, "") else 4, expiration=str(ttl_ms) if ttl_ms else None,
                 delivery_mode=2 if activity.get("deliveryMode", "Persistent") == "Persistent" else 1, headers=properties)
             channel.basic_publish(exchange=exchange, routing_key=routing_key, mandatory=True,
                                   body=body if isinstance(body, bytes) else str(body).encode(), properties=properties)
@@ -369,7 +369,7 @@ def send(config: dict, activity: dict) -> dict:
         optional = {key: value for key, value in {
             'correlation_id': activity.get('correlationID'), 'content_type': activity.get('contentType')
         }.items() if value is not None}
-        message = Message(body=body, id=message_id, properties=properties, durable=activity.get("deliveryMode", "Persistent") == "Persistent", priority=int(activity.get("priority") or 4), **optional, **({'ttl': ttl_ms / 1000} if ttl_ms else {}))
+        message = Message(body=body, id=message_id, properties=properties, durable=activity.get("deliveryMode", "Persistent") == "Persistent", priority=int(activity["priority"]) if activity.get("priority") not in (None, "") else 4, **optional, **({'ttl': ttl_ms / 1000} if ttl_ms else {}))
         sender.send(message)
     finally: connection.close()
     return {"sendResult": True, "MessageId": message_id}

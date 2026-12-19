@@ -64,7 +64,7 @@ class GroupOperationsTests(unittest.IsolatedAsyncioTestCase):
         session = manager.start(project, 'main', {}, {}, {}, [], pause_on_error=False)
         view = await manager.action(session['sessionId'], 'continue')
         self.assertEqual(view['status'], 'failed')
-        self.assertFalse(runtime.group_locks['test-lock'].locked())
+        self.assertNotIn('test-lock', runtime.group_locks)
 
     async def test_installed_sample_covers_all_groups_in_run_and_debug(self):
         project = Project.model_validate_json(GROUP_SAMPLE.read_text(encoding='utf-8'))

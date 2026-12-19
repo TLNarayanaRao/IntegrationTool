@@ -49,7 +49,7 @@ try{
  const request=path.join(folder,'request.json'),result=path.join(folder,'result.json');
  await fs.writeFile(request,JSON.stringify({script}));
  const environment={...process.env};delete environment.ELECTRON_RUN_AS_NODE;
- const electron=path.join(root,'frontend/node_modules/electron/dist/electron.exe');
+ const electron=path.join(environment.ELECTRON_OVERRIDE_DIST_PATH || path.join(root,'frontend/node_modules/electron/dist'),'electron.exe');
  const run=spawnSync(electron,[path.join(root,'frontend/tests/fixtures/xsd-selection-electron.cjs'),request,result],{env:environment,encoding:'utf8',windowsHide:true,timeout:45000});
  const answer=JSON.parse(await fs.readFile(result,'utf8'));
  if(run.status!==0||answer.error)throw new Error(answer.error||run.stderr||String(run.error));

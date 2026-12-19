@@ -14,7 +14,11 @@ def _required(config, key):
 
 
 def _bounded(config, key, default, minimum, maximum):
-    value = int(config.get(key, default))
+    raw = config.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) or (
+            isinstance(raw, float) and not raw.is_integer()):
+        raise ValueError(f'{key} must be an integer')
+    value = int(raw)
     if not minimum <= value <= maximum:
         raise ValueError(f'{key} must be between {minimum} and {maximum}')
     return value
@@ -47,15 +51,30 @@ def _s3(operation, config, payload):
         if operation == 's3_get':
             result = client.get_object(**args)
             with closing(result['Body']) as stream:
-                content = stream.read(limit + 1)
-            if len(content) > limit:
-                raise ValueError('S3 object exceeds the configured byte limit')
+                expected = result.get('ContentLength')
+                if expected is not None and expected > limit:
+                    raise ValueError('S3 object exceeds the configured byte limit')
+                content = bytearray()
+                while True:
+                    chunk = stream.read(min(65536, limit + 1 - len(content)))
+                    if not chunk:
+                        break
+                    if len(content) + len(chunk) > limit:
+                        raise ValueError('S3 object exceeds the configured byte limit')
+                    content.extend(chunk)
+                if expected is not None and len(content) != expected:
+                    raise ValueError('S3 object length does not match ContentLength')
             return {'key': args['Key'], 'contentBase64': base64.b64encode(content).decode('ascii'),
                     'contentType': result.get('ContentType'), 'size': len(content), 'etag': result.get('ETag')}
         if operation != 's3_put':
             raise ValueError('Unsupported S3 operation')
         if config.get('contentBase64') is not None:
-            content = base64.b64decode(config['contentBase64'], validate=True)
+            encoded = config['contentBase64']
+            if len(encoded) > 4 * ((limit + 2) // 3):
+                raise ValueError('S3 upload exceeds the configured byte limit')
+            content = base64.b64decode(encoded, validate=True)
+        elif isinstance(payload, (bytes, bytearray, memoryview)):
+            content = bytes(payload)
         elif isinstance(payload, str):
             content = payload.encode()
         else:
@@ -64,8 +83,11 @@ def _s3(operation, config, payload):
             raise ValueError('S3 upload exceeds the configured byte limit')
         if config.get('contentType'):
             args['ContentType'] = config['contentType']
-        if config.get('ifAbsent') is True:
+        protection = '' if config.get('ifAbsent') is None else str(config['ifAbsent']).strip().lower()
+        if protection in ('true', '1', 'yes', 'on'):
             args['IfNoneMatch'] = '*'
+        elif protection not in ('false', '0', 'no', 'off', ''):
+            raise ValueError('ifAbsent must be a boolean')
         result = client.put_object(**args, Body=content)
         return {'key': args['Key'], 'etag': result.get('ETag'), 'versionId': result.get('VersionId')}
 

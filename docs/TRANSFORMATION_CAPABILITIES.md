@@ -314,7 +314,15 @@ to 256 MB. Size accounting is an approximate SQLite page budget.
    expected count is reached, `ready=true` returns the records once; subsequent
    deliveries do not emit again. Check `ready` before forwarding. After a timeout,
    `flush` explicitly emits a partial group. A completed group needs a new
-   correlation/window key for the next aggregation.
+   correlation/window key for the next aggregation. A flush may omit the
+   expected count and group capacity to use the stored settings. Retention
+   starts when the group completes or is flushed. For groups completed by
+   older runtimes, cleanup still uses the stored timeout deadline.
+   Aggregate Messages uses the correlation key when both keys are present.
+   Flows with only a message key continue to use it. When an older group
+   already exists under the message key and no group exists under the
+   correlation key, the runtime resumes the older group. After purging,
+   the next group uses the correlation key.
 5. **Split Records** creates record batches from an array for use with the
    existing For Each group. It is an in-memory activity; use the JSONL tool for
    streaming file transformations.

@@ -340,18 +340,42 @@ ipcMain.handle('mina:save-project-folder', async (_event, options) => {
   const taskFiles = tasks.map(item => `tasks/${diskPackagePath(item.package_path)}/${safeProjectPart(item.id)}.json`);
   const resourceFiles = resources.map(item => `resources/connections/${diskPackagePath(item.package_path)}/${safeProjectPart(item.id)}.json`);
   const schemaFiles = schemas.map(item => `schemas/${diskPackagePath(item.package_path)}/${safeProjectPart(item.name || item.id, 'schema.xsd')}`);
-  const savedPaths = [...taskFiles, ...resourceFiles, ...schemaFiles, ...schemaFiles.map(relative => `${relative}.meta.json`)].map(relative => relative.toLowerCase());
+  const propertyFiles = Object.keys(properties).map((environment) => `properties/${safeProjectPart(environment)}.json`);
+  const savedPaths = [...taskFiles, ...resourceFiles, ...propertyFiles, ...schemaFiles, ...schemaFiles.map(relative => `${relative}.meta.json`)].map(relative => relative.toLowerCase());
   if (new Set(savedPaths).size !== savedPaths.length) throw new Error('Two project objects resolve to the same folder file name.');
   for (const [category, root] of Object.entries(packageRoots)) {
     for (const packagePath of project.object_packages?.[category] || []) {
       fs.mkdirSync(path.join(folderPath, root, diskPackagePath(packagePath)), { recursive: true });
     }
   }
-  const propertyFiles = Object.keys(properties).map((environment) => `properties/${safeProjectPart(environment)}.json`);
+  const artifacts = new Map();
+  const occupied = new Set();
+  // Reserve previously imported artifacts before allocating names for new
+  // ones, even when their activities were reordered in the designer.
+  const codeFolder = path.resolve(folderPath, 'resources/code');
+  for (const task of tasks) for (const activity of task.activities || []) {
+    const source = activity.config?.artifactPath;
+    if (source && path.dirname(path.resolve(source)) === codeFolder) {
+      const name = path.basename(source);
+      artifacts.set(path.resolve(source), name);
+      occupied.add(name.toLowerCase());
+    }
+  }
   tasks.forEach((task) => (task.activities || []).forEach((activity) => {
     const source = activity.config?.artifactPath;
     if (!source || !fs.existsSync(source) || !fs.statSync(source).isFile()) return;
-    const relative = `resources/code/${safeProjectPart(path.basename(source))}`;
+    const identity = path.resolve(source);
+    let name = artifacts.get(identity);
+    if (!name) {
+      const base = safeProjectPart(path.basename(source));
+      const extension = path.extname(base);
+      const stem = base.slice(0, base.length - extension.length);
+      name = base;
+      for (let i = 2; occupied.has(name.toLowerCase()); i++) name = `${stem}-${i}${extension}`;
+      occupied.add(name.toLowerCase());
+      artifacts.set(identity, name);
+    }
+    const relative = `resources/code/${name}`;
     const target = path.join(folderPath, relative);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     if (path.resolve(source) !== path.resolve(target)) fs.copyFileSync(source, target);

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .retry_policy import retry_boolean as flag
 
 import json
 import base64
@@ -659,14 +660,14 @@ def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: fl
 def execute_jms(config: dict[str, Any], operation: str, destination: str, payload: Any = None, options: dict[str, Any] | None = None) -> dict[str, Any]:
     options = options or {}
     values = {
-        **jms_values(config), "destination": destination, "topic": str(bool(options.get("topic"))).lower(),
-        "jndiDestination": str(bool(options.get("jndiDestination"))).lower(), "body": payload if isinstance(payload, str) else json.dumps(payload),
+        **jms_values(config), "destination": destination, "topic": str(flag(options.get("topic"))).lower(),
+        "jndiDestination": str(flag(options.get("jndiDestination"))).lower(), "body": payload if isinstance(payload, str) else json.dumps(payload),
         "selector": options.get("messageSelector"), "timeoutMs": options.get("receiveTimeout", 30000),
         "maxMessages": max(1, min(10000, int(options.get("maxMessages") or 1))),
         "sessionCount": options.get("maxSessions", options.get("sessionCount", 1)), "flowLimit": options.get("flowLimit", 0),
-        "clientAcknowledge": str(bool(options.get("clientAcknowledge"))).lower(), "persistent": str(str(options.get("deliveryMode", "Persistent")).lower() == "persistent").lower(),
+        "clientAcknowledge": str(flag(options.get("clientAcknowledge"))).lower(), "persistent": str(str(options.get("deliveryMode", "Persistent")).lower() == "persistent").lower(),
         "priority": options.get("priority", 4), "expiration": options.get("expiration", 0), "correlationId": options.get("correlationId"), "messageType": options.get("type"),
-        "replyTo": options.get("replyTo"), "replyTopic": str(bool(options.get("replyTopic"))).lower(),
+        "replyTo": options.get("replyTo"), "replyTopic": str(flag(options.get("replyTopic"))).lower(),
     }
     for key, value in (options.get("properties") or {}).items():
         values[f"messageProperty.{key}"] = value
@@ -684,9 +685,9 @@ def start_jms_listener(config: dict[str, Any], destination: str, options: dict[s
     options = options or {}
     classpath, _ = _classpath(config, "jms")
     values = {**jms_values(config), "destination": destination,
-              "topic": str(bool(options.get("topic"))).lower(),
-              "jndiDestination": str(bool(options.get("jndiDestination"))).lower(),
-              "reportSettlement": str(bool(options.get("confirmOnSuccess") or options.get("reportSettlement"))).lower(),
+              "topic": str(flag(options.get("topic"))).lower(),
+              "jndiDestination": str(flag(options.get("jndiDestination"))).lower(),
+              "reportSettlement": str(flag(options.get("confirmOnSuccess")) or flag(options.get("reportSettlement"))).lower(),
               "maxMessages": max(1, min(10000, int(options.get("clientBatchSize") or 1))),
               "selector": options.get("messageSelector")}
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)

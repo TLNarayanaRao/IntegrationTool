@@ -4,6 +4,8 @@ Claims use fencing tokens. This does not make external side effects exactly-once
 complete a claim only after downstream work and acknowledge the broker last.
 """
 import json
+import math
+from .retry_policy import retry_boolean
 import os
 import sqlite3
 import time
@@ -21,6 +23,8 @@ _TABLES = (
     'CREATE TABLE IF NOT EXISTS messages (namespace TEXT, key TEXT, status TEXT, token TEXT, expires DOUBLE PRECISION, payload TEXT, error TEXT, updated DOUBLE PRECISION, PRIMARY KEY(namespace,key))',
     'CREATE TABLE IF NOT EXISTS aggregates (namespace TEXT, key TEXT, status TEXT, deadline DOUBLE PRECISION, expected INTEGER, max_items INTEGER, PRIMARY KEY(namespace,key))',
     'CREATE TABLE IF NOT EXISTS aggregate_items (namespace TEXT, key TEXT, message_id TEXT, payload TEXT, position INTEGER, PRIMARY KEY(namespace,key,message_id))',
+    # Keep the original row layouts readable by previously exported applications.
+    'CREATE TABLE IF NOT EXISTS aggregate_progress (namespace TEXT, key TEXT, deadline DOUBLE PRECISION, item_count INTEGER, payload_bytes BIGINT, completed_at DOUBLE PRECISION, legacy_correlation TEXT, PRIMARY KEY(namespace,key))',
     'CREATE INDEX IF NOT EXISTS message_status ON messages(namespace,status,updated)',
     'CREATE INDEX IF NOT EXISTS aggregate_order ON aggregate_items(namespace,key,position)',
 )
@@ -87,15 +91,53 @@ def operate(operation, config, payload):
         raise MessageStateException('Shared message state is unavailable or busy') from None
 
 
+def _number(config, field, default, *, whole=False):
+    value = config.get(field)
+    if value in (None, ''):
+        return default
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        number = float(value)
+        if not math.isfinite(number) or (whole and not number.is_integer()):
+            raise ValueError
+        return int(number) if whole else number
+    except (ValueError, TypeError, OverflowError) as exc:
+        expected = 'a whole number' if whole else 'a finite number'
+        raise ValueError(f'{field} must be {expected}') from exc
+
+
+def _identifier(value):
+    return '' if value is None else str(value).strip()
+
+
+def _aggregate_size(db, shared, scope, deadline):
+    # Older workers append sequential positions but have no progress row.
+    # The ordered index lets us detect those writes without loading payloads.
+    row = db.execute('SELECT item_count,payload_bytes FROM aggregate_progress '
+                     'WHERE namespace=? AND key=? AND deadline=?', (*scope, deadline)).fetchone()
+    last = db.execute('SELECT position FROM aggregate_items WHERE namespace=? AND key=? '
+                      'ORDER BY position DESC LIMIT 1', scope).fetchone()
+    if not last:
+        return 0, 0
+    if row and row[0] == last[0] + 1:
+        return row
+    size = 'octet_length(payload)' if shared else 'length(CAST(payload AS BLOB))'
+    return db.execute(f'SELECT COUNT(*),COALESCE(SUM({size}),0) FROM aggregate_items '
+                      'WHERE namespace=? AND key=?', scope).fetchone()
+
+
 def _operate(operation, config, payload):
     namespace = str(config.get('namespace') or 'default').strip()
     if not namespace or len(namespace) > 200: raise ValueError('A namespace of at most 200 characters is required')
     if operation == 'split_records':
         if not isinstance(payload, list): raise ValueError('Split Records requires an array')
-        size = int(config.get('batchSize') or 100)
+        size = _number(config, 'batchSize', 100, whole=True)
         if not 1 <= size <= 10000: raise ValueError('Batch size must be between 1 and 10000')
         return {'batches': [payload[index:index + size] for index in range(0, len(payload), size)], 'count': len(payload)}
-    key = str(config.get('messageKey') or config.get('correlationKey') or '').strip()
+    message_key = _identifier(config.get('messageKey'))
+    correlation_key = _identifier(config.get('correlationKey'))
+    key = (correlation_key or message_key) if operation == 'aggregate_messages' else (message_key or correlation_key)
     if operation != 'replay_messages' and (not key or len(key) > 512): raise ValueError('A message/correlation key of at most 512 characters is required')
     db, shared = _connection(config)
     try:
@@ -110,14 +152,14 @@ def _operate(operation, config, payload):
             db.execute('BEGIN IMMEDIATE')
             now = time.time()
         def capacity(body):
-            maximum = int(config.get('maxStateSizeMb') or 256) * 1024 * 1024
+            maximum = _number(config, 'maxStateSizeMb', 256, whole=True) * 1024 * 1024
             if shared:
                 used = db.execute("SELECT (SELECT COALESCE(SUM(octet_length(payload) + octet_length(error) + 256),0) FROM messages) + (SELECT COALESCE(SUM(octet_length(payload) + 256),0) FROM aggregate_items) + (SELECT COUNT(*) * 256 FROM aggregates)").fetchone()[0]
             else:
                 used = (db.execute('PRAGMA page_count').fetchone()[0] - db.execute('PRAGMA freelist_count').fetchone()[0]) * db.execute('PRAGMA page_size').fetchone()[0]
             if maximum < 1024 * 1024 or used + len(body.encode()) > maximum: raise ValueError('Durable message state capacity exceeded; purge expired completed records or increase the limit')
         if operation == 'deduplicate':
-            lease = float(config.get('leaseSeconds') or 300)
+            lease = _number(config, 'leaseSeconds', 300)
             if not 1 <= lease <= 86400: raise ValueError('Lease must be between 1 and 86400 seconds')
             existing = db.execute('SELECT status,expires FROM messages WHERE namespace=? AND key=?', (namespace, key)).fetchone()
             # Failed claims require deliberate replay; completed keys stay fenced
@@ -135,7 +177,7 @@ def _operate(operation, config, payload):
             if action not in ('complete', 'fail'): raise ValueError('Receipt action must be complete or fail')
             existing = db.execute('SELECT token,status,expires FROM messages WHERE namespace=? AND key=?', (namespace, key)).fetchone()
             if not existing or not token or existing[0] != token or existing[1] != 'processing' or existing[2] <= now: raise ValueError('Claim token is missing, stale or expired')
-            retention = float(config.get('retentionSeconds') or 604800)
+            retention = _number(config, 'retentionSeconds', 604800)
             if retention < 1 or retention > 31536000: raise ValueError('Retention must be between 1 second and one year')
             status = 'completed' if action == 'complete' else 'failed'
             error = str(config.get('error') or '')[:4000]
@@ -146,21 +188,26 @@ def _operate(operation, config, payload):
             if action not in ('list', 'requeue', 'requeue_one', 'purge'): raise ValueError('Replay action must be list, requeue or purge')
             purged = 0
             if action == 'purge':
-                retention = float(config.get('retentionSeconds') or 604800)
+                retention = _number(config, 'retentionSeconds', 604800)
                 if retention < 1: raise ValueError('Retention must be positive')
                 purged = db.execute("DELETE FROM messages WHERE namespace=? AND status='completed' AND expires<=?", (namespace, now)).rowcount
-                expired = db.execute("SELECT key FROM aggregates WHERE namespace=? AND status='completed' AND deadline<=?", (namespace, now - retention)).fetchall()
-                for (group_key,) in expired:
-                    db.execute('DELETE FROM aggregate_items WHERE namespace=? AND key=?', (namespace, group_key))
-                    db.execute('DELETE FROM aggregates WHERE namespace=? AND key=?', (namespace, group_key))
-                purged += len(expired)
+                # Legacy completed groups only recorded their timeout deadline.
+                expired = ("SELECT a.key FROM aggregates a LEFT JOIN aggregate_progress p "
+                           "ON p.namespace=a.namespace AND p.key=a.key AND p.deadline=a.deadline "
+                           "WHERE a.namespace=? AND a.status='completed' AND COALESCE(p.completed_at,a.deadline)<=?")
+                params = (namespace, namespace, now - retention)
+                db.execute(f'DELETE FROM aggregate_items WHERE namespace=? AND key IN ({expired})', params)
+                purged += db.execute(f'DELETE FROM aggregates WHERE namespace=? AND key IN ({expired})', params).rowcount
+                db.execute('DELETE FROM aggregate_progress WHERE namespace=? AND NOT EXISTS '
+                           '(SELECT 1 FROM aggregates a WHERE a.namespace=aggregate_progress.namespace '
+                           'AND a.key=aggregate_progress.key)', (namespace,))
             if action in ('requeue', 'requeue_one'):
                 if not key: raise ValueError('Requeue requires a message key')
                 changed = db.execute("UPDATE messages SET status='ready',token='',expires=0,updated=? WHERE namespace=? AND key=? AND (status='failed' OR status='processing' AND expires<=?)", (now, namespace, key, now)).rowcount
                 if not changed: raise ValueError('Only failed or expired processing messages can be requeued')
-            limit = int(config.get('limit') or 100)
+            limit = _number(config, 'limit', 100, whole=True)
             if not 1 <= limit <= 500: raise ValueError('Replay limit must be between 1 and 500')
-            metadata_only = config.get('metadataOnly') is True
+            metadata_only = retry_boolean(config.get('metadataOnly'))
             columns = 'key,status,NULL,NULL' if metadata_only else 'key,status,payload,error'
             if action == 'requeue_one':
                 rows = db.execute(f"SELECT {columns} FROM messages WHERE namespace=? AND key=?", (namespace, key)).fetchall()
@@ -172,11 +219,23 @@ def _operate(operation, config, payload):
         elif operation == 'aggregate_messages':
             action = str(config.get('action') or 'append')
             if action not in ('append', 'flush'): raise ValueError('Aggregate action must be append or flush')
-            expected = int(config.get('expectedCount') or 1)
-            maximum = int(config.get('maxGroupItems') or 1000)
-            timeout = float(config.get('timeoutSeconds') or 300)
-            if not 1 <= expected <= maximum <= 10000 or not 1 <= timeout <= 86400: raise ValueError('Invalid aggregate count, capacity or timeout')
             group = db.execute('SELECT status,deadline,expected,max_items FROM aggregates WHERE namespace=? AND key=?', (namespace, key)).fetchone()
+            legacy_correlation = None
+            if group is None and message_key and message_key != key:
+                # Previously both keys selected messageKey. Keep the old cursor
+                # for that flow only. Do not alias newly created groups.
+                group = db.execute('SELECT a.status,a.deadline,a.expected,a.max_items FROM aggregates a '
+                                   'LEFT JOIN aggregate_progress p ON p.namespace=a.namespace AND p.key=a.key '
+                                   'AND p.deadline=a.deadline WHERE a.namespace=? AND a.key=? '
+                                   'AND (p.key IS NULL OR p.legacy_correlation=?)',
+                                   (namespace, message_key, key)).fetchone()
+                if group:
+                    legacy_correlation, key = key, message_key
+            flushing = action == 'flush' and group is not None
+            expected = _number(config, 'expectedCount', group[2] if flushing else 1, whole=True)
+            maximum = _number(config, 'maxGroupItems', group[3] if flushing else 1000, whole=True)
+            timeout = _number(config, 'timeoutSeconds', 300)
+            if not 1 <= expected <= maximum <= 10000 or not 1 <= timeout <= 86400: raise ValueError('Invalid aggregate count, capacity or timeout')
             if group is None:
                 if action == 'flush': raise ValueError('No aggregate exists for this correlation key')
                 capacity('{}')
@@ -185,21 +244,27 @@ def _operate(operation, config, payload):
             status, deadline, stored_expected, stored_maximum = group
             timed_out = now >= deadline
             if expected != stored_expected or maximum != stored_maximum: raise ValueError('Aggregate completion settings changed within the same group')
-            duplicate = False
+            count, group_bytes = _aggregate_size(db, shared, (namespace, key), deadline)
+            duplicate = appended = False
             if action == 'append' and status == 'pending' and not timed_out:
-                message_id = str(config.get('messageId') or '').strip()
+                message_id = _identifier(config.get('messageId'))
                 if not message_id or len(message_id) > 512: raise ValueError('Aggregate requires a stable message ID of at most 512 characters')
-                count = db.execute('SELECT COUNT(*) FROM aggregate_items WHERE namespace=? AND key=?', (namespace, key)).fetchone()[0]
                 duplicate = db.execute('SELECT 1 FROM aggregate_items WHERE namespace=? AND key=? AND message_id=?', (namespace, key, message_id)).fetchone() is not None
                 if not duplicate:
                     if count >= stored_maximum: raise ValueError('Aggregate group capacity exceeded')
                     body = _encode(payload); capacity(body)
-                    byte_length = 'octet_length(payload)' if shared else 'length(CAST(payload AS BLOB))'
-                    group_bytes = db.execute(f'SELECT COALESCE(SUM({byte_length}),0) FROM aggregate_items WHERE namespace=? AND key=?', (namespace, key)).fetchone()[0]
-                    if group_bytes + len(body.encode()) > 64 * 1024 * 1024: raise ValueError('Aggregate group exceeds 64 MB')
+                    group_bytes += len(body.encode())
+                    if group_bytes > 64 * 1024 * 1024: raise ValueError('Aggregate group exceeds 64 MB')
                     db.execute('INSERT INTO aggregate_items VALUES (?,?,?,?,?)', (namespace, key, message_id, body, count))
-            count = db.execute('SELECT COUNT(*) FROM aggregate_items WHERE namespace=? AND key=?', (namespace, key)).fetchone()[0]
+                    count += 1
+                    appended = True
             ready = status == 'pending' and (count >= stored_expected or action == 'flush' and timed_out)
+            if appended or ready:
+                db.execute('INSERT INTO aggregate_progress VALUES (?,?,?,?,?,?,?) ON CONFLICT(namespace,key) '
+                           'DO UPDATE SET deadline=excluded.deadline,item_count=excluded.item_count,'
+                           'payload_bytes=excluded.payload_bytes,completed_at=excluded.completed_at,'
+                           'legacy_correlation=COALESCE(excluded.legacy_correlation,aggregate_progress.legacy_correlation)',
+                           (namespace, key, deadline, count, group_bytes, now if ready else None, legacy_correlation))
             # Partial timeout delivery is explicit; later duplicates do not emit again.
             records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM aggregate_items WHERE namespace=? AND key=? ORDER BY position', (namespace, key))] if ready else []
             if ready: db.execute("UPDATE aggregates SET status='completed' WHERE namespace=? AND key=?", (namespace, key))

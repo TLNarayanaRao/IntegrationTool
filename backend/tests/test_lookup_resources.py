@@ -129,27 +129,32 @@ class LookupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ambiguous'):
             apply_function('reverseLookup',1,['A'],lookup_tables={'A':{'a':1,'b':1}})
 
-    def test_library_table_only(self):
+    def test_saved_snapshot_migrates_once_without_overwriting_existing_tables(self):
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
-        owner = Project(id='source',name='Source',lookup_tables={'Codes':{'*':{'A':'published'}}})
-        release = libs.publish(owner,'common','Common','1.0.0','',{'lookup_tables':['Codes']})
-        release = libs.read_archive(libs.archive_bytes(release))
-        pin = LibraryPin(alias='common',library=release.model_dump(),sha256=libs.digest(release))
         parity = PythonMapperParityTests()
-        data = parity.project(input_mappings={'result.name':'requireLookup("A", "common:Codes")'})
-        project = libs.pinned_project(Project.model_validate(data), [pin])
-        parity.assert_studio(project.model_dump(), {}, {'name':'published'})
-        parity.assert_exports(project.model_dump(), {}, {'name':'published'}, test_zip=True)
-        self.assertFalse(libs.pinned_project(project, []).library_lookup_tables)
+        data = parity.project(input_mappings={'result.name':'requireLookup("A", "common:Codes")',
+                                             'result.local':'requireLookup("A", "Codes")'})
+        data['lookup_tables'] = {'Codes':{'*':{'A':'project'}}}
+        data['library_lookup_tables'] = {'common:Codes':{'*':{'A':'previous'}}}
+        project = Project.model_validate(data)
+        self.assertNotIn('library_lookup_tables', project.model_dump())
+        self.assertEqual(set(project.lookup_tables), {'common.Codes', 'Codes'})
+        parity.assert_studio(project.model_dump(), {}, {'name':'previous','local':'project'})
+        parity.assert_exports(project.model_dump(), {}, {'name':'previous','local':'project'}, test_zip=True)
+        del project.lookup_tables['common.Codes']
+        self.assertEqual(set(Project.model_validate(project.model_dump()).lookup_tables), {'Codes'})
 
-    def test_library_subtask_uses_its_own_codes(self):
+    def test_library_subtask_uses_consuming_project_codes(self):
         from backend.tests.test_python_mapper_parity import PythonMapperParityTests
         parity = PythonMapperParityTests()
         source = parity.project(input_mappings={'result.name':'requireLookup(${input.code}, "Codes")'})
         source['tasks'][0].update(kind='subtask', id='translate')
         source['lookup_tables'] = {'Codes':{'*':{'A':'library'}}}
         release = libs.publish(Project.model_validate(source),'common','Common','1.0.0','',
-                               {'tasks':['translate'],'lookup_tables':['Codes']})
+                               {'tasks':['translate']})
+        release = libs.read_archive(libs.archive_bytes(release))
+        self.assertNotIn('lookup_tables', release.model_dump())
+        self.assertNotIn('lookup_tables', libs.summary(release)['exports'])
         pin = LibraryPin(alias='common',library=release.model_dump(),sha256=libs.digest(release))
         consumer = parity.project(input_mappings={'result.library':'${last.name}',
                                                    'result.owner':'requireLookup(${input.code}, "Codes")'})
@@ -161,8 +166,108 @@ class LookupTests(unittest.TestCase):
         project = libs.pinned_project(Project.model_validate(consumer),[pin])
         for identity in ['consumer-one','consumer-two']:
             project.id=identity
-            parity.assert_studio(project.model_dump(), {'code':'A'}, {'owner':'owner','library':'library'})
-        parity.assert_exports(project.model_dump(), {'code':'A'}, {'owner':'owner','library':'library'}, test_zip=True)
+            project.lookup_tables['Codes']['local'] = {'A':identity}
+            expected = {'owner': identity, 'library': identity}
+            parity.assert_studio(project.model_dump(), {'code':'A'}, expected)
+            parity.assert_exports(project.model_dump(), {'code':'A'}, expected, test_zip=True)
+        self.assertEqual(libs.pinned_project(project, []).lookup_tables, project.lookup_tables)
+
+    def test_migration_preserves_boolean_and_numeric_collisions(self):
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+        parity = PythonMapperParityTests()
+        data = parity.project(input_mappings={'result.old': 'requireLookup("X", "old:Codes")',
+                                              'result.current': 'requireLookup("X", "Codes")'})
+        data.update(lookup_tables={'Codes': {'*': {'X': False}}, 'old.Codes': {'*': {'X': True}}},
+                    library_lookup_tables={'old:Codes': {'*': {'X': 0}}})
+        model = Project.model_validate(data)
+        self.assertIs(model.lookup_tables['Codes']['*']['X'], False)
+        self.assertIs(model.lookup_tables['old.Codes']['*']['X'], True)
+        self.assertIs(type(model.lookup_tables['old.Codes.2']['*']['X']), int)
+        self.assertIn('old.Codes.2', model.tasks[0].activities[-1].config['inputMappings']['result.old'])
+        parity.assert_studio(model.model_dump(), {}, {'old':0, 'current':False})
+        parity.assert_exports(model.model_dump(), {}, {'old':0, 'current':False}, test_zip=True)
+
+    def test_library_and_caller_share_snapshot_in_debug_and_engine(self):
+        import asyncio
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.debugger import DebugManager
+        from app.raw_python import engine_python_files
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+        parity = PythonMapperParityTests()
+        source = parity.project(input_mappings={'result.label':'requireLookup("A", "Codes")'})
+        source['tasks'][0].update(kind='subtask', id='translate')
+        release = libs.publish(Project.model_validate(source), 'codes', 'Codes', '1.0.0', '', {'tasks':['translate']})
+        pin = LibraryPin(alias='ref', library=release.model_dump(), sha256=libs.digest(release))
+        data = parity.project(input_mappings={'result.child':'${last.label}', 'result.parent':'requireLookup("A", "Codes")'})
+        task = data['tasks'][0]
+        task['activities'].insert(1, dict(id='Call', name='Call', type='call_task',
+            config={'taskId':libs.asset_id('ref','translate'), 'inputMappings':{'payload':'${input}'}}))
+        task['transitions'] = [dict(id='a',source='Start',target='Call'),dict(id='b',source='Call',target='End')]
+        data['lookup_tables'] = {'Codes':{'*':{'A':'base'}}}
+        project = libs.pinned_project(Project.model_validate(data), [pin])
+
+        def update(label):
+            temporary = path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(dict(applicationId=project.id, environment='local',
+                                                 tables={'Codes':{'A':label}})))
+            temporary.replace(path)
+
+        async def debug():
+            manager = DebugManager(WorkflowRuntime())
+            session = manager.start(project, 'main', {}, {}, {}, [])['sessionId']
+            update('after')
+            view = await manager.action(session, 'continue')
+            self.assertEqual(view['output'], {'child':'before','parent':'before'})
+            listener = project.model_copy(deep=True)
+            listener.tasks[0].activities[0].type = 'timer'
+            listener.tasks[0].activities[0].config = {'operation':'schedule'}
+            session = manager.start(listener, 'main', {}, {}, {}, [])['sessionId']
+            for label in ('first', 'second'):
+                update(label)
+                view = await manager.trigger_event(session, {})
+                self.assertEqual(view['output'], {'child':label,'parent':label})
+            await manager.stop(session)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'overlay.json'
+            with patch.dict(os.environ, {'MINA_LOOKUP_FILE':str(path), 'MINA_DEPLOYMENT_ID':''}):
+                update('before')
+                asyncio.run(debug())
+                parity.assert_studio(project.model_dump(), {}, {'child':'second','parent':'second'})
+                parity.assert_exports(project.model_dump(), {}, {'child':'second','parent':'second'}, test_zip=True)
+        project.lookup_tables.clear()
+        failed = asyncio.run(WorkflowRuntime().run(project.tasks[0], {}, project=project))
+        self.assertEqual(failed.status, 'failed')
+        self.assertIn('Lookup Tables', str(failed.logs))
+        self.assertNotIn('requireLookup(', str(failed.logs))
+        parity.exported_result(engine_python_files, project.model_dump(), {}, error='Lookup Tables')
+
+    def test_handled_library_failure_does_not_reuse_previous_return(self):
+        from backend.tests.test_python_mapper_parity import PythonMapperParityTests
+        parity = PythonMapperParityTests()
+        source = parity.project(input_mappings={'result.label':'requireLookup(${input.code}, "Codes")'})
+        source['tasks'][0].update(kind='subtask', id='translate')
+        release = libs.publish(Project.model_validate(source), 'codes', 'Codes', '1.0.0', '', {'tasks':['translate']})
+        pin = LibraryPin(alias='ref', library=release.model_dump(), sha256=libs.digest(release))
+        target = libs.asset_id('ref', 'translate')
+        data = parity.project(input_mappings={'result.first':'${activities.First.output.label}',
+                                              'result.stale':'${tasks.' + target + '.output.label}'})
+        task = data['tasks'][0]
+        task['activities'][1:1] = [
+            dict(id=name, name=name, type='call_task', config={'taskId':target,
+                'inputMappings':{'payload.code':json.dumps(code)}})
+            for name, code in [('First','A'), ('Second','missing')]]
+        task['transitions'] = [dict(id='a',source='Start',target='First'),
+                               dict(id='b',source='First',target='Second'),
+                               dict(id='c',source='Second',target='End',type='error')]
+        data['lookup_tables'] = {'Codes':{'*':{'A':'first'}}}
+        project = libs.pinned_project(Project.model_validate(data), [pin]).model_dump()
+        expected = {'first':'first', 'stale':''}
+        parity.assert_studio(project, {}, expected, pause_on_error=False)
+        parity.assert_exports(project, {}, expected, test_zip=True)
 
     def test_files(self):
         rows = {'001':0,'US':False,'CA':'Canada','=X':'=1+1','weird,code':{'a':True},'empty':''}

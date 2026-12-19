@@ -254,7 +254,7 @@ class AmqpJdbcExcelCommandTests(unittest.TestCase):
         dead.config["settlementToken"] = message["settlementToken"]
         result = asyncio.run(runtime.execute(dead, self.context(resources)))
         self.assertEqual(result["status"], "Success")
-        self.assertEqual(len(runtime.messages["amqp:orders:$deadletter"]), 1)
+        self.assertEqual(len(runtime.messages["amqp:amqp:orders:$deadletter"]), 1)
 
     def test_external_command_captures_and_splits_output(self):
         runtime = WorkflowRuntime()

@@ -305,7 +305,11 @@ paths:
         self.assertIn('resources.http.config.policyRedisUrl',exported['deployment/secrets.required.json'].decode())
 
 class TransportProductionTests(unittest.TestCase):
-    def tearDown(self):transport.close_clients();policy._CIRCUITS.clear();policy._JWKS.clear()
+    def setUp(self):
+        self.clock = 100
+        self.enterContext(patch.object(policy, '_HTTP_CIRCUITS', policy.ActivityCircuits(clock=lambda: self.clock)))
+
+    def tearDown(self):transport.close_clients();policy._JWKS.clear()
     def client(self,handler):
         client=httpx.Client(transport=httpx.MockTransport(handler));client._mina_route_limit=2;client._mina_routes={};client._mina_lock=__import__('threading').Lock();return client
 
@@ -383,10 +387,14 @@ class TransportProductionTests(unittest.TestCase):
         key=policy.circuit_enter(cfg,'host');policy.circuit_result(cfg,key,True)
         policy.circuit_result(cfg,policy.circuit_enter(cfg,'host'),True)
         with self.assertRaises(transport.HTTPFault):policy.circuit_enter(cfg,'host')
-        policy._CIRCUITS[key]['until']=time.monotonic()-1
-        self.assertEqual(policy.circuit_enter(cfg,'host'),key)
+        self.clock += 30
+        probe = policy.circuit_enter(cfg, 'host')
+        self.assertTrue(probe.ticket.probe)
         with self.assertRaises(transport.HTTPFault):policy.circuit_enter(cfg,'host')
-        policy.circuit_result(cfg,key,False);self.assertEqual(policy.circuit_enter(cfg,'host'),key)
+        policy.circuit_result(cfg,probe,False)
+        normal = policy.circuit_enter(cfg, 'host')
+        self.assertFalse(normal.ticket.probe)
+        policy.circuit_result(cfg, normal, False)
 
     def test_jwks_verification_rotation_and_algorithm_rejection(self):
         import jwt

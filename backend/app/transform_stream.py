@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 from .data_formats import DataFormats, xml_from_value
 from .file_batches import Source, iter_xml_records
 from .retry_policy import retry_boolean
+from .script_transform import csv_objects
 
 
 def invalid_constant(value):
@@ -84,21 +85,17 @@ def records(path, format, maximum, selector='', check=None):
                 def __init__(self): self.size = 0
                 def __iter__(self): return self
                 def __next__(self):
+                    if check is not None:
+                        check()
                     line = source.readline(maximum + 1)
                     if not line: raise StopIteration
                     self.size += len(line.encode('utf-8'))
                     if self.size > maximum: raise ValueError('CSV record exceeds stream record limit')
                     return line
             lines = Lines()
-            reader = csv.DictReader(lines, strict=True)
-            reader.fieldnames
-            if reader.fieldnames and len(set(reader.fieldnames)) != len(reader.fieldnames): raise ValueError('Duplicate CSV input headers')
-            lines.size = 0
-            for item in reader:
+            def reset_record():
                 lines.size = 0
-                if None in item or any(value is None for value in item.values()):
-                    raise ValueError('CSV record field count does not match its header')
-                yield item
+            yield from csv_objects(lines, reset_record)
         elif format == 'jsonl':
             while True:
                 line = source.readline(maximum + 1)

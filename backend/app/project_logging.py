@@ -1,6 +1,7 @@
 """Persistent, per-project runtime logging with bounded automatic rollover."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -39,7 +40,8 @@ class ProjectLogHandler(RotatingFileHandler):
         self.flush()
 
 
-_handlers: dict[tuple[str, str], ProjectLogHandler] = {}
+_handlers: dict[tuple[str, Path], ProjectLogHandler] = {}
+_MAX_HANDLERS = 128
 
 
 def log_settings() -> tuple[int, int]:
@@ -56,10 +58,14 @@ def _log_component(project_id: str, project_name: str = "") -> str:
     the folder and filename an operator sees after renaming an application.
     """
     candidate = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(project_name or project_id)).strip(".-")
-    return safe_component(candidate or project_id)
+    try:
+        return safe_component(candidate or project_id)
+    except ValueError:
+        # A valid display name may be a Windows device name (e.g. AUX).
+        return safe_component("Project-" + candidate)
 
 
-def project_log_path(project_id: str, project_name: str = "", configured_directory: str = "") -> Path:
+def _base_path(project_id: str, project_name: str = "", configured_directory: str = "") -> Path:
     configured = os.path.expandvars(str(configured_directory or "").strip())
     root = Path(configured or os.getenv("MINA_RUNTIME_LOG_DIR", DATA_DIR / "logs")).expanduser()
     if not root.is_absolute():
@@ -72,14 +78,67 @@ def project_log_path(project_id: str, project_name: str = "", configured_directo
     return target
 
 
+def _owner_key(identity: str) -> str:
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _select_path(base: Path, project_id: str, *, claim=False) -> Path:
+    # Keep the existing display-name path for its first owner. Only a
+    # collision needs a suffix. Persist the choice across rollover/restart.
+    key = _owner_key(project_id)
+    marker = base.parent / ".mina-log-owner"
+    try:
+        with marker.open("rb") as file:
+            owner = file.read(65)
+    except FileNotFoundError:
+        owner = key.encode("ascii")
+        if base.is_file():
+            with base.open("rb") as file:
+                match = re.match(rb'\s*\{\s*"projectId"\s*:\s*"([A-Za-z0-9_.-]+)"', file.read(4096))
+            if match:
+                owner = _owner_key(match[1].decode("ascii")).encode("ascii")
+        if claim:
+            try:
+                with marker.open("xb") as file:
+                    file.write(owner + (b"L" if base.exists() else b""))
+            except FileExistsError:
+                with marker.open("rb") as file:
+                    owner = file.read(65)
+    if owner[:64] == key.encode("ascii"):
+        return base
+    target = base.with_suffix(f".{key[:24]}.log")
+    if target.resolve().parent != base.parent:
+        raise ValueError("Invalid project log path")
+    return target
+
+
+def _may_have_legacy_records(base: Path) -> bool:
+    try:
+        with (base.parent / ".mina-log-owner").open("rb") as marker:
+            return marker.read(65).endswith(b"L")
+    except FileNotFoundError:
+        return True
+
+
+def project_log_path(project_id: str, project_name: str = "", configured_directory: str = "") -> Path:
+    base = _base_path(project_id, project_name, configured_directory)
+    with _lock:
+        handler = _handlers.get((project_id, base))
+        return Path(handler.baseFilename) if handler else _select_path(base, project_id)
+
+
 def _handler(project_id: str, project_name: str = "", configured_directory: str = "") -> ProjectLogHandler:
     with _lock:
-        path = project_log_path(project_id, project_name, configured_directory)
-        cache_key = (project_id, str(path))
-        existing = _handlers.get(cache_key)
+        base = _base_path(project_id, project_name, configured_directory)
+        cache_key = (project_id, base)
+        existing = _handlers.pop(cache_key, None)
         if existing:
+            _handlers[cache_key] = existing
             return existing
-        path.parent.mkdir(parents=True, exist_ok=True)
+        base.parent.mkdir(parents=True, exist_ok=True)
+        path = _select_path(base, project_id, claim=True)
+        if len(_handlers) >= _MAX_HANDLERS:
+            _handlers.pop(next(iter(_handlers))).close()
         max_bytes, backups = log_settings()
         handler = ProjectLogHandler(path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8", delay=True)
         _handlers[cache_key] = handler
@@ -90,8 +149,14 @@ def append_project_logs(project_id: str, project_name: str, entries: list[dict],
     if not entries:
         return
     diagnostics.observe_logs(entries)
-    lines = [json.dumps({"projectId": project_id, "project": project_name, **entry},
-                        ensure_ascii=False, default=str, separators=(",", ":")) for entry in entries]
+    lines = []
+    for entry in entries:
+        # Keep identity first for legacy ownership detection and authoritative
+        # even when an activity supplies metadata with the same keys.
+        record = {"projectId": project_id, "project": project_name, **entry}
+        if "projectId" in entry or "project" in entry:
+            record.update(projectId=project_id, project=project_name)
+        lines.append(json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":")))
     with _lock:
         handler = _handler(project_id, project_name, configured_directory)
         try:
@@ -111,27 +176,67 @@ def close_project_log_handlers(project_id: str | None = None) -> None:
                 _handlers.pop(key).close()
 
 
+def _reverse_lines(stream):
+    """Split on real newlines only. Decode UTF-8 after assembling whole records."""
+    stream.seek(0, os.SEEK_END)
+    end = stream.tell()
+    fragments = []
+    while end:
+        start = max(0, end - 65536)
+        stream.seek(start)
+        parts = stream.read(end - start).split(b'\n')
+        end = start
+        fragments.append(parts.pop())
+        if not parts:
+            continue
+        yield b''.join(reversed(fragments))
+        fragments = [parts[0]]
+        yield from reversed(parts[1:])
+    if fragments:
+        yield b''.join(reversed(fragments))
+
+
 def read_project_logs(project_id: str, project_name: str = "", limit: int = 1000, configured_directory: str = "") -> list[dict]:
-    """Read the newest records across the active log and its rolled archives."""
+    """Stop at the requested number of matching records, newest files first."""
+    base = _base_path(project_id, project_name, configured_directory)
     path = project_log_path(project_id, project_name, configured_directory)
     _, backups = log_settings()
-    paths = [path.with_name(f"{path.name}.{index}") for index in range(backups, 0, -1)] + [path]
-    entries: list[dict] = []
-    for candidate in paths:
-        if not candidate.exists():
-            continue
-        try:
-            for line in candidate.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    entries.append({"level": "INFO", "kind": "system", "message": line})
-        except OSError:
-            continue
-    return entries[-max(1, min(limit, 10000)):]
+    count = max(1, min(limit, 10000))
+    entries = []
+    # Pre-isolation files may contain records from both projects.
+    sources = [path]
+    if path != base and _may_have_legacy_records(base):
+        sources.append(base)
+    for source in sources:
+        for index in range(backups + 1):
+            candidate = source if not index else source.with_name(f"{source.name}.{index}")
+            try:
+                with candidate.open("rb") as stream:
+                    for raw in _reverse_lines(stream):
+                        if not raw:
+                            continue
+                        line = raw.rstrip(b'\r').decode("utf-8", errors="replace")
+                        try:
+                            row = json.loads(line)
+                        except json.JSONDecodeError:
+                            row = {"level": "INFO", "kind": "system", "message": line}
+                        if not isinstance(row, dict):
+                            continue
+                        if row.get("projectId", project_id if source == path else None) != project_id:
+                            continue
+                        entries.append(row)
+                        if len(entries) == count:
+                            return entries[::-1]
+            except OSError:
+                continue
+    return entries[::-1]
 
 
 def project_log_info(project_id: str, project_name: str = "", configured_directory: str = "") -> dict:
     path = project_log_path(project_id, project_name, configured_directory)
     max_bytes, backups = log_settings()
-    return {"path": str(path), "sizeBytes": path.stat().st_size if path.exists() else 0, "maxBytes": max_bytes, "backupCount": backups}
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        size = 0  # Rollover may replace the file during an info request.
+    return {"path": str(path), "sizeBytes": size, "maxBytes": max_bytes, "backupCount": backups}

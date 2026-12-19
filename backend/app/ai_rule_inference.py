@@ -78,30 +78,63 @@ def _clause(text):
         operator = {'positive': '>', 'negative': '<', 'non-positive': '<=', 'non-negative': '>='}[test]
         return f'{field} {operator} 0'
     if match := COMPARE.fullmatch(text):
-        return f"{_path(match['field'])} {COMPARISONS[match['op'].lower()]} {json.dumps(_value(match['value']), ensure_ascii=False)}"
+        # Natural phrasing can repeat the field noun after an unquoted value.
+        # Preserve quoted text exactly and never discard unrelated words.
+        raw = match['value']
+        words = raw.split()
+        noun = re.split(r'[._ -]|(?<=[a-z])(?=[A-Z])', match['field'].strip('`'))[-1]
+        if len(words) == 2 and words[1].casefold() == noun.casefold() and not re.fullmatch(QUOTED, raw):
+            raw = words[0]
+        return f"{_path(match['field'])} {COMPARISONS[match['op'].lower()]} {json.dumps(_value(raw), ensure_ascii=False)}"
     raise ValueError('Use a field comparison such as “status is CANCELLED” or “amount is at most zero”.')
 
 
 _ITEM = r'(?:(?:this|that|the|entire|whole|incoming|input)\s+)*(?:request|message|order|record|document|transaction)s?'
-_PROCESS = rf'process\s+{_ITEM}'
-_FILTER = rf'(?:skip|drop|discard|filter(?: out)?|ignore)\s+{_ITEM}'
+_PROCESS = rf'process\s+(?:{_ITEM}|it)'
+_FILTER = rf'(?:skip|drop|discard|filter(?: out)?|ignore|do not process)\s+(?:{_ITEM}|it)'
+
+
+_REJECT = rf'reject(?:\s+(?:{_ITEM}|it))?'
+
+
+# Collapse equivalent absence tests before splitting boolean clauses.
+# Quoted text is a literal, even if it contains one of these phrases.
+_ABSENCE = re.compile(
+    rf'{QUOTED}|\bis\s+(?:missing|null|empty)\s+or\s+(?:missing|null|empty)(?=\s+(?:and|or)\b|$)', re.I)
+
+
+def _condition(text):
+    text = _ABSENCE.sub(lambda m: m[0] if m[0][0] in ("'", '"') else 'is empty', text.strip())
+    return ' '.join(f'{_clause(part.strip())} {join.lower()}'.rstrip() for part, join in _parts(text, JOINS))
 
 
 def infer_rule(sentence):
     sentence = re.sub(r'^(?:\s*[-*]\s+|\s*\d+[.)]\s+)', '', sentence).strip()
-    # A positive branch followed by a filter is a single decision, not an AND.
+    sentence = re.sub(r'\s*[,;]?\s+(?:otherwise|else)\s*,?\s*(?:process|continue processing)\s+(?:it|' + _ITEM + r')$', '', sentence, flags=re.I)
+    if only := re.fullmatch(rf'process\s+(?:it|{_ITEM})\s+only\s+(?:when|if)\s+(.+)', sentence, re.I):
+        condition = _condition(only[1])
+        return 'Filters', f'not ({condition})'
+    # The action on the negative branch determines whether a failed
+    # acceptance condition is a filter or a validation failure.
     pair = re.fullmatch(
-        rf'(?:(?:if|when)\s+)?(.+?)\s*,?\s+then\s+{_PROCESS}\s*[,;]?\s*(?:and\s+)?'
-        rf'(?:(?:else|otherwise)\s*[,]?\s*|(?:(?:if|when)\s+)?(.+?)\s*,?\s+then\s+){_FILTER}', sentence, re.I)
+        rf'(?:(?:if|when)\s+)?(.+?)(?:\s*,?\s+then\s+|,\s*){_PROCESS}\s*[,;]?\s*(?:and\s+)?'
+        rf'(?:(?:else|otherwise)\s*[,]?\s*|(?:(?:if|when)\s+)?(.+?)\s*,?\s+then\s+)'
+        rf'(?P<action>{_FILTER}|{_REJECT})', sentence, re.I)
     if pair:
-        accepted = _clause(pair[1].strip())
+        stage = 'Validations' if pair['action'].lower().startswith('reject') else 'Filters'
         if not pair[2]:
-            return 'Filters', f'not ({accepted})'
+            return stage, f'not ({_condition(pair[1])})'
+        accepted = _clause(pair[1].strip())
         rejected = _clause(pair[2].strip())
         if not any(accepted.replace(f' {op} ', f' {inverse} ', 1) == rejected and f' {op} ' in accepted
                    for op, inverse in (('=', '!='), ('!=', '='), ('>', '<='), ('<', '>='), ('>=', '<'), ('<=', '>'))):
             raise ValueError('The process and filter conditions must be opposites. Specify a single Filter when rule.')
-        return 'Filters', rejected
+        return stage, rejected
+    reject = re.fullmatch(
+        rf'(?:if|when)\s+(.+?)\s*,?\s+(?:then\s+)?{_REJECT}'
+        r'(?:\s+and\s+(?:end|stop|terminate)\s+(?:(?:the|this)\s+)?(?:flow|process|processing))?', sentence, re.I)
+    if reject:
+        return 'Validations', _condition(reject[1])
     # Accept condition-first instructions, including compact workbook notation.
     condition_first = re.fullmatch(
         rf'(?:(?:if|when)\s+)?(.+?)\s*,?\s+(?:then\s+)?{_FILTER}'
@@ -140,7 +173,7 @@ def infer_rule(sentence):
         body = body[subject.end():]
         if stage == 'Filters':
             body = re.sub(r'^any\s+(?=[\w@-]+\.)', '', body, flags=re.I)
-    condition = ' '.join(f'{_clause(text.strip())} {join}'.rstrip() for text, join in _parts(body, JOINS))
+    condition = _condition(body)
     return stage, f'not ({condition})' if invert else condition
 
 
@@ -148,6 +181,10 @@ def infer_line(line, number):
     from .ai_build_stages import compile_condition
 
     remaining, rules = [], []
+    # Separate a conditional sentence from neighbouring broker instructions.
+    if re.search(_FILTER, line, re.I):
+        line = re.sub(rf'{QUOTED}|(?:,\s*(?=(?:(?:if|when)\s+)?[\w.]+\s+is\s+[^,;.!?]+?\bthen\s+{_FILTER})|(?:,\s*|\s+and\s+)(?=(?:use|send|publish)\s+))',
+                  lambda m: m[0] if m[0][0] in ('"', "'") else '. ', line, flags=re.I)
     for text, punctuation in _parts(line, SENTENCES):
         location = f'Requirement line {number} (inferred rule)'
         try:

@@ -2029,6 +2029,27 @@ asyncio.run(main())
         with self.subTest(compiler=compiler.__name__), self.assertRaisesRegex(ValueError, 'string literals require'):
             compiler(project, {'local': []})
 
+    def test_schema_ids_win_over_filename_collisions_in_both_orders(self):
+        from app.data_formats import DataFormats
+        from app.models import Project
+        from app.raw_python import _project_artifact_closure
+        from app.subtask_testing import configured_start_schema
+        valid = dict(id='contract.json', name='selected.json', content='{"type":"object","required":["name"]}')
+        other = dict(id='decoy', name='contract.json', content='{"type":"object","required":["wrong"]}')
+        for schemas in ([valid, other], [other, valid]):
+            project = self.project([dict(target='name', source='"current"')])
+            project['schemas'] = schemas
+            activities = project['tasks'][0]['activities']
+            activities[1]['config']['targetSchemaId'] = valid['id']
+            model = Project.model_validate(project)
+            start = model.tasks[0].activities[0]
+            start.config['interfaceSchemaId'] = valid['id']
+            self.assertEqual(configured_start_schema(model, model.tasks[0], start)[1], valid['name'])
+            self.assertEqual(DataFormats.schema_content(valid['id'], {'project':model}), valid['content'])
+            self.assertEqual([s['id'] for s in _project_artifact_closure(project)[1]], [valid['id']])
+            self.assert_studio(project, {}, {'name':'current'})
+            self.assert_exports(project, {}, {'name':'current'}, test_zip=True)
+
     def test_selected_schema_replaces_stale_cached_contract(self):
         project = self.project([dict(target='name', source='"current"')])
         project['schemas'] = [dict(id='contract', name='contract.json', content=json.dumps({'type': 'object', 'required': ['name'], 'additionalProperties': False, 'properties': {'name': {'type': 'string'}}}))]

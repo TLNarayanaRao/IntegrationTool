@@ -236,6 +236,19 @@ class PlatformExtensionsTests(unittest.TestCase):
             operate('message_receipt', {**config, 'claimToken': accepted['claimToken'], 'action': 'fail'}, None)
             self.assertEqual(operate('replay_messages', {**config, 'action': 'requeue_one'}, None)['messages'][0]['payload'], {'order': 1})
 
+            aggregate = dict(config, correlationKey='order', expectedCount=2)
+            first = operate('aggregate_messages', dict(aggregate, messageId='one'), 'a')
+            self.assertEqual(first['correlationKey'], 'order')
+            self.assertFalse(first['ready'])
+            final = operate('aggregate_messages', dict(aggregate, messageId='two'), 'b')
+            self.assertEqual(final['records'], ['a', 'b'])
+            purge = dict(config, action='purge', retentionSeconds=60)
+            self.assertEqual(operate('replay_messages', purge, None)['purged'], 0)
+            with psycopg.connect(dsn) as db:
+                db.execute('UPDATE mina_message_state.aggregate_progress SET completed_at=0 WHERE namespace=%s', (scope,))
+            self.assertEqual(operate('replay_messages', purge, None)['purged'], 1)
+            self.assertEqual(operate('replay_messages', purge, None)['purged'], 0)
+
             script = Path(__file__).resolve().parents[2] / 'scripts' / 'postgres-cdc.sql'
             with psycopg.connect(dsn) as db:
                 db.execute(script.read_text(encoding='utf-8'))

@@ -1,13 +1,15 @@
 from __future__ import annotations
 import ast, asyncio, copy, hashlib, importlib.util, json, logging, math, os, re, shlex, sqlite3, sys, threading, traceback, uuid
 from datetime import datetime, timezone
+from collections import deque
+from itertools import count
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, Future as ConcurrentFuture
-from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, find_subtask, transport_placeholder_message
+from .models import Activity, GroupDefinition, ProcessDefinition, Project, RunResult, Transition, find_schema, find_subtask, transport_placeholder_message
 from .group_execution import MULTI_ROUTE_GROUPS, ROUTED_GROUPS, iteration_items, partition_routes, scope_fault_action, scope_variables
 from .flow_intake import next_cron_time
 from .mapper import INPUT_OCCURRENCES, activity_group_focus, activity_occurrence_rules, _function_arguments, _relative_path, apply_function, evaluate_condition, get_path, has_linked_xsd, mapping_collection_path, mapping_group_identity, mapping_group_source, mapping_loop_bindings, mapping_source_parent, order_mapping_iterations, resolve_loop_focus, execute_async as execute_mapping_async
@@ -36,13 +38,25 @@ from .variable_state import SharedVariables, access_task_variable, declared_task
 class RuntimeErrorWithLogs(Exception): pass
 _NO_EVENT_OUTPUT = object()
 
+def correlation_for(payload, fallback):
+    if isinstance(payload, dict):
+        for key in ('correlationId', 'correlation_id'):
+            value = payload.get(key)
+            if value not in (None, ''):
+                return str(value)
+    return str(fallback)
+
+
 class WorkflowRuntime(DataFormats):
     def __init__(self):
         self.activity_circuits = ActivityCircuits()
-        self.messages: dict[str, list[dict]] = {}
+        self.messages: dict[str, deque[dict]] = {}
+        self._memory_delivery_order = count()
+        self._kafka_offsets = {}
+        self._pending_receives = set()
         self.acknowledgements: dict[str, dict] = {}
         self.shared_variables = SharedVariables()
-        self.group_locks: dict[str, asyncio.Lock] = {}
+        self.group_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.background_groups: WeakValueDictionary[tuple, asyncio.Semaphore] = WeakValueDictionary()
         self._publisher_lock = threading.Lock()
         self._publishers: dict[str, object] = {}
@@ -66,13 +80,30 @@ class WorkflowRuntime(DataFormats):
         return [dict(activity) for activity in self._active_activity.values() if activity['projectId'] == project_id]
 
     def execution_snapshot(self, project_id: str, task_id: str | None = None) -> dict | None:
-        executions = [value for value in self._active_execution.values()
-                      if value['projectId'] == project_id and (task_id is None or value['taskId'] == task_id)]
-        if not executions: return None
-        logs = [dict(entry) for execution in executions for entry in list(execution['logs'])[-1000:]]
-        logs.sort(key=lambda entry: str(entry.get('time') or ''))
-        return {'status':'running', 'logs':logs[-1000:],
-                'activityOutputs':dict(executions[0]['activities']), 'taskOutputs':dict(executions[0]['tasks'])}
+        # The response has one output tree. Its logs must belong to the same job.
+        for run_id, job in self._active_execution.items():
+            if job['projectId'] != project_id or (task_id is not None and job['taskId'] != task_id):
+                continue
+            tasks = {key: {**state, 'activities': dict(state.get('activities', {}))}
+                     for key, state in job['tasks'].items()}
+            return {'status': 'running', 'runId': run_id, 'correlationId': job.get('correlationId'),
+                    'logs': [dict(entry) for entry in job['logs'][-1000:]],
+                    'activityOutputs': dict(job['activities']), 'taskOutputs': tasks}
+        return None
+
+    async def drain_background(self, *, cancel=False):
+        # A cancelled worker may itself schedule release of a late SDK delivery.
+        loop = asyncio.get_running_loop()
+        while True:
+            pending = [job for job in self._detached_runs | self._pending_receives
+                       if job.get_loop() is loop and job is not asyncio.current_task() and not job.done()]
+            if not pending:
+                return
+            if cancel:
+                for job in pending:
+                    if job in self._detached_runs and not job.cancelling():
+                        job.cancel()
+            await asyncio.gather(*(asyncio.shield(job) for job in pending), return_exceptions=True)
 
     def jms_application_scope(self, project_id: str) -> str:
         """Stable across jobs, isolated across applications and runtime instances."""
@@ -90,10 +121,13 @@ class WorkflowRuntime(DataFormats):
         self.close_jms_delivery_listeners(project_id)
 
     def close_jms_delivery_listeners(self, project_id, debug_session_id=None):
-        for key in [key for key in tuple(self._jms_delivery_listeners) if key[0] == project_id and
+        for key in [key for key in tuple(self._jms_delivery_listeners) if (project_id is None or key[0] == project_id) and
                     (debug_session_id is None or key[1] == debug_session_id)]:
             if listener := self._jms_delivery_listeners.pop(key, None):
-                listener.close()
+                try:
+                    listener.close()
+                except Exception:
+                    logging.getLogger(__name__).exception('JMS listener shutdown failed')
 
     @staticmethod
     def _publisher_key(kind: str, config: dict) -> str:
@@ -122,9 +156,7 @@ class WorkflowRuntime(DataFormats):
             return key, self._publisher_operation_locks.setdefault(stripe, threading.Lock())
 
     def close_publishers(self):
-        for listener in self._jms_delivery_listeners.values():
-            listener.close()
-        self._jms_delivery_listeners.clear()
+        self.close_jms_delivery_listeners(None)
         # Capability-pruned exports without JMS must not import its native bridge.
         if self._jms_executor is not None or self._jms_receivers_used:
             try: close_jms_senders(force=True)
@@ -194,7 +226,8 @@ class WorkflowRuntime(DataFormats):
     def register_acknowledgement(self, technology: str, message_id: str, callback=None, release=None) -> str:
         ack_id = f'{technology}:{message_id}:{uuid.uuid4()}'
         self.acknowledgements[ack_id] = {'technology': technology, 'messageId': message_id, 'callback': callback,
-                                        'release': release, 'created': log_timestamp()}
+                                        'release': release, 'created': log_timestamp(),
+                                        'workflowManaged': technology in ('kafka', 'pubsub')}
         return ack_id
 
     @staticmethod
@@ -223,6 +256,11 @@ class WorkflowRuntime(DataFormats):
 
     async def release_unconfirmed(self, delivery):
         handles = self.acknowledgement_handles(delivery)
+        if len(handles) > 1:
+            # A scope is an unordered set. In-memory redelivery prepends, so
+            # requeue the newest first. Keep native callbacks in their input order.
+            handles = sorted(handles, key=lambda token: self.acknowledgements.get(
+                str(token), {}).get('memoryOrder', -1), reverse=True)
         for handle in handles:
             pending = self.take_acknowledgement(handle)
             if pending and pending.get('release'):
@@ -233,10 +271,21 @@ class WorkflowRuntime(DataFormats):
                 except Exception:
                     logging.getLogger(__name__).exception('Could not release an unconfirmed delivery')
 
-    async def confirm_messages(self, handles) -> dict:
+    async def confirm_messages(self, handles, *, owner=None) -> dict:
         handles = handles if isinstance(handles, list) else [handles]
+        # Validate the complete list before committing the first delivery.
+        tokens = [str(item) for item in handles if item]
+        if not tokens or len(tokens) != len(handles):
+            raise RuntimeError('Confirm Message requires nonempty acknowledgement handles')
+        if len(set(tokens)) != len(tokens):
+            raise RuntimeError('Confirm Message received duplicate acknowledgement handles')
+        if any(token not in self.acknowledgements for token in tokens):
+            raise RuntimeError('Acknowledgement handle was not found or was already confirmed')
+        if owner is not None and any(self.acknowledgements[token].get('memoryOwner', owner) != owner
+                                     for token in tokens):
+            raise RuntimeError('Acknowledgement belongs to a different project or environment')
         confirmed, technologies = [], []
-        for handle in [item for item in handles if item]:
+        for handle in tokens:
             pending = self.take_acknowledgement(handle)
             if not pending: raise RuntimeError(f'Acknowledgement handle {handle!r} was not found or was already confirmed')
             callback = pending.get('callback')
@@ -248,6 +297,11 @@ class WorkflowRuntime(DataFormats):
 
     def compile_groups(self, process: ProcessDefinition) -> dict[str, dict]:
         """Compile persisted group containers into executable graph boundaries."""
+        if not process.groups:
+            return {}
+        outgoing = {}
+        for edge in process.transitions:
+            outgoing.setdefault(edge.source, []).append(edge)
         groups = {group.id: group for group in process.groups}
         children = {group_id: [] for group_id in groups}
         for group in process.groups:
@@ -285,14 +339,14 @@ class WorkflowRuntime(DataFormats):
             entries = external_entries or (members - internal_incoming)
             exit_edges = [edge for edge in process.transitions if edge.source in members and edge.target not in members]
             for source_id in members:
-                fanout = [edge for edge in process.transitions if edge.source == source_id and edge.target in members and edge.type == 'success']
+                fanout = [edge for edge in outgoing.get(source_id, ()) if edge.target in members and edge.type == 'success']
                 if len(fanout) > 1 and group.type not in ROUTED_GROUPS | {'pick_first'}:
                     targets = {edge.target for edge in fanout}
                     if not any(candidate.type in MULTI_ROUTE_GROUPS | {'pick_first'} and candidate.id != group.id
                                and targets <= descendants(candidate.id) <= members for candidate in process.groups):
                         raise MinaFault(f'Group {group.name} contains an unscoped parallel fan-out; use a routing group', fault_type='GROUP_UNSUPPORTED')
             exit_sources = {edge.source for edge in exit_edges}
-            terminal = {activity.id for activity in process.activities if activity.id in members and not any(edge.source == activity.id and edge.target in members for edge in process.transitions)}
+            terminal = {activity.id for activity in process.activities if activity.id in members and not any(edge.target in members for edge in outgoing.get(activity.id, ()))}
             exits = exit_sources or terminal
             if group.type in ('scope', 'none', 'transaction_jdbc') and any(handler['action'] == 'continue' for handler in config.get('faultHandlers', [])):
                 if len(exit_edges) != 1 or exit_edges[0].type != 'success':
@@ -437,7 +491,17 @@ class WorkflowRuntime(DataFormats):
                 raise MinaFault(f'{group.name}: a JDBC connection cannot start a second local transaction inside itself', fault_type='JDBCTransactionException')
             connection_config = self.resolve(resource.config, ctx)
             state['resourceId'] = resource_id
-            state['connection'] = await asyncio.to_thread(jdbc_adapter.connect, connection_config)
+            # Cancelling a coroutine cannot stop a driver already opening a session.
+            opening = asyncio.create_task(asyncio.to_thread(jdbc_adapter.connect, connection_config))
+            try:
+                state['connection'] = await asyncio.shield(opening)
+            except asyncio.CancelledError:
+                try:
+                    late_connection = await opening
+                    await asyncio.to_thread(late_connection.close)
+                except Exception:
+                    logging.getLogger(__name__).exception('Cancelled JDBC session failed to open or close')
+                raise
             ctx.setdefault('jdbcTransactions', {})[resource_id] = state['connection']
         for name, value in local_values:
             self._set_group_variable(state, ctx, name, value)
@@ -446,17 +510,49 @@ class WorkflowRuntime(DataFormats):
         return state, should_run
 
     async def _finish_group(self, state: dict, plan: dict, ctx: dict, success: bool) -> None:
-        if plan['group'].type == 'transaction_jdbc':
-            connection = state.get('connection')
-            if connection:
-                try: await asyncio.to_thread(connection.commit if success else connection.rollback)
-                finally: await asyncio.to_thread(connection.close)
-            ctx.setdefault('jdbcTransactions', {}).pop(state.get('resourceId'), None)
-        if plan['group'].type == 'critical_section' and state.get('lock') and state['lock'].locked(): state['lock'].release()
-        self._restore_group_variables(state, ctx)
-        ctx.get('_iterationFocus', {}).pop(plan['group'].id, None)
-        if state.get('previousGroup') is None: ctx['context'].pop('group', None)
-        else: ctx['context']['group'] = state['previousGroup']
+        if state.get('_finished'):
+            return
+        state['_finished'] = True
+        try:
+            if plan['group'].type == 'transaction_jdbc':
+                connection = state.pop('connection', None)
+                ctx.setdefault('jdbcTransactions', {}).pop(state.get('resourceId'), None)
+                if connection is not None:
+                    def settle():
+                        try:
+                            if success:
+                                try:
+                                    connection.commit()
+                                except Exception:
+                                    try:
+                                        connection.rollback()
+                                    except Exception:
+                                        logging.getLogger(__name__).exception('Rollback after JDBC commit error failed')
+                                    raise
+                            else:
+                                connection.rollback()
+                        finally:
+                            connection.close()
+                    # Keep commit/rollback and close on the same worker, even on Stop.
+                    settling = asyncio.create_task(asyncio.to_thread(settle))
+                    try:
+                        await asyncio.shield(settling)
+                    except asyncio.CancelledError:
+                        try:
+                            await settling
+                        except Exception:
+                            logging.getLogger(__name__).exception('Cancelled JDBC transaction cleanup failed')
+                        raise
+        finally:
+            lock = state.pop('lock', None)
+            if lock is not None and lock.locked():
+                lock.release()
+            self._restore_group_variables(state, ctx)
+            ctx.get('_iterationFocus', {}).pop(plan['group'].id, None)
+            if state.get('previousGroup') is None:
+                ctx['context'].pop('group', None)
+            else:
+                ctx['context']['group'] = state['previousGroup']
         self.log(ctx['logs'], 'DEBUG', f'Group {"completed" if success else "failed"}: {plan["group"].name}', kind='group', groupId=plan['group'].id, groupType=plan['group'].type, iteration=state.get('iteration', 0))
 
     async def enter_group_boundaries(self, activity_id: str, ctx: dict, plans: dict[str, dict]) -> str | list[Transition] | None:
@@ -706,13 +802,14 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None, lookup_overrides=None) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None, lookup_overrides=None, parent_correlation_id=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
         if execution_capture is not None:
+            execution_capture.pop('httpStatus', None)
             execution_capture.update(run_id=run_id, started_at=log_timestamp(started), logs=logs)
-        correlation_id = str(initial.get('correlationId') or initial.get('correlation_id') or run_id) if isinstance(initial, dict) else run_id
+        correlation_id = correlation_for(initial, parent_correlation_id or run_id)
         if branch_context is not None:
             meta = branch_context['context']
             correlation_id = meta.get('correlationId') or meta.get('debugSessionId') or correlation_id
@@ -729,7 +826,13 @@ class WorkflowRuntime(DataFormats):
         owns_deliveries = delivery_scope is None
         if owns_deliveries:
             delivery_scope = set()
-        execution_state = execution_state or {'activities': {}, 'tasks': {}}
+        if execution_state is None:
+            execution_state = {}
+        elif owns_deliveries and branch_context is None:
+            # Reusing a root execution container must not share dictionaries
+            # with the prior result. Branches and synchronous calls share this job.
+            execution_state.update(activities={}, tasks={})
+            execution_state = dict(execution_state)  # keep branches bound to this root even on concurrent reuse
         activity_outputs = execution_state.setdefault('activities', {})
         task_outputs = execution_state.setdefault('tasks', {})
         task_state = (self.begin_task_outputs(process, initial, activity_outputs, task_outputs)
@@ -754,7 +857,7 @@ class WorkflowRuntime(DataFormats):
             context['_shadowedTaskVariables'] = shadowed_task_variables(branch_context)
             context['_iterationFocus'] = dict(branch_context.get('_iterationFocus', {}))
         if project and not protected:
-            self._active_execution[run_id] = {'projectId':project.id,'taskId':process.id,'logs':logs,'activities':activity_outputs,'tasks':task_outputs}
+            self._active_execution[run_id] = {'projectId':project.id,'taskId':process.id,'correlationId':correlation_id,'logs':logs,'activities':activity_outputs,'tasks':task_outputs}
         self.log(logs, 'INFO', f'Job started: {process.name}', kind='lifecycle', correlationId=correlation_id, runId=run_id, startedAt=log_timestamp(started))
         def finish(status: str, output: dict) -> RunResult:
             self._active_execution.pop(run_id, None)
@@ -773,7 +876,7 @@ class WorkflowRuntime(DataFormats):
             outgoing_by_source.setdefault(transition.source, []).append(transition)
         if event_output is not _NO_EVENT_OUTPUT:
             entry = activity_by_id.get(entry_activity_id)
-            self.track_delivery(delivery_scope, event_output, managed=bool(entry and entry.config.get('confirmOnSuccess')))
+            self.track_delivery(delivery_scope, event_output, managed=self.as_bool(entry and entry.config.get('confirmOnSuccess')))
         try:
             if lookup_overrides is None:
                 lookup_overrides = (branch_context or {}).get('_lookupOverrides')
@@ -874,7 +977,7 @@ class WorkflowRuntime(DataFormats):
                         self.log(logs, 'INFO', f'Event delivered: {process.name} / {current.name}', kind='event', taskId=process.id, runtimeActivityId=current.id, activityName=current.name, activityType=current.type, operation=operation)
                     else:
                         context['last'] = await self.execute_with_policy(current, context)
-                    if current is starts[0] and current.config.get('confirmOnSuccess'):
+                    if current is starts[0] and self.as_bool(current.config.get('confirmOnSuccess')):
                         self.track_delivery(delivery_scope, context['last'], managed=True)
                     self.record_activity_output(current, context['last'], context, activity_input)
                 except Exception as exc:
@@ -1013,6 +1116,11 @@ class WorkflowRuntime(DataFormats):
     @staticmethod
     def begin_task_outputs(task, initial, activities, tasks):
         WorkflowRuntime.clear_task_outputs(task.id, activities, tasks)
+        # Child calls receive a private activity index. A skipped local step
+        # must not resolve to a same-ID caller step. Qualified task paths remain.
+        if activities:
+            for node in task.activities:
+                activities.pop(node.id, None)
         state = {'name': task.name, 'input': copy.deepcopy(initial), 'activities': {}}
         tasks[task.id] = state
         return state
@@ -1033,7 +1141,10 @@ class WorkflowRuntime(DataFormats):
         activities = ctx.setdefault('activities', {})
         tasks = ctx.setdefault('tasks', {})
         caller_id = ctx.get('context', {}).get('taskId')
-        caller_records = tasks.get(caller_id, {}).get('activities', {})
+        # Reserve even unexecuted local IDs when publishing child results.
+        caller = ctx.get('_process')
+        caller_records = ({node.id for node in caller.activities} if caller is not None
+                          else tasks.get(caller_id, {}).get('activities', {}))
         for task_id, record in call_state['tasks'].items():
             if task_id == caller_id or record is baseline.get(task_id):
                 continue
@@ -1199,18 +1310,11 @@ class WorkflowRuntime(DataFormats):
             return ctx['_lookupTables']
         project = ctx.get('project')
         environment = (ctx.get('context') or {}).get('environment') or getattr(project, 'active_environment', 'local')
-        origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
         tables = {}
         for name, layers in getattr(project, 'lookup_tables', {}).items():
             tables[name] = LookupIndex(layers['*'])
             tables[name].update(layers.get(environment, {}))
             tables[name].update(copy.deepcopy(ctx.get('_lookupOverrides', {}).get(name, {})))
-        for name, layers in getattr(project, 'library_lookup_tables', {}).items():
-            tables[name] = LookupIndex(layers['*'])
-            tables[name].update(layers.get(environment, {}))
-            alias, _, short = name.partition(':')
-            if alias == origin.get('alias'):
-                tables[short] = tables[name]
         # A job owns its snapshot. Concurrent jobs, profiles and projects never share mutable state.
         ctx['_lookupTables'] = tables
         return tables
@@ -1218,6 +1322,12 @@ class WorkflowRuntime(DataFormats):
     def resolve_activity_config(self, activity: Activity, ctx: dict):
         # Resolve environment, input, variable, and previous-output expressions in every activity field.
         literal_keys = {'script', 'libraries', 'outputs', 'sourceSchema', 'mappings', 'inputMappings', 'targetSchema', 'targetSchemaText', 'sourceSchemaText', 'schemaText', 'interfaceSchemaText', 'lookupTables', 'testCases', 'templateHistory', 'customFunctions', 'contractBaseline', 'xmlSource', 'xmlStylesheet', 'xmlNamespaces', 'xmlVariables', 'sourceTypeOverrides', 'sourceCoercions'}
+        if activity.type == 'basic' and activity.config.get('operation') == 'external_command':
+            # Quotes around a program path belong to argv parsing, not a string literal.
+            for key in ('command', 'commandToExecute'):
+                command = activity.config.get(key)
+                if isinstance(command, str) and '${properties.' not in command and command.startswith(('"', "'")):
+                    literal_keys.add(key)
         resolve_settings = self._resolve_sap_settings if activity.type == 'sap' else self.resolve
         tables = self.lookup_scope(ctx)
         if activity.config.get('lookupTables'):
@@ -1250,13 +1360,13 @@ class WorkflowRuntime(DataFormats):
             from .xsd_catalog import inherit_schema_selection
             schemas = getattr(ctx.get('project'), 'schemas', ())
             if cfg.get('targetSchemaId'):
-                asset = next((item for item in schemas if cfg['targetSchemaId'] in (item.id, item.name)), None)
+                asset = find_schema(schemas, cfg['targetSchemaId'])
                 if not asset or not asset.content:
                     raise MinaFault('Selected DataCompose target schema was not found', fault_type='ValidationException')
                 cfg.update(targetSchema={}, targetSchemaText=inherit_schema_selection(asset.content, cfg.get('targetSchemaText')),
                            xmlTargetSchemaPath=asset.source_path or asset.name)
             if cfg.get('generatedXmlBinding') and cfg.get('sourceSchemaId'):
-                source = next((item for item in schemas if cfg['sourceSchemaId'] in (item.id, item.name)), None)
+                source = find_schema(schemas, cfg['sourceSchemaId'])
                 if source and source.content:
                     cfg['sourceSchemaText'] = inherit_schema_selection(source.content, cfg.get('sourceSchemaText'))
         mapped_input = {}
@@ -1268,6 +1378,13 @@ class WorkflowRuntime(DataFormats):
         for key, value in ctx.get('_debugInputOverrides', {}).get(activity.id, {}).items():
             self.assign_path(cfg, key, value)
             self.assign_path(mapped_input, key, copy.deepcopy(value))
+        if activity.type == 'kafka':
+            if mapped_input.get('partitionId') not in (None, ''):
+                cfg['assignCustomPartition'] = True
+            if mapped_input.get('topic'):
+                cfg['destination'] = mapped_input['topic']
+            if 'message' in mapped_input and 'data' not in mapped_input:
+                cfg.pop('data', None)
         if activity.config.get('inputMappings') or ctx.get('_debugInputOverrides', {}).get(activity.id):
             ctx.setdefault('_resolvedActivityInputs', {})[activity.id] = mapped_input
         if activity.type in ('ftp','sftp','http','http_listener','http_response','rest','soap','sap') and cfg.get('resourceId'):
@@ -1304,6 +1421,16 @@ class WorkflowRuntime(DataFormats):
         if message := transport_placeholder_message(activity.config):
             raise ValueError(message)
         cfg = await self.resolve_execution_config(activity, ctx)
+        if (activity.type, cfg.get('operation')) in (('file', 'write'), ('basic', 's3_put')):
+            field = 'binaryContent' if activity.type == 'file' else 'contentBase64'
+            source = (cfg.get('inputMappings') or {}).get(field)
+            overrides = ctx.get('_debugInputOverrides', {}).get(activity.id, {})
+            text_selected = (activity.type == 'file' and 'textContent' in cfg
+                             and str(cfg.get('writeAs') or 'Text').lower() != 'binary')
+            if (not text_selected and field not in overrides and cfg.get(field) in (None, '')
+                    and isinstance(source, str) and re.fullmatch(r'\$\{[^}]+\}', source.strip())
+                    and (cfg.get(field) is None or not self.input_mapping_source(source, ctx, omit_missing=True)[0])):
+                raise MinaFault(f'{activity.name}: missing binary input for {field}', fault_type='InvalidInputException')
         if activity.type == 'start':
             mapped = cfg['_mappedInput']
             return mapped_boundary(mapped, 'payload', ctx['input'], cfg.get('inputMappings'))
@@ -1342,6 +1469,12 @@ class WorkflowRuntime(DataFormats):
             return {'scheduledTime': scheduled.isoformat(), 'actualTime': fired.isoformat(), 'sequence': 1, 'triggerMode': trigger_mode, 'payload': ctx['last']}
         if activity.type == 'basic':
             operation = str(cfg.get('operation') or 'empty')
+            if operation in {'join_records', 'compare_records'}:
+                from .record_tools import execute
+                return await asyncio.to_thread(execute, operation, cfg)
+            if operation == 'control_totals':
+                from .control_totals import execute
+                return await asyncio.to_thread(execute, cfg)
             if operation in {'watermark_read', 'watermark_save'}:
                 from .watermark_state import execute
                 return await asyncio.to_thread(execute, operation, cfg)
@@ -1375,18 +1508,32 @@ class WorkflowRuntime(DataFormats):
                 checkpoint_id, created = str(uuid.uuid4()), log_timestamp()
                 checkpoint = {'checkpointId': checkpoint_id, 'name': str(cfg.get('checkpointName') or activity.name), 'timestamp': created, 'activityId': activity.id}
                 if self.as_bool(cfg.get('includeProcessState', True)):
-                    checkpoint['state'] = {'last': ctx.get('last'), 'vars': dict(ctx.get('vars', {})), 'context': dict(ctx.get('context', {}))}
+                    try:
+                        checkpoint['state'] = copy.deepcopy({key: ctx.get(key, {}) for key in ('last', 'vars', 'context')})
+                    except Exception as exc:
+                        raise MinaFault('Unable to snapshot checkpoint state', fault_type='CheckpointException') from exc
                 ctx.setdefault('checkpoints', []).append(checkpoint)
                 self.log(ctx['logs'], 'INFO', f"Checkpoint created: {checkpoint['name']}", activity.id, kind='checkpoint', checkpointId=checkpoint_id)
                 return {key: value for key, value in checkpoint.items() if key != 'state'}
             if operation == 'sleep':
-                duration = float(cfg.get('duration') or 0); unit = str(cfg.get('unit') or 'milliseconds').lower()
-                seconds = duration * (60 if unit == 'minutes' else 1 if unit == 'seconds' else .001)
-                await asyncio.sleep(max(0, seconds)); return {'sleptMilliseconds': round(seconds * 1000), 'payload': ctx['last']}
+                unit = str(cfg.get('unit') or 'milliseconds').strip().lower()
+                try:
+                    duration = cfg.get('duration')
+                    if isinstance(duration, bool):
+                        raise ValueError
+                    seconds = float(0 if duration in (None, '') else duration) * {
+                        'minutes': 60, 'seconds': 1, 'milliseconds': .001}[unit]
+                    if seconds < 0 or not math.isfinite(seconds * 1000):
+                        raise ValueError
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    raise MinaFault('Sleep requires a finite nonnegative duration in milliseconds, seconds or minutes',
+                                    fault_type='InvalidInputException') from exc
+                await asyncio.sleep(seconds)
+                return {'sleptMilliseconds': round(seconds * 1000), 'payload': ctx['last']}
             if operation == 'get_context': return dict(ctx.get('context', {}))
             if operation == 'set_context':
-                values = cfg.get('values') or {}
-                if not isinstance(values, dict): raise RuntimeError('Set Process Context requires an object')
+                values = cfg.get('values', {})
+                if not isinstance(values, dict): raise MinaFault('Set Process Context requires an object', fault_type='InvalidInputException')
                 ctx['context'].update(values); return {'context': dict(ctx['context'])}
             if operation in {'get_shared_variable', 'set_shared_variable'}:
                 origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
@@ -1401,38 +1548,64 @@ class WorkflowRuntime(DataFormats):
             if operation == 'external_command':
                 command = str(cfg.get('command') or cfg.get('commandToExecute') or '').strip()
                 if not command: raise MinaFault('External Command requires a command to execute', fault_type='InvalidInputException')
-                arguments = shlex.split(command, posix=os.name != 'nt')
-                if os.name == 'nt': arguments = [item[1:-1] if len(item) > 1 and item[0] == item[-1] and item[0] in ('"', "'") else item for item in arguments]
-                if not arguments: raise MinaFault('External Command is empty', fault_type='InvalidInputException')
-                environment = cfg.get('environment') or {}
-                if isinstance(environment, str):
-                    environment = dict(item.split('=', 1) for item in environment.split(',') if '=' in item)
-                process_env = ({str(key): str(value) for key, value in environment.items()} if cfg.get('replaceEnvironment') else {**os.environ, **{str(key): str(value) for key, value in environment.items()}})
+                split = str(cfg.get('outputLineSplitting') or 'None')
+                token = str(cfg.get('splitToken') or '')
+                if split == 'AtSpecifiedToken' and not token:
+                    raise MinaFault('A split token is required', fault_type='InvalidInputException')
+                encoding = cfg.get('encoding') or 'utf-8'
+                try:
+                    arguments = shlex.split(command, posix=os.name != 'nt')
+                    if os.name == 'nt':
+                        arguments = [item[1:-1] if len(item) > 1 and item[0] == item[-1] and item[0] in ('"', "'") else item for item in arguments]
+                    if not arguments or not arguments[0]:
+                        raise ValueError('External Command is empty')
+                    raw_timeout = cfg.get('timeoutSeconds')
+                    timeout = float(300 if raw_timeout in (None, '') else raw_timeout)
+                    if isinstance(raw_timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
+                        raise ValueError('Timeout must be a positive finite number of seconds')
+                    # Check both codec directions before allowing command side effects.
+                    'test'.encode(encoding).decode(encoding)
+                    environment = cfg.get('environment')
+                    if environment in (None, ''):
+                        environment = {}
+                    if isinstance(environment, str):
+                        entries = [item.split('=', 1) for item in environment.split(',') if item.strip()]
+                        if any(len(pair) != 2 for pair in entries):
+                            raise ValueError('Environment entries must use NAME=value')
+                        environment = {key.strip(): value for key, value in entries}
+                    if not isinstance(environment, dict) or any(not str(k) or '=' in str(k) for k in environment):
+                        raise ValueError('Expected environment variables as an object or NAME=value pairs')
+                    process_env = {} if self.as_bool(cfg.get('replaceEnvironment')) else dict(os.environ)
+                    process_env.update({str(key): str(value) for key, value in environment.items()})
+                    value = cfg.get('input')
+                    stdin = value if isinstance(value, bytes) else str('' if value is None else value).encode()
+                except (ValueError, LookupError, TypeError, OverflowError) as exc:
+                    raise MinaFault(str(exc), fault_type='InvalidInputException') from exc
                 try:
                     process = await asyncio.create_subprocess_exec(*arguments, cwd=cfg.get('workingDirectory') or None, env=process_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-                    stdout, stderr = await asyncio.wait_for(process.communicate(str(cfg.get('input') or '').encode()), timeout=float(cfg.get('timeoutSeconds') or 300))
-                except asyncio.CancelledError:
-                    if 'process' in locals() and process.returncode is None:
-                        process.terminate()
-                        try: await asyncio.wait_for(process.wait(), timeout=1)
-                        except asyncio.TimeoutError:
-                            process.kill(); await process.wait()
-                    raise
-                except asyncio.TimeoutError as exc:
-                    process.kill(); await process.wait(); raise MinaFault('External command exceeded its timeout', fault_type='CommandExecutionError') from exc
-                except (OSError, ValueError) as exc: raise MinaFault(str(exc), fault_type='CommandExecutionError') from exc
-                output, error = stdout.decode(cfg.get('encoding') or 'utf-8', errors='replace'), stderr.decode(cfg.get('encoding') or 'utf-8', errors='replace')
+                except (OSError, ValueError) as exc:
+                    raise MinaFault(str(exc), fault_type='CommandExecutionError') from exc
+                try:
+                    stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout=timeout)
+                except (asyncio.CancelledError, asyncio.TimeoutError) as exc:
+                    if process.returncode is None:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                    await process.wait()
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    raise MinaFault('External command exceeded its timeout', fault_type='CommandExecutionError') from exc
+                output, error = stdout.decode(encoding, errors='replace'), stderr.decode(encoding, errors='replace')
                 output_file = str(cfg.get('outputFile') or cfg.get('outputFilename') or '').strip()
                 if output_file:
                     try: Path(output_file).write_text(output + error, encoding=cfg.get('encoding') or 'utf-8')
-                    except OSError as exc: raise MinaFault(str(exc), fault_type='FileIOError') from exc
-                split = str(cfg.get('outputLineSplitting') or 'None')
+                    except (OSError, ValueError) as exc: raise MinaFault(str(exc), fault_type='FileIOError') from exc
                 if split == 'AtOperatingSystemLineEnd': output, error = output.splitlines(), error.splitlines()
                 elif split == 'AtSpecifiedToken':
-                    token = str(cfg.get('splitToken') or '')
-                    if not token: raise MinaFault('A split token is required', fault_type='InvalidInputException')
                     output, error = output.split(token), error.split(token)
-                return {'returnCode': process.returncode, 'output': output if cfg.get('provideCommandOutput', True) else None, 'error': error if cfg.get('provideCommandOutput', True) else None, 'outputFile': output_file or None}
+                return {'returnCode': process.returncode, 'output': output if self.as_bool(cfg.get('provideCommandOutput'), True) else None, 'error': error if self.as_bool(cfg.get('provideCommandOutput'), True) else None, 'outputFile': output_file or None}
             raise RuntimeError(f'Unsupported Basic/General operation {operation}')
         if activity.type == 'catch': return ctx.get('context', {}).get('error') or ctx['last']
         if activity.type == 'throw':
@@ -1505,7 +1678,7 @@ class WorkflowRuntime(DataFormats):
                 if self.as_bool(cfg.get('failIfMissing', True)):
                     raise RuntimeError('Confirm Message requires an acknowledgement handle from a client/manual receiver')
                 return {'confirmed': False, 'count': 0, 'ackIds': [], 'technologies': []}
-            return await self.confirm_messages(handles)
+            return await self.confirm_messages(handles, owner=self._memory_owner(ctx) if ctx.get('project') is not None else None)
         if activity.type in ('mapper', 'transform', 'ai_transform'):
             if self.as_bool(cfg.get('streamEnabled', False)):
                 plan = await execute_transform_activity(cfg, ctx.get('last'), ctx.get('attributes'), ctx.get('vars'), getattr(ctx.get('project'), 'schemas', ()), kind='mapper', mapping_context={key: ctx.get(key, {}) for key in ('properties', 'activities', 'context', 'tasks', 'attributes', '_iterationFocus')})
@@ -1594,6 +1767,9 @@ class WorkflowRuntime(DataFormats):
                 return {'replied': True, 'functionName': delivery.get('functionName'), 'response': response}
             return await asyncio.to_thread(sap_adapter.execute, operation, sap_cfg, payload)
         if activity.type == 'http' or activity.type == 'rest' and cfg.get('operation') == 'invoke':
+            if cfg.get('requireMappedBody') is True and cfg.get('body') in (None, ''):
+                raise MinaFault(f'{activity.name}: required intermediate request body is missing',
+                                fault_type='InvalidInputException')
             cfg['_httpScope'] = getattr(ctx.get('project'), 'id', None) or str(id(self))
             response = await asyncio.to_thread(http_request, cfg)
             if cfg.get('operation') in ('sse_read', 'websocket_exchange', 'write_precondition'):
@@ -1625,15 +1801,17 @@ class WorkflowRuntime(DataFormats):
             try: return await asyncio.to_thread(snowflake_adapter.execute, self.resolve(resource.config, ctx), cfg, ctx.get('last'))
             except Exception as exc: raise MinaFault(str(exc), fault_type='SNOWFLAKE_DATABASE_JDBC', code=str(getattr(exc, 'code', '') or '500009')) from exc
         if activity.type == 'amqp':
-            if cfg.get('confirmOnSuccess'):
+            if self.as_bool(cfg.get('confirmOnSuccess')):
                 cfg = {**cfg, 'acknowledgeMode': 'Client'}
             resource = ctx['resources'].get(cfg.get('resourceId'))
             if not resource or resource.type != 'amqp': raise MinaFault('AMQP activity requires a valid AMQP shared connection', fault_type='AMQPConnectionException')
             rcfg, operation = self.resolve(resource.config, ctx), str(cfg.get('operation') or 'get')
+            owner = self._memory_owner(ctx, resource)
             if operation == 'dead_letter':
                 token = str(cfg.get('settlementToken') or '')
                 pending = self.acknowledgements.get(token)
-                if not pending or pending.get('technology') != 'amqp' or pending.get('amqpResource') != resource.id:
+                if (not pending or pending.get('technology') != 'amqp' or pending.get('amqpResource') != resource.id
+                        or pending.get('memoryOwner', owner) != owner):
                     raise MinaFault('Settlement token was not found or expired for this AMQP connection', fault_type='AMQPPluginException')
                 # Only consume the handle after checking its owner and settlement method.
                 callback = pending.get('deadLetter')
@@ -1642,7 +1820,7 @@ class WorkflowRuntime(DataFormats):
                         raise MinaFault('Settlement token is not a memory delivery', fault_type='AMQPPluginException')
                     self.take_acknowledgement(token)
                     dead_key = pending['destination'] + ':$deadletter'
-                    self.messages.setdefault(dead_key, []).append({
+                    self.messages.setdefault(dead_key, deque()).append({
                         **pending['message'], 'deadLetterReason': cfg.get('deadLetterReason'),
                         'deadLetterErrorDescription': cfg.get('deadLetterErrorDescription'),
                     })
@@ -1657,20 +1835,24 @@ class WorkflowRuntime(DataFormats):
                 return {'status': 'Success', 'settlementToken': token, 'messageId': pending.get('messageId')}
             destination = str(cfg.get('queueName') or cfg.get('topicName') or cfg.get('entityName') or rcfg.get('entityName') or 'default')
             if rcfg.get('mode') == 'memory':
-                key = f'amqp:{destination}'
+                key = f'amqp:{self._memory_connection(owner, resource.id)}:{destination}'
                 if operation == 'send':
                     message_id = str(cfg.get('messageID') or uuid.uuid4()); body = cfg.get('body', cfg.get('message', ctx['last']))
-                    self.messages.setdefault(key, []).append({'messageId': message_id, 'body': body, 'UserProperties': cfg.get('userProperties') or {}, 'MessageProperties': {'deliveryMode': cfg.get('deliveryMode', 'Persistent') == 'Persistent', 'messageID': message_id, 'expiration': cfg.get('expiration', 0), 'priority': cfg.get('priority', 4), 'type': cfg.get('type'), 'contentType': cfg.get('contentType'), 'correlationID': cfg.get('correlationID')}})
+                    self.messages.setdefault(key, deque()).append({'messageId': message_id, 'body': self._memory_payload(body), 'UserProperties': copy.deepcopy(cfg.get('userProperties') or {}), 'MessageProperties': {'deliveryMode': cfg.get('deliveryMode', 'Persistent') == 'Persistent', 'messageID': message_id, 'expiration': cfg.get('expiration', 0), 'priority': cfg.get('priority', 4), 'type': cfg.get('type'), 'contentType': cfg.get('contentType'), 'correlationID': cfg.get('correlationID')}})
                     return {'sendResult': True, 'MessageId': message_id}
                 if operation in ('get', 'receive'):
-                    items = self.messages.setdefault(key, []); message = items.pop(0) if items else None
+                    items = self.messages.get(key); message = items.popleft() if items else None
                     if not message: return {'received': False, 'body': None, 'UserProperties': {}, 'MessageProperties': {}}
-                    if str(cfg.get('acknowledgeMode') or 'Auto') != 'Auto':
+                    if str(cfg.get('acknowledgeMode') or 'Auto').strip().lower() not in ('auto', 'automatic'):
                         def release():
-                            items.insert(0, {name: value for name, value in message.items() if name not in ('ackId', 'settlementToken')})
+                            items.appendleft(message)
                         token = self.register_acknowledgement('amqp', message['messageId'], release=release)
-                        self.acknowledgements[token].update(message=message, destination=key, amqpResource=resource.id)
-                        message['settlementToken'] = token; message['ackId'] = token
+                        self.acknowledgements[token].update(message=message, destination=key, amqpResource=resource.id, memoryOwner=owner,
+                                                            workflowManaged=True, memoryOrder=next(self._memory_delivery_order))
+                        delivered = dict(copy.deepcopy(message), settlementToken=token, ackId=token)
+                        if (scope := ctx.get('_deliveryScope')) is not None:
+                            self.track_delivery(scope, delivered)
+                        return {'received': True, **delivered}
                     return {'received': True, **message}
             try:
                 if operation == 'send': return await asyncio.to_thread(amqp_adapter.send, rcfg, cfg)
@@ -1704,7 +1886,7 @@ class WorkflowRuntime(DataFormats):
         if activity.type == 'call_task':
             project = ctx.get('project')
             if not project: raise RuntimeError('Call Sub Task requires project execution context')
-            dynamic_value = self.resolve(cfg.get('dynamicTaskId'), ctx) if cfg.get('dynamicTaskId') not in (None, '') else None
+            dynamic_value = cfg.get('dynamicTaskId')
             task_id = str(dynamic_value).strip() if dynamic_value not in (None, '') else str(cfg.get('taskId') or '').strip()
             task = find_subtask(project.tasks, task_id, caller_id=str(ctx.get('context', {}).get('taskId') or ''))
             if not task or task.kind != 'subtask': raise RuntimeError(f'Sub Task {task_id!r} was not found')
@@ -1713,32 +1895,42 @@ class WorkflowRuntime(DataFormats):
             mapped = mapped_boundary(mapped_values, 'payload', fallback, cfg.get('inputMappings'))
             caller_origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
             protected_call = bool(task.library_origin and caller_origin.get('alias') != task.library_origin.get('alias'))
-            execution_state, baseline = (None, None) if protected_call or cfg.get('spawn') else self.fork_call_outputs(ctx)
+            if protected_call and not self.as_bool(cfg.get('spawn')):
+                # A failed repeat must not expose a previous successful return.
+                ctx.setdefault('tasks', {}).pop(task.id, None)
+            execution_state, baseline = (None, None) if protected_call or self.as_bool(cfg.get('spawn')) else self.fork_call_outputs(ctx)
             metadata = ctx.get('context', {})
-            invocation = self.run(task, mapped, ctx['resources'], ctx['properties'], project=project, execution_state=execution_state,
+            from functools import partial
+            invocation = partial(self.run, task, mapped, ctx['resources'], ctx['properties'], project=project, execution_state=execution_state,
                                   jms_sender_scope=metadata.get('debugSessionId') or metadata.get('jmsSenderScope'),
                                   environment=metadata.get('environment'), debug_session_id=metadata.get('debugSessionId'),
-                                  delivery_scope=None if cfg.get('spawn') else ctx.get('_deliveryScope'),
+                                  parent_correlation_id=metadata.get('correlationId'),
+                                  delivery_scope=None if self.as_bool(cfg.get('spawn')) else ctx.get('_deliveryScope'),
                                   lookup_overrides=ctx.get('_lookupOverrides'),
-                                  job_variables=None if cfg.get('spawn') else ctx.setdefault('_jobVariables', {}),
+                                  job_variables=None if self.as_bool(cfg.get('spawn')) else ctx.setdefault('_jobVariables', {}),
                                   application_variables=ctx.get('_applicationVariables'), variable_environment=ctx.get('_variableEnvironment'))
-            if cfg.get('spawn'):
+            if self.as_bool(cfg.get('spawn')):
                 async def run_detached():
-                    result = await invocation
+                    result = await invocation()
                     if self.on_detached_result is not None and not task.library_origin:
                         await self.on_detached_result(project, task, metadata.get('environment'), result)
                 detached = asyncio.create_task(run_detached())
                 self._detached_runs.add(detached)
                 detached.add_done_callback(self._detached_runs.discard)
                 return {'spawned': True, 'taskId': task.id}
-            result = await invocation
+            result = await invocation()
             if protected_call:
                 for entry in result.logs:
                     if entry.get('kind') == 'library_log':
                         public_entry = {key: entry[key] for key in ('time', 'level', 'message', 'kind', 'payload', 'payloadFormat') if key in entry}
                         ctx.setdefault('logs', []).append({**public_entry, 'libraryTask': task.name})
                 if result.status == 'failed':
-                    raise MinaFault(f'Library subtask {task.name} failed.', fault_type='LibraryTaskException')
+                    reason = result.task_outputs.get(task.id, {}).get('error', {}).get('message', '')
+                    # Do not forward protected task internals or dynamic key values.
+                    hint = (' Check Resources → Lookup Tables in the consuming project.'
+                            if ('Lookup table ' in reason and 'was not found' in reason)
+                            or 'Value is missing from the required lookup table' in reason else '')
+                    raise MinaFault(f'Library subtask {task.name} failed.{hint}', fault_type='LibraryTaskException')
                 ctx.setdefault('tasks', {})[task.id] = {'name': task.name, 'output': result.output}
                 ctx['_activityMetadata'] = {'calledTaskId': task.id}
             else:
@@ -1806,7 +1998,7 @@ class WorkflowRuntime(DataFormats):
             try:
                 output = await asyncio.wait_for(listener.next_event(), timeout)
                 if output.get('event') == 'listening':
-                    if options.get('confirmOnSuccess'):
+                    if not one_shot and self.as_bool(options.get('confirmOnSuccess')):
                         return empty
                     output = await asyncio.wait_for(listener.next_event(), timeout)
             except asyncio.TimeoutError:
@@ -1882,24 +2074,66 @@ class WorkflowRuntime(DataFormats):
                                    correlationId=correlation, reply=lambda value, props: settle(True, value, replying=True, properties=props))
                 transferred = True
             else:
-                await settle_jms_delivery(listener, delivery_id, True)
+                transferred = True  # settle owns the gate, including error paths
+                await settle(True)
             return {**output, 'received': True, 'body': body, 'replyTo': reply_to,
                     'correlationId': correlation, 'ackId': token, 'ackIds': [token] if token else [],
                     'messages': [{'id': headers.get('JMSMessageID'), 'data': body,
                                   'attributes': output.get('properties', {}), 'ackId': token}], 'count': 1}
         except BaseException:
-            if listener is not None:
-                self._jms_delivery_listeners.pop(key, None)
-                listener.close()
+            if listener is not None and self._jms_delivery_listeners.get(key) is listener:
+                self._jms_delivery_listeners.pop(key)
+                await asyncio.to_thread(listener.close)
             raise
         finally:
             if not transferred:
                 gate.release()
 
+    @staticmethod
+    def _memory_owner(ctx, resource=None):
+        project = ctx.get('project')
+        environment = ctx.get('context', {}).get('environment')
+        bound = getattr(resource, '_memory_owner', None)
+        if project is None and bound:
+            return (bound[0], environment or bound[1])
+        return (getattr(project, 'id', ''), environment or getattr(project, 'active_environment', None) or 'local')
+
+    @staticmethod
+    def _memory_connection(owner, resource_id):
+        # Library resource IDs are stable across consumers. Encode components
+        # separately so delimiters in a project or profile cannot collide.
+        project_id, environment = owner
+        if not project_id:
+            return resource_id
+        return f'@{project_id.encode().hex()}/{environment.encode().hex()}/{resource_id.encode().hex()}'
+
+    def discard_memory_broker(self, project_id):
+        prefix = f'@{project_id.encode().hex()}/'
+        for key in tuple(self.messages):
+            if key.partition(':')[2].startswith(prefix):
+                self.messages.pop(key, None)
+        for key in tuple(self._kafka_offsets):
+            if key[0].partition(':')[2].startswith(prefix):
+                self._kafka_offsets.pop(key, None)
+        for handle, pending in tuple(self.acknowledgements.items()):
+            if pending.get('memoryOwner', (None,))[0] == project_id:
+                self.take_acknowledgement(handle)
+        for identity, future in tuple(self._jms_requests.items()):
+            if identity[1].startswith(prefix) and not future.done():
+                future.cancel()
+
+    @staticmethod
+    def _memory_payload(value):
+        if isinstance(value, memoryview):
+            return value.tobytes()
+        if isinstance(value, (dict, list, tuple, bytearray)):
+            return copy.deepcopy(value)
+        return value
+
     def _enqueue_message(self, key, message, *, redelivery=False):
-        queue = self.messages.setdefault(key, [])
+        queue = self.messages.setdefault(key, deque())
         if redelivery:
-            queue.insert(0, message)
+            queue.appendleft(message)
         else:
             queue.append(message)
         for waiter in self._jms_waiters.get(key, ()):
@@ -1922,8 +2156,30 @@ class WorkflowRuntime(DataFormats):
             if not waiters:
                 self._jms_waiters.pop(key, None)
 
+    async def _receive_batch(self, receive, ctx, manual):
+        if not manual:
+            return await asyncio.to_thread(receive)
+        # Cancelling an await cannot interrupt a blocking SDK poll. Keep the
+        # result alive until we can release any late manual deliveries.
+        poll = asyncio.create_task(asyncio.to_thread(receive))
+        try:
+            result = await asyncio.shield(poll)
+        except asyncio.CancelledError:
+            async def discard():
+                try:
+                    await self.release_unconfirmed(await poll)
+                except Exception:
+                    logging.getLogger(__name__).exception('Cancelled receive failed during cleanup')
+            cleanup = asyncio.create_task(discard())
+            self._pending_receives.add(cleanup)
+            cleanup.add_done_callback(self._pending_receives.discard)
+            raise
+        if (scope := ctx.get('_deliveryScope')) is not None:
+            self.track_delivery(scope, result, managed=True)
+        return result
+
     async def messaging(self, technology: str, cfg: dict, ctx: dict):
-        if cfg.get('confirmOnSuccess'):
+        if self.as_bool(cfg.get('confirmOnSuccess')):
             # Generated mappings consume only one record per workflow job.
             cfg = {**cfg, 'acknowledgeMode': 'Client', 'maxMessages': 1}
         resource = ctx['resources'].get(cfg.get('resourceId'))
@@ -1941,8 +2197,14 @@ class WorkflowRuntime(DataFormats):
             if self.as_bool(cfg.get('temporaryReplyDestination')):
                 cfg['replyTo'] = ''
         destination = cfg.get('destination') or cfg.get('queue') or cfg.get('topic') or cfg.get('subscription') or 'default'
-        broker_key = f'{technology}:{resource.id}:{destination}'
-        payload = self.resolve(cfg.get('data', cfg.get('message', '${last}')), ctx)
+        owner = self._memory_owner(ctx, resource)
+        connection = self._memory_connection(owner, resource.id) if rcfg.get('mode') == 'memory' else resource.id
+        broker_key = f'{technology}:{connection}:{destination}'
+        # Resolved message bodies are data, even when they contain expressions.
+        payload = cfg.get('data', cfg.get('message', ctx.get('last')))
+        if technology == 'kafka':
+            from .kafka_payload import kafka_assignment, kafka_batch_output, kafka_number
+            custom_partition = self.as_bool(cfg.get('assignCustomPartition', False))
         def mapping(value):
             if isinstance(value, dict): return value
             if isinstance(value, str) and value.strip():
@@ -1953,13 +2215,13 @@ class WorkflowRuntime(DataFormats):
         if operation in ('publish', 'send', 'send_message', 'queue_sender', 'topic_publisher', 'request_reply', 'reply'):
             inject_messaging(attributes)
         timestamp = log_timestamp()
-        envelope = {'id': str(uuid.uuid4()), 'data': payload, 'attributes': attributes, 'destination': destination, 'technology': technology, 'timestamp': timestamp, 'key': cfg.get('key'), 'correlationId': cfg.get('correlationId'), 'replyTo': cfg.get('replyTo'), 'type': cfg.get('type'), 'priority': int(cfg.get('priority', 4) or 4), 'deliveryMode': cfg.get('deliveryMode', 'Persistent'), 'expiration': int(cfg.get('expiration', 0) or 0)}
+        envelope = {'id': str(uuid.uuid4()), 'data': payload, 'attributes': attributes, 'destination': destination, 'technology': technology, 'timestamp': timestamp, 'key': cfg.get('key'), 'correlationId': cfg.get('correlationId'), 'replyTo': cfg.get('replyTo'), 'type': cfg.get('type'), 'priority': int(cfg['priority']) if cfg.get('priority') not in (None, '') else 4, 'deliveryMode': cfg.get('deliveryMode', 'Persistent'), 'expiration': int(cfg.get('expiration', 0) or 0)}
         receive_ops = {'receive', 'subscribe', 'pull', 'get', 'queue_receiver', 'topic_subscriber', 'get_queue_message', 'receive_message', 'wait_request'}
-        client_ack = str(cfg.get('acknowledgeMode', '')).strip().lower() in ('client', 'manual', 'explicit client', 'explicit client dups ok') or cfg.get('acknowledge') is False
+        client_ack = str(cfg.get('acknowledgeMode', '')).strip().lower() in ('client', 'manual', 'explicit client', 'explicit client dups ok') or str(cfg.get('acknowledge')).strip().lower() in ('false', '0', 'no', 'off')
         jms = technology in ('jms', 'ems')
         is_reply = jms and operation in ('reply', 'reply_message')
         if is_reply:
-            pending = self._jms_reply_handle(technology, resource.id, cfg, ctx)
+            pending = self._jms_reply_handle(technology, connection, cfg, ctx)
             if pending:
                 destination = pending['replyTo']
                 envelope['correlationId'] = pending['correlationId']
@@ -1969,13 +2231,16 @@ class WorkflowRuntime(DataFormats):
                             'replied': True, 'published': True}
             elif not (cfg.get('destination') or cfg.get('queue') or cfg.get('topic')):
                 raise RuntimeError('JMS Reply needs a pending request with JMSReplyTo or an explicit destination')
-            broker_key = f'{technology}:{resource.id}:{destination}'
+            broker_key = f'{technology}:{connection}:{destination}'
+        if rcfg.get('mode') == 'memory' and operation not in receive_ops:
+            envelope['data'] = self._memory_payload(payload)
+            envelope['key'] = self._memory_payload(envelope['key'])
         if jms and rcfg.get('mode') == 'memory':
             timeout = max(.001, float(cfg.get('receiveTimeout') or cfg.get('timeoutMs') or 30000) / 1000)
             if operation == 'request_reply':
                 correlation = str(cfg.get('correlationId') or uuid.uuid4())
                 reply_to = str(cfg.get('replyTo') or f'_mina.reply.{uuid.uuid4()}')
-                identity = (technology, resource.id, reply_to, correlation)
+                identity = (technology, connection, reply_to, correlation)
                 if identity in self._jms_requests:
                     raise RuntimeError('A request with this reply destination and correlation ID is already pending')
                 future = asyncio.get_running_loop().create_future()
@@ -1995,10 +2260,10 @@ class WorkflowRuntime(DataFormats):
                     queue = self.messages.get(broker_key, [])
                     for index, queued in enumerate(queue):
                         if queued['id'] == envelope['id']:
-                            queue.pop(index)
+                            del queue[index]
                             break
             if is_reply or operation in ('send', 'send_message', 'publish'):
-                identity = (technology, resource.id, str(destination), str(envelope['correlationId'] or ''))
+                identity = (technology, connection, str(destination), str(envelope['correlationId'] or ''))
                 future = self._jms_requests.get(identity)
                 if future is not None and not future.done():
                     future.set_result(envelope)
@@ -2012,27 +2277,47 @@ class WorkflowRuntime(DataFormats):
         # that behavior. New shared connections omit mode and use the real
         # configured provider.
         if rcfg.get('mode') == 'memory':
-            queue = self.messages.setdefault(broker_key, [])
+            queue = self.messages.get(broker_key)
             if operation in receive_ops:
-                maximum = int(cfg.get('maxMessages', 1))
-                received, queue[:] = queue[:maximum], queue[maximum:]
-                for item in received:
+                maximum = max(1, min(10000, int(cfg.get('maxMessages') or 1)))
+                assignment = kafka_assignment(cfg, custom_partition) if technology == 'kafka' else None
+                received = []
+                if assignment and queue:
+                    partitions, offset = assignment
+                    skipped = []
+                    try:
+                        while offset != -1 and queue and len(received) < maximum:
+                            record = queue[0]
+                            if record['partition'] in partitions and record['offset'] >= offset:
+                                received.append(queue.popleft())
+                            else:
+                                skipped.append(queue.popleft())
+                    finally:
+                        queue.extendleft(reversed(skipped))
+                elif queue:
+                    received = [queue.popleft() for _ in range(min(maximum, len(queue)))]
+                for index, item in enumerate(received):
                     if client_ack or (jms and item.get('replyTo')):
                         def release(message=item):
                             retry = {key: value for key, value in message.items() if key != 'ackId'}
                             if jms:
-                                identity = (technology, resource.id, message.get('replyTo'), message.get('correlationId'))
+                                identity = (technology, connection, message.get('replyTo'), message.get('correlationId'))
                                 if str(message.get('replyTo')).startswith('_mina.reply.') and identity not in self._jms_requests:
                                     return
                                 retry['redelivered'] = True
                             self._enqueue_message(broker_key, retry, redelivery=True)
+                        item = received[index] = copy.deepcopy(item)
                         item['ackId'] = self.register_acknowledgement(technology, item['id'], release=release)
+                        pending = self.acknowledgements[item['ackId']]
+                        pending['memoryOwner'] = owner
+                        pending['memoryOrder'] = next(self._memory_delivery_order)
                         if jms:
-                            pending = self.acknowledgements[item['ackId']]
                             pending['workflowManaged'] = True
                             if item.get('replyTo'):
-                                pending.update(replyResource=(technology, resource.id), replyTo=item['replyTo'],
+                                pending.update(replyResource=(technology, connection), replyTo=item['replyTo'],
                                                correlationId=item.get('correlationId') or item['id'])
+                if not jms and (scope := ctx.get('_deliveryScope')) is not None:
+                    self.track_delivery(scope, {'ackIds': [m['ackId'] for m in received if m.get('ackId')]}, managed=True)
                 if technology in ('ems', 'jms'):
                     first = received[0] if received else {}
                     output = {'received': bool(received), 'replyTo': first.get('replyTo'),
@@ -2043,12 +2328,21 @@ class WorkflowRuntime(DataFormats):
                     return output
                 if technology == 'pubsub':
                     first = received[0] if received else {}
-                    return {'MessageID': first.get('id'), 'PublishTime': first.get('timestamp'), 'Data': first.get('data'), 'Attributes': first.get('attributes', {}), 'AckID': first.get('ackId'), 'ackId': first.get('ackId'), 'messages': received, 'count': len(received)}
+                    return {'MessageID': first.get('id'), 'PublishTime': first.get('timestamp'), 'Data': first.get('data'), 'Attributes': first.get('attributes', {}), 'AckID': first.get('ackId'), 'ackId': first.get('ackId'), 'ackIds': [m['ackId'] for m in received if m.get('ackId')], 'messages': received, 'count': len(received)}
+                if technology == 'kafka':
+                    return {'destination': destination, **kafka_batch_output(destination, received)}
                 return {'messages': received, 'count': len(received), 'destination': destination, 'ackId': received[0].get('ackId') if received else None, 'ackIds': [item['ackId'] for item in received if item.get('ackId')]}
+            if technology == 'kafka':
+                partition = kafka_number(cfg.get('partitionId') if custom_partition else cfg.get('partitionId') or 0, 'partition')
+                key = (broker_key, partition)
+                offset = self._kafka_offsets.get(key, 0)
+                self._kafka_offsets[key] = offset + 1
+                envelope.update(topic=destination, partition=partition, offset=offset, headers=attributes)
             self._enqueue_message(broker_key, envelope)
             if technology == 'pubsub': return {'TopicName': destination, 'MessageID': envelope['id'], 'messageId': envelope['id'], 'published': True}
             if technology in ('ems', 'jms'): return {'messageId': envelope['id'], 'destination': destination, 'timestamp': envelope['timestamp'], 'published': True}
-            envelope.update({'topic': destination, 'partition': int(cfg.get('partitionId', 0) or 0), 'offset': len(queue)-1})
+            if technology != 'kafka':
+                envelope.update(topic=destination, partition=0, offset=len(self.messages[broker_key])-1)
             return {'messageId': envelope['id'], 'topic': destination, 'partition': envelope['partition'], 'offset': envelope['offset'], 'timestamp': envelope['timestamp'], 'published': True}
         if technology in ('ems', 'jms'):
             # Authentication requirements belong to the provider. Blank
@@ -2097,7 +2391,7 @@ class WorkflowRuntime(DataFormats):
             except JavaBridgeError as exc:
                 raise MinaFault(str(exc), fault_type='JMSConnectionException') from exc
         if technology == 'kafka':
-            from .kafka_payload import decode_kafka_value, encode_kafka_value
+            from .kafka_payload import KafkaBatch, decode_kafka_value, encode_kafka_value
             try: from confluent_kafka import Consumer, Producer, TopicPartition
             except ImportError: raise RuntimeError('External Kafka mode requires confluent-kafka')
             common = {'bootstrap.servers': rcfg['bootstrapServers'], 'client.id': rcfg.get('clientId') or 'mina', 'request.timeout.ms': int(rcfg.get('requestTimeoutMilliseconds', 30000) or 30000), 'reconnect.backoff.ms': int(rcfg.get('reconnectBackoffMilliseconds', 50) or 50), 'retry.backoff.ms': int(rcfg.get('retryBackoffMilliseconds', 100) or 100), **mapping(rcfg.get('clientProperties'))}
@@ -2112,26 +2406,20 @@ class WorkflowRuntime(DataFormats):
             if rcfg.get('sslKeyPassword'): common['ssl.key.password'] = rcfg['sslKeyPassword']
             if rcfg.get('principalName'): common['sasl.kerberos.principal'] = rcfg['principalName']
             if operation in receive_ops:
-                consumer_cfg = {**common, 'group.id': cfg.get('groupId') or rcfg.get('groupId', 'mina'), 'auto.offset.reset': cfg.get('autoOffsetReset', cfg.get('offsetReset', 'earliest')), 'enable.auto.commit': bool(cfg.get('enableAutoCommit', not client_ack)), 'fetch.min.bytes': int(cfg.get('fetchMinBytes', 1) or 1), 'max.poll.records': int(cfg.get('maxPollRecords', cfg.get('maxMessages', 1)) or 1), 'session.timeout.ms': int(cfg.get('sessionTimeoutMs', 45000) or 45000), 'heartbeat.interval.ms': int(cfg.get('heartbeatIntervalMs', 3000) or 3000), **mapping(cfg.get('additionalProperties'))}
+                consumer_cfg = {**common, 'group.id': cfg.get('groupId') or rcfg.get('groupId', 'mina'), 'auto.offset.reset': cfg.get('autoOffsetReset', cfg.get('offsetReset', 'earliest')), 'enable.auto.commit': self.as_bool(cfg.get('enableAutoCommit', not client_ack)), 'fetch.min.bytes': int(cfg.get('fetchMinBytes', 1) or 1), 'max.poll.records': int(cfg.get('maxPollRecords', cfg.get('maxMessages', 1)) or 1), 'session.timeout.ms': int(cfg.get('sessionTimeoutMs', 45000) or 45000), 'heartbeat.interval.ms': int(cfg.get('heartbeatIntervalMs', 3000) or 3000), **mapping(cfg.get('additionalProperties'))}
                 # This producer-only setting otherwise logs a native warning
                 # for every newly opened consumer during polling workloads.
                 consumer_cfg.pop('request.timeout.ms', None)
-                if client_ack or cfg.get('confirmOnSuccess'):
+                if client_ack:
                     consumer_cfg.update({'enable.auto.commit': False, 'enable.auto.offset.store': False})
                 def receive_kafka():
                     consumer = Consumer(consumer_cfg); topics = [item.strip() for item in str(destination).split(';') if item.strip()]
                     handed_off = False
                     try:
-                        if self.as_bool(cfg.get('assignCustomPartition', False)):
-                            partitions = []
-                            for token in re.split(r'[,;]', str(cfg.get('partitionIds') or cfg.get('partitionId') or '0')):
-                                token = token.strip()
-                                if not token: continue
-                                if '-' in token:
-                                    start, end = token.split('-', 1); partitions.extend(range(int(start), int(end) + 1))
-                                else: partitions.append(int(token))
-                            offset = int(cfg.get('customOffset')) if str(cfg.get('seekPosition', '')).lower() == 'custom' and cfg.get('customOffset') not in (None, '') else -2 if str(cfg.get('seekPosition', '')).lower() == 'beginning' else -1
-                            consumer.assign([TopicPartition(topic, partition, offset) for topic in topics for partition in partitions])
+                        assignment = kafka_assignment(cfg, custom_partition, len(topics))
+                        if assignment:
+                            partitions, offset = assignment
+                            consumer.assign([TopicPartition(topic, partition, offset) for topic in topics for partition in sorted(partitions)])
                         else: consumer.subscribe(topics)
                         messages, native_messages = [], []
                         timeout = max(0.0, float(cfg.get('timeout', 1)))
@@ -2146,33 +2434,25 @@ class WorkflowRuntime(DataFormats):
                                 raise RuntimeError(str(error))
                             if message:
                                 data = decode_kafka_value(message.value(), cfg.get('valueDeserializer', 'String'))
-                                key = decode_kafka_value(message.key(), cfg.get('keyDeserializer', 'String')) if message.key() else None
+                                key = decode_kafka_value(message.key(), cfg.get('keyDeserializer', 'String')) if message.key() is not None else None
                                 item = {'id':f'{message.topic()}:{message.partition()}:{message.offset()}','data':data,'key':key,'topic':message.topic(),'partition':message.partition(),'offset':message.offset(),'timestamp':message.timestamp()[1],'headers':dict(message.headers() or [])}
                                 messages.append(item); native_messages.append(message)
                         if client_ack:
-                            pending = {'count': len(native_messages)}
-                            def kafka_settle(native_message, confirm):
-                                try:
-                                    if confirm:
-                                        partitions = consumer.commit(message=native_message, asynchronous=False)
-                                        if any(partition.error for partition in partitions or ()):
-                                            raise RuntimeError('Kafka offset commit was rejected by the broker')
-                                finally:
-                                    pending['count'] -= 1
-                                    if pending['count'] <= 0: consumer.close()
+                            batch = KafkaBatch(consumer, native_messages)
                             for item, native_message in zip(messages, native_messages):
                                 item['ackId'] = self.register_acknowledgement('kafka', item['id'],
-                                    lambda m=native_message: asyncio.to_thread(kafka_settle, m, True),
-                                    lambda m=native_message: asyncio.to_thread(kafka_settle, m, False))
+                                    lambda m=native_message: asyncio.to_thread(batch.settle, m, True),
+                                    lambda m=native_message: asyncio.to_thread(batch.settle, m, False))
                             handed_off = bool(native_messages)
-                        return {'topic': destination, 'messages': messages, 'count': len(messages), 'ackId': messages[0].get('ackId') if messages else None, 'ackIds':[item['ackId'] for item in messages if item.get('ackId')]}
+                        return kafka_batch_output(destination, messages)
                     finally:
                         if not handed_off: consumer.close()
-                return await asyncio.to_thread(receive_kafka)
+                return await self._receive_batch(receive_kafka, ctx, client_ack)
+            partition_id = kafka_number(cfg.get('partitionId'), 'partition') if custom_partition else -1
             raw = encode_kafka_value(payload, cfg.get('valueSerializer', 'String'))
             key = encode_kafka_value(cfg.get('key'), cfg.get('keySerializer', 'String'))
-            producer_cfg = {**common, 'acks': str(cfg.get('acks','all')), 'compression.type': cfg.get('compressionType','none'), 'retries': int(cfg.get('retries',3) or 0), 'batch.size': int(cfg.get('batchSize',16384) or 16384), 'linger.ms': int(cfg.get('lingerMs',0) or 0), 'queue.buffering.max.kbytes': max(1, int(cfg.get('bufferMemory',33554432) or 33554432) // 1024), 'message.max.bytes': int(cfg.get('maxRequestSize',1048576) or 1048576), 'enable.idempotence': bool(cfg.get('enableIdempotence',False)), 'socket.keepalive.enable': True, **mapping(cfg.get('additionalProperties'))}
-            if cfg.get('requireBrokerAcknowledgement'):
+            producer_cfg = {**common, 'acks': str(cfg.get('acks','all')), 'compression.type': cfg.get('compressionType','none'), 'retries': int(cfg.get('retries',3) or 0), 'batch.size': int(cfg.get('batchSize',16384) or 16384), 'linger.ms': int(cfg.get('lingerMs',0) or 0), 'queue.buffering.max.kbytes': max(1, int(cfg.get('bufferMemory',33554432) or 33554432) // 1024), 'message.max.bytes': int(cfg.get('maxRequestSize',1048576) or 1048576), 'enable.idempotence': self.as_bool(cfg.get('enableIdempotence',False)), 'socket.keepalive.enable': True, **mapping(cfg.get('additionalProperties'))}
+            if self.as_bool(cfg.get('requireBrokerAcknowledgement')):
                 producer_cfg['acks'] = 'all'
             if cfg.get('transactionalId'): producer_cfg['transactional.id'] = cfg['transactionalId']
 
@@ -2207,12 +2487,12 @@ class WorkflowRuntime(DataFormats):
                 def produce_record(wait: bool):
                     producer.poll(0)
                     try:
-                        producer.produce(destination, raw, key=key, partition=int(cfg['partitionId']) if cfg.get('assignCustomPartition') else -1, headers=list(attributes.items()), callback=delivery)
+                        producer.produce(destination, raw, key=key, partition=partition_id, headers=list(attributes.items()), callback=delivery)
                     except BufferError:
                         # Apply bounded backpressure only when the local producer
                         # queue is full; do not impose a broker round trip normally.
                         producer.poll(.01)
-                        producer.produce(destination, raw, key=key, partition=int(cfg['partitionId']) if cfg.get('assignCustomPartition') else -1, headers=list(attributes.items()), callback=delivery)
+                        producer.produce(destination, raw, key=key, partition=partition_id, headers=list(attributes.items()), callback=delivery)
                     if not wait:
                         producer.poll(0)
                         return
@@ -2302,16 +2582,14 @@ class WorkflowRuntime(DataFormats):
                                 record['ackId'] = self.register_acknowledgement('pubsub', record['id'],
                                     lambda ack=native_ack_id: asyncio.to_thread(pubsub_settle, ack, True),
                                     lambda ack=native_ack_id: asyncio.to_thread(pubsub_settle, ack, False))
-                            if (scope := ctx.get('_deliveryScope')) is not None:
-                                self.track_delivery(scope, {'ackIds': [record['ackId'] for record in messages]}, managed=True)
                             handed_off = bool(native_ack_ids)
                         else:
                             if response.received_messages: subscriber.acknowledge(request={'subscription':path,'ack_ids':[item.ack_id for item in response.received_messages]})
                         first = messages[0] if messages else {}
-                        return {'subscription':path,'MessageID':first.get('messageId'),'PublishTime':first.get('publishTime'),'Data':first.get('data'),'Attributes':first.get('attributes',{}),'AckID':first.get('ackId'),'ackId':first.get('ackId'),'messages':messages,'count':len(messages)}
+                        return {'subscription':path,'MessageID':first.get('messageId'),'PublishTime':first.get('publishTime'),'Data':first.get('data'),'Attributes':first.get('attributes',{}),'AckID':first.get('ackId'),'ackId':first.get('ackId'),'ackIds':[m['ackId'] for m in messages if m.get('ackId')],'messages':messages,'count':len(messages)}
                     finally:
                         if not handed_off: subscriber.close()
-                return await asyncio.to_thread(receive_pubsub)
+                return await self._receive_batch(receive_pubsub, ctx, client_ack)
             publish_timeout = max(1.0, float(cfg.get('publishTimeout', 60) or 60))
             # Execution bookkeeping changes on every job and must never be
             # part of the publisher fingerprint. Including it prevented gRPC
@@ -2446,21 +2724,35 @@ class WorkflowRuntime(DataFormats):
         # Plans contain mapping definitions only. Scope values belong to the
         # current row and must never survive a job or a duplicate occurrence.
         plans = {}
-        def plan(entries, prefix, owner):
-            parents = [path for path, expression in entries.items() if structure(expression)]
-            roots = [path for path in parents if not any(path.startswith(parent + '.') for parent in parents if parent != path)]
+        def parent_path(path, parents):
+            # Check only actual path boundaries, from the outermost loop inward.
+            if not parents:
+                return None
+            pos = path.find('.')
+            while pos >= 0:
+                if path[:pos] in parents:
+                    return path[:pos]
+                pos = path.find('.', pos + 1)
+            return None
+
+        def plan(entries):
+            parents = {path for path, expression in entries.items() if structure(expression)}
+            roots = {path for path in parents if parent_path(path, parents) is None}
+            children = {path: {} for path in roots if loop(entries[path])}
             fields = []
             for path, expression in entries.items():
-                if any(path.startswith(parent + '.') for parent in roots): continue
-                children = {key[len(path) + 1:]: value for key, value in entries.items() if key.startswith(path + '.')} if loop(expression) else {}
-                fields.append((path, expression, children))
+                parent = parent_path(path, roots)
+                if parent is None:
+                    fields.append((path, expression, children.get(path, {})))
+                elif parent in children:
+                    children[parent][path[len(parent) + 1:]] = expression
             return roots, fields
 
         def evaluate(entries, context, prefix='', owner=None):
             result = {}
             key = (prefix, owner)
             if key not in plans:
-                plans[key] = plan(entries, prefix, owner)
+                plans[key] = plan(entries)
             roots, fields = plans[key]
             def render(path, expression, children, scope):
                 full = prefix + path + '.'
@@ -2530,7 +2822,7 @@ class WorkflowRuntime(DataFormats):
             for rule in roots_by_parent.get(owner, ()):
                 if not rule.get('enabled', True) or not rule['target'].startswith(prefix) or not (rule.get('select') or rule.get('source')): continue
                 path = rule['target'][len(prefix):]
-                if not path or any(path.startswith(parent + '.') for parent in roots): continue
+                if not path or parent_path(path, roots) is not None: continue
                 full = rule['target'] + '.'
                 children = {child['target'][len(full):]: {**child, '$rule':child.get('operator') or 'direct'}
                             for child in children_by_id.get(rule['occurrenceId'], ()) if child['target'].startswith(full) and child.get('enabled', True)}

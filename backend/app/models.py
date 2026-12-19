@@ -2,7 +2,7 @@ from __future__ import annotations
 import json
 from unicodedata import normalize
 from typing import Annotated, Any, Literal
-from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr, field_validator, model_validator
 from .transform_compat import normalize_transform_activity
 from .variable_state import matches_task_variable_type
 from .flow_intake import CONTINUOUS_EVENT_OPERATIONS as CONTINUOUS_EVENT_OPERATIONS, graph_starters, starter_mode
@@ -16,6 +16,7 @@ PackagePath = Annotated[str, Field(max_length=1024, pattern=r'^[\p{L}\p{N}_-]+(?
 PackageCategory = Literal['tasks', 'resources', 'schemas']
 
 class SharedResource(BaseModel):
+    _memory_owner: tuple[str, str] | None = PrivateAttr(default=None)
     id: str
     type: Literal['jdbc', 'snowflake', 'amqp', 'ftp', 'sftp', 'http', 'ems', 'jms', 'kafka', 'pubsub', 'sap', 'sap_tid', 'trading_partner'] = 'jdbc'
     name: str
@@ -93,6 +94,19 @@ class SchemaAsset(BaseModel):
     package_path: PackagePath = 'Default'
     library_origin: dict[str, Any] | None = None
 
+def find_schema(schemas, reference: str) -> SchemaAsset | None:
+    """Stable IDs win even when an earlier file has that display name."""
+    if not reference:
+        return None
+    legacy = None
+    for schema in schemas:
+        if schema.id == reference:
+            return schema
+        if legacy is None and schema.name == reference:
+            legacy = schema
+    return legacy
+
+
 def transport_placeholder_message(config: dict) -> str | None:
     placeholder = config.get('aiTransportPlaceholder')
     if not isinstance(placeholder, dict) or placeholder.get('role') not in ('source', 'target'):
@@ -160,7 +174,8 @@ class ProcessDefinition(BaseModel):
         catch_ids = {activity.id for activity in self.activities if activity.type == 'catch'}
         if any(transition.target in catch_ids for transition in self.transitions):
             raise ValueError('Transitions cannot target a Catch activity; Catch is entered only by an unhandled exception')
-        activity_ids = {activity.id for activity in self.activities}
+        by_id = {activity.id: activity for activity in self.activities}
+        activity_ids = by_id.keys()
         if len(activity_ids) != len(self.activities):
             raise ValueError('Activity identifiers must be unique within a Task')
         transition_ids = {transition.id for transition in self.transitions}
@@ -174,7 +189,7 @@ class ProcessDefinition(BaseModel):
             raise ValueError('Group identifiers must be unique within a Task')
         owners: dict[str, str] = {}
         for group in self.groups:
-            missing = set(group.member_activity_ids) - activity_ids
+            missing = {key for key in group.member_activity_ids if key not in by_id}
             if missing:
                 raise ValueError(f'Group {group.name} references missing activities: {", ".join(sorted(missing))}')
             if group.parent_group_id and group.parent_group_id not in group_ids:
@@ -185,17 +200,23 @@ class ProcessDefinition(BaseModel):
                 if activity_id in owners:
                     raise ValueError(f'Activity {activity_id} belongs directly to more than one group')
                 owners[activity_id] = group.id
-                member = next(activity for activity in self.activities if activity.id == activity_id)
+                member = by_id[activity_id]
                 if member.type in ('start', 'end', 'catch') or is_event_activity(member):
                     raise ValueError(f'Group {group.name} cannot directly contain starter, End, or Catch activity {member.name}')
         parents = {group.id: group.parent_group_id for group in self.groups}
+        # A verified ancestor chain is shared by all of its descendants.
+        verified = set()
         for group_id in group_ids:
+            if group_id in verified:
+                continue
             visited: set[str] = set()
             current: str | None = group_id
-            while current:
+            while current and current not in verified:
                 if current in visited:
                     raise ValueError('Nested groups contain a parent cycle')
-                visited.add(current); current = parents.get(current)
+                visited.add(current)
+                current = parents.get(current)
+            verified.update(visited)
         return self
 
 class TaskDefinition(ProcessDefinition):
@@ -206,15 +227,26 @@ class TaskDefinition(ProcessDefinition):
     output_schema: dict[str, Any] = Field(default_factory=dict)
     library_origin: dict[str, Any] | None = None
 
-def find_subtask(tasks: list[TaskDefinition], reference: str, *, caller_id: str | None = None) -> TaskDefinition | None:
-    caller = next((task.library_origin for task in tasks if task.id == caller_id), None)
-    subtasks = [task for task in tasks if task.kind == 'subtask' and (
-        caller_id is None or not task.library_origin or task.library_origin.get('public')
-        or (caller and task.library_origin['alias'] == caller['alias'])
-    )]
-    exact = next((task for task in subtasks if task.id == reference), None)
-    if exact:
+def find_subtask(tasks: list[TaskDefinition], reference: str, *, caller_id: str | None = None,
+                 by_id: dict[str, TaskDefinition] | None = None) -> TaskDefinition | None:
+    def lookup(identity):
+        if by_id is not None:
+            return by_id.get(identity)
+        return next((task for task in tasks if task.id == identity), None)
+
+    caller = lookup(caller_id) if caller_id is not None else None
+    origin = caller.library_origin if caller else None
+
+    def accessible(task):
+        return task.kind == 'subtask' and (
+            caller_id is None or not task.library_origin or task.library_origin.get('public')
+            or (origin and task.library_origin['alias'] == origin['alias'])
+        )
+
+    exact = lookup(reference)
+    if exact and accessible(exact):
         return exact
+    subtasks = (task for task in tasks if accessible(task))
     key = lambda value: '/'.join(normalize('NFKC', '-'.join(part.split())).lower() for part in value.split('/'))
     qualified = '/' in reference
     matches = [task for task in subtasks if key(f'{task.package_path}/{task.name}' if qualified else task.name) == key(reference)]
@@ -252,16 +284,17 @@ def validate_lookup_resources(tables):
 
 class Project(BaseModel):
     lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
-    library_lookup_tables: LookupResources = Field(default_factory=dict, exclude_if=lambda value: not value)
     _check_tables = field_validator('lookup_tables')(validate_lookup_resources)
 
-    @field_validator('library_lookup_tables')
+    @model_validator(mode='before')
     @classmethod
-    def check_library_tables(cls, tables):
-        if any(':' not in name or '*' not in layers for name, layers in tables.items()):
-            raise ValueError('Library lookup tables require an alias and a common layer')
-        return tables
-
+    def migrate_saved_tables(cls, data):
+        # Only migrate the old saved project snapshot. Never seed from an
+        # imported library or restore a project table after the user deletes it.
+        if not isinstance(data, dict) or not data.get('library_lookup_tables'):
+            return data
+        from .integration_libraries import migrate_saved_tables
+        return migrate_saved_tables(data)
 
     id: str
     name: str
@@ -307,6 +340,17 @@ class Project(BaseModel):
             raise ValueError('Saved MYPYUnit suites exceed 4 MiB per project')
         return suites
 
+    def bind_memory_connections(self):
+        # Direct callers can pass a prepared resource without the project.
+        # Keep this hint off disk and avoid mutating shared model instances.
+        owner = (self.id, self.active_environment)
+        for index, resource in enumerate(self.resources):
+            # A profile override may select memory mode after validation.
+            if resource.type in ('ems', 'jms', 'kafka', 'pubsub', 'amqp') and resource._memory_owner != owner:
+                bound = resource.model_copy()
+                bound._memory_owner = owner
+                self.resources[index] = bound
+
     @model_validator(mode='after')
     def migrate_process_to_tasks(self):
         if len({(variable.scope, variable.name) for variable in self.shared_variables}) != len(self.shared_variables):
@@ -323,6 +367,7 @@ class Project(BaseModel):
         if self.libraries:
             from .integration_libraries import materialize
             materialize(self)
+        self.bind_memory_connections()
         if not self.tasks:
             self.tasks = [TaskDefinition(
                 id='main', name='Main Subtask', kind='subtask',

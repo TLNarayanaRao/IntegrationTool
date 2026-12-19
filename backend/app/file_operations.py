@@ -295,7 +295,11 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         append,overwrite=_boolean(cfg.get('append')),_boolean(cfg.get('overwrite'))
         if path.exists() and not _boolean(cfg.get('overwrite')) and not _boolean(cfg.get('append')):
             raise FileExistsError(f'{path} already exists')
-        binary = str(cfg.get('writeAs') or 'Text').lower() == 'binary' or cfg.get('binaryContent') not in (None, '')
+        # Empty Base64 is a valid zero-byte file, not a request to copy the previous activity.
+        mapped_binary = 'binaryContent' in (cfg.get('inputMappings') or {})
+        binary = (str(cfg.get('writeAs') or 'Text').lower() == 'binary'
+                  or cfg.get('binaryContent') not in (None, '')
+                  or (mapped_binary and cfg.get('binaryContent') == '' and 'textContent' not in cfg))
         if binary:
             content = cfg.get('binaryContent')
             if content is None:
@@ -392,4 +396,4 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
     with io.TextIOWrapper(io.BytesIO(raw),encoding=cfg.get('encoding') or 'utf-8') as stream:text=stream.read()
     return {'path': str(path), 'content': text, 'textContent': text, 'fileInfo': info, **info}
 
-
+

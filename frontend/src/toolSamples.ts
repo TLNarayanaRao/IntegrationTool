@@ -12,7 +12,7 @@ type ToolSettings = {
   schedule: { after: string; count: number };
   uuid: { count: string };
 };
-type SimpleTool = "csv" | "encoding" | "event" | "json" | "json-lines" | "password" | "tcp-port" | "timestamp" | "url" | "xml";
+type SimpleTool = "record-join" | "record-diff" | "csv" | "encoding" | "event" | "json" | "json-lines" | "password" | "tcp-port" | "timestamp" | "url" | "xml";
 export type DeveloperTool = keyof ToolSettings | SimpleTool;
 export type ToolSample = ({
   [K in keyof ToolSettings]: { tool: K } & ToolSettings[K]
@@ -59,6 +59,12 @@ export const toolSamples: readonly ToolSample[] = [
   { tool: "query", name: "Query String Builder", steps: "Add the three parameter rows in order and keep Encode spaces as %20 selected.",
     input: "tag = new orders\ntag = high priority\nempty = ", parameters: [{ name: "tag", value: "new orders" }, { name: "tag", value: "high priority" }, { name: "empty", value: "" }],
     expected: "?tag=new%20orders&tag=high%20priority&empty=" },
+  { tool: "record-join", name: "Record Join Preview", steps: "Run a left join, then change joinMode to Inner and run again.",
+    input: '{"recordKey":"customer.id","referenceKey":"id","joinMode":"Left","records":[{"customer":{"id":1}},{"customer":{"id":2}}],"referenceRows":[{"id":1,"tier":"Gold"}]}',
+    expected: "One Gold match and one unmatched customer. Inner returns only the Gold pair." },
+  { tool: "record-diff", name: "Record Set Diff", steps: "Compare the previous and current snapshots by id.",
+    input: '{"recordKey":"id","previousRows":[{"id":1,"qty":3},{"id":2},{"id":4}],"currentRows":[{"id":1,"qty":5},{"id":3},{"id":4}]}',
+    expected: "ID 3 was inserted, ID 1 changed from 3 to 5, ID 2 was deleted and one row stayed the same." },
   { tool: "retry", name: "Retry Planner", steps: "Choose Exponential and enter the retry settings below.",
     input: "Retries: 3\nAttempt timeout: 100 ms\nBase delay: 50 ms\nMaximum delay: 120 ms\nDeadline: 650 ms",
     retry: { retries: "3", timeoutMs: "100", delayMs: "50", maxDelayMs: "120", deadlineMs: "650" },

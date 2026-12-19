@@ -1,4 +1,5 @@
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -24,7 +25,8 @@ class XsdStructureSelectionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source=(ROOT/'docs/assets/ItemEnterpriseLakebase.xsd').read_text(encoding='utf-8-sig')
         cls.frontend=False
-        if sys.platform=='win32' and shutil.which('node') and (ROOT/'frontend/node_modules/electron/dist/electron.exe').is_file():
+        dist = Path(os.getenv('ELECTRON_OVERRIDE_DIST_PATH') or ROOT/'frontend/node_modules/electron/dist')
+        if sys.platform=='win32' and shutil.which('node') and (dist/'electron.exe').is_file():
             run=subprocess.run(['node',str(ROOT/'frontend/tests/fixtures/xsd-selection-contracts.mjs')],
                 cwd=ROOT,text=True,capture_output=True,timeout=60)
             if run.returncode:raise AssertionError(run.stderr)

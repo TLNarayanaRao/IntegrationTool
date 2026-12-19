@@ -66,6 +66,7 @@ def prepare(environment: str | None = None):
         for field, value in resource.config.items():
             key = f'resources.{resource.id}.config.{field}'
             resource.config[field] = _resource_overrides(value, key, secrets)
+    project.bind_memory_connections()
     return project
 
 
@@ -106,13 +107,7 @@ async def _run_prepared(project, task_id, payload, raw_output=False):
 async def _drain_background(*, cancel=False) -> None:
     # Finite command-line runs must allow scheduled background work to finish
     # before asyncio closes their event loop.
-    while RUNTIME._detached_runs:
-        jobs = tuple(RUNTIME._detached_runs)
-        if cancel:
-            for job in jobs:
-                if not job.done() and not job.cancelling():
-                    job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
+    await RUNTIME.drain_background(cancel=cancel)
 
 
 async def _run_cli_task(task_id, payload, environment, raw_output=False):
@@ -138,7 +133,7 @@ async def _run_starter_jobs(jobs):
 
 async def _qualify_task(args):
     from .qualification import qualify
-    payload = json.loads(args.input)
+    payload = _task_input(args)
     project = prepare(args.environment)
     if not any(task.id == args.qualify_task for task in project.tasks):
         raise ValueError(f'Unknown task: {args.qualify_task}')
@@ -316,6 +311,13 @@ async def run_application(environment_name: str | None = None) -> None:
         await asyncio.Event().wait()
 
 
+def _task_input(args):
+    if getattr(args, 'input_file', None) is None:
+        return json.loads(args.input)
+    with open(args.input_file, encoding='utf-8-sig') as stream:
+        return json.load(stream)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Run an exported Python integration application')
     parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT))
@@ -329,9 +331,13 @@ def main() -> int:
     parser.add_argument('--max-error-rate', type=float, default=0)
     parser.add_argument('--max-p95-ms', type=float, default=0)
     parser.add_argument('--max-memory-growth-mb', type=float, default=0)
-    parser.add_argument('--input', default='{}')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--input', default='{}')
+    inputs.add_argument('--input-file', help='Read task input from a UTF-8 JSON file instead of a command-line argument')
     action.add_argument('--check', action='store_true', help='Validate target runtime dependencies without starting the application')
     args = parser.parse_args()
+    if args.input_file is not None and not (args.task or args.qualify_task):
+        parser.error('--input-file requires --task or --qualify-task')
     logging.basicConfig(level=os.environ.get('MINA_LOG_LEVEL', 'INFO'), format='%(asctime)s %(levelname)s %(message)s')
     try:
         if args.check:
@@ -344,7 +350,7 @@ def main() -> int:
             print(json.dumps(report, indent=2, default=str))
             return 0 if report['passed'] else 3
         if args.task:
-            print(json.dumps(asyncio.run(_run_cli_task(args.task, json.loads(args.input), args.environment, args.raw_output)), default=str))
+            print(json.dumps(asyncio.run(_run_cli_task(args.task, _task_input(args), args.environment, args.raw_output)), default=str))
         else:
             from .runtime_heartbeat import with_runtime_heartbeat
             asyncio.run(with_runtime_heartbeat(run_application(args.environment)))

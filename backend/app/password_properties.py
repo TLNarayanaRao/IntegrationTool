@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -13,6 +14,7 @@ from cryptography.fernet import Fernet, InvalidToken
 PASSWORD_PREFIX = 'mina-password:v1:'
 PASSWORD_KEY_ENV = 'MINA_PROPERTY_ENCRYPTION_KEY'
 PASSWORD_KEY_FILE = 'studio-password.key'
+_KEY_CREATION = Lock()
 
 
 class PasswordProtectionError(ValueError):
@@ -44,7 +46,12 @@ class PasswordCipher:
                 key = configured.strip().encode('ascii')
             else:
                 if create and not self.path.exists():
-                    self._create_key()
+                    # Competing first-use threads should not create temporary
+                    # keys or race an open key file on Windows. The atomic
+                    # publish in _create_key still arbitrates between processes.
+                    with _KEY_CREATION:
+                        if not self.path.exists():
+                            self._create_key()
                 key = self.path.read_bytes().strip()
             self.cipher = Fernet(key)
         except FileNotFoundError:

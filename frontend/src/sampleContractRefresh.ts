@@ -30,7 +30,7 @@ function updateSchemaBindings(tasks: Tasks, visit: (config: Config, patch: Confi
 }
 
 function resolvesByName(schemas: SchemaDoc[], asset: SchemaDoc) {
-  return schemas.find(item => item.id === asset.name || item.name === asset.name)?.id === asset.id;
+  return (schemas.find(item => item.id === asset.name) ?? schemas.find(item => item.name === asset.name))?.id === asset.id;
 }
 
 export function relinkRenamedSchema(tasks: Tasks, previous: SchemaDoc, name: string, schemas: SchemaDoc[]) {

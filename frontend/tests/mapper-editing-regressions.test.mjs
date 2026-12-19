@@ -145,6 +145,11 @@ test('sample save stages one contract per mode and changes only linked snapshots
   assert.equal(parseConfig.schemaText, snapshot);
   assert.equal(mapperConfig.mappings, mappings);
   assert.equal(prepareSampleContractRefresh(byName, sample, renamed, undefined, [{...sample,id:'other'}, sample]), undefined);
+  const selected = {...sample, id:sample.name, name:'Selected.json'};
+  for (const schemas of [[sample, selected], [selected, sample]]) {
+    assert.equal(prepareSampleContractRefresh(byName, sample, renamed, undefined, schemas), undefined);
+    assert.equal(prepareSampleContractRefresh(byName, sample, edited, undefined, schemas), undefined);
+  }
 });
 
 test('a JSON sample containing XSD text still uses document inference', async t => {

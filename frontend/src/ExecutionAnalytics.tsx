@@ -12,7 +12,7 @@ export default function ExecutionAnalytics({projectId,projectName,tasks,logs,run
   const [history,setHistory]=useState<any[]>(runtimeState?.executions || []),[selected,setSelected]=useState('current'),[search,setSearch]=useState(''),[error,setError]=useState('');
   const [expanded, setExpanded] = useState(false);
   const chart = useRef<HTMLUListElement>(null);
-  useEffect(()=>{let active=true;fetch(`/api/projects/${encodeURIComponent(projectId)}/runtime-state`).then(async response=>{if(!response.ok)throw Error('Unable to load execution history');return response.json()}).then(state=>{if(active)setHistory(state.executions || [])}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[projectId]);
+  useEffect(()=>{let active=true;fetch(`/api/projects/${encodeURIComponent(projectId)}/runtime-state?detail=analytics`).then(async response=>{if(!response.ok)throw Error('Unable to load execution history');return response.json()}).then(state=>{if(active)setHistory(state.executions || [])}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[projectId]);
   useEffect(()=>{if(runtimeState?.executions)setHistory(runtimeState.executions)},[runtimeState]);
   const execution=history.find(item=>item.runId===selected);
   const idocRuns=execution ? [execution] : history;

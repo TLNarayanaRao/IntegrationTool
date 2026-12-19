@@ -99,7 +99,9 @@ def run_avro(operation, config, context):
             value = (config.get('_avroSchemaAssets') or {}).get(schema_id)
             if value is None:
                 assets = getattr(context.get('project'), 'schemas', ())
-                value = next((item.content for item in assets if item.id == schema_id or item.name == schema_id), None)
+                from .models import find_schema
+                selected = find_schema(assets, schema_id)
+                value = selected.content if selected else None
             if value is None:
                 raise ValueError(f'Avro project schema was not found: {schema_id}')
         if value is None or value == '':

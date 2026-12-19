@@ -44,3 +44,6 @@ export function resolveWorkspaceSubtask<T extends NamedPackageObject & {kind:str
   const matches = subtasks.filter(task => key(reference.includes('/') ? `${task.package_path || 'Default'}/${task.name}` : task.name) === key(reference));
   return matches.length === 1 ? matches[0] : undefined;
 }
+
+// Keep saved deployment profiles intact, but never activate them in Studio.
+export const studioEnvironmentEnabled = (name: string) => !/^(prod|production)$/i.test(name.trim());

@@ -15,22 +15,52 @@ def _headers(values):
             for index, value in enumerate(values, 1)]
 
 
+def _column_paths(name, headers, nested):
+    # A cell cannot also be the parent of a different column. Detect both
+    # insertion orders before reading any data, including header-only sheets.
+    tree, paths = {}, []
+    for column, header in enumerate(headers, 1):
+        parts = tuple(part.strip() for part in header.split('.')) if nested else (header,)
+        if not all(parts):
+            raise ValueError(f'Worksheet {name!r} column {column}: empty path segment in {header!r}')
+        node = tree
+        for part in parts:
+            if None in node:
+                break
+            node = node.setdefault(part, {})
+        if node:
+            while None not in node:
+                node = next(iter(node.values()))
+            raise ValueError(f'Worksheet {name!r}: column {column} ({header!r}) conflicts with column {node[None]}')
+        node[None] = column
+        paths.append(parts)
+    return paths
+
+
+def _row_setting(cfg, key, default, minimum):
+    value = cfg.get(key)
+    if value in (None, ''):
+        return default
+    if (isinstance(value, bool) or not isinstance(value, (str, int, float))
+            or isinstance(value, float) and not value.is_integer()
+            or isinstance(value, str) and not value.strip().isdecimal()
+            or int(value) < minimum):
+        raise ValueError(f'{key} must be a whole number of at least {minimum}')
+    return int(value)
+
+
 def _sheet_result(name, index, headers, source, maximum, nested, skip_blank, empty_values):
+    paths = _column_paths(name, headers, nested)
     rows = []
     for values in source:
         if skip_blank and all(value in empty_values for value in values):
             continue
         row = {}
-        for header, value in zip(headers, values):
-            if nested and '.' in header:
-                parts = [part.strip() for part in header.split('.') if part.strip()]
-                target = row
-                for part in parts[:-1]:
-                    target = target.setdefault(part, {})
-                if parts:
-                    target[parts[-1]] = value
-            else:
-                row[header] = value
+        for parts, value in zip(paths, values):
+            target = row
+            for part in parts[:-1]:
+                target = target.setdefault(part, {})
+            target[parts[-1]] = value
         rows.append(row)
         if maximum and len(rows) >= maximum:
             break
@@ -43,9 +73,9 @@ def read_excel(cfg: dict) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f'Excel workbook not found: {path}')
     requested = str(cfg.get('sheetName') or '').strip()
-    header = max(1, int(cfg.get('headerRow') or 1))
-    start = max(header + 1, int(cfg.get('startRow') or header + 1))
-    maximum = max(0, int(cfg.get('maximumRows') or 0))
+    header = _row_setting(cfg, 'headerRow', 1, 1)
+    start = max(header + 1, _row_setting(cfg, 'startRow', header + 1, 1))
+    maximum = _row_setting(cfg, 'maximumRows', 0, 0)
     nested, skip_blank = _enabled(cfg, 'nestedHeaders'), _enabled(cfg, 'skipBlankRows')
     sheets = []
     if path.suffix.lower() == '.xls':

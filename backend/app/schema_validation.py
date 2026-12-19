@@ -9,6 +9,18 @@ _VALIDATION_BUDGET=ContextVar('mina_schema_validation_budget',default=None)
 _VALIDATOR_LOCK=threading.Lock()
 
 
+class ValidationBudgetExceeded(ValueError):
+    """The input exceeded a validation limit, independent of schema resolution."""
+
+
+def _charge():
+    budget = _VALIDATION_BUDGET.get()
+    budget[1] += 1
+    if budget[1] > 100000 or time.monotonic() - budget[0] > 5:
+        raise ValidationBudgetExceeded('API schema validation budget exceeded. Use a smaller batch or simplify the schema.')
+    return budget
+
+
 @lru_cache(maxsize=8)
 def _cached_validator_type(base):
     # Cache only the bounded type for each standard draft. Never cache a schema,
@@ -35,14 +47,31 @@ def _cached_validator_type(base):
             if matched:continue
             if additional is False:yield jsonschema.ValidationError('Additional property is not permitted: '+name)
             elif isinstance(additional,dict):yield from validator.descend(item,additional,path=name)
+    def items(validator, rule, instance, definition):
+        # For homogeneous type-only arrays, avoid creating an entire validator
+        # per valid item. Keep native draft behavior for tuple and compound rules.
+        if (not isinstance(instance, list) or not isinstance(rule, dict) or
+                set(rule) != {'type'} or 'prefixItems' in definition or
+                rule['type'] not in ('object', 'array', 'string', 'boolean', 'integer', 'number', 'null')):
+            yield from base.VALIDATORS['items'](validator, rule, instance, definition)
+            return
+        budget = _VALIDATION_BUDGET.get()
+        budget[2] += len(instance)
+        if budget[2] > 1000000:
+            raise ValidationBudgetExceeded('Array validation exceeds one million items. Use a smaller batch.')
+        expected = rule['type']
+        for index, value in enumerate(instance):
+            if index % 64 == 0:
+                _charge()
+            if not validator.is_type(value, expected):
+                yield from validator.descend(value, rule, path=index)
+
     def bounded(function):
         def check(*args):
-            budget=_VALIDATION_BUDGET.get()
-            budget[1]+=1
-            if budget[1]>100000 or time.monotonic()-budget[0]>5:raise ValueError('API schema validation budget exceeded')
+            _charge()
             yield from function(*args)
         return check
-    checks={**base.VALIDATORS,'pattern':pattern,'patternProperties':pattern_properties,'additionalProperties':additional_properties}
+    checks={**base.VALIDATORS,'items':items,'pattern':pattern,'patternProperties':pattern_properties,'additionalProperties':additional_properties}
     return jsonschema.validators.extend(base,{key:bounded(value) for key,value in checks.items()})
 
 
@@ -103,7 +132,7 @@ def schema_errors(value, schema, registry=None):
     from referencing import Registry
     with _VALIDATOR_LOCK:
         validator_type=_cached_validator_type(jsonschema.validators.validator_for(schema))
-    token=_VALIDATION_BUDGET.set([time.monotonic(),0])
+    token=_VALIDATION_BUDGET.set([time.monotonic(),0,0])
     try:
         validator = validator_type(schema, registry=registry if registry is not None else Registry(retrieve=_offline_schema),format_checker=jsonschema.FormatChecker())
         errors=[]
@@ -111,6 +140,8 @@ def schema_errors(value, schema, registry=None):
             errors.append(f"{'.'.join(map(str,error.absolute_path)) or '$'}: {error.message}")
             if len(errors) >= 20: break
         return errors
+    except ValidationBudgetExceeded:
+        raise
     except Exception as error:
         raise ValueError('Invalid or unresolved API schema') from error
 

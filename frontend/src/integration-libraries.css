@@ -27,3 +27,13 @@
 .integration-libraries a { color: var(--accent, #8eeaff); }
 .integration-libraries [role="alert"] { color: var(--danger, #ff92a4); }
 .integration-libraries [aria-pressed="true"] { border-color: var(--accent, #8eeaff); }
+
+.integration-libraries > main { min-height: 0; overflow-wrap: anywhere; }
+.integration-libraries :is(fieldset, details, label, select, input, textarea) { min-width: 0; max-width: 100%; }
+.integration-libraries summary { cursor: pointer; }
+.integration-libraries fieldset input[type="checkbox"] { flex: none; }
+@media (max-height: 420px), (max-width: 440px) {
+  .integration-libraries { display: block; overflow: auto; }
+  .integration-libraries > main { overflow: visible; }
+  .integration-libraries > header { position: sticky; top: 0; z-index: 1; background: var(--panel, #15202c); }
+}

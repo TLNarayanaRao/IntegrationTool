@@ -944,7 +944,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         kafka, pubsub = (item for item in publication['activities'] if item['type'] in ('kafka', 'pubsub'))
         renderer = next(item for item in publication['activities'] if item['type'] == 'xml')
         self.assertTrue(kafka['config']['waitForDelivery'] and pubsub['config']['waitForDelivery'])
-        self.assertEqual(renderer['config']['inputMappings']['value'], '${input.value}')
+        self.assertEqual(renderer['config']['inputMappings']['value'], '${activities.Publication-Start.output}')
         wire = '${activities.' + renderer['id'] + '.output.content}'
         self.assertEqual(kafka['config']['inputMappings']['message'], wire)
         self.assertEqual(pubsub['config']['inputMappings']['data'], wire)
@@ -1034,8 +1034,7 @@ class AIBuildAssetsTests(unittest.TestCase):
         expected = {'__httpResponse': True, 'headers': {'content-type': 'application/xml'}, 'statusCode': 200, 'body': output}
         publication = next(task for task in project['tasks'] if task['name'] == 'Publication')
         self.assertEqual([step['type'] for step in publication['activities']], ['start', 'xml', 'end'])
-        self.assertEqual(publication['input_schema']['properties']['value']
-                         ['properties']['Delivery']['properties']['product']['type'], 'string')
+        self.assertEqual(publication['input_schema']['properties']['Delivery']['properties']['product']['type'], 'string')
         self.assertEqual(sum(step['config'].get('operation') == 'parse'
                              for task in project['tasks'] for step in task['activities']), 1)
         from app.models import Project
@@ -1050,9 +1049,9 @@ class AIBuildAssetsTests(unittest.TestCase):
             requests = ('Call-Main', 'Filters', 'Validation', 'Enrichment', 'Transformation')
             for name in requests:
                 mapped = result.activity_outputs[name]['input']
-                self.assertIn('request', mapped, name)
-                self.assertEqual(mapped['request'], {'Order': {'item': ' bolts '}}, name)
-            self.assertEqual(result.activity_outputs['Publication']['input']['value'],
+                self.assertNotIn('request', mapped, name)
+                self.assertEqual(mapped['Order'], {'item': ' bolts '}, name)
+            self.assertEqual(result.activity_outputs['Publication']['input'],
                              {'Delivery': {'product': 'bolts'}})
             source_id = next(item.id for item in model.schemas if item.name == 'order.xsd')
             target_id = next(item.id for item in model.schemas if item.name == 'delivery.xsd')

@@ -158,6 +158,94 @@ class TransformationCapabilityTests(unittest.TestCase):
             self.assertFalse(operate('deduplicate',config,{})['accepted'])
             with self.assertRaisesRegex(ValueError,'Only failed'):operate('replay_messages',{**config,'action':'requeue'},None)
 
+    def test_aggregate_flush_retention_and_key_isolation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = dict(stateFile=str(Path(directory)/'group.db'), namespace='orders', messageKey='shared')
+            with patch('app.message_state.time.time', return_value=10):
+                for key in ('first', 'second'):
+                    row = operate('aggregate_messages', dict(config, correlationKey=key, expectedCount=2,
+                                  timeoutSeconds=1, messageId='a'), key)
+                    self.assertEqual(row['correlationKey'], key)
+                    self.assertEqual(row['count'], 1)
+            with patch('app.message_state.time.time', return_value=100):
+                flush = dict(config, correlationKey='first', action='flush')
+                self.assertEqual(operate('aggregate_messages', flush, None)['records'], ['first'])
+                purge = dict(config, action='purge', retentionSeconds=30)
+                self.assertEqual(operate('replay_messages', purge, None)['purged'], 0)
+                self.assertFalse(operate('aggregate_messages', flush, None)['ready'])
+            with patch('app.message_state.time.time', return_value=130):
+                self.assertEqual(operate('replay_messages', purge, None)['purged'], 1)
+                self.assertEqual(operate('aggregate_messages', dict(flush, correlationKey='second'), None)['records'], ['second'])
+                self.assertEqual(operate('replay_messages', purge, None)['purged'], 0)
+
+    def test_resume_legacy_message_key_when_both_selectors_are_present(self):
+        from contextlib import closing
+        import sqlite3
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = dict(stateFile=str(Path(directory)/'old.db'), namespace='orders',
+                       messageKey='prior', expectedCount=3)
+            operate('aggregate_messages', dict(cfg, messageId=1), 1)
+            with closing(sqlite3.connect(cfg['stateFile'])) as db:
+                db.execute('DROP TABLE aggregate_progress')
+                db.commit()
+            cfg['correlationKey'] = 'actual'
+            self.assertEqual(operate('aggregate_messages', dict(cfg, messageId=2), 2)['count'], 2)
+            independent = dict(cfg, correlationKey='different', messageId=1)
+            self.assertEqual(operate('aggregate_messages', independent, 'separate')['count'], 1)
+            self.assertEqual(operate('aggregate_messages', dict(cfg, messageId=3), 3)['records'], [1,2,3])
+            self.assertFalse(operate('aggregate_messages', dict(cfg, messageId=3), 3)['ready'])
+
+    def test_aggregate_legacy_resume_and_concurrent_completion(self):
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as directory:
+            config = dict(stateFile=str(Path(directory)/'group.db'), namespace='orders',
+                          correlationKey='group', expectedCount=10)
+            operate('aggregate_messages', dict(config, messageId='first'), '漢字')
+            with closing(sqlite3.connect(config['stateFile'])) as db:
+                db.execute('DROP TABLE aggregate_progress')
+                db.commit()
+            def append(i):
+                return operate('aggregate_messages', dict(config, messageId=str(i)), i)
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                all_rows = list(pool.map(append, list(range(9)) * 2))
+            completed, = [row for row in all_rows if row['ready']]
+            self.assertEqual(completed['records'][0], '漢字')
+            self.assertEqual(sorted(completed['records'][1:]), list(range(9)))
+            with closing(sqlite3.connect(config['stateFile'])) as db:
+                count, size = db.execute('SELECT item_count, payload_bytes FROM aggregate_progress').fetchone()
+                self.assertEqual((count, size), (10, 17))
+
+    def test_aggregate_run_debug_and_engine_resume_the_same_group(self):
+        from app.debugger import DebugManager
+        from app.models import Project
+        from app.runtime import WorkflowRuntime
+
+        async def studio(project):
+            model = Project.model_validate(project)
+            runtime = WorkflowRuntime()
+            first = await runtime.run(model.tasks[0], {'part':1}, project=model)
+            self.assertEqual(first.status, 'completed', first.logs)
+            self.assertEqual(first.output['count'], 1)
+            debugger = DebugManager(runtime)
+            session = debugger.start(model, 'main', {'part':2}, {}, {}, [])['sessionId']
+            second = await debugger.action(session, 'continue')
+            self.assertEqual(second['status'], 'completed')
+            self.assertEqual(second['output']['count'], 2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = self.project(dict(operation='aggregate_messages', namespace='orders',
+                stateFile=str(Path(directory)/'state.sqlite'), expectedCount=3, correlationKey='group',
+                inputMappings={'messageId':'${input.part}', 'payload':'${input}'}), 'basic')
+            asyncio.run(studio(project))
+            command = ['-m','application.main','--task','main','--input','{"part":3}']
+            for expected in [[{'part':1},{'part':2},{'part':3}], []]:
+                run = self.run_archive(engine_python_files, project, command)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                result = json.loads(run.stdout)
+                self.assertEqual(result['records'], expected)
+                self.assertEqual(result['ready'], bool(expected))
+
     def test_aggregation_completion_duplicate_delivery_and_timeout_flush(self):
         with tempfile.TemporaryDirectory() as directory:
             config={'stateFile':str(Path(directory)/'state.sqlite'),'namespace':'orders','correlationKey':'group-1','expectedCount':2,'messageId':'a'}
