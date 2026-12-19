@@ -11,7 +11,8 @@ function opsCanManage(item) {
   return user.teamId==='technology-team' || ((user.roles||[]).includes('Application Manager') && user.teamId===item.teamId);
 }
 function opsEligible(item, action) {
-  return opsCanManage(item) && ({start:['DEPLOYED','STOPPED','FAILED'],stop:['RUNNING','DEPLOYED'],restart:['RUNNING']}[action]||[]).includes(item.state);
+  // Same state rules as the Control Plane (stop is refused for DEPLOYED, allowed for FAILED).
+  return opsCanManage(item) && ({start:['DEPLOYED','STOPPED','FAILED'],stop:['RUNNING','FAILED'],restart:['RUNNING']}[action]||[]).includes(item.state);
 }
 function opsItems() {
   return deskFilter(desk.section==='packages'?state.applications:state.deployments).filter(item=>

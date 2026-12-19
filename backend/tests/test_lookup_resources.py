@@ -265,7 +265,7 @@ class LookupTests(unittest.TestCase):
                                dict(id='c',source='Second',target='End',type='error')]
         data['lookup_tables'] = {'Codes':{'*':{'A':'first'}}}
         project = libs.pinned_project(Project.model_validate(data), [pin]).model_dump()
-        expected = {'first':'first', 'stale':''}
+        expected = {'first':'first', 'stale':None}  # absent, not the previous return
         parity.assert_studio(project, {}, expected, pause_on_error=False)
         parity.assert_exports(project, {}, expected, test_zip=True)
 

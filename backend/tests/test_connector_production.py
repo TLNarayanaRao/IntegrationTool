@@ -83,7 +83,7 @@ class ConnectorProductionTests(unittest.TestCase):
             self.assertEqual(getattr(connection,field),7)
 
     def test_mysql_verified_tls_and_bounded_io(self):
-        with patch('pymysql.connect') as connect:_connect_mysql({'host':'localhost','sslCaFile':'trusted.pem','timeoutSeconds':10,'readTimeoutSeconds':3,'writeTimeoutSeconds':4})
+        with patch('pymysql.connect') as connect, patch('app.jdbc._mysql_is_encrypted', return_value=True):_connect_mysql({'host':'localhost','sslCaFile':'trusted.pem','timeoutSeconds':10,'readTimeoutSeconds':3,'writeTimeoutSeconds':4})
         self.assertEqual((connect.call_args.kwargs['read_timeout'],connect.call_args.kwargs['write_timeout']),(3,4))
         self.assertTrue(connect.call_args.kwargs['ssl_verify_cert']);self.assertTrue(connect.call_args.kwargs['ssl_verify_identity'])
 

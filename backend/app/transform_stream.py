@@ -1,4 +1,5 @@
 """Bounded record readers and atomic, file-backed transformation writers."""
+from .json_exact import dumps_exact, exact_float
 import csv
 import json
 import os
@@ -20,7 +21,8 @@ def invalid_constant(value):
 
 
 def json_array_records(source, maximum):
-    decoder = json.JSONDecoder(parse_constant=invalid_constant)
+    # Amounts keep every written digit, exactly as a non-streamed JSON document does.
+    decoder = json.JSONDecoder(parse_constant=invalid_constant, parse_float=exact_float)
     buffer = ''; ended = False
     def fill():
         nonlocal buffer, ended
@@ -101,7 +103,7 @@ def records(path, format, maximum, selector='', check=None):
                 line = source.readline(maximum + 1)
                 if not line: break
                 if len(line.encode('utf-8')) > maximum: raise ValueError('JSONL record exceeds stream record limit')
-                if line.strip(): yield json.loads(line, parse_constant=invalid_constant)
+                if line.strip(): yield json.loads(line, parse_constant=invalid_constant, parse_float=exact_float)
         elif format == 'json':
             yield from json_array_records(source, maximum)
         else: raise ValueError('Streaming input supports json, jsonl, csv or xml')
@@ -167,14 +169,16 @@ def execute_file(config, transform, cancelled=None):
                 except (ValueError, TypeError, ArithmeticError) as exc:
                     raise ValueError(f'Stream record {count + 1}: {exc}') from exc
                 rendered = (etree.tostring(xml_from_value(record_tag, value), encoding='unicode') if output_format == 'xml'
-                            else json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
+                            else dumps_exact(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')))
                 if len(rendered.encode()) > maximum: raise ValueError('Output record exceeds stream record limit')
                 if output_format == 'csv':
                     if not isinstance(value, dict): raise ValueError('CSV streaming output requires object records')
                     if writer is None:
                         writer = csv.DictWriter(sink, fieldnames=list(value), lineterminator='\n')
                         writer.writeheader()
-                    writer.writerow(value)
+                    # Nested values are written as JSON, never as a Python repr.
+                    writer.writerow({key: dumps_exact(item, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                                     if isinstance(item, (dict, list)) else item for key, item in value.items()})
                 else:
                     if output_format == 'json' and count: sink.write(',')
                     sink.write(rendered)

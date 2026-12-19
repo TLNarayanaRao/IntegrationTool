@@ -1,12 +1,183 @@
 from __future__ import annotations
-import hashlib, json, os, re, uuid, time, threading
+import codecs, hashlib, json, os, re, uuid, time, threading
 from functools import lru_cache
 from xml.etree import ElementTree as ET
 from typing import Any
 from xml.sax.saxutils import escape
 from .xml_names import legacy_name
+from .faults import RuntimeFault
 from .retry_policy import retry_boolean as flag
 from .java_bridge import JavaBridgeError, invoke as invoke_java, start_sap_listener, start_sap_worker, SapJcoListener, SapJcoWorker
+
+
+# Documented SAP fault types. Every SAP activity failure raised by this module
+# is a SapFault with one of these types; the original exception class name is
+# kept in `cause` (and as __cause__) so retry rules written for RuntimeError,
+# ValueError or JavaBridgeError keep matching.
+SAP_FAULT_TYPES = (
+    'SAP_CONFIGURATION',   # missing/invalid activity or connection settings, JCo/Java not installed
+    'SAP_CONNECTION',      # the JCo worker/listener process could not be started or reached
+    'SAP_LOGON',           # SAP rejected the logon (user, password, client, SNC)
+    'SAP_COMMUNICATION',   # network, gateway or RFC protocol failure
+    'SAP_TIMEOUT',         # the call did not answer within the activity timeout
+    'SAP_ABAP_EXCEPTION',  # the function raised a classic/class-based ABAP exception; code = exception key
+    'SAP_RFC_ERROR',       # any other RFC failure (system failure, conversion, ABAP dump)
+    'SAP_BAPI_RETURN',     # opt-in: BAPI RETURN contains an E or A message; code = ID/NUMBER
+    'SAP_SESSION',         # Dynamic Connection session missing, expired, duplicate or over the limit
+    'SAP_LISTENER',        # RFC/BAPI reply outside a listener flow, duplicate reply, lost listener
+    'SAP_IDOC_PARSE',      # IDoc parser/converter input cannot be decoded
+    'SAP_IDOC_RENDER',     # IDoc renderer/post input cannot be rendered into EDI_DC40/EDI_DD40
+)
+
+
+class SapFault(RuntimeFault):
+    """A documented SAP fault; existing `except RuntimeError` callers still catch it."""
+    def __init__(self, message: str, *, fault_type: str = 'SAP_RFC_ERROR', code: str = '', details=None, cause=None):
+        super().__init__(message, fault_type=fault_type, code=code, details=details, cause=cause)
+
+
+class SapConfigurationError(SapFault, ValueError):
+    """SAP_CONFIGURATION; also a ValueError for callers that validated settings with ValueError."""
+    def __init__(self, message: str, *, code: str = '', details=None, cause='ValueError'):
+        super().__init__(message, fault_type='SAP_CONFIGURATION', code=code, details=details, cause=cause)
+
+
+_JCO_MESSAGE_GROUP = re.compile(r'^\s*\((\d+)\)\s+([A-Z][A-Z0-9_]+)\s*:?\s*(.*)$', re.S)
+_JCO_LIBRARY_ERRORS = {'ClassNotFoundException', 'NoClassDefFoundError', 'UnsatisfiedLinkError', 'ExceptionInInitializerError'}
+
+
+def sap_fault_from_bridge(exc: BaseException, message: str | None = None, *, tid: str = '', cause: str = 'RuntimeError') -> SapFault:
+    """Map a Java bridge/JCo failure to a documented SAP fault.
+
+    The bridge reports JCo's exception group (JCoException.getGroup) and key
+    (getKey; for an AbapException the ABAP exception name). Older bridges only
+    report the class name and JCo's "(group) NAME: text" message, which is
+    parsed as a fallback. `cause` is the class these failures were raised as
+    before typed faults (RuntimeError); raise the result `from exc` so the
+    JavaBridgeError is also kept as __cause__ for retry matching.
+    """
+    text = str(exc)
+    response = getattr(exc, 'response', None)
+    details: dict[str, Any] = {}
+    if tid: details['TID'] = tid
+    if not isinstance(response, dict):
+        lowered = text.lower()
+        if 'java runtime is unavailable' in lowered:
+            fault_type, code = 'SAP_CONFIGURATION', 'JAVA_RUNTIME'
+        elif 'startup' in lowered or 'did not become ready' in lowered:
+            fault_type, code = 'SAP_CONNECTION', 'WORKER_STARTUP'
+        elif getattr(exc, 'timed_out', False) or 'timed out' in lowered:
+            fault_type, code = 'SAP_TIMEOUT', 'CALL_TIMEOUT'
+        else:
+            fault_type, code = 'SAP_CONNECTION', 'BRIDGE_UNAVAILABLE'
+        return SapFault(message or text, fault_type=fault_type, code=code, details=details, cause=cause)
+    error_type = str(response.get('errorType') or '')
+    simple = error_type.rsplit('.', 1)[-1].rsplit('$', 1)[-1]
+    group = str(response.get('sapErrorGroup') or '').strip().upper()
+    key = str(response.get('sapErrorKey') or '').strip()
+    parsed = _JCO_MESSAGE_GROUP.match(str(response.get('message') or text))
+    if not group and parsed: group = parsed.group(2).upper()
+    for name, value in (('jcoGroup', group), ('jcoKey', key), ('errorType', error_type),
+                        ('messageClass', response.get('sapMessageClass')), ('messageNumber', response.get('sapMessageNumber')),
+                        ('messageType', response.get('sapMessageType'))):
+        if value not in (None, ''): details[name] = value
+    if simple in _JCO_LIBRARY_ERRORS:
+        fault_type, code = 'SAP_CONFIGURATION', 'JCO_LIBRARY'
+    elif simple in ('AbapException', 'AbapClassException') or any(token in group for token in ('ABAP_EXCEPTION', 'APPLICATION_EXCEPTION', 'ABAP_CLASS_EXCEPTION')):
+        fault_type = 'SAP_ABAP_EXCEPTION'
+        code = key
+        if not code and parsed and re.fullmatch(r'[A-Z][A-Z0-9_/]*', parsed.group(3).strip().split(' ', 1)[0] or '-'):
+            code = parsed.group(3).strip().split(' ', 1)[0]
+        code = code or 'ABAP_EXCEPTION'
+    elif 'LOGON' in group:
+        fault_type, code = 'SAP_LOGON', group
+    elif 'TIMEOUT' in group:
+        fault_type, code = 'SAP_TIMEOUT', group
+    elif any(token in group for token in ('COMMUNICATION', 'PROTOCOL', 'NETWORK', 'CANCELLED', 'CPIC')):
+        fault_type, code = 'SAP_COMMUNICATION', group
+    elif any(token in group for token in ('CONFIGURATION', 'DESTINATION', 'FUNCTION_NOT_FOUND', 'FIELD_NOT_FOUND', 'NOT_SUPPORTED')):
+        fault_type, code = 'SAP_CONFIGURATION', group
+    elif simple == 'IllegalArgumentException' and re.search(r'function was not found|has no .*parameter list|structure parameter was not found', text, re.I):
+        fault_type, code = 'SAP_CONFIGURATION', 'FUNCTION_METADATA'
+    else:
+        fault_type, code = 'SAP_RFC_ERROR', group or simple or 'RFC_ERROR'
+    return SapFault(message or text, fault_type=fault_type, code=code, details=details, cause=cause)
+
+
+def _bapi_return_errors(result: Any) -> list[dict]:
+    """E/A messages in a BAPI RETURN export structure or RETURN table (BAPIRET2/BAPIRETURN)."""
+    if not isinstance(result, dict): return []
+    rows: list = []
+    for section in ('exports', 'tables', 'changing'):
+        container = result.get(section)
+        if not isinstance(container, dict): continue
+        value = next((item for name, item in container.items() if str(name).upper() == 'RETURN'), None)
+        if isinstance(value, dict): rows.append(value)
+        elif isinstance(value, list): rows.extend(item for item in value if isinstance(item, dict))
+    errors = []
+    for row in rows:
+        fields = {str(name).upper(): item for name, item in row.items()}
+        if str(fields.get('TYPE') or '').strip().upper() in ('E', 'A'):
+            errors.append({'type': str(fields.get('TYPE') or '').strip().upper(),
+                           'id': str(fields.get('ID') or '').strip(),
+                           'number': str(fields.get('NUMBER') or '').strip(),
+                           'message': str(fields.get('MESSAGE') or '').strip(),
+                           **({'code': str(fields['CODE']).strip()} if str(fields.get('CODE') or '').strip() else {})})
+    return errors
+
+
+def _bapi_return_fault(function_name: str, errors: list[dict]) -> SapFault:
+    first = errors[0]
+    code = '/'.join(part for part in (first['id'], first['number']) if part) or first.get('code') or first['type']
+    text = first['message'] or f"{first['type']} message {code}"
+    return SapFault(f'{function_name} RETURN reported {first["type"]}: {text}', fault_type='SAP_BAPI_RETURN', code=code,
+                    details={'functionName': function_name, 'id': first['id'], 'number': first['number'],
+                             'message': first['message'], 'messageType': first['type'], 'messages': errors})
+
+
+def _call_timeout(cfg: dict) -> float:
+    """Seconds to wait for one JCo call.
+
+    The activity editor's `timeout` is in milliseconds and wins; the older
+    `timeoutSeconds` key keeps its historic 5-second bridge margin.
+    """
+    raw = cfg.get('timeout')
+    if raw not in (None, ''):
+        try: milliseconds = float(raw)
+        except (TypeError, ValueError):
+            raise SapConfigurationError(f'SAP timeout must be a number of milliseconds, not {raw!r}', code='TIMEOUT') from None
+        if milliseconds < 0 or milliseconds != milliseconds or milliseconds == float('inf'):
+            raise SapConfigurationError('SAP timeout must be a positive number of milliseconds', code='TIMEOUT')
+        # 0 keeps the connection default, as an unset field does.
+        if milliseconds: return milliseconds / 1000
+    try: return float(cfg.get('timeoutSeconds') or 30) + 5
+    except (TypeError, ValueError):
+        raise SapConfigurationError(f"SAP timeoutSeconds must be a number, not {cfg.get('timeoutSeconds')!r}", code='TIMEOUT') from None
+
+
+@lru_cache(maxsize=64)
+def _character_positions(encoding: str) -> bool:
+    """SAP Unicode systems count SDATA offsets in characters; code pages count bytes.
+
+    A UTF-8/UTF-16 IDoc comes from a Unicode SAP system, where a field such
+    as NAME1 (CHAR 35) holds 35 characters however many bytes they encode to.
+    A legacy single/double-byte code page (windows-1252, Shift_JIS, ...) is
+    the non-Unicode byte layout.
+    """
+    try: return codecs.lookup(encoding).name.startswith('utf')
+    except LookupError: return False
+
+
+def _worker_alive(worker) -> bool:
+    """A pooled JCo worker can still take calls (not closed/evicted, JVM running)."""
+    closed = getattr(worker, '_closed', None)
+    if isinstance(closed, threading.Event) and closed.is_set():
+        return False
+    process = getattr(worker, 'process', None)
+    import subprocess
+    if isinstance(process, subprocess.Popen) and process.poll() is not None:
+        return False
+    return True
 
 
 def idoc_delivery_details(output: dict) -> dict:
@@ -51,8 +222,9 @@ class _IdocMapping(dict):
         except KeyError:
             return default
 
-class _IdocIntegrityError(RuntimeError):
-    pass
+class _IdocIntegrityError(SapFault):
+    def __init__(self, message: str):
+        super().__init__(message, fault_type='SAP_IDOC_PARSE', code='IDOC_INTEGRITY')
 
 
 class SapAdapter:
@@ -63,6 +235,13 @@ class SapAdapter:
         self.client_pools: dict[str, list[SapJcoWorker]] = {}
         self._pool_cursor: dict[str, int] = {}
         self._pool_last_used: dict[str, float] = {}
+        # Workers being started outside _state_lock, per pool key.
+        self._pool_starting: dict[str, int] = {}
+        # tRFC/qRFC TIDs of failed calls, reused when the same message is retried.
+        self._pending_tids: dict[str, tuple[str, float]] = {}
+        # RFC/BAPI listener deliveries waiting for a reply: deliveryId -> monotonic
+        # deadline (the bridge's ack timeout). A later reply never reaches SAP.
+        self._reply_deadlines: dict[str, float] = {}
         self._state_lock = threading.RLock()
         self._listener_start_lock = __import__('asyncio').Lock()
 
@@ -294,28 +473,35 @@ class SapAdapter:
     @classmethod
     def _decode_segment_fields(cls, segment_name: str, sdata: Any, row: dict, field_index: dict[str, list[dict]],
                                layouts: dict[str, tuple], encoding: str = 'utf-8') -> dict[str, str]:
-        raw = sdata if isinstance(sdata, bytes) else ('' if sdata is None else str(sdata)).encode(encoding, errors='strict')
         key = segment_name.strip().upper()
         layout = layouts.get(key)
         if layout is None:
             layout = layouts[key] = cls._segment_field_layout(field_index.get(key, []))
         if not layout:
             return {}
+        if _character_positions(encoding):
+            # Unicode SAP: offsets count characters (see _character_positions).
+            raw: Any = sdata.decode(encoding, errors='strict') if isinstance(sdata, bytes) else ('' if sdata is None else str(sdata))
+            docnum_value: Any = str(row.get('DOCNUM') or '').strip()
+            space: Any = ' '
+        else:
+            raw = sdata if isinstance(sdata, bytes) else ('' if sdata is None else str(sdata)).encode(encoding, errors='strict')
+            docnum_value = str(row.get('DOCNUM') or '').strip().encode(encoding, errors='strict')
+            space = b' '
         # Strip a separately supplied DOCNUM only. Numeric field values can
         # legitimately start at the first byte of SDATA.
-        docnum = str(row.get('DOCNUM') or '').strip()
-        if docnum:
-            docnum_bytes = docnum.encode(encoding, errors='strict')
+        if docnum_value:
             leading = len(raw) - len(raw.lstrip())
-            if raw[leading:].startswith(docnum_bytes):
-                raw = raw[leading + len(docnum_bytes):]
-            if raw[3:21] == docnum_bytes:
+            if raw[leading:].startswith(docnum_value):
+                raw = raw[leading + len(docnum_value):]
+            if raw[3:21] == docnum_value:
                 raw = raw[:3] + raw[21:]
         values: dict[str, str] = {}
         for name, start, end in layout:
             try:
                 # Empty fields remain addressable in mappings.
-                values[name] = raw[start:end].rstrip(b' ').decode(encoding, errors='strict')
+                value = raw[start:end].rstrip(space)
+                values[name] = value if isinstance(value, str) else value.decode(encoding, errors='strict')
             except UnicodeDecodeError:
                 continue
         return values
@@ -333,10 +519,12 @@ class SapAdapter:
     def _parse_flat_idoc(cls, value: str | bytes, cfg: dict, fields: list[dict], segments: list[dict]) -> dict:
         """Parse EDI_DC40/EDI_DD40 flat records without corrupting SDATA.
 
-        Record positions are byte positions, not Python character positions.
-        A configured record delimiter is authoritative and therefore permits
+        With a legacy code page, record positions are byte positions; with a
+        UTF encoding (SAP Unicode system) they are character positions. A
+        configured record delimiter is authoritative and therefore permits
         embedded CR/LF characters inside SDATA. With no delimiter, canonical
         1063-byte EDI_DD40 records are split by width before line fallback.
+        EDI_DS40 status records are returned separately, never as segments.
         """
         encoding = str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8').strip() or 'utf-8'
         errors = 'replace' if str(cfg.get('invalidCharacterPolicy') or 'strict').lower() == 'replace' else 'strict'
@@ -357,33 +545,40 @@ class SapAdapter:
             ('RCVPFC',2),('RCVPRN',10),('RCVSAD',21),('RCVLAD',70),('CREDAT',8),('CRETIM',6),('REFINT',14),('REFGRP',14),
             ('REFMES',14),('ARCKEY',70),('SERIAL',20),
         ]
+        status_names = [('TABNAM',10),('MANDT',3),('DOCNUM',16),('LOGDAT',8),('LOGTIM',6),('COUNTR',16),('CREDAT',8),('CRETIM',6),('STATUS',2)]
+        characters = _character_positions(encoding)
         control: dict[str, str] = {}
         rows: list[dict[str, Any]] = []
+        status_records: list[dict[str, str]] = []
+        def fields_of(record: bytes, layout: list[tuple[str, int]]) -> dict[str, str]:
+            text: Any = record.decode(encoding, errors=errors) if characters else record
+            offset, values = 0, {}
+            for name, width in layout:
+                value = text[offset:offset + width].rstrip(' ' if characters else b' ')
+                values[name] = value if characters else value.decode(encoding, errors=errors)
+                offset += width
+            return values
         for index, record in enumerate(records):
-            if record[:10].rstrip(b' ').upper() in (b'EDI_DC40', b'EDI_DC30'):
+            tabnam = record[:10].rstrip(b' ').upper()
+            if tabnam in (b'EDI_DC40', b'EDI_DC30'):
                 if control:
                     raise _IdocIntegrityError('Flat IDoc input contains multiple control records; provide one IDoc per call')
-                offset = 0
-                for name, width in control_names:
-                    control[name] = record[offset:offset + width].rstrip(b' ').decode(encoding, errors=errors)
-                    offset += width
+                control = fields_of(record, control_names)
+                continue
+            if tabnam in (b'EDI_DS40', b'EDI_DS30'):
+                status_records.append(fields_of(record, status_names))
                 continue
             if len(record) < 63:
-                raise RuntimeError(f'Flat IDoc record {index + 1} is only {len(record)} bytes; EDI_DD40 requires a 63-byte header')
-            row = {
-                'SEGNAM': record[0:30].rstrip(b' ').decode(encoding, errors=errors),
-                'MANDT': record[30:33].rstrip(b' ').decode(encoding, errors=errors),
-                'DOCNUM': record[33:49].rstrip(b' ').decode(encoding, errors=errors),
-                'SEGNUM': record[49:55].rstrip(b' ').decode(encoding, errors=errors),
-                'PSGNUM': record[55:61].rstrip(b' ').decode(encoding, errors=errors),
-                'HLEVEL': record[61:63].rstrip(b' ').decode(encoding, errors=errors),
-                'SDATA': record[63:1063].rstrip(b' ').decode(encoding, errors=errors),
-            }
+                raise SapFault(f'Flat IDoc record {index + 1} is only {len(record)} bytes; EDI_DD40 requires a 63-byte header',
+                               fault_type='SAP_IDOC_PARSE', code='RECORD_TOO_SHORT', cause='RuntimeError')
+            row = fields_of(record, [('SEGNAM',30),('MANDT',3),('DOCNUM',16),('SEGNUM',6),('PSGNUM',6),('HLEVEL',2),('SDATA',1000)])
             if not row['SEGNAM']:
-                raise RuntimeError(f'Flat IDoc record {index + 1} has no segment name')
+                raise SapFault(f'Flat IDoc record {index + 1} has no segment name', fault_type='SAP_IDOC_PARSE',
+                               code='SEGMENT_NAME', cause='RuntimeError')
             rows.append(row)
         if not rows:
-            raise RuntimeError('Flat IDoc payload contains no EDI_DD40 data records')
+            raise SapFault('Flat IDoc payload contains no EDI_DD40 data records', fault_type='SAP_IDOC_PARSE',
+                           code='NO_DATA_RECORDS', cause='RuntimeError')
         if not control:
             supplied = cfg.get('controlRecord') or cfg.get('SAPIDoc') or {}
             control = dict(supplied) if isinstance(supplied, dict) else {}
@@ -393,7 +588,9 @@ class SapAdapter:
         control_number = str(control.get('DOCNUM') or '').strip()
         if control_number and document_numbers and (control_number.lstrip('0') or '0') not in document_numbers:
             raise _IdocIntegrityError('Flat IDoc control and data document numbers do not match')
-        return {'control': control, 'data': rows, 'encoding': encoding, 'recordCount': len(records)}
+        parsed = {'control': control, 'data': rows, 'encoding': encoding, 'recordCount': len(records)}
+        if status_records: parsed['status'] = status_records
+        return parsed
 
     @classmethod
     def _schema_metadata(cls, schema: str | None) -> tuple[list[dict], list[dict]]:
@@ -567,43 +764,65 @@ class SapAdapter:
             xml_root = document['xml']
             idoc_nodes = [node for node in xml_root.iter() if cls._xml_name(node.tag) == 'IDOC']
             if len(idoc_nodes) > 1:
-                raise RuntimeError('IDoc renderer and posting require one IDOC document per call')
+                raise SapFault('IDoc renderer and posting require one IDOC document per call', fault_type='SAP_IDOC_RENDER',
+                               code='MULTIPLE_IDOCS', cause='RuntimeError')
             idoc_node = idoc_nodes[0] if idoc_nodes else xml_root
             control_node = next((node for node in list(idoc_node) if cls._xml_name(node.tag) == 'EDI_DC40'), None)
-            control = {cls._xml_name(child.tag): (child.text or '') for child in list(control_node or [])}
+            control = {cls._xml_name(child.tag): (child.text or '') for child in (list(control_node) if control_node is not None else [])}
+            # EDI_DD40 HLEVEL: the control record is level 01, so a top-level
+            # data segment is 02 (as in SAP's IDOCSYN/PT_SEGMENTS metadata).
+            # Fetched segment metadata, when it carries HLEVEL, is authoritative.
+            metadata_levels: dict[str, int] = {}
+            for segment in segments or []:
+                if not isinstance(segment, dict): continue
+                level_text = str(segment.get('HLEVEL') or segment.get('HIERARCHY_LEVEL') or '').strip()
+                if not level_text.isdigit() or not 1 <= int(level_text) <= 99: continue
+                for key in ('SEGMENTTYP', 'SEGMENTTYPE', 'SEGMENTDEF', 'SEGMENTDEFN'):
+                    name = str(segment.get(key) or '').strip().upper()
+                    if name: metadata_levels.setdefault(name, int(level_text))
             segment_nodes = []
-            def walk(parent: ET.Element, parent_number: str = '0', level: int = 1) -> None:
+            def walk(parent: ET.Element, parent_number: str = '0', depth: int = 1) -> None:
                 for child in list(parent):
                     name = cls._xml_name(child.tag)
                     if name.upper() in ('EDI_DC40', 'SDATA'):
                         continue
-                    if level > 1 and not (child.get('SEGMENT') == '1' or name.upper() in logical_names
+                    if depth > 1 and not (child.get('SEGMENT') == '1' or name.upper() in logical_names
                                           or name.upper() in field_index or len(child)):
                         continue
-                    if level > 99:
-                        raise RuntimeError('IDoc segment hierarchy exceeds 99 levels')
+                    if depth > 98:
+                        raise SapFault('IDoc segment hierarchy exceeds the two-digit HLEVEL limit', fault_type='SAP_IDOC_RENDER',
+                                       code='HIERARCHY_DEPTH', cause='RuntimeError')
                     number = str(len(segment_nodes) + 1)
-                    segment_nodes.append((number, parent_number, level, child))
-                    walk(child, number, level + 1)
+                    segment_nodes.append((number, parent_number, depth, child))
+                    walk(child, number, depth + 1)
             walk(idoc_node)
+            characters = _character_positions(encoding)
+            unit = 'character' if characters else 'byte'
+            def fit(text: str, width: int) -> Any:
+                """Truncate to the SAP field width (characters or code-page bytes) without splitting a character."""
+                if characters: return text[:width]
+                encoded = text.encode(encoding, errors='strict')[:width]
+                while encoded:
+                    try: encoded.decode(encoding, errors='strict'); break
+                    except UnicodeDecodeError: encoded = encoded[:-1]
+                return encoded
             rows = []
-            for number, parent_number, level, node in segment_nodes:
+            for number, parent_number, depth, node in segment_nodes:
                 logical = cls._xml_name(node.tag)
                 physical = physical_names.get(logical.upper(), logical)
+                level = metadata_levels.get(logical.upper()) or metadata_levels.get(physical.upper()) or depth + 1
                 definitions = field_index.get(logical.upper()) or field_index.get(physical.upper()) or []
                 max_end = max([int(str(field.get('BYTE_LAST') or '0')) - 63 for field in definitions if str(field.get('BYTE_LAST') or '').isdigit()] or [0])
                 supplied_sdata = next((child.text or '' for child in list(node) if cls._xml_name(child.tag) == 'SDATA'), '')
-                supplied = supplied_sdata.encode(encoding, errors='strict')
-                segment_length = definition_lengths.get(physical.upper()) or definition_lengths.get(logical.upper()) or max_end or len(supplied)
+                supplied_length = len(supplied_sdata) if characters else len(supplied_sdata.encode(encoding, errors='strict'))
+                segment_length = definition_lengths.get(physical.upper()) or definition_lengths.get(logical.upper()) or max_end or supplied_length
                 if segment_length > 1000:
-                    raise RuntimeError(f'IDoc segment {logical} exceeds the 1000-byte SDATA limit')
-                bytes_out = bytearray(b' ' * segment_length)
-                if supplied:
-                    supplied = supplied[:segment_length]
-                    while supplied:
-                        try: supplied.decode(encoding, errors='strict'); break
-                        except UnicodeDecodeError: supplied = supplied[:-1]
-                    bytes_out[:len(supplied)] = supplied
+                    raise SapFault(f'IDoc segment {logical} exceeds the 1000-{unit} SDATA limit', fault_type='SAP_IDOC_RENDER',
+                                   code='SDATA_LENGTH', cause='RuntimeError')
+                buffer: Any = list(' ' * segment_length) if characters else bytearray(b' ' * segment_length)
+                if supplied_sdata:
+                    supplied = fit(supplied_sdata, segment_length)
+                    buffer[:len(supplied)] = supplied
                 child_values = {cls._xml_name(child.tag).upper(): (child.text or '') for child in list(node) if cls._xml_name(child.tag) != 'SDATA'}
                 for field in definitions:
                     name = str(field.get('FIELDNAME') or field.get('FIELDNAM') or field.get('FIELD') or '').strip()
@@ -614,18 +833,14 @@ class SapAdapter:
                         end = int(str(field.get('BYTE_LAST') or '63')) - 63
                     except (TypeError, ValueError):
                         continue
-                    if end <= start or start >= len(bytes_out):
+                    if end <= start or start >= len(buffer):
                         continue
-                    width = min(end, len(bytes_out)) - start
-                    encoded = child_values[name.upper()].encode(encoding, errors='strict')
-                    encoded = encoded[:width]
-                    while encoded:
-                        try: encoded.decode(encoding, errors='strict'); break
-                        except UnicodeDecodeError: encoded = encoded[:-1]
-                    bytes_out[start:start + width] = encoded.ljust(width, b' ')
+                    width = min(end, len(buffer)) - start
+                    encoded = fit(child_values[name.upper()], width)
+                    buffer[start:start + width] = encoded.ljust(width, ' ' if characters else b' ')
                 rows.append({'SEGNAM': physical, 'SEGNUM': number, 'PSGNUM': parent_number, 'HLEVEL': f'{level:02d}',
                              **{key: control[key] for key in ('MANDT', 'DOCNUM') if control.get(key)},
-                             'SDATA': bytes(bytes_out).decode(encoding, errors='strict')})
+                             'SDATA': ''.join(buffer) if characters else bytes(buffer).decode(encoding, errors='strict')})
             return {'control': control, 'data': rows}
         return {'control': document.get('control') or {}, 'data': document.get('data') or []}
 
@@ -665,6 +880,15 @@ class SapAdapter:
         field_index = cls._segment_field_definitions(fields, segments)
         logical_names = cls._segment_logical_names(segments)
         layouts: dict[str, tuple] = {}
+        # SAP numbers top-level data segments HLEVEL 02 (the control record
+        # is level 01); some producers start at 01. The first segment is
+        # always top-level, so its level (01 or 02) is the base.
+        base_level = 1
+        for row in rows:
+            if isinstance(row, dict):
+                first_level = str(row.get('HLEVEL') or '').strip().lstrip('0')
+                if first_level == '2': base_level = 2
+                break
         for index, row in enumerate(rows):
             if not isinstance(row, dict):
                 continue
@@ -677,10 +901,12 @@ class SapAdapter:
             parent_value = row.get('PSGNUM')
             parent = '' if parent_value is None else str(parent_value).strip()
             level_text = str(row.get('HLEVEL') or '').strip().lstrip('0')
-            level = int(level_text) if re.fullmatch(r'[0-9]{1,2}', level_text) else None
+            level = int(level_text) - base_level + 1 if re.fullmatch(r'[0-9]{1,2}', level_text) else None
+            if level is not None and level < 1:
+                raise _IdocIntegrityError(f'IDoc segment {number} has hierarchy level {level_text} above the first segment')
             if not parent and level and level > 1:
                 if level > len(level_stack) + 1:
-                    raise _IdocIntegrityError(f'IDoc segment {number} has no preceding level {level - 1} parent')
+                    raise _IdocIntegrityError(f'IDoc segment {number} has no preceding level {int(level_text) - 1} parent')
                 parent = level_stack[level - 2]
             if level and level <= len(level_stack) + 1:
                 level_stack[level - 1:] = [number]
@@ -715,10 +941,65 @@ class SapAdapter:
         return root
 
     @staticmethod
+    def _read_table_options(clauses: list) -> list[str]:
+        """Split ABAP WHERE clauses into RFC_READ_TABLE OPTIONS lines (CHAR 72).
+
+        A longer line would be truncated by SAP. Break only between tokens,
+        never inside a quoted literal; each line boundary separates tokens.
+        """
+        lines: list[str] = []
+        for clause in clauses or []:
+            original = str(clause if clause is not None else '')
+            text = original.strip()
+            if not text: continue
+            if len(original) <= 72:
+                lines.append(original); continue
+            tokens = re.findall(r"(?:'(?:''|[^'])*'|`(?:``|[^`])*`|[^\s'`])+", text)
+            current = ''
+            for token in tokens:
+                if len(token) > 72:
+                    raise SapConfigurationError(f'Read Table WHERE token exceeds the 72-character RFC_READ_TABLE line limit: {token[:40]}...',
+                                                code='WHERE_TOKEN', cause='RuntimeError')
+                candidate = f'{current} {token}' if current else token
+                if len(candidate) <= 72: current = candidate
+                else: lines.append(current); current = token
+            if current: lines.append(current)
+        return lines
+
+    @staticmethod
+    def _read_table_value(text: str, abap_type: str, name: str = '') -> Any:
+        """Convert one RFC_READ_TABLE text value by its ABAP type (convertTypes).
+
+        D → ISO date (initial 00000000 → None), T → HH:MM:SS, I/b/s/8 → int,
+        P/F/a/e → int or float when written with a '.' decimal point. RFC_READ_TABLE
+        writes packed numbers with the SAP user's decimal notation, so a value
+        with a decimal comma or digit grouping stays text rather than being
+        guessed. N (NUMC) keeps its leading zeros; C/X stay text.
+        """
+        value = str(text if text is not None else '').strip()
+        kind = (abap_type or '').strip()
+        if kind == 'D':
+            if not value or set(value) <= {'0'}: return None
+            return f'{value[:4]}-{value[4:6]}-{value[6:8]}' if re.fullmatch(r'\d{8}', value) else value
+        if kind == 'T':
+            if not value: return None
+            return f'{value[:2]}:{value[2:4]}:{value[4:6]}' if re.fullmatch(r'\d{6}', value) else value
+        if kind in ('I', 'b', 's', '8', 'P', 'F', 'a', 'e'):
+            if not value: return None
+            negative = value.endswith('-') or value.startswith('-')
+            number = value.strip('-').strip()
+            if re.fullmatch(r'\d+', number):
+                return -int(number) if negative else int(number)
+            if kind not in ('I', 'b', 's', '8') and re.fullmatch(r'\d*\.\d+(?:[Ee][+-]?\d+)?|\d+[Ee][+-]?\d+', number):
+                return -float(number) if negative else float(number)
+            return text.rstrip() if isinstance(text, str) else value
+        return text
+
+    @staticmethod
     def _release(value: Any) -> str:
         release = str(value or '').strip().lower().replace('.', '')
         if release in ('', 'current', 'latest', 'auto', 'autodetect'): return ''
-        if release not in ('720', '730'): raise ValueError('SAP release must be current, 720, or 730')
+        if release not in ('720', '730'): raise SapConfigurationError('SAP release must be current, 720, or 730', code='RELEASE')
         return release
 
     def _params(self, cfg: dict) -> dict:
@@ -727,6 +1008,9 @@ class SapAdapter:
             'client': cfg.get('client'), 'user': cfg.get('username') or cfg.get('user'),
             'passwd': cfg.get('password') or cfg.get('passwd'), 'lang': cfg.get('language') or 'EN',
             'saprouter': cfg.get('sapRouter') or cfg.get('saprouter'),
+            # Non-Unicode SAP systems: the logon code page JCo converts with
+            # (for example 1100 Latin-1, 8000 Shift_JIS). Unicode systems need none.
+            'codepage': cfg.get('codePage') or cfg.get('codepage'),
         }
         if connection_type in ('logongroup', 'sncwithlogongroup'):
             params.update({'mshost': cfg.get('messageServerHost') or cfg.get('mshost'),
@@ -759,22 +1043,30 @@ class SapAdapter:
             common.update({'SNC partner name': cfg.get('sncPartnerName') or cfg.get('snc_partnername'),
                            'SNC library path': cfg.get('sncLibraryPath') or cfg.get('snc_lib')})
         missing = [label for label, value in common.items() if not str(value or '').strip()]
-        if missing: raise ValueError(f"Required SAP connection values are missing: {', '.join(missing)}")
+        if missing: raise SapConfigurationError(f"Required SAP connection values are missing: {', '.join(missing)}", code='MISSING_CONNECTION_VALUES')
 
     def _jco_values(self, cfg: dict) -> dict:
         self._validate_config(cfg)
         params = self._params(cfg)
-        return {'destinationName': str(cfg.get('destinationName') or 'mina-sap'),
-                **{f'jco.client.{key}': value for key, value in params.items()},
-                'jco.destination.pool_capacity': max(1, int(cfg.get('poolCapacity') or cfg.get('maximumConnections') or 8)),
-                'jco.destination.peak_limit': max(1, int(cfg.get('peakLimit') or cfg.get('maximumConnections') or 8)),
-                'jco.destination.expiration_time': max(1000, int(cfg.get('connectionExpirationMilliseconds') or 600000))}
+        try:
+            return {'destinationName': str(cfg.get('destinationName') or 'mina-sap'),
+                    **{f'jco.client.{key}': value for key, value in params.items()},
+                    'jco.destination.pool_capacity': max(1, int(cfg.get('poolCapacity') or cfg.get('maximumConnections') or 8)),
+                    'jco.destination.peak_limit': max(1, int(cfg.get('peakLimit') or cfg.get('maximumConnections') or 8)),
+                    'jco.destination.expiration_time': max(1000, int(cfg.get('connectionExpirationMilliseconds') or 600000))}
+        except (TypeError, ValueError) as exc:
+            raise SapConfigurationError(f'SAP connection pool settings must be whole numbers: {exc}', code='POOL_SETTINGS') from exc
 
     def _jco_call(self, cfg: dict, function_name: str, arguments: dict | None = None, tables: dict | None = None, changing: dict | None = None) -> dict:
         protocol = str(cfg.get('transactionProtocol') or cfg.get('idocInputMode') or '').strip().lower()
+        if protocol.replace('-', '') == 'bgrfc':
+            # JCo bgRFC needs a background unit and SAP-side queue/destination
+            # setup that the bridge does not implement. Never run it as sRFC.
+            raise SapConfigurationError('bgRFC is not supported by the MINA SAP bridge; select Request/Reply (sRFC), tRFC or qRFC',
+                                        code='BGRFC_UNSUPPORTED')
         transactional = flag(cfg.get('transactional')) or protocol in ('trfc', 'qrfc', 't-rfc', 'q-rfc')
         if protocol in ('qrfc', 'q-rfc') and not str(cfg.get('queueName') or '').strip():
-            raise ValueError('qRFC IDoc delivery requires a SAP queue name')
+            raise SapConfigurationError('qRFC IDoc delivery requires a SAP queue name', code='QUEUE_NAME')
         values = {
             **self._jco_values(cfg),
             'functionName': function_name,
@@ -784,6 +1076,9 @@ class SapAdapter:
             'contextEnd': str(flag(cfg.get('contextEnd'))).lower(),
         }
         if cfg.get('queueName'): values['queueName'] = cfg.get('queueName')
+        if flag(cfg.get('failOnBapiReturnError')):
+            # The bridge then rolls back instead of auto-committing an LUW whose RETURN failed.
+            values['failOnBapiReturnError'] = 'true'
         table_values = dict(tables or {})
         def flatten_argument(prefix: str, value: Any) -> None:
             if isinstance(value, dict):
@@ -806,60 +1101,168 @@ class SapAdapter:
                 if not isinstance(row, dict): continue
                 prefix = 'readTable' if function_name == 'RFC_READ_TABLE' else 'tableArg'
                 for field, value in row.items(): values[f'{prefix}.{table_name}.{row_index}.{field}'] = value
+        async_tid, tid_key = '', ''
+        if protocol in ('trfc', 'qrfc', 't-rfc', 'q-rfc'):
+            # Supply the TID so a retry of the same message reuses it and SAP
+            # discards the duplicate instead of posting the IDoc twice.
+            async_tid, tid_key = self._transaction_id(cfg, values)
+            values['tid'] = async_tid
         try:
-            # Deterministic mock/unit-test calls remain single-shot and never
-            # require an installed SAP runtime. External calls use the pool.
-            if self._mode(cfg) == 'mock':
-                return invoke_java('sap.call', cfg, values, family='sap', timeout=float(cfg.get('timeoutSeconds') or 30) + 5)
-            session_worker = cfg.get('__sessionWorker')
-            if isinstance(session_worker, SapJcoWorker):
-                try:
-                    # A stateful context commits only at its explicit boundary;
-                    # individual activities must not commit the shared LUW.
-                    values['autoCommit'] = 'false'
-                    result = session_worker.request('call', values, float(cfg.get('timeoutSeconds') or 30) + 5)
-                    if flag(cfg.get('contextEnd')):
-                        result.update(session_worker.request('commit' if flag(cfg.get('autoCommit')) else 'end', timeout=15))
-                        with self._state_lock: self.sessions.pop(str(cfg.get('sessionID') or ''), None)
-                        session_worker.close()
-                    return result
-                except Exception:
-                    session_id = str(cfg.get('sessionID') or '')
-                    with self._state_lock: session = self.sessions.pop(session_id, None) if session_id else None
-                    if session and session.get('transactional'):
-                        try: session_worker.request('rollback', timeout=15)
-                        except Exception: pass
-                    if session: session_worker.close()
-                    raise
-            # Never retain plaintext credentials in the pool index, but include
-            # their fingerprint so distinct users/passwords cannot share a JVM.
-            identity = {**self._jco_values(cfg), 'driverDirectory': str(cfg.get('driverDirectory') or '')}
-            key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode('utf-8')).hexdigest()
-            size = max(1, min(16, int(cfg.get('outboundWorkerCount') or 2)))
-            retired: list[SapJcoWorker] = []
+            result = self._jco_execute(cfg, values)
+        except JavaBridgeError as exc:
+            if async_tid:
+                tid = str((getattr(exc, 'response', None) or {}).get('TID') or async_tid)
+                self._remember_tid(tid_key, tid)
+                error = sap_fault_from_bridge(exc, f'SAP JCo call failed (TID {tid}; a retry of this message reuses it): {exc}', tid=tid)
+                error.sap_tid = tid
+                raise error from exc
+            raise sap_fault_from_bridge(exc, f'SAP JCo call failed: {exc}') from exc
+        except BaseException:
+            if async_tid: self._remember_tid(tid_key, async_tid)
+            raise
+        self._forget_tid(tid_key)
+        return result
+
+    def _jco_execute(self, cfg: dict, values: dict) -> dict:
+        # Deterministic mock/unit-test calls remain single-shot and never
+        # require an installed SAP runtime. External calls use the pool.
+        call_timeout = _call_timeout(cfg)
+        if self._mode(cfg) == 'mock':
+            return invoke_java('sap.call', cfg, values, family='sap', timeout=call_timeout)
+        session_worker = cfg.get('__sessionWorker')
+        if isinstance(session_worker, SapJcoWorker):
+            try:
+                # A stateful context commits only at its explicit boundary;
+                # individual activities must not commit the shared LUW.
+                values['autoCommit'] = 'false'
+                result = session_worker.request('call', values, call_timeout)
+                if flag(cfg.get('contextEnd')):
+                    commit = flag(cfg.get('autoCommit'))
+                    if commit and flag(cfg.get('failOnBapiReturnError')) and _bapi_return_errors(result):
+                        # Never commit a logical unit of work whose BAPI reported E/A.
+                        commit = False
+                        result.update(session_worker.request('rollback', timeout=15)); result['committed'] = False
+                    else:
+                        result.update(session_worker.request('commit' if commit else 'end', timeout=15))
+                    with self._state_lock: self.sessions.pop(str(cfg.get('sessionID') or ''), None)
+                    session_worker.close()
+                return result
+            except Exception:
+                session_id = str(cfg.get('sessionID') or '')
+                with self._state_lock: session = self.sessions.pop(session_id, None) if session_id else None
+                if session and session.get('transactional'):
+                    try: session_worker.request('rollback', timeout=15)
+                    except Exception: pass
+                if session: session_worker.close()
+                raise
+        # Never retain plaintext credentials in the pool index, but include
+        # their fingerprint so distinct users/passwords cannot share a JVM.
+        identity = {**self._jco_values(cfg), 'driverDirectory': str(cfg.get('driverDirectory') or '')}
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+        size = max(1, min(16, int(cfg.get('outboundWorkerCount') or 2)))
+        retired: list[SapJcoWorker] = []
+        with self._state_lock:
+            now = time.monotonic()
+            idle_seconds = max(60, int(cfg.get('outboundPoolIdleSeconds') or 1800))
+            maximum_pools = max(1, min(128, int(cfg.get('maximumOutboundPools') or 16)))
+            for pool_key in list(self.client_pools):
+                alive = []
+                for candidate in self.client_pools[pool_key]:
+                    if candidate.process.poll() is None: alive.append(candidate)
+                    else: retired.append(candidate)
+                self.client_pools[pool_key] = alive
+                if not alive or (pool_key != key and now - self._pool_last_used.get(pool_key, now) > idle_seconds):
+                    retired.extend(self.client_pools.pop(pool_key, [])); self._pool_cursor.pop(pool_key, None); self._pool_last_used.pop(pool_key, None)
+            if key not in self.client_pools and len(self.client_pools) >= maximum_pools:
+                oldest = min(self.client_pools, key=lambda item: self._pool_last_used.get(item, 0))
+                retired.extend(self.client_pools.pop(oldest)); self._pool_cursor.pop(oldest, None); self._pool_last_used.pop(oldest, None)
+            pool = self.client_pools.setdefault(key, [])
+            starting = self._pool_starting.get(key, 0)
+            to_start = max(0, size - len(pool) - starting)
+            # Workers started by another caller are not usable yet; never wait on them under the lock.
+            if not pool and not to_start: to_start = 1
+            self._pool_starting[key] = starting + to_start
+            self._pool_last_used[key] = now
+        for old_worker in retired: old_worker.close()
+        # Start JVMs outside the global lock so one slow SAP system cannot stall every SAP call.
+        started: list[SapJcoWorker] = []
+        surplus: list[SapJcoWorker] = []
+        try:
+            for _ in range(to_start):
+                worker_values = {**self._jco_values(cfg), 'destinationName': f"{values['destinationName']}-{uuid.uuid4().hex[:12]}"}
+                started.append(start_sap_worker(cfg, worker_values))
+        finally:
             with self._state_lock:
-                now = time.monotonic()
-                idle_seconds = max(60, int(cfg.get('outboundPoolIdleSeconds') or 1800))
-                maximum_pools = max(1, min(128, int(cfg.get('maximumOutboundPools') or 16)))
-                for pool_key in list(self.client_pools):
-                    alive = []
-                    for candidate in self.client_pools[pool_key]:
-                        if candidate.process.poll() is None: alive.append(candidate)
-                        else: retired.append(candidate)
-                    self.client_pools[pool_key] = alive
-                    if not alive or (pool_key != key and now - self._pool_last_used.get(pool_key, now) > idle_seconds):
-                        retired.extend(self.client_pools.pop(pool_key, [])); self._pool_cursor.pop(pool_key, None); self._pool_last_used.pop(pool_key, None)
-                if key not in self.client_pools and len(self.client_pools) >= maximum_pools:
-                    oldest = min(self.client_pools, key=lambda item: self._pool_last_used.get(item, 0))
-                    retired.extend(self.client_pools.pop(oldest)); self._pool_cursor.pop(oldest, None); self._pool_last_used.pop(oldest, None)
+                remaining = self._pool_starting.get(key, 0) - to_start
+                if remaining > 0: self._pool_starting[key] = remaining
+                else: self._pool_starting.pop(key, None)
                 pool = self.client_pools.setdefault(key, [])
-                while len(pool) < size:
-                    worker_values = {**self._jco_values(cfg), 'destinationName': f"{values['destinationName']}-{len(pool)}-{uuid.uuid4().hex[:8]}"}
-                    pool.append(start_sap_worker(cfg, worker_values))
-                cursor = self._pool_cursor.get(key, 0) % len(pool); worker = pool[cursor]; self._pool_cursor[key] = cursor + 1; self._pool_last_used[key] = now
-            for old_worker in retired: old_worker.close()
-            return worker.request('call', values, float(cfg.get('timeoutSeconds') or 30) + 5)
-        except JavaBridgeError as exc: raise RuntimeError(f'SAP JCo call failed: {exc}') from exc
+                for new_worker in started:
+                    (pool if len(pool) < size else surplus).append(new_worker)
+                # Drop workers another caller evicted/closed since they were pooled.
+                pool[:] = [item for item in pool if _worker_alive(item)]
+                if pool:
+                    cursor = self._pool_cursor.get(key, 0) % len(pool); worker = pool[cursor]; self._pool_cursor[key] = cursor + 1
+                    self._pool_last_used[key] = time.monotonic()
+                else:
+                    self.client_pools.pop(key, None)
+            for extra in surplus: extra.close()
+        if not pool: raise JavaBridgeError('No SAP JCo worker is available')
+        try:
+            return worker.request('call', values, call_timeout)
+        except JavaBridgeError as exc:
+            if getattr(exc, 'response', None) is None:
+                # Timed out or exited without answering: the JVM may still be busy
+                # with the call, so never hand it to another caller.
+                self._evict_worker(key, worker)
+            raise
+
+    def _evict_worker(self, key: str, worker: SapJcoWorker) -> None:
+        with self._state_lock:
+            pool = self.client_pools.get(key)
+            if pool and worker in pool:
+                pool.remove(worker)
+                if not pool:
+                    self.client_pools.pop(key, None); self._pool_cursor.pop(key, None)
+        try: worker.close()
+        except Exception: pass
+        if worker.process.poll() is None:
+            try: worker.process.kill()
+            except OSError: pass
+
+    _TID_RETENTION_SECONDS = 24 * 3600
+    _MAXIMUM_PENDING_TIDS = 10000
+
+    def _tid_key(self, cfg: dict, values: dict) -> str:
+        """Identify one message within one execution so its retries reuse a TID."""
+        scope = str(cfg.get('_executionScope') or '').strip()
+        if not scope: return ''
+        message = {key: value for key, value in values.items() if not key.startswith('jco.') and key != 'destinationName'}
+        return hashlib.sha256(json.dumps([scope, message], sort_keys=True, default=str).encode('utf-8')).hexdigest()
+
+    def _transaction_id(self, cfg: dict, values: dict) -> tuple[str, str]:
+        supplied = str(cfg.get('tid') or cfg.get('TID') or cfg.get('transactionId') or '').strip()
+        if supplied:
+            if len(supplied) > 24: raise ValueError('SAP tRFC/qRFC TID must be at most 24 characters')
+            return supplied, ''
+        key = self._tid_key(cfg, values)
+        now = time.monotonic()
+        with self._state_lock:
+            for stale in [item for item, (_, created) in self._pending_tids.items() if now - created > self._TID_RETENTION_SECONDS]:
+                self._pending_tids.pop(stale, None)
+            if key and key in self._pending_tids: return self._pending_tids[key][0], key
+        return uuid.uuid4().hex[:24].upper(), key
+
+    def _remember_tid(self, key: str, tid: str) -> None:
+        if not key: return
+        with self._state_lock:
+            if key not in self._pending_tids and len(self._pending_tids) >= self._MAXIMUM_PENDING_TIDS:
+                self._pending_tids.pop(next(iter(self._pending_tids)), None)
+            self._pending_tids[key] = (tid, time.monotonic())
+
+    def _forget_tid(self, key: str) -> None:
+        if not key: return
+        with self._state_lock: self._pending_tids.pop(key, None)
 
     @staticmethod
     def _listener_key(cfg: dict) -> str:
@@ -934,7 +1337,11 @@ class SapAdapter:
         if rfc_listener:
             function_name = str(cfg.get('functionName') or cfg.get('listenerFunction') or '').strip()
             if not function_name:
-                raise RuntimeError('RFC/BAPI Listener requires a fetched function module name')
+                raise SapConfigurationError('RFC/BAPI Listener requires a fetched function module name', code='FUNCTION_NAME', cause='RuntimeError')
+            if str(cfg.get('invocationProtocol') or '').strip().lower().replace('-', '') == 'bgrfc':
+                # Inbound bgRFC needs a JCo unit handler that the bridge does not register.
+                raise SapConfigurationError('bgRFC is not supported by the MINA SAP listener; select Request/Reply, tRFC or qRFC',
+                                            code='BGRFC_UNSUPPORTED')
             cfg = {**cfg, 'listenerFunction': function_name}
         else:
             cfg = {**cfg, 'listenerFunction': 'IDOC_INBOUND_ASYNCHRONOUS'}
@@ -947,7 +1354,8 @@ class SapAdapter:
             parsed = self._normalize_idoc_arrays(self._xml_to_json(ET.fromstring(xml_payload)), cfg)
             return {'SAPIDoc': parsed, 'controlRecord': parsed.get('IDOC', {}).get('EDI_DC40', {}), 'payload': xml_payload, 'IDocXML': xml_payload, 'format': 'XML', 'received': True, 'mock': True, 'jcoDiagnostics': []}
         for label, key in (('Program ID', 'programId'), ('Gateway host', 'gatewayHost'), ('Gateway service', 'gatewayService')):
-            if not str(cfg.get(key) or '').strip(): raise RuntimeError(f'{label} is required for an SAP IDoc listener')
+            if not str(cfg.get(key) or '').strip():
+                raise SapConfigurationError(f'{label} is required for an SAP IDoc listener', code='LISTENER_SETTINGS', cause='RuntimeError')
         listener_key = self._listener_key(cfg)
         listener = self.listeners.get(listener_key)
         starting_listener = listener is None or listener.process.poll() is not None
@@ -957,7 +1365,7 @@ class SapAdapter:
                 if listener is None or listener.process.poll() is not None:
                     if listener: listener.close()
                     try: listener = start_sap_listener(cfg, self._listener_values(cfg))
-                    except JavaBridgeError as exc: raise RuntimeError(f'SAP JCo listener failed to start: {exc}') from exc
+                    except JavaBridgeError as exc: raise sap_fault_from_bridge(exc, f'SAP JCo listener failed to start: {exc}') from exc
                     self.listeners[listener_key] = listener
                     starting_listener = True
                 else:
@@ -987,9 +1395,18 @@ class SapAdapter:
             payload = event.get('payload') or {}
             delivery_id = str(event.get('deliveryId') or '').strip() or None
             if rfc_listener:
+                if delivery_id:
+                    try: reply_window = max(1.0, float(cfg.get('ackTimeoutSeconds') or cfg.get('sapAckTimeoutSeconds') or 300))
+                    except (TypeError, ValueError): reply_window = 300.0
+                    now = time.monotonic()
+                    with self._state_lock:
+                        for stale in [key for key, deadline in self._reply_deadlines.items() if deadline + 3600 < now]:
+                            self._reply_deadlines.pop(stale, None)
+                        self._reply_deadlines[delivery_id] = now + reply_window
                 return {
                     'RfcRequest': payload,
                     'imports': payload.get('imports', {}) if isinstance(payload, dict) else {},
+                    'changing': payload.get('changing', {}) if isinstance(payload, dict) else {},
                     'tables': payload.get('tables', {}) if isinstance(payload, dict) else {},
                     'functionName': event.get('functionName') or cfg.get('listenerFunction'),
                     'invocationProtocol': cfg.get('invocationProtocol', 'Request/Reply'),
@@ -1042,7 +1459,7 @@ class SapAdapter:
                 except Exception: pass
             self.listeners.pop(listener_key, None)
             listener.close()
-            raise RuntimeError(str(exc)) from exc
+            raise sap_fault_from_bridge(exc) from exc
         except Exception:
             if delivery_id:
                 try: listener.acknowledge(delivery_id, False)
@@ -1050,10 +1467,39 @@ class SapAdapter:
             raise
 
     def acknowledge_idoc(self, listener_key: str, delivery_id: str, success: bool, response: dict | None = None) -> None:
+        with self._state_lock: self._reply_deadlines.pop(str(delivery_id), None)
         listener = self.listeners.get(listener_key)
         if not listener:
             raise RuntimeError(f'SAP JCo listener is unavailable for delivery {delivery_id}')
         listener.acknowledge(delivery_id, success, response)
+
+    def reply_rfc(self, transport: dict, response: Any) -> dict:
+        """Send the Reply from RFC/BAPI for the request that started this flow (once)."""
+        delivery_id, listener_key = transport.get('deliveryId'), transport.get('listenerKey')
+        if not delivery_id or not listener_key:
+            raise SapFault('Reply from RFC/BAPI must run in the flow started by an RFC/BAPI Listener request',
+                           fault_type='SAP_LISTENER', code='NO_LISTENER_REQUEST', cause='RuntimeError')
+        if transport.get('completed'):
+            # SAP has already received the response (or the request was confirmed
+            # early); a second reply on another branch cannot reach the caller.
+            raise SapFault(f'The RFC/BAPI request {delivery_id} has already been replied to', fault_type='SAP_LISTENER',
+                           code='ALREADY_REPLIED', cause='RuntimeError')
+        if not isinstance(response, dict):
+            response = {'RESULT': response}
+        with self._state_lock: deadline = self._reply_deadlines.get(str(delivery_id))
+        if deadline is not None and time.monotonic() > deadline:
+            with self._state_lock: self._reply_deadlines.pop(str(delivery_id), None)
+            transport['completed'] = True
+            raise SapFault(f'Reply from RFC/BAPI arrived after the listener reply timeout (ackTimeoutSeconds); SAP has already '
+                           f'received an error for request {delivery_id}', fault_type='SAP_TIMEOUT', code='REPLY_TIMEOUT', cause='RuntimeError')
+        try:
+            self.acknowledge_idoc(listener_key, delivery_id, True, response)
+        except Exception as exc:
+            # The listener stopped or SAP gave up waiting (ackTimeoutSeconds).
+            raise SapFault(f'Reply from RFC/BAPI could not be delivered to SAP: {exc}', fault_type='SAP_LISTENER',
+                           code='REPLY_FAILED', cause=type(exc).__name__) from exc
+        transport['completed'] = True
+        return response
 
     def stop_listener(self, cfg: dict) -> None:
         listener = self.listeners.pop(self._listener_key(cfg), None)
@@ -1074,7 +1520,9 @@ class SapAdapter:
                 'architecture': result.get('architecture'),
                 'loadedJars': result.get('loadedJars', []),
             }
-        except JavaBridgeError as exc: return {'ok': False, 'message': f'SAP JCo connection failed: {exc}'}
+        except JavaBridgeError as exc:
+            fault = sap_fault_from_bridge(exc)
+            return {'ok': False, 'message': f'SAP JCo connection failed: {exc}', 'faultType': fault.fault_type, 'code': fault.code}
 
     @staticmethod
     def _mock_idocs() -> list[dict]:
@@ -1212,7 +1660,31 @@ class SapAdapter:
             base = {'idocType': idoc_type, 'description': 'SAP IDoc metadata', 'release': effective_release or 'current', 'extensionType': extension}
         return {**base, 'segments': segments, 'fields': fields, 'schema': self._schema(idoc_type, base.get('release',''), base.get('extensionType',''), segments, fields), 'fetched': True}
 
+    _IDOC_FAULTS = {'idoc_parser': 'SAP_IDOC_PARSE', 'idoc_converter': 'SAP_IDOC_PARSE', 'idoc_renderer': 'SAP_IDOC_RENDER',
+                    'post_idoc': 'SAP_IDOC_RENDER', 'idoc_reader': 'SAP_IDOC_RENDER'}
+
     def execute(self, operation: str, cfg: dict, payload: Any) -> dict:
+        """Run one SAP activity; every failure is a documented SapFault (see SAP_FAULT_TYPES)."""
+        try:
+            return self._execute(operation, cfg, payload)
+        except SapFault:
+            raise
+        except JavaBridgeError as exc:
+            raise sap_fault_from_bridge(exc, cause='JavaBridgeError') from exc
+        except LookupError as exc:
+            # An unknown idocEncoding/encoding codec name.
+            raise SapConfigurationError(f'Unknown SAP IDoc character encoding: {exc}', code='ENCODING', cause=type(exc).__name__) from exc
+        except (ET.ParseError, UnicodeError, ValueError, RuntimeError) as exc:
+            idoc_fault = self._IDOC_FAULTS.get(operation)
+            if idoc_fault:
+                code = ('MALFORMED_XML' if isinstance(exc, ET.ParseError) else 'ENCODING' if isinstance(exc, UnicodeError)
+                        else 'IDOC_TYPE_MISMATCH' if 'mismatch' in str(exc) else '')
+                raise SapFault(str(exc), fault_type=idoc_fault, code=code, cause=type(exc).__name__) from exc
+            if isinstance(exc, ValueError):
+                raise SapConfigurationError(str(exc), cause=type(exc).__name__) from exc
+            raise SapFault(str(exc), fault_type='SAP_RFC_ERROR', cause=type(exc).__name__) from exc
+
+    def _execute(self, operation: str, cfg: dict, payload: Any) -> dict:
         if operation == 'idoc_listener': return payload if isinstance(payload, dict) else {'payload':payload}
         if operation == 'rfc_bapi_listener': return payload if isinstance(payload, dict) else {'payload':payload}
         if operation == 'dynamic_connection':
@@ -1228,30 +1700,44 @@ class SapAdapter:
                         'committed': bool(session and session.get('transactional') and flag(cfg.get('commitOnTerminate')))}
             timeout_ms = max(1000, int(float(cfg.get('contextTimeout') or cfg.get('timeout') or 600000)))
             maximum_sessions = max(1, min(10000, int(cfg.get('maximumDynamicSessions') or 1024)))
+            def session_fault(message: str, code: str) -> SapFault:
+                return SapFault(message, fault_type='SAP_SESSION', code=code, cause='RuntimeError')
+            with self._state_lock:
+                # Fail before starting a JVM for a session that cannot be registered.
+                if session_id in self.sessions:
+                    raise session_fault(f'SAP dynamic connection session {session_id!r} already exists', 'SESSION_EXISTS')
+                if len(self.sessions) >= maximum_sessions:
+                    raise session_fault(f'SAP dynamic connection limit ({maximum_sessions}) has been reached', 'SESSION_LIMIT')
             worker = None
             if self._mode(cfg) != 'mock':
                 worker_values = {**self._jco_values(cfg), 'destinationName': f"dynamic-{session_id}"}
                 worker = start_sap_worker(cfg, worker_values)
                 try:
-                    worker.request('ping', timeout=float(cfg.get('timeoutSeconds') or 30) + 5)
+                    worker.request('ping', timeout=_call_timeout(cfg))
                     if flag(cfg.get('transactional')): worker.request('begin', timeout=10)
                 except Exception:
                     worker.close(); raise
             with self._state_lock:
                 if session_id in self.sessions:
                     if worker: worker.close()
-                    raise RuntimeError(f'SAP dynamic connection session {session_id!r} already exists')
+                    raise session_fault(f'SAP dynamic connection session {session_id!r} already exists', 'SESSION_EXISTS')
                 if session_id not in self.sessions and len(self.sessions) >= maximum_sessions:
                     if worker: worker.close()
-                    raise RuntimeError(f'SAP dynamic connection limit ({maximum_sessions}) has been reached')
+                    raise session_fault(f'SAP dynamic connection limit ({maximum_sessions}) has been reached', 'SESSION_LIMIT')
                 self.sessions[session_id] = {'config': dict(cfg), 'worker':worker, 'transactional': flag(cfg.get('transactional')), 'expiresAt': time.monotonic() + timeout_ms / 1000}
             return {'sessionID':session_id,'connected':True,'transactional':flag(cfg.get('transactional'))}
-        session_id = cfg.get('sessionID') or (payload.get('sessionID') if isinstance(payload, dict) else None)
+        session_id = cfg.get('sessionID')
+        if not session_id and isinstance(payload, dict) and not flag(payload.get('terminated')):
+            # The default payload is ${last}; the output of a Dynamic Connection
+            # *close* also carries sessionID and must not route the next call
+            # into the session it just ended.
+            session_id = payload.get('sessionID')
         if session_id:
             self._prune_sessions()
             with self._state_lock: session = self.sessions.get(str(session_id))
             if not session:
-                raise RuntimeError(f'SAP dynamic connection session {session_id!r} is missing or expired')
+                raise SapFault(f'SAP dynamic connection session {session_id!r} is missing or expired', fault_type='SAP_SESSION',
+                               code='SESSION_NOT_FOUND', cause='RuntimeError')
             cfg = {**session['config'], **cfg, 'sessionID': str(session_id), '__sessionWorker':session.get('worker')}
             session['expiresAt'] = time.monotonic() + max(1, int(float(cfg.get('commitExpiry') or cfg.get('contextTimeout') or 600000))) / 1000
         if operation in ('idoc_converter','idoc_parser'):
@@ -1273,11 +1759,16 @@ class SapAdapter:
             expanded_xml = False
             if str(cfg.get('parserEngine') or '').lower().startswith('sap jidoc'):
                 if not xml_text.lstrip().startswith('<'):
-                    raise RuntimeError('SAP JIDocLib validates IDoc XML; select the built-in byte parser for flat EDI_DC40/EDI_DD40 records')
+                    raise SapConfigurationError('SAP JIDocLib validates IDoc XML; select the built-in byte parser for flat EDI_DC40/EDI_DD40 records',
+                                                code='PARSER_ENGINE', cause='RuntimeError')
                 try:
-                    invoke_java('sap.idoc_validate', cfg, {**self._jco_values(cfg), 'idocXml': xml_text}, family='sap', timeout=float(cfg.get('timeoutSeconds') or 30) + 5)
+                    invoke_java('sap.idoc_validate', cfg, {**self._jco_values(cfg), 'idocXml': xml_text}, family='sap', timeout=_call_timeout(cfg))
                 except JavaBridgeError as exc:
-                    raise RuntimeError(f'SAP JIDocLib validation failed: {exc}') from exc
+                    fault = sap_fault_from_bridge(exc, f'SAP JIDocLib validation failed: {exc}')
+                    if fault.fault_type == 'SAP_RFC_ERROR':
+                        # The IDoc library rejected the document itself.
+                        fault = SapFault(str(fault), fault_type='SAP_IDOC_PARSE', code='JIDOC_VALIDATION', details=fault.details, cause=fault.cause)
+                    raise fault from exc
             json_value: Any
             if isinstance(raw, (str, bytes)):
                 textual = xml_text
@@ -1292,7 +1783,8 @@ class SapAdapter:
                         json_value = self._xml_to_json(xml_root)
                     except ET.ParseError as exc:
                         if textual.lstrip().startswith('<'):
-                            raise RuntimeError(f'Malformed SAP IDoc XML: {exc}') from exc
+                            raise SapFault(f'Malformed SAP IDoc XML: {exc}', fault_type='SAP_IDOC_PARSE', code='MALFORMED_XML',
+                                           cause='ParseError') from exc
                         try:
                             flat = self._parse_flat_idoc(raw, cfg, metadata_fields, metadata_segments)
                             xml_root = self._idoc_structured_tree(flat, str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc'), metadata_fields, metadata_segments, selected_idoc.get('schema'), encoding)
@@ -1337,15 +1829,20 @@ class SapAdapter:
                     except ET.ParseError:
                         json_value = raw
             idoc_type = cfg.get('idocType') or cfg.get('selectedIdoc',{}).get('idocType')
-            if idoc_type and cfg.get('validateIdocType', True):
+            validate_type = cfg.get('validateIdocType', True)
+            # A saved "false" string disables the check like the boolean does.
+            if idoc_type and (validate_type in (None, '') or flag(validate_type)):
                 for control_record in _idoc_control_records(json_value, idoc_type):
                     actual_type = str(control_record.get('IDOCTYP') or '').strip()
                     actual_extension = str(control_record.get('CIMTYP') or '').strip()
                     expected_extension = str(cfg.get('extensionType') or cfg.get('selectedIdoc',{}).get('extensionType') or '').strip()
                     if actual_type and actual_type.upper() != str(idoc_type).strip().upper():
-                        raise RuntimeError(f'IDoc type mismatch: parser expects {idoc_type}, received {actual_type}')
+                        raise SapFault(f'IDoc type mismatch: parser expects {idoc_type}, received {actual_type}', fault_type='SAP_IDOC_PARSE',
+                                       code='IDOC_TYPE_MISMATCH', details={'expected': str(idoc_type), 'received': actual_type}, cause='RuntimeError')
                     if expected_extension and actual_extension.upper() != expected_extension.upper():
-                        raise RuntimeError(f'IDoc extension mismatch: parser expects {expected_extension}, received {actual_extension or "none"}')
+                        raise SapFault(f'IDoc extension mismatch: parser expects {expected_extension}, received {actual_extension or "none"}',
+                                       fault_type='SAP_IDOC_PARSE', code='IDOC_EXTENSION_MISMATCH',
+                                       details={'expected': expected_extension, 'received': actual_extension}, cause='RuntimeError')
             if not idoc_type and xml_root is not None:
                 idoc_type = self._xml_name(xml_root.tag)
             json_value = self._normalize_idoc_arrays(json_value, {**cfg, 'idocType': idoc_type})
@@ -1392,41 +1889,110 @@ class SapAdapter:
             idoc_type = str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc')
             rendered = self._xml_to_raw_idoc(payload, idoc_type, metadata_fields, metadata_segments, selected_idoc.get('schema'), str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8'))
             return {'rawIDoc': rendered, 'SAPIDoc': rendered, 'format': 'RAW', 'idocType': idoc_type, 'schema': selected_idoc.get('schema')}
+        if operation not in ('post_idoc', 'idoc_reader'):
+            # Every new SAP activity is created with idocInputMode=tRFC, but that
+            # field belongs to IDoc delivery. A synchronous RFC (Invoke, Read
+            # Table, acknowledgement) must not silently become a tRFC call that
+            # returns no exports or tables; Invoke follows its own protocol field.
+            cfg = {key: value for key, value in cfg.items() if key != 'idocInputMode'}
+            invocation = str(cfg.get('invocationProtocol') or '').strip().lower().replace('-', '')
+            if operation == 'invoke_rfc_bapi' and invocation == 'bgrfc':
+                # Never silently run a saved bgRFC activity as synchronous RFC (mock included).
+                raise SapConfigurationError('bgRFC is not supported by the MINA SAP bridge; select Request/Reply (sRFC), tRFC or qRFC',
+                                            code='BGRFC_UNSUPPORTED')
+            if operation == 'invoke_rfc_bapi' and not cfg.get('transactionProtocol') and invocation in ('trfc', 'qrfc'):
+                cfg['transactionProtocol'] = invocation
         if operation in ('idoc_acknowledgment','idoc_confirmation'):
             if self._mode(cfg) == 'mock':
                 return {'acknowledged':True,'status':cfg.get('status') or cfg.get('idocStatus','39'),'idocNumber':cfg.get('idocNumber') or (payload.get('idocNumber') if isinstance(payload,dict) else None)}
             function_name = str(cfg.get('functionName') or '').strip()
             if not function_name:
-                raise RuntimeError(f'{operation} requires the SAP acknowledgment RFC function configured by the SAP system')
-            arguments = payload if isinstance(payload, dict) else {'DATA': payload}
-            result = self._jco_call(cfg, function_name, arguments)
+                raise SapConfigurationError(f'{operation} requires the SAP acknowledgment RFC function configured by the SAP system',
+                                            code='FUNCTION_NAME', cause='RuntimeError')
+            # Mapped RFC parameters win over the default ${last} payload, whose
+            # unrelated keys (for example a parser's SAPIDoc) are not parameters.
+            mapped = {key: cfg[key] for key in ('importParameters', 'changingParameters', 'tableParameters') if isinstance(cfg.get(key), dict)}
+            if mapped:
+                result = self._jco_call(cfg, function_name, mapped.get('importParameters') or {}, mapped.get('tableParameters') or {},
+                                        mapped.get('changingParameters') or {})
+            else:
+                arguments = ({key: value for key, value in payload.items() if key not in ('sessionID', 'timeout', 'terminated', 'connected', 'transactional')}
+                             if isinstance(payload, dict) else {'DATA': payload})
+                result = self._jco_call(cfg, function_name, arguments)
             return {**result, 'acknowledged': True, 'status': cfg.get('status') or cfg.get('idocStatus'), 'idocNumber': cfg.get('idocNumber') or (payload.get('idocNumber') if isinstance(payload,dict) else None)}
         if operation == 'reply_rfc_bapi': return {'replied':True,'response':payload}
         if self._mode(cfg) == 'mock':
             return cfg.get('mockOutput') or {'operation':operation,'function':cfg.get('functionName'),'table':cfg.get('tableName'),'input':payload,'successful':True}
         if operation == 'read_table':
             table_name = str(cfg.get('tableName') or '').strip()
-            if not table_name: raise RuntimeError('Read Table requires an SAP table or view name')
+            if not table_name: raise SapConfigurationError('Read Table requires an SAP table or view name', code='TABLE_NAME', cause='RuntimeError')
             requested_fields = cfg.get('fields', [])
             if isinstance(requested_fields, str): requested_fields = [item.strip() for item in requested_fields.split(',') if item.strip()]
             where = cfg.get('where', [])
             if isinstance(where, str): where = [where] if where.strip() else []
-            result = self._jco_call(cfg, 'RFC_READ_TABLE', {'QUERY_TABLE': table_name, 'DELIMITER': cfg.get('delimiter', '|'), 'ROWCOUNT': int(cfg.get('rowCount', 0)), 'ROWSKIPS': int(cfg.get('rowSkip', 0))},
-                                    {'OPTIONS': [{'TEXT': x} for x in where], 'FIELDS': [{'FIELDNAME': x} for x in requested_fields]})
-            delimiter = cfg.get('delimiter', '|'); data = result.get('tables', {})
+            delimiter = '|' if cfg.get('delimiter') is None else str(cfg.get('delimiter'))
+            if len(delimiter) > 1:
+                # DELIMITER is CHAR 1 in RFC_READ_TABLE: SAP would keep only the
+                # first character while MINA split by the whole string.
+                raise SapConfigurationError(f'Read Table delimiter must be a single character, not {delimiter!r}', code='DELIMITER')
+            try: row_count, row_skip = int(cfg.get('rowCount') or 0), int(cfg.get('rowSkip') or 0)
+            except (TypeError, ValueError) as exc:
+                raise SapConfigurationError('Read Table rowCount and rowSkip must be whole numbers', code='ROW_LIMITS', cause=type(exc).__name__) from exc
+            if row_count < 0 or row_skip < 0:
+                raise SapConfigurationError('Read Table rowCount and rowSkip cannot be negative', code='ROW_LIMITS')
+            # RFC_READ_TABLE (default) or a compatible copy with the same
+            # signature, such as BBP_RFC_READ_TABLE or a customer Z function.
+            read_function = str(cfg.get('readTableFunction') or 'RFC_READ_TABLE').strip().upper()
+            if not re.fullmatch(r'[A-Z0-9_/]{1,30}', read_function):
+                raise SapConfigurationError(f'Invalid Read Table function name {read_function!r}', code='FUNCTION_NAME')
+            try:
+                result = self._jco_call(cfg, read_function, {'QUERY_TABLE': table_name, 'DELIMITER': delimiter, 'ROWCOUNT': row_count, 'ROWSKIPS': row_skip},
+                                        {'OPTIONS': [{'TEXT': x} for x in self._read_table_options(where)], 'FIELDS': [{'FIELDNAME': x} for x in requested_fields]})
+            except SapFault as fault:
+                if fault.fault_type == 'SAP_ABAP_EXCEPTION' and fault.code == 'DATA_BUFFER_EXCEEDED':
+                    # DATA-WA is CHAR 512: the selected fields plus delimiters are wider.
+                    fault.args = (f'{fault} — the selected fields of {table_name} exceed the 512-character RFC_READ_TABLE row; '
+                                  'select fewer or narrower fields or read the table in several field groups',)
+                raise
+            data = result.get('tables', {})
             metadata = data.get('FIELDS', [])
             names = [str(field.get('FIELDNAME') or '').strip() for field in metadata if isinstance(field, dict)] or list(requested_fields)
+            # RFC_READ_TABLE reports each field's OFFSET/LENGTH within WA (the
+            # offsets include delimiter widths). Slice by them when there is no
+            # delimiter or a value contains it; splitting would misalign columns.
+            try: spans = [(int(str(field['OFFSET']).strip()), int(str(field['LENGTH']).strip())) for field in metadata]
+            except (KeyError, TypeError, ValueError): spans = None
+            if spans is not None and len(spans) != len(names): spans = None
+            if not delimiter and spans is None:
+                raise SapFault('Read Table without a delimiter requires SAP FIELDS OFFSET/LENGTH metadata', fault_type='SAP_RFC_ERROR',
+                               code='FIELD_METADATA', cause='RuntimeError')
+            # Opt-in typing by the ABAP type RFC_READ_TABLE reports for each
+            # field; the default keeps every value as the text SAP returned.
+            types = ([str(field.get('TYPE') or '').strip() for field in metadata if isinstance(field, dict)]
+                     if flag(cfg.get('convertTypes')) else [])
             rows = []
             for row in data.get('DATA', []):
                 raw = str(row.get('WA', '')) if isinstance(row, dict) else str(row)
-                values = raw.split(str(delimiter))
-                rows.append({name: values[index].rstrip() if index < len(values) else '' for index, name in enumerate(names)})
+                values = raw.split(delimiter) if delimiter else []
+                if spans is not None and (not delimiter or len(values) != len(names)):
+                    values = [raw[offset:offset + length] for offset, length in spans]
+                record = {name: values[index].rstrip() if index < len(values) else '' for index, name in enumerate(names)}
+                if types:
+                    for index, name in enumerate(names):
+                        if index < len(types): record[name] = self._read_table_value(record[name], types[index], name)
+                rows.append(record)
             return {'rows': rows, 'fields': metadata, 'rowCount': len(rows), 'tableName': table_name}
         function = cfg.get('functionName') or ('IDOC_INBOUND_ASYNCHRONOUS' if operation in ('post_idoc', 'idoc_reader') else '')
-        if not function: raise RuntimeError(f'{operation} requires a functionName')
+        if not function: raise SapConfigurationError(f'{operation} requires a functionName', code='FUNCTION_NAME', cause='RuntimeError')
         args = payload if isinstance(payload, dict) else {'DATA': payload}
         changing = {}
         tables = {}
+        if operation == 'invoke_rfc_bapi':
+            # The Input tab maps importParameters/changingParameters/tableParameters
+            # into the activity configuration; they take precedence over the
+            # default ${last} payload (the previous activity's output).
+            mapped = {key: cfg[key] for key in ('importParameters', 'changingParameters', 'tableParameters') if isinstance(cfg.get(key), dict)}
+            if mapped: payload = mapped
         if operation == 'invoke_rfc_bapi' and isinstance(payload, dict):
             args = payload.get('importParameters') if isinstance(payload.get('importParameters'), dict) else {key: value for key, value in payload.items() if key not in ('changingParameters', 'tableParameters', 'sessionID', 'timeout')}
             changing = payload.get('changingParameters') if isinstance(payload.get('changingParameters'), dict) else {}
@@ -1446,6 +2012,13 @@ class SapAdapter:
                     if wrapper in source and len(source) == 1:
                         source = source[wrapper]
                         break
+                # The default payload is ${last}: the whole IDoc Renderer output
+                # (rawIDoc) or IDoc Parser JSON output (SAPIDoc), not one value.
+                if isinstance(source, dict) and isinstance(source.get('rawIDoc'), dict) and not ('control' in source or 'data' in source):
+                    source = source['rawIDoc']
+                elif (isinstance(source, dict) and source.get('format') == 'JSON' and isinstance(source.get('SAPIDoc'), dict)
+                      and not ('control' in source or 'data' in source or 'payload' in source)):
+                    source = source['SAPIDoc']
                 if isinstance(source, dict) and 'payload' in source and not ('control' in source or 'data' in source):
                     source = source['payload']
             idoc_type = str(cfg.get('idocType') or selected_idoc.get('idocType') or 'IDoc')
@@ -1460,9 +2033,14 @@ class SapAdapter:
             control = rendered.get('control') or {}
             data = rendered.get('data') or []
             if not isinstance(control, dict) or not control:
-                raise RuntimeError('Post IDoc requires an EDI_DC40 control record')
+                raise SapFault('Post IDoc requires an EDI_DC40 control record', fault_type='SAP_IDOC_RENDER', code='CONTROL_RECORD', cause='RuntimeError')
             if not isinstance(data, list) or not data:
-                raise RuntimeError('Post IDoc requires at least one EDI_DD40 data segment')
+                raise SapFault('Post IDoc requires at least one EDI_DD40 data segment', fault_type='SAP_IDOC_RENDER', code='NO_DATA_RECORDS', cause='RuntimeError')
+            # IDOC_INBOUND_ASYNCHRONOUS receives an inbound IDoc: complete the
+            # record type and direction (2 = inbound) only when they are absent.
+            control = {**control}
+            if not str(control.get('TABNAM') or '').strip(): control['TABNAM'] = 'EDI_DC40'
+            if not str(control.get('DIRECT') or '').strip(): control['DIRECT'] = '2'
             # This standard RFC uses table parameters for both the control
             # record and data records. qRFC ordering is selected on the JCo
             # execute overload; the function signature remains unchanged.
@@ -1478,6 +2056,13 @@ class SapAdapter:
             if configured_protocol not in ('trfc', 't-rfc', 'qrfc', 'q-rfc'):
                 configured_protocol = 'qrfc' if operation == 'idoc_reader' else 'trfc'
             call_cfg['transactionProtocol'] = configured_protocol
-        return self._jco_call(call_cfg, function, args, tables, changing)
+        else:
+            # failOnBapiReturnError belongs to Invoke RFC/BAPI only.
+            if operation != 'invoke_rfc_bapi': call_cfg.pop('failOnBapiReturnError', None)
+        result = self._jco_call(call_cfg, function, args, tables, changing)
+        if operation == 'invoke_rfc_bapi' and flag(call_cfg.get('failOnBapiReturnError')):
+            errors = _bapi_return_errors(result)
+            if errors: raise _bapi_return_fault(str(function), errors)
+        return result
 
 sap_adapter = SapAdapter()

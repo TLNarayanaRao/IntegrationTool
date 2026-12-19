@@ -19,7 +19,7 @@ from app.runtime import WorkflowRuntime
 
 class SchedulePreviewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://testserver')
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://studio.test')
         self.addAsyncCleanup(self.client.aclose)
 
     async def preview(self, expression, after='2026-12-09T09:00:00Z', count=3):

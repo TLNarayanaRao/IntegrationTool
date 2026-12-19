@@ -10,6 +10,8 @@ from email.utils import parsedate_to_datetime
 from urllib.request import parse_http_list
 
 _LOCK=threading.RLock();_RATES={};_JWKS={};_REDIS={}
+# Per-JWKS-URL fetch locks, so a slow key endpoint never blocks the global lock.
+_JWKS_FETCH={}
 _HTTP_CIRCUITS = ActivityCircuits()
 trace_context = ContextVar('mina_http_trace', default=None)
 _HTTP_CACHE = OrderedDict()
@@ -380,16 +382,33 @@ def jwks_key(cfg,token):
     if algorithm.startswith('HS'):raise fault('JWKS verification requires an asymmetric algorithm')
     header=jwt.get_unverified_header(token);kid=header.get('kid')
     if header.get('alg')!=algorithm or not isinstance(kid,str) or len(kid)>256:raise fault('JWT key/algorithm not accepted','HTTP_SECURITY',401)
-    key=key_for(cfg,url+algorithm);now=time.monotonic()
-    with _LOCK:
-        cached=_JWKS.get(key);fresh=cached and cached['until']>now
-        keys=cached['keys'] if fresh else {}
-        if kid in keys:return keys[kid]
-        # Unknown key IDs can trigger one refresh per cooldown, not per attacker token.
-        if cached and now-cached['fetched']<number(cfg,'jwtJwksRefreshSeconds',10,1,300):raise fault('JWT signing key not found','HTTP_SECURITY',401)
-        if len(_JWKS)>=128 and key not in _JWKS:raise fault('JWT key cache capacity exceeded','HTTP_SECURITY',503)
+    key=key_for(cfg,url+algorithm)
+    def cached_key():
+        """Return (verification key, None) from cache, or (None, fetch lock) when a refresh is needed.
+
+        The global lock only guards the cache; it is never held during network I/O.
+        """
+        now=time.monotonic()
+        with _LOCK:
+            cached=_JWKS.get(key);fresh=cached and cached['until']>now
+            keys=cached['keys'] if fresh else {}
+            if kid in keys:return keys[kid],None
+            # Unknown key IDs can trigger one refresh per cooldown, not per attacker token.
+            if cached and now-cached['fetched']<number(cfg,'jwtJwksRefreshSeconds',10,1,300):raise fault('JWT signing key not found','HTTP_SECURITY',401)
+            if len(_JWKS)>=128 and key not in _JWKS:raise fault('JWT key cache capacity exceeded','HTTP_SECURITY',503)
+            if key not in _JWKS_FETCH and len(_JWKS_FETCH)>=256:_JWKS_FETCH.pop(next(iter(_JWKS_FETCH)))
+            return None,_JWKS_FETCH.setdefault(key,threading.Lock())
+    found,fetch_lock=cached_key()
+    if fetch_lock is None:return found
+    timeout=number(cfg,'jwtJwksTimeoutSeconds',5,1,60)
+    # One fetch per JWKS URL at a time; concurrent requests wait for it, then reuse its result.
+    if not fetch_lock.acquire(timeout=timeout+5):raise fault('JWT key discovery unavailable','HTTP_SECURITY',503)
+    try:
+        found,_=cached_key()
+        if found is not None:return found
+        now=time.monotonic()
         try:
-            with client_for(cfg).stream('GET',url,timeout=number(cfg,'jwtJwksTimeoutSeconds',5,1,60),follow_redirects=False) as response:
+            with client_for(cfg).stream('GET',url,timeout=timeout,follow_redirects=False) as response:
                 response.raise_for_status();chunks=[];size=0
                 for chunk in response.iter_bytes():
                     size+=len(chunk)
@@ -402,10 +421,11 @@ def jwks_key(cfg,token):
                 if 'key_ops' in definition and 'verify' not in definition['key_ops']:continue
                 if definition.get('kid') in keys:raise ValueError()
                 keys[definition.get('kid')]=jwt.PyJWK.from_dict(definition,algorithm=algorithm).key
-            _JWKS[key]={'keys':keys,'until':now+number(cfg,'jwtJwksCacheSeconds',300,1,86400),'fetched':now}
         except Exception:raise fault('JWT key discovery unavailable','HTTP_SECURITY',503) from None
+        with _LOCK:_JWKS[key]={'keys':keys,'until':now+number(cfg,'jwtJwksCacheSeconds',300,1,86400),'fetched':now}
         if kid not in keys:raise fault('JWT signing key not found','HTTP_SECURITY',401)
         return keys[kid]
+    finally:fetch_lock.release()
 
 def cors_headers(cfg,headers,methods,preflight=False):
     from .http_transport import boolean, number

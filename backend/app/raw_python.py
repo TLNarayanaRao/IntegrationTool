@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import keyword
 import posixpath
@@ -61,15 +62,24 @@ if __name__ == '__main__':
 '''
 
 
+@functools.lru_cache(maxsize=512)
+def _syntax_problem(body, name):
+    """Compile-check one archive file. Engine sources repeat across exports,
+    so identical (body, name) pairs are checked once per process."""
+    try:
+        compile(body, name, 'exec')
+    except SyntaxError as error:
+        return str(error)
+    return None
+
+
 def _finish_python_archive(files, project, kind, checks, external_files):
     files.update({'run.py': _PYTHON_LAUNCHER, '__main__.py': _PYTHON_LAUNCHER})
     for name, body in files.items():
         if not name.endswith('.py'):
             raise ValueError(f'Python archive contains a non-Python application file: {name}')
-        try:
-            compile(body, name, 'exec')
-        except SyntaxError as error:
-            raise ValueError(f'Generated Python is invalid in {name}: {error}') from error
+        if problem := _syntax_problem(body, name):
+            raise ValueError(f'Generated Python is invalid in {name}: {problem}')
     files.update(_archive_legal_files(files, project, kind, checks, external_files))
     return files
 
@@ -83,8 +93,13 @@ SUPPORTED = {
                                              'pack_zip_payload', 'unpack_zip_payload')),
     ('basic', 'join_records'), ('basic', 'compare_records'),
     ('basic', 'control_totals'), ('basic', 'watermark_read'), ('basic', 'watermark_save'),
+    *((('basic', operation) for operation in ('cache_get', 'cache_put', 'cache_delete', 'rate_limit', 'claim_check_store',
+                                              'claim_check_retrieve', 'claim_check_delete', 'resequence'))),
     *((('basic', operation) for operation in ('s3_list', 's3_get', 's3_put', 's3_event', 'sqs_send', 'sqs_receive', 'sqs_ack', 'cdc_receive', 'cdc_ack'))),
+    *((('basic', operation) for operation in ('email_send', 'email_receive', 'email_parse', 'graphql_invoke', 'ldap_search', 'ldap_modify'))),
     *((('basic', operation) for operation in ('asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'))),
+    *((('basic', operation) for operation in ('jwt_sign', 'jwt_verify', 'encrypt_payload', 'decrypt_payload',
+                                              'sign_payload', 'verify_signature', 'data_mask', 'validate_document'))),
     *((('basic', operation) for operation in ('edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
     ('basic', 'get_shared_variable'), ('basic', 'set_shared_variable'), ('basic', 'external_command'),
     *((('file', operation) for operation in ('read', 'write', 'list', 'delete', 'rename', 'copy', 'poll', 'checksum', 'mkdir', 'exists',
@@ -95,7 +110,7 @@ SUPPORTED = {
     ('http', 'sse_read'), ('http', 'websocket_exchange'), ('http', 'write_precondition'),
     ('soap', 'service'), ('soap', 'request_reply'), ('http_response', 'response'), ('http_response', ''),
     ('xml', 'parse'), ('xml', 'render'), ('json', 'parse'), ('json', 'render'),
-    ('flat', 'parse'), ('flat', 'render'), ('avro', 'parse'), ('avro', 'render'), ('excel', 'read'), ('script_transform', 'transform'), ('script_transform', ''),
+    ('flat', 'parse'), ('flat', 'render'), ('avro', 'parse'), ('avro', 'render'), ('excel', 'read'), ('excel', 'write'), ('script_transform', 'transform'), ('script_transform', ''),
     ('python', 'invoke'), ('python', ''), ('java', 'invoke'), ('java', ''),
     *((('snowflake', operation) for operation in ('insert', 'query', 'update', 'delete', 'bulk_load'))),
     *((('amqp', operation) for operation in ('send', 'get', 'receive', 'dead_letter'))),
@@ -111,10 +126,17 @@ SUPPORTED = {
     ('timer', ''), ('timer', 'schedule'),
     *((('jdbc', operation) for operation in ('insert', 'update', 'query', 'truncate', 'delete', 'call', 'dynamic', 'metadata', 'health_check'))),
 }
-STRUCTURAL = {'start', 'end', 'log', 'mapper', 'call_task', 'catch', 'throw', 'rethrow'}
+# Email, GraphQL and LDAP activities: shared connection type and engine module.
+CONNECTIVITY_RESOURCE_TYPES = {'email_send': 'smtp', 'email_receive': 'imap', 'graphql_invoke': 'http',
+                               'ldap_search': 'ldap', 'ldap_modify': 'ldap'}
+CONNECTIVITY_MODULES = {'email_send': 'email_connectors', 'email_receive': 'email_connectors', 'email_parse': 'email_connectors',
+                        'graphql_invoke': 'graphql_connector', 'ldap_search': 'directory_connectors', 'ldap_modify': 'directory_connectors'}
+STRUCTURAL ={'start', 'end', 'log', 'mapper', 'call_task', 'catch', 'throw', 'rethrow'}
 STRUCTURAL_ONLY = {'start', 'end', 'catch'}
 SUPPORTED_GROUP_TYPES = {'if', 'for_each', 'iterate', 'while', 'repeat', 'repeat_on_error',
-                         'critical_section', 'transaction_jdbc', 'scope', 'none'}
+                         'critical_section', 'transaction_jdbc', 'scope', 'none',
+                         # Routed groups run through the same engine scheduler as Studio.
+                         'parallel_for_each', 'pick_first', 'first_successful', 'scatter_gather', 'async'}
 ACTIVITY_CAPABILITY_BY_KIND = {
     'timer': 'timer', 'confirm': 'confirm', 'throw': 'faults', 'rethrow': 'faults',
     'log': 'log', 'basic': 'basic', 'mapper': 'mapper', 'call_task': 'call_task',
@@ -169,6 +191,26 @@ def _sap_messaging_sources(config: dict) -> set[str]:
         return set()
     supported = {'kafka', 'ems', 'jms'}
     return {source} if source in supported else supported
+
+
+def validate_export_support(project: dict) -> None:
+    """Refuse activity and group types the engine cannot execute, naming each
+    task and element, instead of failing later with an internal registry error."""
+    problems = []
+    for task in project.get('tasks', []):
+        task_name = task.get('name') or task.get('id')
+        for activity in task.get('activities', []):
+            kind = str(activity.get('type') or '')
+            operation = str((activity.get('config') or {}).get('operation') or '')
+            if _activity_capabilities(kind, operation) is None:
+                problems.append(f'{task_name} / {activity.get("name") or activity.get("id")}: activity type '
+                                f'"{kind}" is not supported by the Python engine')
+        for group in task.get('groups') or []:
+            if group.get('type') not in SUPPORTED_GROUP_TYPES:
+                problems.append(f'{task_name} / group {group.get("name") or group.get("id")}: group type '
+                                f'"{group.get("type")}" is not supported by the Python engine')
+    if problems:
+        raise ValueError('The Python engine cannot export this project:\n' + '\n'.join(problems))
 
 
 def _project_capabilities(project: dict) -> set[str]:
@@ -241,6 +283,8 @@ def _project_artifact_closure(project: dict) -> tuple[list[dict], list[dict]]:
                 resource_types['messagingresourceid'] = _sap_messaging_sources(config)
             if kind == 'basic' and operation.startswith('as2_'):
                 resource_types['resourceid'] = {'trading_partner'}
+            if kind == 'basic' and operation in CONNECTIVITY_RESOURCE_TYPES:
+                resource_types['resourceid'] = {CONNECTIVITY_RESOURCE_TYPES[operation]}
             collect(config, kind, resource_types)
         for group in task.get('groups') or []: collect(group.get('config') or {}, 'jdbc' if group.get('type') == 'transaction_jdbc' else '')
     # Shared resources may be layered. Retain dependencies of selected
@@ -477,8 +521,20 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
         add('AWS S3 and SQS', ['boto3'], 'python -m pip install "boto3>=1.36,<2"')
     if ('basic', 'asyncapi_validate') in activity_pairs:
         add('AsyncAPI event validation', ['yaml', 'jsonschema', 'regex'], 'python -m pip install PyYAML jsonschema regex')
+    if any(kind == 'basic' and operation in ('jwt_sign', 'jwt_verify') for kind, operation in activity_pairs):
+        add('JWT activities', ['jwt', 'cryptography'], 'python -m pip install "PyJWT[crypto]>=2.15,<3" "cryptography>=50"')
+    if any(kind == 'basic' and operation in ('encrypt_payload', 'decrypt_payload', 'sign_payload', 'verify_signature')
+           for kind, operation in activity_pairs):
+        add('Payload cryptography', ['cryptography'], 'python -m pip install "cryptography>=50"')
+    if ('basic', 'validate_document') in activity_pairs:
+        add('Document validation', ['jsonschema', 'regex', 'lxml.etree'], 'python -m pip install jsonschema regex lxml')
     if any(kind == 'basic' and operation.startswith('as2_') and operation != 'as2_lookup' for kind, operation in activity_pairs):
         add('AS2 CMS and transport', ['cryptography', 'asn1crypto', 'httpx'], 'python -m pip install "cryptography>=50" "asn1crypto>=1.5,<2" httpx')
+    if any(kind == 'basic' and operation in ('ldap_search', 'ldap_modify') for kind, operation in activity_pairs):
+        add('LDAP directory client', ['ldap3'], 'python -m pip install ldap3')
+    if ('basic', 'graphql_invoke') in activity_pairs:
+        add('HTTP transport', ['httpx'], 'python -m pip install httpx')
+        add('HTTP contracts', ['jsonschema','yaml','regex','lxml.etree'], 'python -m pip install jsonschema PyYAML regex lxml')
     if any('postgresql' in setting_values(config.get('reconciliationBackend')) for config in resources.get('trading_partner', [])):
         add('AS2 shared reconciliation', ['psycopg'], 'python -m pip install "psycopg[binary]>=3.2"')
     if any(kind == 'basic' and operation.startswith('cdc_') for kind, operation in activity_pairs) or any(
@@ -504,7 +560,8 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
         add('HTTP transport', ['httpx'], 'python -m pip install httpx')
         add('HTTP contracts', ['jsonschema','yaml','regex','lxml.etree'], 'python -m pip install jsonschema PyYAML regex lxml')
     if any(kind == 'http_listener' or kind == 'rest' and op == 'receiver' or kind == 'soap' and op == 'service' for kind,op in activity_pairs):
-        add('HTTP server', ['uvicorn'], 'python -m pip install uvicorn')
+        # http1_protocol imports h11 directly (uvicorn installs it).
+        add('HTTP server', ['uvicorn', 'h11'], 'python -m pip install uvicorn')
     if any(str(c.get('authentication','')).lower()=='jwt' or c.get('oauthClientAuthentication') == 'private_key_jwt' for c in http_configs):add('JWT authentication',['jwt','cryptography'],'python -m pip install "PyJWT[crypto]>=2.15,<3" "cryptography>=50"')
     if any(str(c.get('authentication','')).lower()=='ldap' for c in http_configs):add('LDAP authentication',['ldap3'],'python -m pip install ldap3')
     if any(str(c.get('authentication','')).lower()=='ntlm' for c in http_configs):add('NTLM authentication',['httpx_ntlm'],'python -m pip install httpx-ntlm')
@@ -518,11 +575,17 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
     if ('http', 'websocket_exchange') in activity_pairs:
         add('WebSocket client',['websockets'],'python -m pip install "websockets>=15,<18"')
     if any(str(c.get('policyStore',''))=='redis' for c in http_configs):add('Distributed HTTP policies',['redis'],'python -m pip install redis')
+    pattern_configs = [a.get('config') or {} for t in project.get('tasks', []) for a in t.get('activities', [])
+                       if a.get('type') == 'basic' and str((a.get('config') or {}).get('operation') or '').startswith(('cache_', 'rate_limit', 'claim_check_'))]
+    if any('redis' in setting_values(c.get(key) or '') for c in pattern_configs for key in ('cacheStore', 'rateLimitStore')):
+        add('Distributed integration patterns', ['redis'], 'python -m pip install "redis>=5.2,<7"')
+    if any('s3' in setting_values(c.get('claimStore') or '') for c in pattern_configs):
+        add('AWS S3 and SQS', ['boto3'], 'python -m pip install "boto3>=1.36,<2"')
     if any(str(c.get(key,'' )).upper()=='JKS' for c in http_configs for key in ('trustStoreType','identityStoreType')):add('JKS stores',[],'Provision Java keytool or convert JKS stores to PKCS12.',java=True)
     if any(str(c.get(key,'' )).upper() in {'PKCS12','P12','PFX'} for c in http_configs for key in ('trustStoreType','identityStoreType')):add('PKCS12 stores',['cryptography'],'python -m pip install cryptography')
     if 'pattern' in repr(project.get('schemas', [])) or 'pattern' in repr([a.get('config', {}) for t in project.get('tasks', []) for a in t.get('activities', [])]):
         add('Schema patterns', ['regex'], 'python -m pip install regex')
-    if re.search(r'''\b(?:matches|replace|tokenize|split)(?:\s*\(|['"])''', repr(project.get('tasks', [])) + repr(project.get('custom_functions', [])), re.I):
+    if re.search(r'''\b(?:matches|replace|tokenize|split|regexExtract|regexExtractAll)(?:\s*\(|['"])''', repr(project.get('tasks', [])) + repr(project.get('custom_functions', [])), re.I):
         add('Bounded text patterns', ['regex'], 'python -m pip install regex')
     if any(kind == 'kafka' for kind, _ in activity_pairs) and needs_external('kafka'): add_kafka()
     if any(kind == 'pubsub' for kind, _ in activity_pairs) and needs_external('pubsub'):
@@ -692,6 +755,18 @@ ENGINE_CAPABILITY_MODULES = {
 
 
 def _engine_lazy_imports(source: str, modules: set[str], package: str) -> str:
+    return _engine_lazy_imports_cached(source, frozenset(modules), package)
+
+
+@functools.lru_cache(maxsize=256)
+def _relative_imports(source: str) -> tuple:
+    """(level, module, text) for every relative import, parsed once per source."""
+    return tuple((node.level, node.module, ast.unparse(node)) for node in ast.walk(ast.parse(source))
+                 if isinstance(node, ast.ImportFrom) and node.level)
+
+
+@functools.lru_cache(maxsize=16)
+def _engine_lazy_imports_cached(source: str, modules: frozenset, package: str) -> str:
     """Defer optional connector imports until the corresponding code executes.
 
     Shared engine methods also serve notebooks and event listeners. Keeping
@@ -802,6 +877,11 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
                   for a in task.get('activities', []) if a['type'] == 'basic'}
     if operations & {'asyncapi_validate', 'cloudevent_encode', 'cloudevent_decode'}:
         pending.add('event_contracts')
+    optional.update({'security_activities', 'data_quality'})
+    if operations & {'jwt_sign', 'jwt_verify', 'encrypt_payload', 'decrypt_payload', 'sign_payload', 'verify_signature'}:
+        pending.add('security_activities')
+    if operations & {'data_mask', 'validate_document'}:
+        pending.add('data_quality')
     if operations & {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
         pending.add('payload_codecs')
     if operations & {'join_records', 'compare_records'}:
@@ -810,10 +890,16 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
         pending.add('control_totals')
     if operations & {'watermark_read', 'watermark_save'}:
         pending.add('watermark_state')
+    optional.add('integration_patterns')
+    if operations & {'cache_get', 'cache_put', 'cache_delete', 'rate_limit', 'claim_check_store',
+                     'claim_check_retrieve', 'claim_check_delete', 'resequence'}:
+        pending.add('integration_patterns')
     if any(operation.startswith(('s3_', 'sqs_', 'cdc_')) for operation in operations):
         pending.add('platform_connectors')
     if any(operation.startswith(('edi_', 'as2_')) for operation in operations):
         pending.add('trading_partner')
+    optional.update(CONNECTIVITY_MODULES.values())
+    pending.update(CONNECTIVITY_MODULES[operation] for operation in operations & CONNECTIVITY_MODULES.keys())
     transform_pipeline = 'script_transform' in kinds or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[]))
     if transform_pipeline: pending.add('transform_engine')
     xsd_projection = (transform_pipeline or bool(kinds & {'xml', 'json', 'flat'}) or _has_mapper_binding(project)
@@ -826,23 +912,21 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
         if filename in files:
             continue
         source = (source_root / f'{module}.py').read_text(encoding='utf-8')
-        tree = ast.parse(source)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level:
-                if module == 'models' and node.module == 'integration_libraries':
-                    continue  # Published applications already contain the resolved library assets.
-                if node.level != 1 or not node.module or '.' in node.module:
-                    raise ValueError(f'Engine dependency needs a linker rule: {module}: {ast.unparse(node)}')
-                if module == 'data_formats' and node.module == 'xsd_openapi' and not xsd_projection:
-                    continue  # API docs link the projection independently.
-                if module == 'data_formats' and node.module == 'data_stream' and 'flat' not in kinds:
-                    continue  # Nested/streaming Data helpers are only used by Data activities.
-                if module == 'data_formats' and node.module == 'avro_activity' and 'avro' not in kinds:
-                    continue
-                # Only runtime dispatch imports are capability-dependent.
-                # Adapter dependencies (e.g. SAP/JDBC -> Java bridge) are mandatory.
-                if module != 'runtime' or node.module not in optional:
-                    pending.add(node.module)
+        for level, imported, text in _relative_imports(source):
+            if module == 'models' and imported == 'integration_libraries':
+                continue  # Published applications already contain the resolved library assets.
+            if level != 1 or not imported or '.' in imported:
+                raise ValueError(f'Engine dependency needs a linker rule: {module}: {text}')
+            if module == 'data_formats' and imported == 'xsd_openapi' and not xsd_projection:
+                continue  # API docs link the projection independently.
+            if module == 'data_formats' and imported == 'data_stream' and 'flat' not in kinds:
+                continue  # Nested/streaming Data helpers are only used by Data activities.
+            if module == 'data_formats' and imported == 'avro_activity' and 'avro' not in kinds:
+                continue
+            # Only runtime dispatch imports are capability-dependent.
+            # Adapter dependencies (e.g. SAP/JDBC -> Java bridge) are mandatory.
+            if module != 'runtime' or imported not in optional:
+                pending.add(imported)
         if module == 'runtime':
             source = _engine_lazy_imports(source, optional, 'application.engine')
         files[filename] = source.encode('utf-8')
@@ -1108,6 +1192,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
         project['lookup_tables'] = {name: {env: entries for env, entries in layers.items()
                                            if env == '*' or env in (profiles or {'local': []})}
                                     for name, layers in project['lookup_tables'].items()}
+    validate_export_support(project)
     validate_export_mappings(project)
     source_root = Path(__file__).parent
     support = source_root / 'raw_python_support'
@@ -1116,6 +1201,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
         'application/diagnostics.py': (support / 'diagnostics.py').read_bytes(),
         'application/deployment_values.py': (support / 'deployment_values.py').read_bytes(),
         'application/qualification.py': (support / 'qualification.py').read_bytes(),
+        'application/runtime_ops.py': (support / 'runtime_ops.py').read_bytes(),
         'application/runtime_heartbeat.py': (source_root / 'runtime_heartbeat.py').read_bytes(),
         'application/main.py': _engine_lazy_imports(
             (support / 'engine_main.py').read_text(encoding='utf-8'),

@@ -12,7 +12,7 @@ type ToolSettings = {
   schedule: { after: string; count: number };
   uuid: { count: string };
 };
-type SimpleTool = "record-join" | "record-diff" | "csv" | "encoding" | "event" | "json" | "json-lines" | "password" | "tcp-port" | "timestamp" | "url" | "xml";
+type SimpleTool = "record-join" | "record-diff" | "csv" | "toolkit" | "encoding" | "event" | "json" | "json-lines" | "password" | "tcp-port" | "timestamp" | "url" | "xml";
 export type DeveloperTool = keyof ToolSettings | SimpleTool;
 export type ToolSample = ({
   [K in keyof ToolSettings]: { tool: K } & ToolSettings[K]
@@ -32,6 +32,9 @@ export const toolSamples: readonly ToolSample[] = [
     files: [{ name: "order-left.txt", text: "Order 1001\npending\n" }, { name: "order-right.txt", text: "Order 1001\naccepted\n" }] },
   { tool: "csv", name: "CSV Preview", steps: "Paste the input, choose Comma, and preview the records.",
     input: 'id,note\n1001,"red, blue"', expected: "Two records with two columns each. The comma inside the quoted value stays in one field." },
+  { tool: "toolkit", name: "Developer Toolkit", steps: "Paste the token on the JWT tab and decode it. The other tabs cover encodings, hashes, timestamps, cron, document conversion, JSON Schema, regex and payload diff.",
+    input: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJvcmRlci1zZXJ2aWNlIiwiaWF0IjoxNzk2ODMyOTAwLCJleHAiOjE3OTY4MzY1MDB9.c2lnbmF0dXJl",
+    expected: "Algorithm HS256, subject order-service, issued 2026-12-09T16:15:00.000Z and expiring one hour later. The signature is not verified." },
   { tool: "encoding", name: "Encoding Lab", steps: "Convert from UTF-8 text to Base64.",
     input: "café", expected: "Base64 output Y2Fmw6k= and a byte count of 5." },
   { tool: "event", name: "Event Fixture Lab", steps: "Preview an event using this data and switch between Structured and Binary HTTP content modes.",

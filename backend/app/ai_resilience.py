@@ -91,8 +91,25 @@ def retry_profile(item, project=None, inputs=None):
     return plan
 
 
+def catches_all(config):
+    """Mirror runtime.route_catch: an unset Catch All means "all" only without a type or code filter."""
+    if config.get('catchAll') in (None, ''):
+        return not (config.get('errorType') or config.get('errorCode'))
+    return retry_boolean(config['catchAll'])
+
+
+def rethrown_fault(config, kind, code):
+    """The fault a Throw raises. A mapped ${catch.type}/${catch.code} keeps the caught value."""
+    mappings = config.get('inputMappings') or {}
+    mapped = {field: isinstance(mappings.get(field), str) and re.fullmatch(r'\$\{[^{}]+\.' + field + r'\}', mappings[field].strip())
+              for field in ('type', 'code')}
+    error = configured_fault({key: value for key, value in config.items() if key != 'inputMappings'})
+    return (kind if mapped['type'] and not config.get('errorType') else error.fault_type,
+            code if mapped['code'] else error.code)
+
+
 def exception_path(tasks, target, callers, fault):
-    """Follow first error edges, ordered typed catches and linear handler chains."""
+    """Follow first error edges, typed catches before Catch All, and linear handler chains."""
     kind, code = fault['type'], fault['code']
     path = []
     for origin in [target, *callers]:
@@ -106,11 +123,11 @@ def exception_path(tasks, target, callers, fault):
             if failing:
                 dest = next((e['target'] for e in edges if e['type'] == 'error'), None)
                 if not dest:
-                    for node in nodes.values():
-                        if node['type'] != 'catch' or node['id'] in used:
-                            continue
+                    # runtime.route_catch tries every specific Catch before any Catch All.
+                    handlers = [node for node in nodes.values() if node['type'] == 'catch' and node['id'] not in used]
+                    for node in sorted(handlers, key=lambda node: catches_all(node['config'])):
                         cfg = node['config']
-                        if (retry_boolean(cfg.get('catchAll', True)) or cfg.get('errorType') == kind
+                        if (catches_all(cfg) or (cfg.get('errorType') and cfg['errorType'] == kind)
                                 or cfg.get('errorCode') and str(cfg['errorCode']) == code):
                             dest = node['id']
                             used.add(dest)
@@ -131,10 +148,11 @@ def exception_path(tasks, target, callers, fault):
                 return path, 'completed'
             failing = node['type'] in ('throw', 'rethrow')
             if node['type'] == 'throw':
-                error = configured_fault(node['config'])
-                kind, code = error.fault_type, error.code
-        # Call Sub Task reports an unsuccessful child as a RuntimeError.
-        kind, code = 'RuntimeError', ''
+                kind, code = rethrown_fault(node['config'], kind, code)
+        # Call Sub Task passes the child's own fault to the caller. A protected
+        # library task reports only LibraryTaskException (runtime.py call_task).
+        if task.get('library_origin'):
+            kind, code = 'LibraryTaskException', ''
     return path, 'failed'
 
 

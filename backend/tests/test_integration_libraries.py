@@ -595,7 +595,10 @@ print(json.dumps(asyncio.run(run_task('main', {}, sys.argv[1]))))
                     self.assertEqual(inherited.status_code, 200, inherited.text)
                     self.assertNotIn('tasks', inherited.json()['libraries'][0]['library'])
                     libraries.save_release(release)
-                    recovered = client.post('/api/projects/import', files={'file': ('portable.mpackage', workspace.content)})
+                    # The project already exists from the legacy import; replacing it needs confirmation.
+                    self.assertEqual(client.post('/api/projects/import', files={'file': ('portable.mpackage', workspace.content)}).json()['detail']['code'], 'project_exists')
+                    recovered = client.post('/api/projects/import', data={'overwrite': 'true'},
+                                            files={'file': ('portable.mpackage', workspace.content)})
                     self.assertEqual(recovered.status_code, 200, recovered.text)
                     # Restore the empty catalog to exercise pin export from the backend's saved project.
                     with patch('app.integration_libraries.catalog_location', return_value=self.root / 'empty-catalog'):
@@ -605,7 +608,8 @@ print(json.dumps(asyncio.run(run_task('main', {}, sys.argv[1]))))
                         self.assertEqual(archive.status_code, 200, archive.text)
                         self.assertEqual(libraries.digest(libraries.read_archive(archive.content)), pin['sha256'])
                         self.assertEqual(client.post('/api/libraries/pin/archive', json={**pin, 'sha256': '0' * 64}).status_code, 400)
-                restored = client.post('/api/projects/import', files={'file': ('portable.mpackage', workspace.content)})
+                restored = client.post('/api/projects/import', data={'overwrite': 'true'},
+                                       files={'file': ('portable.mpackage', workspace.content)})
                 self.assertEqual(restored.status_code, 200, restored.text)
 
     def test_managed_archive_seals_code_and_rejects_missing_or_wrong_key(self):

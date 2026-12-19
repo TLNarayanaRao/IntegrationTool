@@ -1,5 +1,6 @@
 """Variable values are owned by a task, a job, or an application environment."""
 from copy import deepcopy
+from decimal import Decimal
 from math import isfinite
 from threading import RLock
 
@@ -10,6 +11,9 @@ JSON_TYPES = {str: 'string', int: 'integer', float: 'number', bool: 'boolean',
 def matches_task_variable_type(value, data_type):
     if data_type == 'any':
         return True
+    if type(value) is Decimal:
+        # Exact decimals (json_exact) are JSON numbers, never integers.
+        return data_type == 'number' and value.is_finite()
     actual = JSON_TYPES.get(type(value))
     if actual == 'number' and not isfinite(value):
         return False

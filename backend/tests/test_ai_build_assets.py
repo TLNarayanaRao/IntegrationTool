@@ -321,7 +321,8 @@ class AIBuildAssetsTests(unittest.TestCase):
             project['tasks'][0]['id'] = 'main'
             parity = PythonMapperParityTests()
             expected = {'result': value}
-            parity.assert_studio(project, json.dumps(value), expected, debug_output=value)
+            # Run and Debug publish the same {"result": value} task output.
+            parity.assert_studio(project, json.dumps(value), expected)
             # Check the CLI envelope and the raw document independently.
             self.assertEqual(parity.exported_result(engine_python_files, project, json.dumps(value), test_zip=True, raw_output=True), value)
             self.assertEqual(parity.exported_result(engine_python_files, project, json.dumps(value), test_zip=True), expected)

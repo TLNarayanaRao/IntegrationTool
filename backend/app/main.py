@@ -15,7 +15,16 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse as _StarletteJSONResponse, Response, StreamingResponse
+from .json_exact import dumps_exact as _dumps_exact
+
+
+class JSONResponse(_StarletteJSONResponse):
+    """JSONResponse that writes Decimal payload values as exact JSON numbers
+    (e.g. an xs:decimal returned by the Studio HTTP receiver) instead of 500."""
+
+    def render(self, content) -> bytes:
+        return _dumps_exact(content, ensure_ascii=False, allow_nan=False, indent=None, separators=(',', ':')).encode('utf-8')
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 import zlib
@@ -23,12 +32,14 @@ from pydantic import BaseModel, Field, StrictInt, ValidationError
 from .models import AIBuildAssetInspection, AIBuildRequest, CONTINUOUS_EVENT_OPERATIONS, DebugAction, DebugInputCasesRequest, DebugRequest, LibraryPin, ProcessDefinition, Project, RunRequest, SharedResource, SubtaskInputRequest, SubtaskRunRequest, PackagePath, effective_event_activities, find_subtask, transport_placeholder_message
 from . import integration_libraries as libraries
 from . import execution_history
-from .store import WorkspaceReadError, delete_project, get_project, list_projects, list_project_summaries, password_cipher, project_dir, save_project, safe_component
+from .store import (STORE_LOCK, InvalidIdentifierError, ProjectRevisionConflict, WorkspaceReadError, backup_project,
+                    delete_project, get_project, list_projects, list_project_summaries, password_cipher, project_dir,
+                    project_exists, project_revision, save_project, safe_component)
 from .password_properties import PasswordProtectionError
 from .project_import import MAX_IMPORT_BYTES, project_payload, read_project_document, validate_member_paths
 from .runtime import WorkflowRuntime
 from .schedule_preview import preview_cron
-from .file_operations import file_poll_events
+from .file_operations import file_poll_events, file_poll_redeliver
 from .flow_intake import event_available as _event_available, timer_repeat
 from .http_transport import HTTPFault
 from .debugger import DebugManager
@@ -44,6 +55,7 @@ from .amqp import amqp_adapter
 from .java_bridge import JavaBridgeError, terminate_execution_processes, test_jms
 from .google_pubsub import client_configuration as pubsub_client_configuration, create_client as create_pubsub_client, credential_summary as pubsub_credential_summary
 from .ai_build_service import build_design
+from .ai_builder import ProviderResponseError
 from .ai_flow_design import FlowDesignRequest, design_existing_flow
 from .jira_story import router as jira_story_router
 from .project_logging import append_project_logs, close_project_log_handlers, project_log_info, read_project_logs
@@ -60,6 +72,23 @@ async def http_configuration_fault(request: Request,error: HTTPFault):
 @app.exception_handler(WorkspaceReadError)
 async def workspace_read_fault(request: Request, error: WorkspaceReadError):
     return JSONResponse({'detail': str(error)}, status_code=409, headers={'Cache-Control': 'no-store'})
+
+@app.exception_handler(InvalidIdentifierError)
+async def invalid_identifier_fault(request: Request, error: InvalidIdentifierError):
+    # A malformed id in the URL names no saved project. Other invalid ids are input errors.
+    project_id = request.path_params.get('project_id')
+    try:
+        if project_id is not None:
+            safe_component(project_id)
+    except InvalidIdentifierError:
+        return JSONResponse({'detail': 'Project not found'}, status_code=404, headers={'Cache-Control': 'no-store'})
+    return JSONResponse({'detail': str(error)}, status_code=400, headers={'Cache-Control': 'no-store'})
+
+@app.exception_handler(ProjectRevisionConflict)
+async def project_revision_fault(request: Request, error: ProjectRevisionConflict):
+    return JSONResponse({'detail': {'code': 'project_revision_conflict', 'message': str(error),
+                                    'currentRevision': error.current}},
+                        status_code=409, headers={'Cache-Control': 'no-store', 'ETag': f'"{error.current}"'})
 
 @app.exception_handler(PasswordProtectionError)
 async def password_protection_fault(request: Request, error: PasswordProtectionError):
@@ -218,6 +247,134 @@ class StudioEntryCache:
 app.add_middleware(StudioEntryCache)
 
 
+# Studio API request guard (CSRF and DNS rebinding).
+# Inbound preview listeners serve external callers and apply their own policy.
+_EXTERNAL_API_PREFIXES = ('/api/listeners/', '/api/listener-tasks/')
+_LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
+_SAFE_API_METHODS = frozenset({'GET', 'HEAD', 'OPTIONS'})
+_DEFAULT_PORTS = {'http': 80, 'https': 443, 'ws': 80, 'wss': 443}
+
+
+def _split_authority(value: str) -> tuple[str, int | None] | None:
+    """Return the lower-case hostname and optional port of a Host/authority value."""
+    from urllib.parse import urlsplit
+    value = (value or '').strip()
+    if not value or any(character in value for character in '/\\@?# '):
+        return None
+    try:
+        parsed = urlsplit('//' + value)
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname:
+        return None
+    return parsed.hostname.rstrip('.').casefold(), port
+
+
+def _env_entries(name: str) -> list[str]:
+    return [entry.strip().casefold() for entry in os.environ.get(name, '').replace(',', ' ').split() if entry.strip()]
+
+
+def _trusted_studio_host(host_header: str, peer: str | None) -> bool:
+    """Allow loopback names plus hosts configured for server/container deployments.
+
+    ``MINA_ALLOWED_HOSTS`` accepts ``name``, ``name:port``, ``.suffix`` or ``*``.
+    A rebinding attacker cannot make a browser send a loopback or reserved name.
+    """
+    authority = _split_authority(host_header)
+    if authority is None:
+        return False
+    hostname, port = authority
+    if hostname in _LOOPBACK_HOSTS or hostname.endswith('.localhost'):
+        return True
+    # RFC 6761 reserves .test; it is never delegated in public DNS. Starlette's
+    # in-process TestClient uses a non-IP peer that no real socket can present.
+    if hostname.endswith('.test') or (hostname == 'testserver' and peer == 'testclient'):
+        return True
+    for entry in _env_entries('MINA_ALLOWED_HOSTS'):
+        if entry == '*':
+            return True
+        if entry.startswith('.') and hostname.endswith(entry):
+            return True
+        allowed = _split_authority(entry)
+        if allowed and allowed[0] == hostname and (allowed[1] is None or allowed[1] == port):
+            return True
+    return False
+
+
+def _same_origin_headers(origin: str | None, site: str | None, host_header: str) -> bool:
+    """Reject browser requests from another site or origin."""
+    if site is not None and site not in ('same-origin', 'none'):
+        return False
+    if not origin:
+        return True
+    from urllib.parse import urlsplit
+    if origin.strip().casefold() in _env_entries('MINA_ALLOWED_ORIGINS'):
+        return True
+    try:
+        parsed = urlsplit(origin.strip())
+        origin_port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme)
+    except ValueError:
+        return False
+    authority = _split_authority(host_header)
+    if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.path not in ('', '/')
+            or authority is None):
+        return False
+    hostname, port = authority
+    return (parsed.hostname.rstrip('.').casefold() == hostname
+            and origin_port == (port or _DEFAULT_PORTS.get(parsed.scheme)))
+
+
+class StudioRequestGuard:
+    """Protect the Studio API from cross-site requests and DNS rebinding.
+
+    Every ``/api`` request must name a trusted host. State-changing requests
+    must also come from the same origin. The desktop token middleware in
+    ``run_sidecar.py`` still runs first for installed Studio.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] not in ('http', 'websocket'):
+            await self.app(scope, receive, send)
+            return
+        path = scope.get('path') or ''
+        # /api/health returns static data and is probed by Kubernetes/Docker
+        # using the pod IP as Host, so it must not require a trusted host.
+        health_probe = path == '/api/health' and scope.get('method', 'GET').upper() in _SAFE_API_METHODS
+        if (not (path == '/api' or path.startswith('/api/')) or path.startswith(_EXTERNAL_API_PREFIXES)
+                or health_probe):
+            await self.app(scope, receive, send)
+            return
+        hosts = [value for key, value in scope.get('headers', []) if key == b'host']
+        host = hosts[0].decode('latin-1') if len(hosts) == 1 else ''
+        peer = (scope.get('client') or (None, None))[0]
+        detail = None
+        if not _trusted_studio_host(host, peer):
+            detail = 'Untrusted Host header. Open Studio from its local address or add the host to MINA_ALLOWED_HOSTS.'
+        elif scope['type'] == 'websocket' or scope.get('method', 'GET').upper() not in _SAFE_API_METHODS:
+            headers = {}
+            for key, value in scope.get('headers', []):
+                if key in (b'origin', b'sec-fetch-site'):
+                    headers.setdefault(key.decode('latin-1'), []).append(value.decode('latin-1'))
+            if any(len(values) > 1 for values in headers.values()) or not _same_origin_headers(
+                    (headers.get('origin') or [None])[0], (headers.get('sec-fetch-site') or [None])[0], host):
+                detail = 'Cross-site request rejected. Use the Studio page served by this runtime.'
+        if detail is None:
+            await self.app(scope, receive, send)
+            return
+        if scope['type'] == 'websocket':
+            await send({'type': 'websocket.close', 'code': 1008})
+            return
+        await JSONResponse({'detail': detail, 'code': 'untrusted_request'}, status_code=403,
+                           headers={'Cache-Control': 'no-store'})(scope, receive, send)
+
+
+app.add_middleware(StudioRequestGuard)
+
+
 def _local_studio_request(request: Request) -> bool:
     try:
         local = request.client is not None and ip_address(request.client.host).is_loopback
@@ -365,8 +522,21 @@ def review_event_contract(body: dict):
     except (ValueError, TypeError, RecursionError) as error:
         raise HTTPException(400, str(error)) from None
 
+_PRODUCTION_PROFILE = re.compile(r'(?<![a-z])(?:prod|production|prd)(?![a-z])')
+_NON_PRODUCTION_PROFILE = re.compile(r'(?<![a-z])(?:pre|non)[\s_.-]*(?:prod|production|prd)(?![a-z])')
+
+
+def production_profile(environment: str) -> bool:
+    """Treat prod/production/prd as whole words: PRD, prod-eu, "Production EU", eu_prod2.
+
+    Staging names such as pre-prod and non-prod remain available in Studio.
+    """
+    name = _NON_PRODUCTION_PROFILE.sub(' ', str(environment or '').casefold())
+    return bool(_PRODUCTION_PROFILE.search(name))
+
+
 def require_studio_environment(environment: str):
-    if environment.strip().casefold() in {'prod', 'production'}:
+    if production_profile(environment):
         raise HTTPException(403, 'Production properties are disabled in Studio. Select a non-production environment.')
 
 
@@ -595,20 +765,20 @@ def _event_subscription(item: Project, task, activity, environment: str) -> dict
     if activity.type == 'sap':
         messaging_source = str(effective.get('messagingSource') or 'NoMessaging')
         if messaging_source.lower().replace(' ', '') not in ('', 'nomessaging', 'direct'):
-            destination = f"{messaging_source} · {effective.get('messagingDestination') or 'unconfigured destination'}"
+            destination = f"{messaging_source} Â· {effective.get('messagingDestination') or 'unconfigured destination'}"
             messaging_resource = next((value for value in item.resources if value.id == effective.get('messagingResourceId')), None)
             if messaging_resource: resource_name = f'{resource.name if resource else "SAP"} / {messaging_resource.name}'
         else:
             gateway = f"{effective.get('gatewayHost') or effective.get('gwhost') or 'unknown-host'}:{effective.get('gatewayService') or effective.get('gwserv') or 'unknown-service'}"
             program_id = effective.get('programId') or effective.get('progid') or 'unconfigured-program-id'
-            destination = f"{program_id} · gateway {gateway}"
+            destination = f"{program_id} Â· gateway {gateway}"
     else:
         destination = effective.get('destination') or effective.get('queue') or effective.get('topic') or effective.get('subscription') or effective.get('programId') or effective.get('path') or ('configured schedule' if activity.type == 'timer' else 'default')
     technology = activity.type.upper()
     return {
         'taskId': task.id, 'activityId': activity.id, 'name': activity.name, 'type': activity.type,
         'kind': 'subscription', 'methods': ['EVENT'], 'status': 'ready', 'destination': str(destination),
-        'resourceName': resource_name, 'url': f'{technology} · {resource_name} · {destination}',
+        'resourceName': resource_name, 'url': f'{technology} Â· {resource_name} Â· {destination}',
     }
 
 def _listener_context(item: Project, task, resources: dict, properties: dict, environment: str, debug_session_id: str | None = None) -> dict:
@@ -641,9 +811,13 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                     await asyncio.sleep(.1)
                     continue
             context = _listener_context(item, task, resources, properties, environment, debug_session_id)
+            if not debug_session_id:
+                # "Auto" Kafka/Pub/Sub receipts wait for the job outcome: run()
+                # confirms them on success; anything left is released below.
+                context['_deliveryScope'] = set()
+                context['_eventReceive'] = True  # this receipt triggers the job
             try:
                 output = await runtime.execute_with_policy(activity, context)
-                retry_delay = 1.0
                 resolved_config = runtime.resolve(activity.config, context)
                 if activity.type == 'file' and activity.config.get('operation') == 'poll':
                     output, seen_files = file_poll_events(output, resolved_config, seen_files)
@@ -661,6 +835,7 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         _publish_runtime_state(project_id, status='listening', logs=logs, environment=environment)
                     append_project_logs(project_id, item.name, diagnostic_logs, _project_log_directory(item, environment))
                 if not _event_available(output):
+                    retry_delay = 1.0  # the connection is healthy again
                     await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)) if activity.type in ('file', 'basic') else .1)
                     continue
                 repeat, timer_delay = timer_repeat(resolved_config) if activity.type == 'timer' else (True, 0.0)
@@ -713,7 +888,8 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                 try:
                     result = await runtime.run(task, output, resources, properties, activity.id, item, event_output=output,
                                                transport={'sapIntakeMs': sap_intake_ms} if sap_intake_ms else None,
-                                               environment=environment, application_variables=application_variables)
+                                               environment=environment, application_variables=application_variables,
+                                               delivery_scope=context.get('_deliveryScope'))
                     if sap_delivery_id and sap_listener_key:
                         sap_adapter.acknowledge_idoc(sap_listener_key, sap_delivery_id, result.status == 'completed')
                 except Exception:
@@ -721,6 +897,10 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                         try: sap_adapter.acknowledge_idoc(sap_listener_key, sap_delivery_id, False)
                         except Exception: pass
                     raise
+                finally:
+                    # Release (nack) every receipt the job did not confirm.
+                    if context.get('_deliveryScope'):
+                        await runtime.release_delivery_scope(context['_deliveryScope'])
                 previous = runtime_states.get(state_key, {})
                 combined_logs = list(previous.get('logs', [])) + result.logs
                 append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
@@ -728,14 +908,29 @@ async def _continuous_event_loop(item: Project, task, activity, environment: str
                                        logs=combined_logs[-500:], result=result, environment=environment,
                                        endpoints=None if repeat else [])
                 await _record_execution(execution_history.save_run, item, task, environment, result)
+                if result.status != 'completed' and activity.type == 'file' and activity.config.get('operation') == 'poll':
+                    # Report the files of a failed job again on the next poll.
+                    seen_files = file_poll_redeliver(output, resolved_config, seen_files)
+                if result.status != 'completed' and activity.type not in ('timer', 'file'):
+                    # The released message is redelivered; back off so a poison
+                    # message cannot spin the listener (matches engine_main).
+                    await asyncio.sleep(retry_delay)
+                    retry_delay = min(30.0, retry_delay * 2)
+                    continue
+                retry_delay = 1.0
                 if activity.type == 'timer':
                     if not repeat: return
                     if timer_delay: await asyncio.sleep(timer_delay)
                 elif activity.type == 'file':
                     await asyncio.sleep(max(.1, float(resolved_config.get('pollInterval', 1) or 1)))
             except asyncio.CancelledError:
+                if context.get('_deliveryScope'):
+                    await asyncio.shield(runtime.release_delivery_scope(context['_deliveryScope']))
                 raise
             except Exception as exc:
+                if context.get('_deliveryScope'):
+                    try: await runtime.release_delivery_scope(context['_deliveryScope'])
+                    except Exception: pass
                 now = log_timestamp()
                 entry = {'time': now, 'level': 'ERROR', 'kind': 'listener', 'message': f'{activity.name} listener error; reconnecting in {retry_delay:g} seconds: {exc}', 'activityId': activity.id, 'taskId': task.id}
                 previous = runtime_states.get(state_key, {})
@@ -931,6 +1126,8 @@ def ai_status():
                             'kind': row['type'], 'eligibility': eligibility(row)} for row in PALETTE]}
 
 app.include_router(jira_story_router)
+from .ai_understanding_api import router as ai_understanding_router  # noqa: E402
+app.include_router(ai_understanding_router)
 
 @app.post('/api/ai/design-assets/inspect')
 async def ai_inspect_design_assets(request: AIBuildAssetInspection):
@@ -946,11 +1143,20 @@ async def ai_inspect_design_assets(request: AIBuildAssetInspection):
 @app.post('/api/ai/generate')
 async def ai_generate(request: AIBuildRequest):
     try:
+        if request.scope == 'project' and not request.samples and request.sample_input is None and not os.getenv('OPENAI_API_KEY'):
+            # Free-form English the literal requirement parser cannot resolve is built from its understanding.
+            from .ai_understanding_features import should_interpret
+            from .ai_understanding_api import _build
+            understood = should_interpret(request.requirement, has_files=bool(request.design_assets or request.design_file_roles))
+            if understood:
+                return await _build(understood, request.project_id, True)
         return await build_design(request)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f'AI provider rejected the design request (HTTP {exc.response.status_code}). Check the runtime AI configuration.') from None
     except httpx.RequestError:
         raise HTTPException(502, 'AI Build could not reach its model provider. Check the runtime connection and try again.') from None
+    except ProviderResponseError as exc:
+        raise HTTPException(502, str(exc)) from None
     except ValidationError as exc:
         issue = exc.errors(include_input=False, include_context=False)[0]
         location = '.'.join(str(part) for part in issue['loc']) or 'project'
@@ -972,6 +1178,35 @@ async def ai_review_flow(request: FlowDesignRequest):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
+
+from .ai_developer import DeveloperRequest, JobLimitError, developer_jobs  # noqa: E402
+
+
+@app.post('/api/ai/develop', status_code=202)
+async def ai_develop(request: DeveloperRequest):
+    """Start a cancellable autonomous developer run. Poll GET /api/ai/develop/{jobId}."""
+    try:
+        job = developer_jobs.start(request)
+    except JobLimitError as exc:
+        raise HTTPException(429, str(exc)) from None
+    return {'jobId': job.id, 'status': job.status}
+
+
+@app.get('/api/ai/develop/{job_id}')
+async def ai_develop_status(job_id: str, since: int = 0):
+    job = developer_jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, 'This autonomous developer run is unknown or has expired.')
+    return JSONResponse(job.view(max(0, since)), headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/ai/develop/{job_id}/cancel')
+async def ai_develop_cancel(job_id: str):
+    job = developer_jobs.cancel(job_id)
+    if not job:
+        raise HTTPException(404, 'This autonomous developer run is unknown or has expired.')
+    return {'jobId': job.id, 'status': job.status}
+
 @app.get('/api/projects')
 def projects(response: Response):
     unavailable = []
@@ -984,10 +1219,35 @@ def projects(response: Response):
 def workspace_projects():
     return list_project_summaries()
 
+def _set_project_revision(response: Response, revision: str) -> None:
+    """Expose the saved revision; send it back as If-Match (or expectedRevision) when saving."""
+    if revision:
+        response.headers['ETag'] = f'"{revision}"'
+        response.headers['X-MINA-Project-Revision'] = revision
+
+
+def _expected_project_revision(request: Request, item: dict) -> str | None:
+    """Read the client's base revision from If-Match or the body's expectedRevision field."""
+    supplied = item.pop('expectedRevision', None)
+    header = request.headers.get('if-match')
+    if header is not None and header.strip() != '*':
+        values = [value.strip() for value in header.split(',') if value.strip()]
+        if len(values) != 1:
+            raise HTTPException(400, 'If-Match must name one project revision.')
+        supplied = values[0].removeprefix('W/').strip('"')
+    if supplied is None:
+        return None
+    if not isinstance(supplied, str) or len(supplied) > 128:
+        raise HTTPException(400, 'expectedRevision must be a project revision string.')
+    return supplied
+
+
 @app.get('/api/projects/{project_id}')
-def project(project_id: str):
-    item = get_project(project_id, reveal_passwords=False)
-    if not item: raise HTTPException(404, 'Project not found')
+def project(project_id: str, response: Response):
+    with STORE_LOCK:
+        item = get_project(project_id, reveal_passwords=False)
+        if not item: raise HTTPException(404, 'Project not found')
+        _set_project_revision(response, project_revision(project_id))
     return libraries.studio_project(item)
 
 def _execution_response(payload):
@@ -1061,8 +1321,12 @@ def project_logs(project_id: str, limit: int = 1000, environment: str = 'local')
     return {**project_log_info(project_id, item.name, directory), 'environment': environment, 'propertyKey': 'runtime.logDirectory', 'configuredDirectory': directory, 'entries': read_project_logs(project_id, item.name, limit, directory)}
 
 @app.post('/api/projects')
-def create_project(item: dict):
-    try: return libraries.studio_project(save_project(libraries.studio_project_input(item), enforce_names=True))
+def create_project(item: dict, response: Response):
+    try:
+        with STORE_LOCK:
+            saved = save_project(libraries.studio_project_input(item), enforce_names=True)
+            _set_project_revision(response, project_revision(saved.id))
+        return libraries.studio_project(saved)
     except ValueError as error: raise HTTPException(400, str(error)) from error
 
 
@@ -1261,7 +1525,7 @@ def preview_api_blueprint_update(project_id: str, request: APIBlueprintUpdateReq
     except (ValueError,KeyError,TypeError,RecursionError) as error:raise HTTPException(400,str(error)) from None
 
 @app.post('/api/projects/{project_id}/api-blueprint/apply')
-def apply_api_blueprint_update(project_id: str, request: APIBlueprintUpdateRequest):
+def apply_api_blueprint_update(project_id: str, request: APIBlueprintUpdateRequest, response: Response):
     from .blueprint_update import apply_update, UpdateConflict
     running=active_runs.get(project_id)
     if _batch_active(project_id) or (running is not None and not running.done()) or _single_debug_active(project_id):
@@ -1270,15 +1534,26 @@ def apply_api_blueprint_update(project_id: str, request: APIBlueprintUpdateReque
     try:
         project,report=apply_update(project_id,request.resourceId,request.document,request.operationIds,request.expectedRevision,
             request.reviewed,request.previewToken,reference_documents=request.referenceDocuments,document_path=request.documentPath,response_mode=request.responseMode,mock_examples=request.mockExamples)
-        return {'project':libraries.studio_project(project),'changes':report}
+        # The update saved the project; hand the new revision to the client so its
+        # next If-Match save is not rejected as a conflict.
+        revision=project_revision(project.id)
+        _set_project_revision(response,revision)
+        return {'project':libraries.studio_project(project),'changes':report,'revision':revision}
     except UpdateConflict as error:raise HTTPException(409,str(error)) from None
     except (ValueError,KeyError,TypeError,RecursionError) as error:raise HTTPException(400,str(error)) from None
     except (OSError,RuntimeError) as error:raise HTTPException(500,'API update could not be saved safely. '+str(error)) from None
 
 @app.put('/api/projects/{project_id}')
-def update_project(project_id: str, item: dict):
+def update_project(project_id: str, item: dict, request: Request, response: Response):
     if project_id != item.get('id'): raise HTTPException(400, 'Project id mismatch')
-    try: return libraries.studio_project(save_project(libraries.studio_project_input(item), enforce_names=True))
+    expected = _expected_project_revision(request, item)
+    try:
+        with STORE_LOCK:
+            saved = save_project(libraries.studio_project_input(item), enforce_names=True, expected_revision=expected)
+            _set_project_revision(response, project_revision(project_id))
+        return libraries.studio_project(saved)
+    except ProjectRevisionConflict:
+        raise
     except ValueError as error: raise HTTPException(400, str(error)) from error
 
 @app.delete('/api/projects/{project_id}')
@@ -1437,7 +1712,7 @@ async def _run_loaded(item: Project, http_request: Request, request: SubtaskRunR
             event = subtask_start(task)
             validation = await asyncio.to_thread(subtask_input, item, task, event, request.input, input_format=request.input_format)
             if validation['errors']:
-                raise ValueError('Start input validation failed: ' + ' · '.join(validation['errors']))
+                raise ValueError('Start input validation failed: ' + ' Â· '.join(validation['errors']))
             initial_input = validation.get('input', request.input)
         except (ValueError, XmlError, MinaFault) as error:
             raise HTTPException(422, str(error)) from None
@@ -1965,7 +2240,7 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
                 credential = config_field and _credential_field(value, key)
                 structured = (config_field and isinstance(child, (dict, list)) and
                               key.lower() in ('serviceaccountjson', 'serviceaccount', 'privatekeypem'))
-                secret_field = (key == 'policyRedisUrl' or credential or
+                secret_field = (key in ('policyRedisUrl', 'redisUrl') or credential or
                                 (sensitive.search(str(key)) and not location))
                 if is_api_key_map or (structured and child) or (
                         secret_field and isinstance(child, (str, bytes))
@@ -2069,7 +2344,12 @@ stringData:
   secrets.json: {secret_data}
 '''.encode()
         if 'deployment' in selected_artifacts:
-            env_from = f'          envFrom:\n            - configMapRef:\n                name: {deployment_name}-config\n' if 'configmap' in selected_artifacts else ''
+            # Properties are injected only as MINA_PROP_<key>. The worker and the
+            # Engine Python archive generated with this manifest both read that
+            # prefix; an unprefixed copy would let a property named PATH,
+            # PYTHONPATH or LD_PRELOAD replace the container's own variable.
+            env_from = (f'          envFrom:\n            - prefix: MINA_PROP_\n              configMapRef:\n'
+                        f'                name: {deployment_name}-config\n') if 'configmap' in selected_artifacts else ''
             secret_env = secret_mount = secret_volume = ''
             if 'secret' in selected_artifacts:
                 secret_env = '            - name: MINA_SECRET_FILE\n              value: /run/mina/secrets.json\n'
@@ -2383,14 +2663,22 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
     version = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('version') or '1.0.0').strip('-')
     stream = io.BytesIO()
     _check_archive_paths(files)
+    # Reproducible archives: identical input gives identical bytes (fixed
+    # entry and gzip timestamps), so a rebuilt package can be verified by hash.
     if archive == 'tar.gz':
-        with tarfile.open(fileobj=stream, mode='w:gz') as bundle:
+        import gzip
+        with gzip.GzipFile(fileobj=stream, mode='wb', mtime=0) as compressed, \
+                tarfile.open(fileobj=compressed, mode='w') as bundle:
             for name, body in files.items():
-                info = tarfile.TarInfo(name); info.size = len(body); bundle.addfile(info, io.BytesIO(body))
+                info = tarfile.TarInfo(name); info.size = len(body); info.mtime = 0; bundle.addfile(info, io.BytesIO(body))
         extension, media = 'tar.gz', 'application/gzip'
     else:
         with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as bundle:
-            for name, body in files.items(): bundle.writestr(name, body)
+            for name, body in files.items():
+                entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.external_attr = 0o600 << 16
+                bundle.writestr(entry, body)
         extension = 'pympkg' if python_export else archive
         media = 'application/java-archive' if archive == 'ear' else 'application/zip'
     return stream.getvalue(), f'{artifact}-{version}-{target}.{extension}', media, manifest
@@ -2728,8 +3016,10 @@ async def lookup_file(action: Literal['import', 'export'], file: UploadFile = Fi
 
 
 @app.post('/api/projects/import')
-async def import_project(response: Response, file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[])):
+async def import_project(response: Response, file: UploadFile = File(...), open_project_ids: list[str] = Form(default=[]),
+                         overwrite: str = Form(default='false')):
     raw = await file.read(MAX_IMPORT_BYTES + 1)
+    replace = overwrite.strip().casefold() in ('true', '1', 'yes', 'on')
     try:
         def import_workspace():
             document, source = read_project_document(raw, file.filename or '')
@@ -2737,9 +3027,31 @@ async def import_project(response: Response, file: UploadFile = File(...), open_
             opened = next((project_id for project_id in open_project_ids if project_id.casefold() == item.id.casefold()), None)
             if opened is not None:
                 raise HTTPException(409, {'code': 'project_open', 'projectId': opened})
-            return libraries.studio_project(save_project(item)), source
-        imported, source = await asyncio.to_thread(import_workspace)
+            with STORE_LOCK:
+                existing = project_exists(item.id)
+                backup = None
+                if existing is not None:
+                    # Check the unrecoverable case first so the user is never asked
+                    # to confirm a replacement that would then be refused.
+                    if existing != item.id:
+                        raise HTTPException(409, {
+                            'code': 'project_id_conflict', 'projectId': existing, 'importedProjectId': item.id,
+                            'message': f'Project ID {item.id!r} differs only by letter case from {existing!r}. '
+                                       'Rename one of the projects before importing.'})
+                    if not replace:
+                        raise HTTPException(409, {
+                            'code': 'project_exists', 'projectId': existing, 'importedProjectId': item.id,
+                            'message': f'A project with ID {existing!r} already exists. Confirm to replace it; '
+                                       'the current version is backed up first.'})
+                    backup = backup_project(item.id)
+                saved = save_project(item)
+                revision = project_revision(saved.id)
+            return libraries.studio_project(saved), source, backup, revision
+        imported, source, backup, revision = await asyncio.to_thread(import_workspace)
         response.headers['X-MINA-Project-Source'] = source
+        _set_project_revision(response, revision)
+        if backup is not None:
+            response.headers['X-MINA-Project-Backup'] = quote(backup.name, safe='')
         return imported
     except HTTPException:
         raise
@@ -2833,6 +3145,12 @@ async def test_connection(resource: SharedResource):
             return {'ok': True, 'message': 'AS2 identities and certificates validated locally'}
         except Exception as error:
             return {'ok': False, 'message': str(error)}
+    if resource.type in ('smtp', 'imap'):
+        from .email_connectors import check_connection as check_mail
+        return await asyncio.to_thread(check_mail, resource.type, cfg)
+    if resource.type == 'ldap':
+        from .directory_connectors import check_connection as check_directory
+        return await asyncio.to_thread(check_directory, cfg)
     if cfg.get('mode') == 'memory': return {'ok': True, 'message': 'Local in-memory broker is ready'}
     if resource.type == 'jdbc':
         try: return await __import__('asyncio').to_thread(jdbc_adapter.test, cfg)
@@ -3557,7 +3875,7 @@ def _configured_http_methods(activity) -> set[str]:
 
 async def invoke_listener(project_id: str, listener_path: str, request: Request, environment: str = 'local'):
     if _batch_active(project_id):
-        raise HTTPException(409, 'Open the active task’s preview URL from Execution task.')
+        raise HTTPException(409, 'Open the active taskâ€™s preview URL from Execution task.')
     return await _invoke_listener(project_id, listener_path, request, environment)
 
 
@@ -3583,6 +3901,23 @@ for method in HTTP_LISTENER_METHODS:
                       methods=[method], operation_id=f'preview_listener_{method.lower()}')
     app.add_api_route('/api/listener-tasks/{project_id}/{task_id}/{listener_path:path}', invoke_batch_listener,
                       methods=[method], operation_id=f'preview_batch_listener_{method.lower()}')
+
+
+def _soap_preview_fault(request: Request, result) -> Response:
+    """Return a generic SOAP fault. Execution logs stay in Studio and the project log."""
+    from xml.sax.saxutils import escape
+    run_id = str(getattr(result, 'run_id', '') or '')
+    message = escape(f'Integration execution failed. Run ID: {run_id}' if run_id else 'Integration execution failed.')
+    headers = {'Cache-Control': 'no-store', 'X-MINA-Run-Id': run_id} if run_id else {'Cache-Control': 'no-store'}
+    if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() == 'application/soap+xml':
+        body = ('<?xml version="1.0" encoding="UTF-8"?><env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">'
+                '<env:Body><env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code>'
+                f'<env:Reason><env:Text xml:lang="en">{message}</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>')
+        return Response(body, status_code=500, media_type='application/soap+xml; charset=utf-8', headers=headers)
+    body = ('<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+            f'<soap:Body><soap:Fault><faultcode>soap:Server</faultcode><faultstring>{message}</faultstring>'
+            '</soap:Fault></soap:Body></soap:Envelope>')
+    return Response(body, status_code=500, media_type='text/xml; charset=utf-8', headers=headers)
 
 
 async def _invoke_listener(project_id: str, listener_path: str, request: Request, environment: str, *,
@@ -3694,12 +4029,31 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     append_project_logs(project_id, item.name, result.logs, _project_log_directory(item, environment))
     _publish_runtime_state(project_id, status='listening' if result.status == 'completed' else 'failed', logs=combined_logs[-500:], result=result, environment=environment)
     await _record_execution(execution_history.save_run, item, task, environment, result)
-    if result.status == 'failed': return JSONResponse({'status': result.status, 'logs': result.logs}, status_code=500)
-    output = result.output
-    if output.get('__httpResponse'):
-        body = output.get('body'); headers = output.get('headers', {}); status = output.get('statusCode', 200)
-        return JSONResponse(body, status_code=status, headers=headers) if isinstance(body, (dict, list)) else Response(str(body or ''), status_code=status, headers=headers)
-    return JSONResponse(output)
+    if result.status == 'failed': return _soap_preview_fault(request, result)
+    return _soap_preview_response(request, result.output)
+
+
+def _soap_preview_response(request: Request, output) -> Response:
+    """Send a SOAP preview reply like the hosted listener: XML envelopes keep an XML media type."""
+    from .json_exact import dumps_exact
+    media = ('application/soap+xml; charset=utf-8'
+             if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() == 'application/soap+xml'
+             else 'text/xml; charset=utf-8')
+    if isinstance(output, dict) and output.get('__httpResponse'):
+        body = output.get('body'); headers = output.get('headers') or {}; status = output.get('statusCode', 200)
+    else:
+        body, headers, status = output, {}, 200
+    if isinstance(body, (dict, list)):
+        content, media = dumps_exact(body, ensure_ascii=False, allow_nan=False).encode(), 'application/json'
+    else:
+        content = bytes(body) if isinstance(body, (bytes, bytearray)) else '' if body is None else str(body)
+    response = Response(content, status_code=status,
+                        media_type=None if any(str(key).lower() == 'content-type' for key in headers) else media)
+    # Repeated values (for example Set-Cookie) are separate header lines.
+    for key, value in headers.items():
+        for item in value if isinstance(value, list) else [value]:
+            response.headers.append(str(key), str(item))
+    return response
 
 static_candidates = [
     Path(os.environ['MINA_STATIC_DIR']).expanduser() if os.environ.get('MINA_STATIC_DIR') else None,

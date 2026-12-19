@@ -53,7 +53,7 @@ class RuntimePerformanceTests(unittest.TestCase):
                          lastExecution=row, executions=[row])
             url = '/api/projects/perf-test/runtime-state'
             with patch.object(main, 'runtime_states', {'perf-test': state}), patch.object(main, 'get_project', return_value=True):
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://studio.test') as client:
                     live = (await client.get(url + '?detail=live')).json()
                     analytics = (await client.get(url + '?detail=analytics')).json()
                     full = (await client.get(url)).json()
@@ -84,8 +84,11 @@ class RuntimePerformanceTests(unittest.TestCase):
         response = _execution_response({'rows': rows})
         self.assertIsInstance(response, JSONResponse)
         self.assertEqual(json.loads(response.body)['rows'], rows)
-        for item in ({'cost': Decimal('1.23')}, {'data': b'text'}, {'nested': [{'_sa_instance_state': 1}]}):
+        for item in ({'data': b'text'}, {'nested': [{'_sa_instance_state': 1}]}):
             self.assertIs(_execution_response(item), item)
+        # Decimals are written as exact JSON numbers (FastAPI's encoder would round them through float).
+        exact = _execution_response({'cost': Decimal('12345678901234567.89')})
+        self.assertEqual(exact.body, b'{"cost":12345678901234567.89}')
 
     def test_large_schema_arrays_validate_every_row_and_keep_indexes(self):
         from app.schema_validation import schema_errors, ValidationBudgetExceeded

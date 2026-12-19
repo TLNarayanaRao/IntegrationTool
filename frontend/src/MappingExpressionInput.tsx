@@ -55,7 +55,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   }, [multiline]);
   const [caret, setCaret] = useState<number | null>(null);
   const prefix = text.slice(0, caret ?? text.length);
-  const token = prefix.match(/(?:\$\{?|)([\w:.@\[\]-]+)$/)?.[1] || "";
+  const token = prefix.match(/(?:\$\{?|)([\p{L}\p{N}_:.@#%~\[\]-]+)$/u)?.[1] || "";
   const focusOptions = open ? loopFocusSuggestions(paths, prefix, completionSelected) : [];
   const pathOptions = open && token ? mappingPathSuggestions(paths, prefix)
     .filter(path => !focusOptions.some(option => option.label === path) && path !== "." && path !== "..")

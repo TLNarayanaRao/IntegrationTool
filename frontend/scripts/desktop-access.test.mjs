@@ -25,6 +25,40 @@ test("port wait rejects runtime exit and cancellation", async () => {
   await assert.rejects(second, { name: "AbortError" });
 });
 
+test("new windows are denied and only web links reach the system browser", () => {
+  const contents = new EventEmitter();
+  let handler;
+  contents.setWindowOpenHandler = value => { handler = value; };
+  const opened = [];
+  launcher.guardWebContents(contents, url => { opened.push(url); return Promise.resolve(); });
+  assert.deepEqual(handler({ url: "https://example.invalid/docs" }), { action: "deny" });
+  assert.deepEqual(handler({ url: "file:///C:/Windows/system.ini" }), { action: "deny" });
+  assert.deepEqual(handler({ url: "javascript:alert(1)" }), { action: "deny" });
+  assert.deepEqual(opened, ["https://example.invalid/docs"]);
+  const origins = new Set(["http://127.0.0.1:5173"]);
+  launcher.guardNavigation(contents, () => origins, url => { opened.push(url); });
+  let stopped = false;
+  contents.emit("will-navigate", { preventDefault: () => { stopped = true; } }, "http://127.0.0.1:5173/help");
+  assert.equal(stopped, false);
+  contents.emit("will-navigate", { preventDefault: () => { stopped = true; } }, "https://example.invalid/away");
+  assert.equal(stopped, true);
+  assert.equal(opened.at(-1), "https://example.invalid/away");
+});
+
+test("IPC is trusted only from the Studio main frame on an app origin", () => {
+  const mainFrame = { url: "http://127.0.0.1:49876/" };
+  const window = { isDestroyed: () => false, webContents: { mainFrame } };
+  const origins = () => new Set(["http://127.0.0.1:49876"]);
+  assert.equal(launcher.isTrustedSender({ sender: window.webContents, senderFrame: mainFrame }, window, origins), true);
+  assert.equal(launcher.isTrustedSender({ sender: {}, senderFrame: mainFrame }, window, origins), false);
+  assert.equal(launcher.isTrustedSender({ sender: window.webContents, senderFrame: { url: mainFrame.url } }, window, origins), false);
+  mainFrame.url = "https://example.invalid/";
+  assert.equal(launcher.isTrustedSender({ sender: window.webContents, senderFrame: mainFrame }, window, origins), false);
+  mainFrame.url = "file:///app/startup.html";
+  assert.equal(launcher.isTrustedSender({ sender: window.webContents, senderFrame: mainFrame }, window, origins), false);
+  assert.equal(launcher.isTrustedSender({ sender: window.webContents, senderFrame: mainFrame }, window, origins, ["file:///app/startup.html"]), true);
+});
+
 test("Studio credential applies only to its renderer API and exact runtime origin", () => {
   const contents = new EventEmitter();
   let interceptor;

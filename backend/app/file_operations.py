@@ -1,5 +1,6 @@
 """Shared local file operations for Studio and both Python archives."""
-import base64, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid
+from .json_exact import dumps_exact
+import base64, errno, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid
 import fnmatch
 import hmac
 from contextlib import contextmanager
@@ -87,6 +88,9 @@ async def run_io(function,*args):
 def staged_file(destination, overwrite=False, cancel=None):
     """Publish a completed file without exposing partial content or clobber races."""
     destination=Path(destination)
+    if not destination.parent.is_dir():
+        # Name the missing folder, not the internal staging file mkstemp would report.
+        raise FileNotFoundError(errno.ENOENT,'Destination directory does not exist',str(destination.parent))
     fd,name=tempfile.mkstemp(prefix='.mina-',suffix='.tmp',dir=destination.parent)
     os.close(fd);temporary=Path(name)
     try:
@@ -206,6 +210,28 @@ def file_poll_events(output: dict, config: dict, previous: dict[str, tuple] | No
     return {**output, 'files': changed, 'count': len(changed), 'eventType': event_type}, current
 
 
+def file_poll_redeliver(event: dict, config: dict, seen: dict[str, tuple] | None) -> dict[str, tuple] | None:
+    """Forget the file events of a failed job so the next poll emits them again.
+
+    A poller remembers every file it reported. Without this, a file whose job
+    failed (for example before it was archived) was never reported again while
+    the listener ran: the failure silently dropped it. Set
+    ``redeliverFailedFiles`` to false to keep the report-once behaviour.
+    """
+    if seen is None or not _boolean(config.get('redeliverFailedFiles', True)):
+        return seen
+    retained = dict(seen)
+    for record in (event or {}).get('files', []) if isinstance(event, dict) else []:
+        name = record.get('fullName') if isinstance(record, dict) else None
+        if not name:
+            continue
+        if record.get('eventType') == 'Created':
+            retained.pop(str(name), None)  # reported as Created again
+        else:
+            retained[str(name)] = (None, None)  # differs from any real signature
+    return retained
+
+
 def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> dict:
     check_cancel(cancel)
     raw_path = str(cfg.get('path') or cfg.get('filePath') or '').strip()
@@ -314,7 +340,7 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
                 raise ValueError('Binary file content must be bytes or base64 text')
         else:
             content = cfg.get('textContent', cfg.get('content', payload))
-            text = content if isinstance(content, str) else json.dumps(content, indent=2, default=str)
+            text = content if isinstance(content, str) else dumps_exact(content, indent=2, default=str)
             if _boolean(cfg.get('addLineSeparator')): text += os.linesep
             if os.linesep!='\n': text=text.replace('\r\n','\n').replace('\n',os.linesep)
             raw=text.encode(cfg.get('encoding') or 'utf-8')
@@ -330,8 +356,17 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
     if operation in {'list', 'poll'}:
         limit=byte_limit(cfg.get('maxEntries'));matches=[]
         list_type = str(cfg.get('listType') or 'Files and Directories').lower()
-        for item in _scan_matches(path,str(cfg.get('pattern') or '*'),_boolean(cfg.get('recursive')),cancel):
+        directory,name_filter=path,None
+        if not path.exists() and any(token in path.name for token in '*?['):
+            # The Input contract accepts "Directory / wildcard", for example C:\in\*.csv.
+            directory,name_filter=path.parent,path.name
+        if operation=='poll' and not directory.exists():
+            # An unavailable folder is not an empty one. Treating it as empty would
+            # report every file Deleted and later re-deliver each one as Created.
+            raise FileNotFoundError(errno.ENOENT,'Poll directory does not exist',str(directory))
+        for item in _scan_matches(directory,str(cfg.get('pattern') or '*'),_boolean(cfg.get('recursive')),cancel):
             check_cancel(cancel)
+            if name_filter and not fnmatch.fnmatch(item.name,name_filter):continue
             if list_type=='only files' and not item.is_file() or list_type=='only directories' and not item.is_dir():continue
             try:info=_file_info(item,path)
             except FileNotFoundError:continue  # Poll/list snapshots can race other writers.
@@ -356,6 +391,13 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
         if not raw_destination: raise ValueError('Destination path is required')
         destination = Path(raw_destination).expanduser()
         source_path, target_path = path.resolve(), destination.resolve()
+        if (operation == 'rename' and path.name != destination.name and path.exists()
+                and os.path.normcase(str(path.absolute())) == os.path.normcase(str(destination.absolute()))):
+            # A case-only rename on a case-insensitive filesystem (Windows) names the same file.
+            check_cancel(cancel)
+            os.replace(path, destination)
+            return {'source': str(path), 'destination': str(destination), 'path': str(destination), 'operation': operation,
+                    'success': True, 'fileInfo': _file_info(destination, destination, include_timestamp=include_timestamp)}
         if source_path == target_path or path.exists() and destination.exists() and os.path.samefile(path,destination):
             raise ValueError('Source and destination must be different')
         if path.is_dir() and (source_path in target_path.parents or target_path in source_path.parents):

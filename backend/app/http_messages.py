@@ -1,5 +1,7 @@
 """Structured request inputs and MIME envelopes for HTTP and REST activities."""
 from __future__ import annotations
+from .json_exact import dumps_exact
+from decimal import Decimal
 import base64, json, re, urllib.parse, uuid
 from email import policy, encoders
 from email.message import Message
@@ -75,6 +77,74 @@ def response_message(config, default_body=None):
     return {'statusCode':int(status),'headers':headers,'body':config.get('body',default_body),
             **({'statusLine':{**status_line,'statusCode':int(status)}} if isinstance(line,dict) or status_line else {}),
             **{key:config[key] for key in ('fileName','binaryContent','jsonValue') if config.get(key) is not None}}
+
+SOAP11_NAMESPACE='http://schemas.xmlsoap.org/soap/envelope/'
+SOAP12_NAMESPACE='http://www.w3.org/2003/05/soap-envelope'
+
+
+def _soap_root(value):
+    """Parse a SOAP document without DTDs; return None for anything else."""
+    from xml.etree import ElementTree
+    if isinstance(value,(bytes,bytearray,memoryview)):value=bytes(value)
+    elif not isinstance(value,str):return None
+    if re.search(r'<!\s*(?:DOCTYPE|ENTITY)\b' if isinstance(value,str) else rb'<!\s*(?:DOCTYPE|ENTITY)\b',value,re.I):return None
+    try:return ElementTree.fromstring(value)
+    except (ElementTree.ParseError,ValueError,LookupError,RecursionError):return None
+
+
+def soap_version(envelope):
+    root=_soap_root(envelope)
+    return '1.2' if root is not None and root.tag=='{%s}Envelope'%SOAP12_NAMESPACE else '1.1'
+
+
+def soap_request_headers(envelope,headers=None,content_type=None,action=None):
+    """SOAP 1.1 sends a quoted SOAPAction header; SOAP 1.2 uses application/soap+xml with an action parameter."""
+    result={str(key):value for key,value in object_value(headers,'SOAP headers').items()}
+    version=soap_version(envelope)
+    if not any(key.lower()=='content-type' for key in result):
+        result['Content-Type']=str(content_type) if content_type else 'application/soap+xml; charset=utf-8' if version=='1.2' else 'text/xml; charset=utf-8'
+    action=None if action in (None,'') else str(action)
+    quoted=None if action is None else action if len(action)>1 and action[0]==action[-1]=='"' else '"'+action.replace('\\','\\\\').replace('"','\\"')+'"'
+    if version=='1.2':
+        if quoted is not None:
+            key=next(key for key in result if key.lower()=='content-type')
+            media=str(result[key])
+            if media.split(';',1)[0].strip().lower()=='application/soap+xml' and not re.search(r';\s*action\s*=',media,re.I):
+                result[key]=media+'; action='+quoted
+    elif quoted is not None:
+        for key in [key for key in result if key.lower()=='soapaction']:del result[key]
+        result['SOAPAction']=quoted
+    elif not any(key.lower()=='soapaction' for key in result):
+        result['SOAPAction']='""'  # WS-I BP R2744: the header is always present.
+    return result
+
+
+def soap_fault(document):
+    """Return the parsed SOAP 1.1/1.2 Fault of a response envelope, or None."""
+    from xml.etree import ElementTree
+    root=_soap_root(document)
+    if root is None or root.tag not in ('{%s}Envelope'%SOAP11_NAMESPACE,'{%s}Envelope'%SOAP12_NAMESPACE):return None
+    ns=root.tag[1:].split('}',1)[0]
+    body=root.find('{%s}Body'%ns)
+    fault=body.find('{%s}Fault'%ns) if body is not None else None
+    if fault is None:return None
+    def text(element):return ''.join(element.itertext()).strip() if element is not None else ''
+    def child(name):
+        found=fault.find(name)
+        return found if found is not None else fault.find('{%s}%s'%(ns,name))
+    def content(element):
+        if element is None:return None
+        nested=list(element)
+        return ''.join(ElementTree.tostring(item,encoding='unicode') for item in nested).strip() if nested else text(element)
+    if ns==SOAP11_NAMESPACE:
+        return {'soapVersion':'1.1','faultCode':text(child('faultcode')),'faultString':text(child('faultstring')),
+                'faultActor':text(child('faultactor')) or None,'detail':content(child('detail'))}
+    code=fault.find('{%s}Code'%ns)
+    subcodes=[text(value) for value in fault.iterfind('.//{%s}Subcode/{%s}Value'%(ns,ns))]
+    return {'soapVersion':'1.2','faultCode':text(code.find('{%s}Value'%ns)) if code is not None else '','subcodes':subcodes,
+            'faultString':text(fault.find('{%s}Reason/{%s}Text'%(ns,ns))),'role':text(fault.find('{%s}Role'%ns)) or None,
+            'detail':content(fault.find('{%s}Detail'%ns))}
+
 
 def multi_values(pairs):
     result={}
@@ -223,7 +293,7 @@ def mime_body(envelope,limit,body=None,body_type='application/json'):
     if body_type.lower().startswith('multipart/'):
         message.set_type(body_type.split(';',1)[0]);body_type='application/json'
     if body is not None:
-        part=Message(policy=policy.SMTP);part.set_type(body_type);part.set_payload(bytes(body) if isinstance(body,(bytes,bytearray)) else json.dumps(body).encode() if isinstance(body,(dict,list,bool,int,float)) else str(body).encode());encoders.encode_base64(part);message.set_payload([part,*message.get_payload()])
+        part=Message(policy=policy.SMTP);part.set_type(body_type);part.set_payload(bytes(body) if isinstance(body,(bytes,bytearray)) else dumps_exact(body).encode() if isinstance(body,(dict,list,bool,int,float,Decimal)) else str(body).encode());encoders.encode_base64(part);message.set_payload([part,*message.get_payload()])
     raw=message.as_bytes().split(b'\r\n\r\n',1)[1]
     if len(raw)>limit:raise ValueError('MIME request body limit exceeded')
     return raw,message['Content-Type']

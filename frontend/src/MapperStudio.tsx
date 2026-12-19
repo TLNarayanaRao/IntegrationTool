@@ -14,6 +14,8 @@ import { Check, Copy, FlaskConical, Plus, Power, Sparkles, Trash2, X } from "luc
 import { mapperFunctionCatalog, mapperFunctionCategories, type MapperFunctionDefinition } from "./mapper-functions";
 import { activeDataComposeRules, dataComposeRuleList, emptyRepeatOccurrence, removeRepeatOccurrence } from "./mapperLoopMappings";
 import { newStudioId } from "./studioObjectName";
+import { missingRequiredInputs } from "./requiredInputMappings";
+import { requiredCoverageSummary } from "./mapperEditorTools";
 
 type Rule = { [key: string]: any; target: string; targetType?: string; source?: string; select?: string; operator?: string; constant?: any; functions?: any[]; confidence?: number; enabled?: boolean; pending?: boolean };
 const EMPTY_ITEMS:any[]=[];
@@ -202,6 +204,10 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     (rule.constant!==undefined || rule.source!=null && rule.source!=="" || !!rule.select)),[eligibleRules]);
   const activeTargets = useMemo(()=>new Set(activeMappings.map(rule=>rule.target)),[activeMappings]);
   const activeCopies = useMemo(()=>activeMappings.filter(rule=>rule.operator==="copy-of").map(rule=>rule.target),[activeMappings]);
+  const requiredCoverage = useMemo(() => {
+    const requiredCount = targetFields.filter(field => field.required).length;
+    return requiredCoverageSummary(requiredCount ? missingRequiredInputs(targetFields, eligibleRules, {}, true) : [], requiredCount);
+  }, [targetFields, eligibleRules]);
   const query = fieldSearch.trim().toLowerCase();
   const visibleRules = useMemo(() => rules.map((rule,index)=>({rule,index})).filter(({rule}) => !query || `${rule.target} ${rule.source || rule.select || ""}`.toLowerCase().includes(query)),[rules,query]);
   const visibleTargets = useMemo(() => targetFields.filter(field => (!query || field.path.toLowerCase().includes(query)) &&
@@ -410,6 +416,12 @@ export default function MapperStudio({ config, schemas = EMPTY_ITEMS, sources: u
     <button disabled={!undoPlan || rules !== undoPlan.after} onClick={() => {setRules(undoPlan.before);setUndoPlan(null);setMessage("Previous mappings restored.");}}>Undo AI Map</button>
     <label>Find field<input aria-label="Find DataCompose field" value={fieldSearch} onChange={event=>{setFieldSearch(event.target.value);setRowLimit(100);}} placeholder="Name or path"/></label>
     <label><input type="checkbox" checked={unmappedOnly} onChange={event=>setUnmappedOnly(event.target.checked)}/>Unmapped targets only</label>
+    {requiredCoverage.text && <span role="status" className={requiredCoverage.complete ? "mapper-coverage" : "mapper-coverage mapper-coverage-missing"}>
+      {requiredCoverage.text}{requiredCoverage.paths.length > 0 && ": "}
+      {requiredCoverage.paths.map(path => <button type="button" key={path} title="Show this target field"
+        onClick={() => {setFieldSearch(path.replace(/ \(duplicate \d+\)$/, "").replace(/\[\d+\]/g, ""));setUnmappedOnly(true);setRowLimit(100);}}>{path}</button>)}
+      {requiredCoverage.hidden > 0 && ` and ${requiredCoverage.hidden} more`}
+    </span>}
     <button type="button" onClick={shareReviewed} disabled={busy}>Share reviewed mappings</button>
     <button type="button" onClick={downloadBinding}>Download XSLT</button>
     {!toolkitConfig.generatedXmlBinding && <button type="button" onClick={async () => {

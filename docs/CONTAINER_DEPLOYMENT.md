@@ -113,4 +113,4 @@ docker run -d --name mina-studio \
 curl -fsS http://127.0.0.1:8787/api/health
 ```
 
-Open the published local port in a browser. Keep Studio bound to a trusted interface. Its `/api/health` endpoint checks the Studio service. Use the packaged application's own route or test event to validate a deployed integration.
+Open the published local port in a browser. Keep Studio bound to a trusted interface. The Studio API only accepts loopback host names (`localhost`, `127.0.0.1`, `[::1]`). If users reach the container through another hostname, add it with `-e MINA_ALLOWED_HOSTS=studio.example.internal`; requests with any other `Host` header return 403. This blocks DNS-rebinding attacks. Its `/api/health` endpoint checks the Studio service. Use the packaged application's own route or test event to validate a deployed integration.

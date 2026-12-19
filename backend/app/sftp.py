@@ -130,8 +130,14 @@ def open_connection(config):
     try:
         client.load_system_host_keys()
         if config.get('knownHostsFile'): client.load_host_keys(config['knownHostsFile'])
-        strict = _boolean(config.get('verifyHostKey', config.get('strictHostKeyChecking')), True)
-        if 'allowUnknownHostKey' in config and 'verifyHostKey' not in config and 'strictHostKeyChecking' not in config:
+        # A blank setting (for example an unset environment property) is not an
+        # explicit opt-out: it inherits the next setting and finally verifies.
+        def setting(key):
+            value = config.get(key)
+            return None if value is None or (isinstance(value, str) and not value.strip()) else value
+        verify, checking = setting('verifyHostKey'), setting('strictHostKeyChecking')
+        strict = _boolean(verify if verify is not None else checking, True)
+        if setting('allowUnknownHostKey') is not None and verify is None and checking is None:
             strict = not _boolean(config['allowUnknownHostKey'])
         client.set_missing_host_key_policy(paramiko.RejectPolicy() if strict else paramiko.AutoAddPolicy())
         timeout = float(config.get('timeout') or config.get('timeoutSeconds') or 30)

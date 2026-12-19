@@ -63,7 +63,9 @@ class PasswordPropertyTests(unittest.IsolatedAsyncioTestCase):
         archive = await self.client.get('/api/projects/password-test/export')
         with zipfile.ZipFile(io.BytesIO(archive.content)) as package:
             self.assertEqual(self.values(json.loads(package.read('environments/local.json')))['connector.password'], saved_value)
-        imported = await self.client.post('/api/projects/import', files={'file': ('password-test.mpackage', archive.content, 'application/zip')})
+        # Re-importing over the saved project requires explicit confirmation.
+        imported = await self.client.post('/api/projects/import', data={'overwrite': 'true'},
+                                          files={'file': ('password-test.mpackage', archive.content, 'application/zip')})
         self.assertEqual(imported.status_code, 200, imported.text)
         self.assertEqual(self.values(imported.json()['properties']['local'])['connector.password'], saved_value)
         result = await self.client.post('/api/studio/passwords', json={'mode': 'decrypt', 'value': saved_value})
@@ -88,7 +90,8 @@ class PasswordPropertyTests(unittest.IsolatedAsyncioTestCase):
             try:
                 result = await self.client.post(f'/api/debug/{session_id}/action', json={'action': 'continue'})
                 self.assertEqual(result.status_code, 200, result.text)
-                self.assertEqual(result.json()['output'], self.password)
+                # Debug publishes the same {"result": value} shape as Run.
+                self.assertEqual(result.json()['output'], {'result': self.password})
             finally:
                 await self.client.post(f'/api/debug/{session_id}/action', json={'action': 'stop'})
 

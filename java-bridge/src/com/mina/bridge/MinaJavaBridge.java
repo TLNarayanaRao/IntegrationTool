@@ -26,13 +26,17 @@ public final class MinaJavaBridge {
     private MinaJavaBridge() {}
     private static FileChannel listenerLockChannel;
     private static FileLock listenerLock;
+    /** Dedicated JSON-lines protocol stream on the process stdout. SAP text can
+     * contain characters outside the Windows console code page, so it is UTF-8. */
+    private static final PrintStream PROTOCOL = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
 
     public static void main(String[] args) {
         Map<String, Object> output = new LinkedHashMap<>();
         try {
-            // SAP text can contain characters outside the Windows console
-            // code page. The Python side consumes one UTF-8 JSON line.
-            System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8));
+            // Vendor libraries (JCo, JMS providers, JDBC drivers) may log with
+            // System.out. Route that to stderr so it cannot corrupt the
+            // JSON-lines protocol that the Python side reads from stdout.
+            System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
             if (args.length != 1) throw new IllegalArgumentException("A bridge properties file is required");
             Properties p = new Properties();
             try (Reader reader = new InputStreamReader(new FileInputStream(args[0]), StandardCharsets.UTF_8)) { p.load(reader); }
@@ -43,11 +47,9 @@ public final class MinaJavaBridge {
             else throw new IllegalArgumentException("Unsupported bridge command: " + command);
             output.putIfAbsent("ok", true);
         } catch (Throwable error) {
-            Throwable cause = error;
-            while (cause instanceof InvocationTargetException && ((InvocationTargetException) cause).getCause() != null) cause = ((InvocationTargetException) cause).getCause();
-            output.clear(); output.put("ok", false); output.put("errorType", cause.getClass().getName()); output.put("message", String.valueOf(cause.getMessage() == null ? cause : cause.getMessage()));
+            output.clear(); putError(output, error);
         }
-        System.out.println(json(output));
+        PROTOCOL.println(json(output));
     }
 
     /** SAP JCo is loaded reflectively because sapjco3.jar is a user-supplied, licensed driver. */
@@ -145,40 +147,136 @@ public final class MinaJavaBridge {
         if (functionName.equals("RFC_READ_TABLE")) fillReadTable(function, p);
         String protocol = p.getProperty("transactionProtocol", "sRFC").trim().toLowerCase(Locale.ROOT);
         boolean asynchronous = Set.of("trfc", "t-rfc", "qrfc", "q-rfc").contains(protocol);
-        boolean localContext = !existingContext && bool(p, "transactional", false) && !asynchronous;
+        boolean autoCommit = bool(p, "autoCommit", false) && !asynchronous;
+        // BAPI_TRANSACTION_COMMIT must run in the same SAP session as the BAPI.
+        // Without a JCo context the pool can serve the commit from another
+        // connection and the BAPI's update task is discarded.
+        boolean localContext = !existingContext && !asynchronous && (bool(p, "transactional", false) || autoCommit);
         String tid = null;
         if (localContext) jcoContext(destination, "begin");
         try {
             if (asynchronous) {
-                tid = String.valueOf(invoke(destination, "createTID"));
+                // A caller-supplied TID makes retries of the same message
+                // idempotent in SAP: the system ignores a TID it already ran.
+                String suppliedTid = p.getProperty("tid", "").trim();
+                tid = suppliedTid.isEmpty() ? String.valueOf(invoke(destination, "createTID")) : suppliedTid;
                 String queueName = p.getProperty("queueName", "").trim();
                 if ((protocol.equals("qrfc") || protocol.equals("q-rfc")) && !queueName.isEmpty()) invoke(function, "execute", destination, tid, queueName);
                 else invoke(function, "execute", destination, tid);
                 invoke(destination, "confirmTID", tid);
             } else {
                 invoke(function, "execute", destination);
-                if (bool(p, "autoCommit", false)) {
+            }
+            Map<String, Object> result = functionResult(function);
+            if (autoCommit) {
+                if (bool(p, "failOnBapiReturnError", false) && bapiReturnFailed(result)) {
+                    // Never commit a logical unit of work whose RETURN reports E or A.
+                    invoke(function(destination, "BAPI_TRANSACTION_ROLLBACK"), "execute", destination);
+                    result.put("committed", false); result.put("rolledBack", true);
+                } else {
                     Object commit = function(destination, "BAPI_TRANSACTION_COMMIT");
                     setValue(commit, "WAIT", "X");
                     invoke(commit, "execute", destination);
+                    result.put("committed", true);
                 }
             }
-            Map<String, Object> result = functionResult(function);
             if (tid != null) { result.put("TID", tid); result.put("transactional", true); result.put("transactionProtocol", protocol); result.put("confirmed", true); }
-            if (bool(p, "autoCommit", false) && !asynchronous) result.put("committed", true);
             return result;
         } catch (Exception error) {
             if (localContext) try { invoke(function(destination, "BAPI_TRANSACTION_ROLLBACK"), "execute", destination); } catch (Throwable rollback) { error.addSuppressed(rollback); }
+            if (tid != null) throw new SapTidException(tid, error);
             throw error;
         } finally {
             if (localContext) try { jcoContext(destination, "end"); } catch (Throwable error) { System.err.println("SAP JCo context cleanup failed: " + error); }
         }
     }
 
+    /** True when a BAPI RETURN export structure or RETURN table holds an E or A message (BAPIRET2/BAPIRETURN). */
+    static boolean bapiReturnFailed(Map<String, Object> result) {
+        for (String section : List.of("exports", "tables", "changing")) {
+            Object container = result.get(section);
+            if (!(container instanceof Map<?, ?>)) continue;
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) container).entrySet()) {
+                if (!"RETURN".equalsIgnoreCase(String.valueOf(entry.getKey()))) continue;
+                List<?> rows = entry.getValue() instanceof List<?> ? (List<?>) entry.getValue() : List.of(entry.getValue());
+                for (Object row : rows) {
+                    if (!(row instanceof Map<?, ?>)) continue;
+                    for (Map.Entry<?, ?> field : ((Map<?, ?>) row).entrySet()) {
+                        if ("TYPE".equalsIgnoreCase(String.valueOf(field.getKey()))) {
+                            String type = String.valueOf(field.getValue()).trim().toUpperCase(Locale.ROOT);
+                            if (type.equals("E") || type.equals("A")) return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Carries the tRFC/qRFC TID of a failed call so the caller can retry with it. */
+    static final class SapTidException extends Exception {
+        final String tid;
+        SapTidException(String tid, Throwable cause) { super(rootMessage(cause), rootCause(cause)); this.tid = tid; }
+    }
+
+    private static Throwable rootCause(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
+        return cause;
+    }
+
+    private static String rootMessage(Throwable error) {
+        Throwable cause = rootCause(error);
+        return String.valueOf(cause.getMessage() == null ? cause : cause.getMessage());
+    }
+
+    /** Error output; a failed tRFC/qRFC call reports the TID it used. */
+    private static void putError(Map<String, Object> result, Throwable error) {
+        Throwable cause = error instanceof SapTidException ? error.getCause() : rootCause(error);
+        result.put("ok", false);
+        result.put("message", rootMessage(error));
+        result.put("errorType", (cause == null ? error : cause).getClass().getName());
+        if (error instanceof SapTidException) { result.put("TID", ((SapTidException) error).tid); result.put("transactional", true); }
+        putSapErrorDetails(result, cause == null ? error : cause);
+    }
+
+    /** JCo exception group/key so the caller can report a documented SAP fault type.
+     * For an AbapException the key is the ABAP exception name (for example NOT_FOUND). */
+    static void putSapErrorDetails(Map<String, Object> result, Throwable cause) {
+        if (cause == null || !cause.getClass().getName().startsWith("com.sap.")) return;
+        try {
+            int group = ((Number) cause.getClass().getMethod("getGroup").invoke(cause)).intValue();
+            result.put("sapErrorGroupNumber", group);
+            String name = jcoGroupName(cause.getClass(), group);
+            if (!name.isEmpty()) result.put("sapErrorGroup", name);
+        } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        for (String[] item : new String[][]{{"sapErrorKey", "getKey"}, {"sapMessageClass", "getMessageClass"},
+                {"sapMessageNumber", "getMessageNumber"}, {"sapMessageType", "getMessageType"}}) {
+            try {
+                Object value = cause.getClass().getMethod(item[1]).invoke(cause);
+                if (value != null && !String.valueOf(value).isBlank()) result.put(item[0], String.valueOf(value).trim());
+            } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        }
+    }
+
+    /** Name of the JCO_ERROR_* constant (declared on JCoException) with this group number. */
+    static String jcoGroupName(Class<?> type, int group) {
+        List<Class<?>> candidates = new ArrayList<>();
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) candidates.add(current);
+        try { candidates.add(Class.forName("com.sap.conn.jco.JCoException", false, type.getClassLoader())); } catch (ClassNotFoundException ignored) { }
+        for (Class<?> candidate : candidates) {
+            for (java.lang.reflect.Field field : candidate.getFields()) {
+                if (!field.getName().startsWith("JCO_ERROR_") || field.getType() != int.class || !Modifier.isStatic(field.getModifiers())) continue;
+                try { if (field.getInt(null) == group) return field.getName(); } catch (IllegalAccessException ignored) { }
+            }
+        }
+        return "";
+    }
+
     /** Persistent client process. JCo's destination pool and optional stateful
      * context remain alive across calls instead of being recreated per RFC. */
     private static Map<String, Object> sapWorker(Object destination) throws Exception {
-        System.out.println(json(map("event", "ready", "ok", true, "pid", ProcessHandle.current().pid()))); System.out.flush();
+        PROTOCOL.println(json(map("event", "ready", "ok", true, "pid", ProcessHandle.current().pid()))); PROTOCOL.flush();
         boolean contextOpen = false;
         try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             String line;
@@ -214,10 +312,9 @@ public final class MinaJavaBridge {
                     else throw new IllegalArgumentException("Unsupported SAP worker action: " + action);
                     result.put("ok", true);
                 } catch (Throwable error) {
-                    Throwable cause = error; while (cause instanceof InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
-                    result.clear(); result.put("ok", false); result.put("message", String.valueOf(cause.getMessage() == null ? cause : cause.getMessage())); result.put("errorType", cause.getClass().getName());
+                    result.clear(); putError(result, error);
                 }
-                result.put("requestId", requestId); System.out.println(json(result)); System.out.flush();
+                result.put("requestId", requestId); PROTOCOL.println(json(result)); PROTOCOL.flush();
             }
         } finally {
             if (contextOpen) try { jcoContext(destination, "end"); } catch (Throwable ignored) { }
@@ -311,10 +408,15 @@ public final class MinaJavaBridge {
     /** Populate an RFC/BAPI listener response before returning to SAP. */
     private static void applyListenerResponse(Object function, Properties response) throws Exception {
         Object exports = invoke(function, "getExportParameterList");
+        Object changing = invoke(function, "getChangingParameterList");
         Object tables = invoke(function, "getTableParameterList");
         for (String key : response.stringPropertyNames()) {
             if (key.startsWith("export.") && exports != null) {
                 setParameterPath(exports, key.substring(7), response.getProperty(key));
+                continue;
+            }
+            if (key.startsWith("changing.") && changing != null) {
+                setParameterPath(changing, key.substring(9), response.getProperty(key));
                 continue;
             }
             if (!key.startsWith("table.") || tables == null) continue;
@@ -331,8 +433,8 @@ public final class MinaJavaBridge {
     /** Run a real JCo RFC server and emit one UTF-8 JSON event per inbound call. */
     private static Map<String, Object> listen(String serverName, Properties p) throws Exception {
         acquireListenerLock(p.getProperty("jco.server.progid", "sap-listener"));
-        System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_initialization", "message", "Initializing SAP JCo RFC server", "serverName", serverName, "programId", p.getProperty("jco.server.progid"), "gatewayHost", p.getProperty("jco.server.gwhost"), "gatewayService", p.getProperty("jco.server.gwserv"))));
-        System.out.flush();
+        PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_initialization", "message", "Initializing SAP JCo RFC server", "serverName", serverName, "programId", p.getProperty("jco.server.progid"), "gatewayHost", p.getProperty("jco.server.gwhost"), "gatewayService", p.getProperty("jco.server.gwserv"))));
+        PROTOCOL.flush();
         Class<?> environment = Class.forName("com.sap.conn.jco.ext.Environment");
         Class<?> providerType = Class.forName("com.sap.conn.jco.ext.ServerDataProvider");
         Properties server = new Properties();
@@ -346,8 +448,8 @@ public final class MinaJavaBridge {
         Method isRegistered = environment.getMethod("isServerDataProviderRegistered");
         Method register = environment.getMethod("registerServerDataProvider", providerType);
         if (!(Boolean) isRegistered.invoke(null)) register.invoke(null, provider);
-        System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_provider", "message", "SAP JCo server data provider registered")));
-        System.out.flush();
+        PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_provider", "message", "SAP JCo server data provider registered")));
+        PROTOCOL.flush();
 
         Class<?> factory = Class.forName("com.sap.conn.jco.server.JCoServerFactory");
         Object jcoServer = factory.getMethod("getServer", String.class).invoke(null, serverName);
@@ -358,27 +460,27 @@ public final class MinaJavaBridge {
             Object repositoryDestination = manager.getMethod("getDestination", String.class).invoke(null, repositoryName);
             Class<?> destinationType = Class.forName("com.sap.conn.jco.JCoDestination");
             serverType.getMethod("setRepository", destinationType).invoke(jcoServer, repositoryDestination);
-            System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "repository", "message", "SAP JCo repository destination bound", "repositoryDestination", repositoryName)));
-            System.out.flush();
+            PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "repository", "message", "SAP JCo repository destination bound", "repositoryDestination", repositoryName)));
+            PROTOCOL.flush();
             // IDoc RFC callbacks need the client destination to resolve the
             // function metadata and repository. Binding the destination alone
             // is lazy in JCo and can leave the server looking healthy while
             // the first SAP request fails with CPIC-CALL/ThSAPOCMINIT. Verify
             // the client channel before registering the listener as ready.
             invoke(repositoryDestination, "ping");
-            System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "repository_connection", "message", "SAP JCo repository connection verified", "repositoryDestination", repositoryName)));
-            System.out.flush();
+            PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "repository_connection", "message", "SAP JCo repository connection verified", "repositoryDestination", repositoryName)));
+            PROTOCOL.flush();
         }
         boolean tidEnabled = !"disabled".equalsIgnoreCase(p.getProperty("jco.server.tid_management", "active"));
         if (tidEnabled) {
             Class<?> tidHandlerType = Class.forName("com.sap.conn.jco.server.JCoServerTIDHandler");
             Object tidHandler = tidHandler(p.getProperty("jco.server.tid_store"));
             serverType.getMethod("setTIDHandler", tidHandlerType).invoke(jcoServer, tidHandler);
-            System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "tid_handler", "message", "SAP JCo TID handler installed", "tidStore", p.getProperty("jco.server.tid_store"), "mode", "active")));
+            PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "tid_handler", "message", "SAP JCo TID handler installed", "tidStore", p.getProperty("jco.server.tid_store"), "mode", "active")));
         } else {
-            System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "tid_handler", "message", "SAP JCo TID handler disabled by configuration", "mode", "disabled")));
+            PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "tid_handler", "message", "SAP JCo TID handler disabled by configuration", "mode", "disabled")));
         }
-        System.out.flush();
+        PROTOCOL.flush();
         // Do not serialize/write a complete (often multi-megabyte) IDoc while
         // SAP's CPIC callback is still on the stack. A blocked stdout pipe or
         // JSON serialization pause can make SAP reset the connection after a
@@ -420,7 +522,7 @@ public final class MinaJavaBridge {
             try {
                 while (!Thread.currentThread().isInterrupted()) {
                     Map<String, Object> event = idocEvents.take();
-                    if (pendingDeliveries.containsKey(event.get("deliveryId"))) System.out.println(json(event));
+                    if (pendingDeliveries.containsKey(event.get("deliveryId"))) PROTOCOL.println(json(event));
                 }
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
@@ -447,7 +549,7 @@ public final class MinaJavaBridge {
                     // failures from extraction or workflow failures without
                     // logging business data.
                     if (!idoc || idocPackages.getAndIncrement() % 1000 == 0) {
-                        System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "request_received", "message", "SAP JCo request callback received", "functionName", functionName, "TID", transactionId, "CPIC_ID", connectionId, "packageSize", requests.size())));
+                        PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "request_received", "message", "SAP JCo request callback received", "functionName", functionName, "TID", transactionId, "CPIC_ID", connectionId, "packageSize", requests.size())));
                     }
                     List<String> deliveryIds = new ArrayList<>();
                     List<CompletableFuture<Boolean>> decisions = new ArrayList<>();
@@ -483,8 +585,8 @@ public final class MinaJavaBridge {
                 } catch (Throwable error) {
                     Throwable cause = error;
                     while (cause instanceof InvocationTargetException && ((InvocationTargetException) cause).getCause() != null) cause = ((InvocationTargetException) cause).getCause();
-                    System.out.println(json(map("event", "jco_log", "level", "ERROR", "phase", "request_callback", "message", "SAP JCo request callback failed", "TID", transactionId, "errorType", cause.getClass().getName(), "error", String.valueOf(cause.getMessage() == null ? cause : cause.getMessage()))));
-                    System.out.flush();
+                    PROTOCOL.println(json(map("event", "jco_log", "level", "ERROR", "phase", "request_callback", "message", "SAP JCo request callback failed", "TID", transactionId, "errorType", cause.getClass().getName(), "error", String.valueOf(cause.getMessage() == null ? cause : cause.getMessage()))));
+                    PROTOCOL.flush();
                     throw new RuntimeException(cause);
                 }
             }
@@ -505,17 +607,17 @@ public final class MinaJavaBridge {
         if (registerHandler == null) throw new NoSuchMethodException("JCo FunctionHandlerFactory.registerHandler");
         registerHandler.setAccessible(true);
         registerHandler.invoke(handlerFactory, functionName, handler);
-        System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "function_handler", "message", "SAP JCo function handler registered", "functionName", functionName)));
-        System.out.flush();
+        PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "function_handler", "message", "SAP JCo function handler registered", "functionName", functionName)));
+        PROTOCOL.flush();
         Method setFactory = Arrays.stream(serverType.getMethods())
                 .filter(method -> method.getName().equals("setCallHandlerFactory") && method.getParameterCount() == 1 && method.getParameterTypes()[0].isAssignableFrom(factoryType))
                 .findFirst().orElseThrow(() -> new NoSuchMethodException("JCoServer.setCallHandlerFactory"));
         setFactory.invoke(jcoServer, handlerFactory);
         serverType.getMethod("start").invoke(jcoServer);
-        System.out.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_started", "message", "SAP JCo RFC server started", "programId", server.getProperty("jco.server.progid"), "gatewayHost", server.getProperty("jco.server.gwhost"), "gatewayService", server.getProperty("jco.server.gwserv"), "connectionCount", server.getProperty("jco.server.connection_count"))));
-        System.out.flush();
-        System.out.println(json(map("event", "listening", "serverName", serverName, "programId", server.getProperty("jco.server.progid"), "gatewayHost", server.getProperty("jco.server.gwhost"), "gatewayService", server.getProperty("jco.server.gwserv"), "repositoryDestination", repositoryName, "javaVersion", System.getProperty("java.version"), "javaVendor", System.getProperty("java.vendor"), "jcoServerClass", jcoServer.getClass().getName())));
-        System.out.flush();
+        PROTOCOL.println(json(map("event", "jco_log", "level", "INFO", "phase", "server_started", "message", "SAP JCo RFC server started", "programId", server.getProperty("jco.server.progid"), "gatewayHost", server.getProperty("jco.server.gwhost"), "gatewayService", server.getProperty("jco.server.gwserv"), "connectionCount", server.getProperty("jco.server.connection_count"))));
+        PROTOCOL.flush();
+        PROTOCOL.println(json(map("event", "listening", "serverName", serverName, "programId", server.getProperty("jco.server.progid"), "gatewayHost", server.getProperty("jco.server.gwhost"), "gatewayService", server.getProperty("jco.server.gwserv"), "repositoryDestination", repositoryName, "javaVersion", System.getProperty("java.version"), "javaVendor", System.getProperty("java.vendor"), "jcoServerClass", jcoServer.getClass().getName())));
+        PROTOCOL.flush();
         synchronized (MinaJavaBridge.class) { MinaJavaBridge.class.wait(); }
         return map("message", "SAP JCo listener stopped");
     }
@@ -595,7 +697,11 @@ public final class MinaJavaBridge {
 
         synchronized boolean check(String tid) throws IOException {
             String oldState = legacy.getProperty(tid);
-            if (active.contains(tid) || "COMMITTED".equals(oldState) || "CONFIRMED".equals(oldState)) return false;
+            // Returning false tells SAP the TID was already executed. A TID that
+            // is still in flight (SAP retried after a broken connection) may yet
+            // roll back, so reject the retry and let SAP repeat it later (SM58).
+            if (active.contains(tid)) throw new IllegalStateException("SAP tRFC TID " + tid + " is still being processed");
+            if ("COMMITTED".equals(oldState) || "CONFIRMED".equals(oldState)) return false;
             try {
                 Files.readAttributes(marker(tid), BasicFileAttributes.class);
                 return false;
@@ -646,7 +752,7 @@ public final class MinaJavaBridge {
         int count = ((Number) invoke(metadata, "getFieldCount")).intValue();
         for (int index = 0; index < count; index++) {
             String name = String.valueOf(invoke(metadata, "getName", index));
-            values.put(name, jsonValue(invoke(list, "getValue", name)));
+            values.put(name, fieldValue(list, name));
         }
         return values;
     }
@@ -673,7 +779,7 @@ public final class MinaJavaBridge {
         for (int row = 0; row < count; row++) {
             invoke(table, "setRow", row);
             Map<String, Object> item = new LinkedHashMap<>();
-            for (String name : names) item.put(name, jsonValue(invoke(table, "getValue", name)));
+            for (String name : names) item.put(name, fieldValue(table, name));
             rows.add(item);
         }
         return rows;
@@ -709,20 +815,22 @@ public final class MinaJavaBridge {
         }
     }
 
-    private static Object jsonValue(Object value) {
+    /** One JCo record field as JSON. DATS/TIMS (java.util.Date) and RAW (byte[])
+     * use JCo's own text form (yyyy-MM-dd, HH:mm:ss, hex) instead of Date.toString. */
+    static Object fieldValue(Object record, String name) throws Exception {
+        Object value = invoke(record, "getValue", name);
+        if (value instanceof java.util.Date || value instanceof byte[]) {
+            try { return String.valueOf(invoke(record, "getString", name)); }
+            catch (Exception ignored) { }
+            return value instanceof byte[] ? Base64.getEncoder().encodeToString((byte[]) value) : value.toString();
+        }
+        return jsonValue(value);
+    }
+
+    static Object jsonValue(Object value) {
         if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value;
-        try {
-            // JCo import/export structures expose metadata and getValue but
-            // do not expose getNumRows like a JCoTable does.
-            Object metadata = value.getClass().getMethod("getMetaData").invoke(value);
-            int fields = ((Number) metadata.getClass().getMethod("getFieldCount").invoke(metadata)).intValue();
-            Map<String, Object> structure = new LinkedHashMap<>();
-            for (int field = 0; field < fields; field++) {
-                String name = String.valueOf(metadata.getClass().getMethod("getName", int.class).invoke(metadata, field));
-                structure.put(name, jsonValue(value.getClass().getMethod("getValue", String.class).invoke(value, name)));
-            }
-            return structure;
-        } catch (Exception ignored) { }
+        // A JCoTable is also a record with getMetaData/getValue; test for rows
+        // first so a table-typed field is not flattened to its current row.
         try {
             int rows = ((Number) value.getClass().getMethod("getNumRows").invoke(value)).intValue();
             List<Object> result = new ArrayList<>();
@@ -734,12 +842,23 @@ public final class MinaJavaBridge {
                     Map<String, Object> item = new LinkedHashMap<>();
                     for (int field = 0; field < fields; field++) {
                         String name = String.valueOf(metadata.getClass().getMethod("getName", int.class).invoke(metadata, field));
-                        item.put(name, value.getClass().getMethod("getValue", String.class).invoke(value, name));
+                        item.put(name, fieldValue(value, name));
                     }
                     result.add(item);
                 }
             }
             return result;
+        } catch (Exception ignored) { }
+        try {
+            // JCo import/export structures expose metadata and getValue.
+            Object metadata = value.getClass().getMethod("getMetaData").invoke(value);
+            int fields = ((Number) metadata.getClass().getMethod("getFieldCount").invoke(metadata)).intValue();
+            Map<String, Object> structure = new LinkedHashMap<>();
+            for (int field = 0; field < fields; field++) {
+                String name = String.valueOf(metadata.getClass().getMethod("getName", int.class).invoke(metadata, field));
+                structure.put(name, fieldValue(value, name));
+            }
+            return structure;
         } catch (Exception ignored) { return String.valueOf(value); }
     }
 
@@ -784,8 +903,8 @@ public final class MinaJavaBridge {
             if (operation.equals("listen")) {
                 Object consumer = p.getProperty("selector", "").isBlank() ? invoke(session, "createConsumer", destination) : invoke(session, "createConsumer", destination, p.getProperty("selector"));
                 try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
-                    System.out.println(json(map("event", "listening", "received", false, "destination", destinationName, "ok", true)));
-                    System.out.flush();
+                    PROTOCOL.println(json(map("event", "listening", "received", false, "destination", destinationName, "ok", true)));
+                    PROTOCOL.flush();
                     while (true) {
                         Object message = invoke(consumer, "receive", 1000L);
                         if (message == null) continue;
@@ -807,8 +926,8 @@ public final class MinaJavaBridge {
                             event.put("messages", batch);
                             event.put("count", batch.size());
                         }
-                        System.out.println(json(event));
-                        System.out.flush();
+                        PROTOCOL.println(json(event));
+                        PROTOCOL.flush();
                         String decision;
                         do { decision = commands.readLine(); if (decision == null) throw new EOFException("JMS acknowledgement channel closed"); }
                         while (!decision.equals("commit\t" + deliveryId) && !decision.equals("rollback\t" + deliveryId) && !decision.startsWith("reply\t" + deliveryId + "\t"));
@@ -835,8 +954,8 @@ public final class MinaJavaBridge {
                         } else if (decision.startsWith("commit\t")) invoke(message, "acknowledge");
                         else invoke(session, "recover");
                         if (bool(p, "reportSettlement", false)) {
-                            System.out.println(json(map("event", "settled", "deliveryId", deliveryId, "ok", true)));
-                            System.out.flush();
+                            PROTOCOL.println(json(map("event", "settled", "deliveryId", deliveryId, "ok", true)));
+                            PROTOCOL.flush();
                         }
                     }
                 } finally { close(consumer); }
@@ -988,7 +1107,7 @@ public final class MinaJavaBridge {
     private static Map<String, Object> jmsSenderWorker(Object session, InitialContext context) throws Exception {
         Map<String, Object> producers = new LinkedHashMap<>();
         try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
-            System.out.println(json(map("event", "ready", "ok", true))); System.out.flush();
+            PROTOCOL.println(json(map("event", "ready", "ok", true))); PROTOCOL.flush();
             String line;
             while ((line = commands.readLine()) != null) {
                 String[] parts = line.split("\t", 3);
@@ -1023,7 +1142,7 @@ public final class MinaJavaBridge {
                     failed = true;
                 }
                 result.put("requestId", parts.length > 1 ? parts[1] : "");
-                System.out.println(json(result)); System.out.flush();
+                PROTOCOL.println(json(result)); PROTOCOL.flush();
                 // Never replay an uncertain send. A later caller may establish a new connection.
                 if (failed) break;
             }
@@ -1033,7 +1152,7 @@ public final class MinaJavaBridge {
 
     private static Map<String, Object> jdbcWorker(Connection connection) throws Exception {
         connection.setAutoCommit(false);
-        System.out.println(json(map("event", "ready", "ok", true, "pid", ProcessHandle.current().pid(), "autoCommit", false))); System.out.flush();
+        PROTOCOL.println(json(map("event", "ready", "ok", true, "pid", ProcessHandle.current().pid(), "autoCommit", false))); PROTOCOL.flush();
         boolean active = true;
         try (BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
             String line;
@@ -1066,7 +1185,7 @@ public final class MinaJavaBridge {
                 } catch (Throwable error) {
                     result.clear(); result.put("ok", false); result.put("message", String.valueOf(error.getMessage() == null ? error : error.getMessage())); result.put("errorType", error.getClass().getName());
                 }
-                result.put("requestId", requestId); System.out.println(json(result)); System.out.flush();
+                result.put("requestId", requestId); PROTOCOL.println(json(result)); PROTOCOL.flush();
             }
         } finally {
             if (active) try { connection.rollback(); } catch (Throwable ignored) { }
@@ -1339,6 +1458,9 @@ public final class MinaJavaBridge {
 
     private static String json(Object value) {
         if (value == null) return "null";
+        // SAP CURR/QUAN/DEC values arrive as BigDecimal; never emit "1E+3" exponent notation.
+        if (value instanceof java.math.BigDecimal) return ((java.math.BigDecimal) value).toPlainString();
+        if (value instanceof Double && !Double.isFinite((Double) value) || value instanceof Float && !Float.isFinite((Float) value)) return json(String.valueOf(value));
         if (value instanceof Boolean || value instanceof Number) return String.valueOf(value);
         if (value instanceof Map<?,?>) { StringJoiner join = new StringJoiner(",", "{", "}"); for (Map.Entry<?,?> entry : ((Map<?,?>) value).entrySet()) join.add(json(String.valueOf(entry.getKey())) + ":" + json(entry.getValue())); return join.toString(); }
         if (value instanceof Iterable<?>) { StringJoiner join = new StringJoiner(",", "[", "]"); for (Object item : (Iterable<?>) value) join.add(json(item)); return join.toString(); }

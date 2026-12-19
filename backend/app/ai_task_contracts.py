@@ -223,7 +223,7 @@ def contract_tests(project, plan):
 
 def infer_custom_inputs(proposal):
     """Fill undeclared custom task contracts from statically known caller mappings."""
-    from graphlib import TopologicalSorter
+    from graphlib import CycleError, TopologicalSorter
 
     tasks = {t['id']:t for t in proposal['project']['tasks']}
     incoming = {key:[] for key in tasks}
@@ -259,7 +259,18 @@ def infer_custom_inputs(proposal):
         return _field(shape,path) if isinstance(shape,dict) else {}
 
     graph = {key:{parent['id'] for parent,_ in calls} for key,calls in incoming.items()}
-    for key in TopologicalSorter(graph).static_order():
+    # Recursive calls (a retry task calling itself) have no caller-first order.
+    # Infer only tasks whose callers are all resolved; leave cyclic ones as declared.
+    sorter = TopologicalSorter(graph)
+    try:
+        sorter.prepare()
+    except CycleError:
+        pass  # get_ready() still yields every task outside the cycle.
+    order = []
+    while ready := sorter.get_ready():
+        order.extend(ready)
+        sorter.done(*ready)
+    for key in order:
         task = tasks[key]
         if not incoming[key] or task.get('input_schema'):
             continue

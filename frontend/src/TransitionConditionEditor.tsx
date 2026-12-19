@@ -39,7 +39,8 @@ export default function TransitionConditionEditor({ edge, project, task, onClose
 
   const source = task.activities.find(item => item.id === edge.source);
   const target = task.activities.find(item => item.id === edge.target);
-  const properties = project.properties[project.active_environment] || [];
+  const properties = useMemo(() => project.properties[project.active_environment] || [],
+    [project.properties, project.active_environment]);
   const { sources, variables, paths } = useMemo(() => {
     const schemas = project.schemas.filter(item => !item.library_origin || item.library_origin.public);
     const resources = project.resources.filter(item => !item.library_origin || item.library_origin.public);

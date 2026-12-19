@@ -9,6 +9,7 @@ from .http_contracts import (response_schema, schema_errors, request_schema, med
                              parse_json, hosted_response_content, media_family, media_name, negotiate_media,
                              negotiates_hosted_response, text_response_encoding)
 from .http_messages import multi_values
+from .json_exact import dumps_exact
 from .http_policy import client_address, cors_headers, rate_limit, read_precondition_status, trace_context, trace_headers
 from .openapi_xml import mapped_response_xml
 from .rest_contract import authorize_contract, decode_multipart_form, multipart_contract, validate_parameters,typed_form_body
@@ -18,15 +19,9 @@ class HashedBody:
 
 
 def _response_json(value):
-    def encode_decimal(item):
-        if not isinstance(item, Decimal):
-            raise TypeError(f'Unsupported JSON response type: {type(item).__name__}')
-        if not item.is_finite():
-            raise ValueError('Non-finite decimal in JSON response')
-        # Match Engine Python CLI output without rounding through a float.
-        return str(item)
-
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=encode_decimal).encode()
+    # Decimal values are written as exact JSON numbers (never rounded through
+    # a float), the same encoding the Studio HTTP receiver uses.
+    return dumps_exact(value, ensure_ascii=False, allow_nan=False).encode()
 
 
 def error_response(cfg, status, message):
@@ -128,13 +123,22 @@ async def _handle_request(app,scope,receive,send,state):
         if isinstance(headers.get('cookie'),list):headers['cookie']='; '.join(headers['cookie'])
         matches=[]
         matched_shape = None
+        # ASGI decodes %2F in scope['path']. Match on the raw segments so an
+        # encoded slash stays inside one URI parameter instead of adding a segment.
+        match_path=scope['path']
+        raw_path=scope.get('raw_path')
+        if isinstance(raw_path,bytes) and b'%2f' in raw_path.lower():
+            try:segments=[urllib.parse.unquote(segment) for segment in raw_path.split(b'?',1)[0].decode('ascii').split('/')]
+            except UnicodeDecodeError:segments=None
+            if segments is not None and '/'.join(segments)==scope['path'] and not any('\x00' in segment for segment in segments):
+                match_path='/'.join(segment.replace('/','\x00') for segment in segments)
         for pattern,names,shape,metadata,cfg,methods in app.compiled:
             if matched_shape is not None and shape != matched_shape:
                 continue
-            match=pattern.fullmatch(scope['path'])
+            match=pattern.fullmatch(match_path)
             if match:
                 matched_shape = shape
-                matches.append((metadata,cfg,dict(zip(names,match.groups())),methods))
+                matches.append((metadata,cfg,{name:value.replace('\x00','/') for name,value in zip(names,match.groups())},methods))
         if not matches:raise HTTPFault('No matching listener','HTTP_NOT_FOUND',404)
         allowed_methods=set().union(*(match[3] for match in matches));allowed_methods.add('OPTIONS')
         if 'GET' in allowed_methods:allowed_methods.add('HEAD')
@@ -275,6 +279,10 @@ async def _handle_request(app,scope,receive,send,state):
             inferred_media = 'application/octet-stream'
         elif isinstance(value, (dict, list, bool, int, float)):
             inferred_media = 'application/json'
+        elif cfg.get('operation') == 'service':
+            # A SOAP service answers in the envelope media type of its request version.
+            inferred_media = ('application/soap+xml; charset=utf-8' if content_type == 'application/soap+xml'
+                              else 'text/xml; charset=utf-8')
         else:
             inferred_media = 'text/plain; charset=utf-8'
         negotiated = negotiates_hosted_response(cfg, status)

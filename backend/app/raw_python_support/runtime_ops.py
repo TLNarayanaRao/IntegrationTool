@@ -1,0 +1,345 @@
+"""Production runtime hooks for exported applications run by a MINA Data Plane.
+
+Everything here is inactive unless the Data Plane agent (or the Control Plane
+local runtime) sets the matching environment variable, so Studio runs and
+plain ``python -m application.main`` runs behave exactly as before.
+
+``MINA_CONTROL_FILE``
+    JSON document written by the agent: per Starter Task intake controls that
+    apply without a restart (the file is re-read when it changes)::
+
+        {"revision": 4, "starters": {"<taskId>": {
+            "paused": true, "reason": "operator",      # stop taking new work
+            "maxConcurrent": 4,                         # jobs in flight per worker
+            "ratePerMinute": 120,                       # admitted jobs per minute
+            "breaker": {"failureThreshold": 5, "cooldownSeconds": 60}}}}
+
+    Listeners, consumers and timers wait before receiving the next message
+    (back-pressure: unreceived messages stay on the broker). HTTP listeners
+    answer 503 (paused, busy, circuit open) or 429 (rate limit) with
+    ``Retry-After``. The circuit breaker opens after ``failureThreshold``
+    consecutive failed jobs, stays open for ``cooldownSeconds``, then admits
+    one trial job (half-open) and closes again when it succeeds.
+
+``MINA_FAILED_JOBS_DIR``
+    A failed job of a Starter Task is written here as one JSON file (task,
+    entry activity, correlation id, fault and the job input, so the job can be
+    replayed with ``--replay-file``). At most 1,000 files are kept.
+
+``MINA_RUNTIME_STATUS_FILE``
+    Intake state per Starter Task (in flight, admitted, rejected, breaker,
+    next timer run), rewritten at most every two seconds.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+CONTROL_REFRESH_SECONDS = 1.0
+STATUS_INTERVAL_SECONDS = 2.0
+MAX_FAILED_JOB_FILES = 1000
+MAX_FAILED_INPUT_BYTES = 256 * 1024
+MAX_WAIT_SLICE_SECONDS = 1.0
+
+
+def _stamp(value: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if value is None else value, timezone.utc).isoformat(timespec='milliseconds')
+
+
+def _positive(value: Any, upper: float) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return min(number, upper) if number > 0 else None
+
+
+def _write_atomic(path: Path, body: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    try:
+        with open(temporary, 'wb') as stream:
+            stream.write(body)
+        if os.name != 'nt':
+            os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+
+
+class _Starter:
+    __slots__ = ('kind', 'in_flight', 'admitted', 'rejected', 'completed', 'failed', 'consecutive_failures',
+                 'breaker', 'open_until', 'trips', 'next_token_at', 'last_job_at', 'last_rejected', 'waiting',
+                 'next_run_at')
+
+    def __init__(self) -> None:
+        self.kind = ''
+        self.in_flight = self.admitted = self.rejected = self.completed = self.failed = 0
+        self.consecutive_failures = self.trips = 0
+        self.breaker = 'CLOSED'
+        self.open_until = self.next_token_at = 0.0
+        self.last_job_at = self.next_run_at = None
+        self.last_rejected = self.waiting = None
+
+
+class RuntimeOps:
+    def __init__(self, control_path: str | None = None, failed_dir: str | None = None,
+                 status_path: str | None = None, instance_id: str = '') -> None:
+        self.control_path = Path(control_path) if control_path else None
+        self.failed_dir = Path(failed_dir) if failed_dir else None
+        self.status_path = Path(status_path) if status_path else None
+        self.instance_id = instance_id
+        self._control: dict[str, Any] = {}
+        self._control_mtime: float | None = None
+        self._control_checked = 0.0
+        self._starters: dict[str, _Starter] = {}
+        self._status_written = 0.0
+        self._clock = time.monotonic
+
+    @classmethod
+    def from_environment(cls) -> 'RuntimeOps':
+        return cls(os.environ.get('MINA_CONTROL_FILE'), os.environ.get('MINA_FAILED_JOBS_DIR'),
+                   os.environ.get('MINA_RUNTIME_STATUS_FILE'), os.environ.get('MINA_INSTANCE_ID', ''))
+
+    # ------------------------------------------------------------- controls
+    def controls(self) -> dict[str, Any]:
+        if self.control_path is None:
+            return {}
+        current = self._clock()
+        if current - self._control_checked < CONTROL_REFRESH_SECONDS and self._control_checked:
+            return self._control
+        self._control_checked = current
+        try:
+            mtime = self.control_path.stat().st_mtime
+        except OSError:
+            self._control, self._control_mtime = {}, None
+            return self._control
+        if mtime != self._control_mtime:
+            try:
+                value = json.loads(self.control_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return self._control  # keep the last good document while the file is replaced
+            self._control = value if isinstance(value, dict) and isinstance(value.get('starters', {}), dict) else {}
+            self._control_mtime = mtime
+        return self._control
+
+    def settings(self, task_id: str) -> dict[str, Any]:
+        value = (self.controls().get('starters') or {}).get(task_id)
+        return value if isinstance(value, dict) else {}
+
+    def _state(self, task_id: str, kind: str = '') -> _Starter:
+        state = self._starters.get(task_id)
+        if state is None:
+            state = self._starters[task_id] = _Starter()
+        if kind:
+            state.kind = kind
+        return state
+
+    def _blocked(self, task_id: str, state: _Starter) -> tuple[str, int, float] | None:
+        """(reason, HTTP status, seconds until worth retrying) or None when admitted."""
+        settings = self.settings(task_id)
+        now = self._clock()
+        if settings.get('paused') is True:
+            return 'paused', 503, MAX_WAIT_SLICE_SECONDS
+        if state.breaker == 'OPEN':
+            if now < state.open_until:
+                return 'circuit-open', 503, state.open_until - now
+            state.breaker = 'HALF_OPEN'
+        if state.breaker == 'HALF_OPEN' and state.in_flight > 0:
+            return 'circuit-half-open', 503, MAX_WAIT_SLICE_SECONDS
+        limit = _positive(settings.get('maxConcurrent'), 10000)
+        if limit and state.in_flight >= int(limit):
+            return 'concurrency-limit', 503, 0.05
+        rate = _positive(settings.get('ratePerMinute'), 600000)
+        if rate and now < state.next_token_at:
+            return 'rate-limit', 429, state.next_token_at - now
+        return None
+
+    def _take(self, task_id: str, state: _Starter) -> None:
+        rate = _positive(self.settings(task_id).get('ratePerMinute'), 600000)
+        if rate:
+            state.next_token_at = max(self._clock(), state.next_token_at) + 60.0 / rate
+        state.in_flight += 1
+        state.admitted += 1
+        state.waiting = None
+
+    def try_admit(self, task_id: str, kind: str = '') -> tuple[str, int, float] | None:
+        """Non-blocking admission (HTTP listeners). None when the job may run."""
+        state = self._state(task_id, kind)
+        blocked = self._blocked(task_id, state)
+        if blocked:
+            state.rejected += 1
+            state.last_rejected = blocked[0]
+            self.write_status()
+            return blocked
+        self._take(task_id, state)
+        return None
+
+    async def admit(self, task_id: str, kind: str = '') -> None:
+        """Wait until the Starter Task may take its next job (listeners, consumers, timers)."""
+        state = self._state(task_id, kind)
+        while True:
+            blocked = self._blocked(task_id, state)
+            if blocked is None:
+                self._take(task_id, state)
+                self.write_status()
+                return
+            state.waiting = blocked[0]
+            self.write_status()
+            await asyncio.sleep(max(0.01, min(MAX_WAIT_SLICE_SECONDS, blocked[2])))
+
+    def release(self, task_id: str, ok: bool | None) -> None:
+        """End an admitted intake: ``True``/``False`` for a completed/failed job,
+        ``None`` when nothing was received (the admission and rate token are refunded)."""
+        state = self._state(task_id)
+        state.in_flight = max(0, state.in_flight - 1)
+        if ok is None:
+            state.admitted = max(0, state.admitted - 1)
+            rate = _positive(self.settings(task_id).get('ratePerMinute'), 600000)
+            if rate:
+                state.next_token_at = max(self._clock(), state.next_token_at - 60.0 / rate)
+            return
+        state.last_job_at = _stamp()
+        if ok:
+            state.completed += 1
+            state.consecutive_failures = 0
+            state.breaker = 'CLOSED'
+        else:
+            state.failed += 1
+            state.consecutive_failures += 1
+            breaker = self.settings(task_id).get('breaker')
+            breaker = breaker if isinstance(breaker, dict) else {}
+            threshold = _positive(breaker.get('failureThreshold'), 100000)
+            if state.breaker == 'HALF_OPEN' or (threshold and state.consecutive_failures >= int(threshold)):
+                cooldown = _positive(breaker.get('cooldownSeconds'), 86400) or 60.0
+                state.breaker, state.open_until = 'OPEN', self._clock() + cooldown
+                state.trips += 1
+        self.write_status(force=True)
+
+    def note_next_run(self, task_id: str, delay_seconds: float | None) -> None:
+        state = self._state(task_id)
+        state.next_run_at = _stamp(time.time() + delay_seconds) if delay_seconds else None
+        self.write_status()
+
+    # --------------------------------------------------------------- status
+    def status(self) -> dict[str, Any]:
+        current = self._clock()
+        starters = {}
+        for task_id, state in self._starters.items():
+            starters[task_id] = {
+                'type': state.kind, 'paused': self.settings(task_id).get('paused') is True,
+                'inFlight': state.in_flight, 'admitted': state.admitted, 'rejected': state.rejected,
+                'completed': state.completed, 'failed': state.failed, 'consecutiveFailures': state.consecutive_failures,
+                'breaker': state.breaker, 'breakerTrips': state.trips,
+                'breakerRetryInSeconds': round(max(0.0, state.open_until - current), 1) if state.breaker == 'OPEN' else None,
+                'waitingFor': state.waiting, 'lastRejected': state.last_rejected,
+                'lastJobAt': state.last_job_at, 'nextRunAt': state.next_run_at}
+        return {'instanceId': self.instance_id, 'pid': os.getpid(), 'updatedAt': _stamp(),
+                'controlRevision': self.controls().get('revision'), 'starters': starters}
+
+    def write_status(self, force: bool = False) -> None:
+        if self.status_path is None:
+            return
+        current = self._clock()
+        if not force and current - self._status_written < STATUS_INTERVAL_SECONDS:
+            return
+        self._status_written = current
+        try:
+            _write_atomic(self.status_path, json.dumps(self.status(), default=str).encode('utf-8'))
+        except OSError:
+            pass
+
+    async def status_loop(self) -> None:
+        if self.status_path is None:
+            return
+        while True:
+            self.write_status(force=True)
+            await asyncio.sleep(5)
+
+    # ---------------------------------------------------------- failed jobs
+    @staticmethod
+    def encode_input(payload: Any) -> dict[str, Any]:
+        if isinstance(payload, (bytes, bytearray)):
+            body = bytes(payload)
+            if len(body) > MAX_FAILED_INPUT_BYTES:
+                return {'input': None, 'inputTruncated': True, 'inputBytes': len(body)}
+            return {'input': base64.b64encode(body).decode('ascii'), 'inputEncoding': 'base64', 'inputBytes': len(body)}
+        lossy = []
+
+        def fallback(value):
+            lossy.append(type(value).__name__)
+            return str(value)
+        try:
+            text = json.dumps(payload, ensure_ascii=False, default=fallback)
+        except (TypeError, ValueError):
+            text, lossy = json.dumps(str(payload), ensure_ascii=False), ['unserializable']
+        size = len(text.encode('utf-8'))
+        if size > MAX_FAILED_INPUT_BYTES:
+            return {'input': None, 'inputTruncated': True, 'inputBytes': size}
+        output: dict[str, Any] = {'input': json.loads(text), 'inputEncoding': 'json', 'inputBytes': size}
+        if lossy:
+            output['inputLossy'] = sorted(set(lossy))[:10]
+        return output
+
+    @staticmethod
+    def decode_input(job: dict[str, Any]) -> Any:
+        if job.get('inputEncoding') == 'base64':
+            return base64.b64decode(str(job.get('input') or ''))
+        return job.get('input')
+
+    @staticmethod
+    def fault_of(result: Any) -> dict[str, Any]:
+        entry = next((item for item in reversed(getattr(result, 'logs', None) or [])
+                      if isinstance(item, dict) and item.get('level') == 'ERROR' and item.get('kind') != 'lifecycle'
+                      and item.get('message')), None) or {}
+        fault = {'message': str(entry.get('message') or f'Job {getattr(result, "status", "failed")}')[:4000]}
+        for key in ('activityId', 'activityName', 'activityType', 'faultType', 'faultCode', 'code', 'errorType'):
+            if entry.get(key) not in (None, ''):
+                fault[key] = str(entry[key])[:200]
+        return fault
+
+    def capture_failure(self, task: Any, event: Any, payload: Any, result: Any, mode: str) -> None:
+        """Persist a failed job for inspection and replay. ``mode`` is how the job
+        was started: ``event`` (event output), ``entry`` (entry activity) or ``task``."""
+        if self.failed_dir is None:
+            return
+        record = {'id': str(uuid.uuid4()), 'format': 'mina-failed-job', 'formatVersion': 1, 'failedAt': _stamp(),
+                  'instanceId': self.instance_id, 'taskId': getattr(task, 'id', ''), 'taskName': getattr(task, 'name', ''),
+                  'starterType': getattr(event, 'type', '') if event is not None else '',
+                  'entryActivityId': getattr(event, 'id', None) if event is not None and mode != 'task' else None,
+                  'mode': mode, 'status': getattr(result, 'status', 'failed'),
+                  'correlationId': getattr(result, 'correlation_id', None), 'runId': getattr(result, 'run_id', None),
+                  'durationMs': getattr(result, 'duration_ms', None), 'fault': self.fault_of(result),
+                  **self.encode_input(payload)}
+        try:
+            name = f'{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}-{record["id"]}.json'
+            _write_atomic(self.failed_dir / name, json.dumps(record, ensure_ascii=False, default=str).encode('utf-8'))
+            files = sorted(self.failed_dir.glob('*.json'))
+            for stale in files[:max(0, len(files) - MAX_FAILED_JOB_FILES)]:
+                stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def replay_arguments(job: dict[str, Any], task: Any) -> tuple[Any, str | None, dict[str, Any]]:
+    """(initial payload, entry activity id, extra WorkflowRuntime.run keyword arguments) for a replayed job.
+
+    The replay starts the Task exactly as the original intake did: listeners
+    and timers pass the received message as the event output, HTTP listeners
+    start at their entry activity with the request as input."""
+    payload = RuntimeOps.decode_input(job)
+    entry = job.get('entryActivityId') or None
+    if entry and not any(getattr(activity, 'id', None) == entry for activity in getattr(task, 'activities', [])):
+        entry = None
+    mode = job.get('mode') if entry else 'task'
+    return payload, entry, ({'event_output': payload} if mode == 'event' else {})

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Ticket } from "lucide-react";
 import ModalLayer from "./ModalLayer";
+import { aiFlowLimitError, aiRequestError, readJsonBody } from "./aiRequestErrors";
 import type { Project, Task } from "./main";
 import "./jira-story.css";
 
@@ -22,9 +23,9 @@ async function buildRequest<T>(path: string, payload: unknown, signal: AbortSign
   const response = await fetch(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal,
   });
-  const result = await response.json().catch(() => null);
+  const result = await readJsonBody(response);
   if (!response.ok || !result) {
-    throw new Error(typeof result?.detail === "string" ? result.detail : "MINA could not process the request. Check the Studio runtime.");
+    throw new Error(aiRequestError(response.status, result, "MINA could not process the request. Check the Studio runtime."));
   }
   return result;
 }
@@ -88,6 +89,8 @@ export default function JiraStoryDialog({ project, preferredTransition, onClose,
         setIssueKey(result.key); setName(result.title); setStory(result.story);
         setReadNotice(result.notice || "");
       } else {
+        const tooLarge = scope !== "project" && task ? aiFlowLimitError(task.activities.length, task.transitions.length) : "";
+        if (tooLarge) throw new Error(tooLarge);
         const flow = scope !== "project" && task ? {
           name: task.name, source: scope === "task" ? transition?.source : undefined,
           target: scope === "task" ? transition?.target : undefined,

@@ -1,17 +1,46 @@
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { header, waitForPort, protectStudioRequests } = require('./desktop-access.cjs');
+const { header, waitForPort, protectStudioRequests, isExternalWebUrl, guardWebContents, guardNavigation, isTrustedSender } = require('./desktop-access.cjs');
 const { registerExportSave } = require('./save-export.cjs');
 
 const desktopStarted = performance.now();
 let mainWindow;
 let rendererReady = false;
 let runtimeReady = false;
+// Origins the Studio window may load and that may call the IPC bridge. They
+// are known once the runtime announces its port (and, in development, the
+// Vite dev server URL).
+const appOrigins = new Set();
+const allowedOrigins = () => appOrigins;
+const startupPageUrl = pathToFileURL(path.join(__dirname, 'startup.html')).href;
+const openExternal = (url) => (isExternalWebUrl(url) ? shell.openExternal(url) : Promise.resolve());
+const trusted = (event, { startupPage = false } = {}) =>
+  isTrustedSender(event, mainWindow, allowedOrigins, startupPage ? [startupPageUrl] : []);
+const requireTrusted = (event, label = 'Studio desktop request') => {
+  if (!trusted(event)) throw new Error(`Untrusted ${label}`);
+};
+// Paths the main process obtained from a native dialog during this session.
+// The renderer may name only these as write destinations or artifact roots.
+const pathKey = (value) => {
+  const resolved = path.resolve(String(value));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+const writablePaths = new Set();
+const projectFolders = new Set();
+const codeArtifacts = new Set();
+const fileAccess = {
+  trusted: (event) => trusted(event),
+  approve: (value) => { if (value) writablePaths.add(pathKey(value)); return value; },
+  isApproved: (value) => typeof value === 'string' && !!value && writablePaths.has(pathKey(value)),
+};
+const approveProjectFolder = (value) => { fileAccess.approve(value); projectFolders.add(pathKey(value)); return value; };
+app.on('web-contents-created', (_event, contents) => guardWebContents(contents, openExternal));
 const startup = new AbortController();
 const startupStages = ['Starting local runtime', 'Waiting for runtime health check', 'Loading Studio designer', 'Studio and runtime ready'];
 let startupStatus = { step: 0, total: startupStages.length - 1, label: startupStages[0], elapsedMs: 0, failed: false, timings: [] };
@@ -24,19 +53,49 @@ function publishStartup(step, failed = false, label = startupStages[step]) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mina:startup-status', startupStatus);
 }
 ipcMain.handle('mina:get-startup-status', event => {
-  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame)
-    throw new Error('Untrusted startup status request');
+  if (!trusted(event, { startupPage: true })) throw new Error('Untrusted startup status request');
   return startupStatus;
 });
 ipcMain.handle('mina:app-info', (event) => {
-  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Untrusted application information request');
+  requireTrusted(event, 'application information request');
   return { version: app.getVersion(), platform: process.platform, packaged: app.isPackaged };
 });
 let runtimeProcess;
 let runtimeStartupError;
 let runtimeLogPath;
 let windowCloseApproved = false;
+let studioPageLoaded = false;
+let closeRequestTimer;
+const closeAcknowledgeTimeoutMs = 5000;
 const utilityFiles = new Map();
+
+// Ask the renderer to resolve unsaved work. If it does not acknowledge the
+// request in time (crashed script, hung page or missing listener), the close
+// is allowed so the user is never trapped in an unclosable window.
+function requestRendererClose() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (closeRequestTimer) return;
+  closeRequestTimer = setTimeout(() => {
+    closeRequestTimer = undefined;
+    if (!mainWindow || mainWindow.isDestroyed() || windowCloseApproved) return;
+    windowCloseApproved = true;
+    rendererReady = false;
+    mainWindow.close();
+  }, closeAcknowledgeTimeoutMs);
+  try {
+    mainWindow.webContents.send('mina:request-window-close');
+  } catch {
+    clearTimeout(closeRequestTimer);
+    closeRequestTimer = undefined;
+    windowCloseApproved = true;
+    mainWindow.close();
+  }
+}
+ipcMain.on('mina:window-close-acknowledged', (event) => {
+  if (!trusted(event)) return;
+  clearTimeout(closeRequestTimer);
+  closeRequestTimer = undefined;
+});
 
 const logTail = (filePath, maximum = 12000) => {
   try {
@@ -199,8 +258,28 @@ async function createWindow() {
     // mina:complete-window-close only after Save or Discard.
     if (!rendererReady || windowCloseApproved || app.isQuitting) return;
     event.preventDefault();
-    mainWindow.webContents.send('mina:request-window-close');
+    requestRendererClose();
   });
+  // A crashed or hung renderer can no longer answer the close request, so
+  // the native close must not be intercepted until it recovers.
+  mainWindow.webContents.on('render-process-gone', () => {
+    rendererReady = false;
+    studioPageLoaded = false;
+  });
+  mainWindow.webContents.on('unresponsive', () => { rendererReady = false; });
+  mainWindow.webContents.on('responsive', () => { rendererReady = studioPageLoaded; });
+  mainWindow.webContents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
+    // Newer Electron versions describe the navigation on the event object.
+    const mainFrame = event?.isMainFrame ?? isMainFrame;
+    const sameDocument = event?.isSameDocument ?? isInPlace;
+    if (mainFrame && !sameDocument) rendererReady = false;
+  });
+  mainWindow.webContents.on('did-finish-load', () => {
+    const origin = (() => { try { return new URL(mainWindow.webContents.getURL()).origin; } catch { return ''; } })();
+    studioPageLoaded = appOrigins.has(origin);
+    rendererReady = studioPageLoaded;
+  });
+  guardNavigation(mainWindow.webContents, allowedOrigins, openExternal);
   let runtimePort;
   try {
     runtimePort = await portReady;
@@ -208,6 +287,9 @@ async function createWindow() {
     throw new Error(`${error.message}\nStartup log: ${runtimeLogPath}\n${logTail(runtimeLogPath)}`);
   }
   const origin = `http://127.0.0.1:${runtimePort}`;
+  const studioUrl = token ? origin : process.env.MINA_DEV_URL || origin;
+  appOrigins.add(origin);
+  try { appOrigins.add(new URL(studioUrl).origin); } catch { /* loadURL reports an invalid development URL. */ }
   if (token) protectStudioRequests(mainWindow.webContents, origin, token);
   await healthReady(runtimePort, executable, startup.signal, token);
   if (mainWindow.isDestroyed()) return;
@@ -226,8 +308,9 @@ async function createWindow() {
   recordStartup('Runtime ready');
   publishStartup(2);
   // This navigation may replace an unfinished splash on a fast launch.
-  await mainWindow.loadURL(token ? origin : process.env.MINA_DEV_URL || origin);
+  await mainWindow.loadURL(studioUrl);
   if (mainWindow.isDestroyed()) return;
+  studioPageLoaded = true;
   rendererReady = true;
   await splash;
   if (splashLoadedAt !== undefined) recordStartup('Startup page loaded', splashLoadedAt);
@@ -235,16 +318,17 @@ async function createWindow() {
   if (!startupStatus.failed) publishStartup(3);
 }
 
-registerExportSave(ipcMain, dialog, () => mainWindow);
+registerExportSave(ipcMain, dialog, () => mainWindow, fileAccess);
 
-ipcMain.handle('mina:select-archive-output', async (_event, options = {}) => {
+ipcMain.handle('mina:select-archive-output', async (event, options = {}) => {
+  requireTrusted(event, 'archive output request');
   const result = await dialog.showSaveDialog(mainWindow, {
-    title: options.title || 'Choose archive output file',
-    defaultPath: options.filename || 'application.ear',
-    filters: options.filters || [{ name: 'MINA archive', extensions: ['ear', 'mpkg', 'zip', 'tar.gz'] }],
+    title: String(options.title || 'Choose archive output file').slice(0, 120),
+    defaultPath: path.basename(String(options.filename || 'application.ear')),
+    filters: Array.isArray(options.filters) ? options.filters : [{ name: 'MINA archive', extensions: ['ear', 'mpkg', 'zip', 'tar.gz'] }],
   });
   if (result.canceled || !result.filePath) return null;
-  return result.filePath;
+  return fileAccess.approve(result.filePath);
 });
 
 const safeProjectPart = (value, fallback = 'item') => {
@@ -318,19 +402,20 @@ const readProjectFolder = (folderPath) => {
   return { path: folderPath, name: path.basename(folderPath), project, kind: 'folder' };
 };
 
-ipcMain.handle('mina:save-project-folder', async (_event, options) => {
-  let folderPath = options.path;
-  if (!folderPath) {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Choose where to save the MINA project folder',
-      buttonLabel: 'Select folder',
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    if (result.canceled || !result.filePaths[0]) return null;
-    const parent = result.filePaths[0];
-    const folderName = safeProjectPart(options.folderName, 'MINAProject');
-    folderPath = path.basename(parent).toLowerCase() === folderName.toLowerCase() ? parent : path.join(parent, folderName);
-  }
+const isInsidePath = (root, candidate) => {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+};
+const realPathOrSelf = (value) => {
+  try { return fs.realpathSync.native(value); } catch { return path.resolve(value); }
+};
+
+// Writes a project folder. Code artifacts are copied only from a location the
+// user selected in this session: the destination folder itself, a project
+// folder opened or saved through a native dialog, or a code artifact picked
+// with the artifact browser. Other paths are left untouched and reported.
+const writeProjectFolderContents = (folderPath, options = {}, isAllowedArtifact = () => false) => {
+  const skippedArtifacts = [];
   const project = options.project || {};
   const tasks = structuredClone(Array.isArray(project.tasks) ? project.tasks : []);
   const resources = Array.isArray(project.resources) ? project.resources : [];
@@ -363,7 +448,14 @@ ipcMain.handle('mina:save-project-folder', async (_event, options) => {
   }
   tasks.forEach((task) => (task.activities || []).forEach((activity) => {
     const source = activity.config?.artifactPath;
-    if (!source || !fs.existsSync(source) || !fs.statSync(source).isFile()) return;
+    if (!source || typeof source !== 'string' || !fs.existsSync(source) || !fs.statSync(source).isFile()) return;
+    const realSource = realPathOrSelf(source);
+    // Real paths are compared so a link inside the folder cannot point elsewhere.
+    const inDestination = isInsidePath(realPathOrSelf(folderPath), realSource);
+    if (!inDestination && !isAllowedArtifact(realSource)) {
+      skippedArtifacts.push(path.basename(source));
+      return;
+    }
     const identity = path.resolve(source);
     let name = artifacts.get(identity);
     if (!name) {
@@ -396,10 +488,38 @@ ipcMain.handle('mina:save-project-folder', async (_event, options) => {
   Object.entries(properties).forEach(([environment, values], index) => writeProjectJson(path.join(folderPath, propertyFiles[index]), { environment, values }));
   writeProjectJson(path.join(folderPath, 'packaging', 'packaging.json'), project.packaging || {});
   writeProjectJson(path.join(folderPath, 'project.json'), metadata);
+  return { folderPath, skippedArtifacts };
+};
+
+ipcMain.handle('mina:save-project-folder', async (event, options = {}) => {
+  requireTrusted(event, 'project folder save request');
+  const requested = typeof options.path === 'string' && options.path.trim() ? options.path : '';
+  let folderPath = requested && fileAccess.isApproved(requested) ? requested : '';
+  if (!folderPath) {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose where to save the MINA project folder',
+      buttonLabel: 'Select folder',
+      properties: ['openDirectory', 'createDirectory'],
+      ...(requested ? { defaultPath: requested } : {}),
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const parent = result.filePaths[0];
+    const folderName = safeProjectPart(options.folderName, 'MINAProject');
+    folderPath = path.basename(parent).toLowerCase() === folderName.toLowerCase() ? parent : path.join(parent, folderName);
+  }
+  const allowedRoots = [...projectFolders, ...(app.isReady() ? [path.join(app.getPath('userData'), 'workspace-data')] : [])];
+  const isAllowedArtifact = (candidate) => codeArtifacts.has(pathKey(candidate)) ||
+    allowedRoots.some((root) => isInsidePath(root, candidate) || isInsidePath(realPathOrSelf(root), candidate));
+  const { skippedArtifacts } = writeProjectFolderContents(folderPath, options, isAllowedArtifact);
+  if (skippedArtifacts.length) {
+    console.warn(`[mina] Not copied into ${folderPath}; reselect these code artifacts in Studio: ${skippedArtifacts.join(', ')}`);
+  }
+  approveProjectFolder(folderPath);
   return folderPath;
 });
 
-ipcMain.handle('mina:open-file', async (_event, fileType) => {
+ipcMain.handle('mina:open-file', async (event, fileType) => {
+  requireTrusted(event, 'project open request');
   const extensions = fileType === 'mpackage' ? ['mpackage']
     : fileType === 'mpkg' ? ['mpkg']
     : fileType === 'legacy' ? ['ifproject', 'ifpackage']
@@ -417,11 +537,11 @@ ipcMain.handle('mina:open-file', async (_event, fileType) => {
     filters: [{ name: 'MINA Project', extensions }],
   });
   if (result.canceled || !result.filePaths[0]) return null;
-  const filePath = result.filePaths[0];
-  return { path: filePath, name: path.basename(filePath), bytes: [...await fs.promises.readFile(filePath)], kind: 'file' };
+  return openProjectFileResult(result.filePaths[0]);
 });
 
-ipcMain.handle('mina:open-utility-file', async (_event, options = {}) => {
+ipcMain.handle('mina:open-utility-file', async (event, options = {}) => {
+  requireTrusted(event, 'file open request');
   const extensions = Array.isArray(options.extensions) ? options.extensions.map((value) => String(value).replace(/^\./, '')).filter((value) => /^[A-Za-z0-9]+$/.test(value)).slice(0, 20) : [];
   const result = await dialog.showOpenDialog(mainWindow, {
     title: String(options.title || 'Open file').slice(0, 120),
@@ -434,7 +554,8 @@ ipcMain.handle('mina:open-utility-file', async (_event, options = {}) => {
   return { id, name: path.basename(filePath), size: stats.size, modified: stats.mtimeMs };
 });
 
-ipcMain.handle('mina:read-utility-file-chunk', async (_event, options = {}) => {
+ipcMain.handle('mina:read-utility-file-chunk', async (event, options = {}) => {
+  requireTrusted(event, 'file read request');
   const filePath = utilityFiles.get(String(options.id || ''));
   if (!filePath) throw new Error('The file handle is closed or was not selected by this Studio session.');
   const stats = await fs.promises.stat(filePath), offset = Math.floor(Math.max(0, Math.min(Number(options.offset) || 0, stats.size)));
@@ -447,7 +568,8 @@ ipcMain.handle('mina:read-utility-file-chunk', async (_event, options = {}) => {
   } finally { await handle.close(); }
 });
 
-ipcMain.handle('mina:save-utility-file-window', async (_event, options = {}) => {
+ipcMain.handle('mina:save-utility-file-window', async (event, options = {}) => {
+  requireTrusted(event, 'file save request');
   const filePath = utilityFiles.get(String(options.id || ''));
   if (!filePath) throw new Error('The file handle is closed or was not selected by this Studio session.');
   const stats = await fs.promises.stat(filePath), expectedModified = Number(options.expectedModified);
@@ -488,7 +610,8 @@ ipcMain.handle('mina:save-utility-file-window', async (_event, options = {}) => 
   }
 });
 
-ipcMain.handle('mina:save-utility-file-as', async (_event, options = {}) => {
+ipcMain.handle('mina:save-utility-file-as', async (event, options = {}) => {
+  requireTrusted(event, 'file save request');
   const extensions = Array.isArray(options.extensions) ? options.extensions.map((value) => String(value).replace(/^\./, '')).filter((value) => /^[A-Za-z0-9]+$/.test(value)).slice(0, 20) : [];
   const result = await dialog.showSaveDialog(mainWindow, {
     title: String(options.title || 'Save file as').slice(0, 120),
@@ -511,27 +634,47 @@ ipcMain.handle('mina:save-utility-file-as', async (_event, options = {}) => {
   return { id, name: path.basename(filePath), size: stats.size, modified: stats.mtimeMs };
 });
 
-ipcMain.handle('mina:close-utility-file', (_event, id) => utilityFiles.delete(String(id || '')));
-ipcMain.handle('mina:exit', () => {
+ipcMain.handle('mina:close-utility-file', (event, id) => {
+  requireTrusted(event, 'file close request');
+  return utilityFiles.delete(String(id || ''));
+});
+ipcMain.handle('mina:exit', (event) => {
+  requireTrusted(event, 'exit request');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
   return true;
 });
 ipcMain.handle('mina:complete-window-close', (event) => {
   if (!mainWindow || mainWindow.isDestroyed()) return true;
-  if (event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame)
-    throw new Error('Untrusted window close request');
+  requireTrusted(event, 'window close request');
+  clearTimeout(closeRequestTimer);
+  closeRequestTimer = undefined;
   windowCloseApproved = true;
   mainWindow.close();
   return true;
 });
 
-ipcMain.handle('mina:open-project-folder', async () => {
+// Project files travel to the renderer as a Buffer (a Uint8Array after
+// structured cloning) instead of a JavaScript number array, which needed
+// several bytes of heap per file byte.
+async function openProjectFileResult(filePath) {
+  fileAccess.approve(filePath);
+  return { path: filePath, name: path.basename(filePath), bytes: await fs.promises.readFile(filePath), kind: 'file' };
+}
+const openProjectFolderResult = (folderPath) => {
+  const opened = readProjectFolder(folderPath);
+  approveProjectFolder(folderPath);
+  return opened;
+};
+
+ipcMain.handle('mina:open-project-folder', async (event) => {
+  requireTrusted(event, 'project folder open request');
   const result = await dialog.showOpenDialog(mainWindow, { title: 'Open MINA project folder', buttonLabel: 'Open folder', properties: ['openDirectory'] });
   if (result.canceled || !result.filePaths[0]) return null;
-  return readProjectFolder(result.filePaths[0]);
+  return openProjectFolderResult(result.filePaths[0]);
 });
 
-ipcMain.handle('mina:open-project-source', async () => {
+ipcMain.handle('mina:open-project-source', async (event) => {
+  requireTrusted(event, 'project open request');
   const choice = await dialog.showMessageBox(mainWindow, {
     type: 'question',
     title: 'Open MINA project',
@@ -544,22 +687,24 @@ ipcMain.handle('mina:open-project-source', async () => {
   if (choice.response === 1) {
     const result = await dialog.showOpenDialog(mainWindow, { title: 'Open MINA project folder', buttonLabel: 'Open folder', properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
-    return readProjectFolder(result.filePaths[0]);
+    return openProjectFolderResult(result.filePaths[0]);
   }
   const result = await dialog.showOpenDialog(mainWindow, { title: 'Open MINA project file', properties: ['openFile'], filters: [{ name: 'MINA Project', extensions: ['mpackage', 'mpkg', 'ifproject', 'ifpackage', 'zip', 'json', 'bwp'] }] });
   if (result.canceled || !result.filePaths[0]) return null;
-  const filePath = result.filePaths[0];
-  return { path: filePath, name: path.basename(filePath), bytes: [...await fs.promises.readFile(filePath)], kind: 'file' };
+  return openProjectFileResult(result.filePaths[0]);
 });
 
-ipcMain.handle('mina:select-code-artifact', async (_event, kind) => {
+ipcMain.handle('mina:select-code-artifact', async (event, kind) => {
+  requireTrusted(event, 'code artifact request');
   const filters = kind === 'python'
     ? [{ name: 'Python module or package', extensions: ['py', 'zip', 'whl'] }]
     : [{ name: 'Java class or library', extensions: ['jar', 'class', 'java'] }];
   const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile'], filters });
   if (result.canceled || !result.filePaths[0]) return null;
   const filePath = result.filePaths[0];
-  return { path: filePath, name: path.basename(filePath), kind };
+  codeArtifacts.add(pathKey(filePath));
+  codeArtifacts.add(pathKey(realPathOrSelf(filePath)));
+  return { path: filePath, name: path.basename(filePath), kind: kind === 'python' ? 'python' : 'java' };
 });
 
 if (app.isPackaged && !app.requestSingleInstanceLock()) {
@@ -582,7 +727,7 @@ app.on('window-all-closed', () => app.quit());
 app.on('before-quit', (event) => {
   if (rendererReady && !windowCloseApproved && mainWindow && !mainWindow.isDestroyed()) {
     event.preventDefault();
-    mainWindow.webContents.send('mina:request-window-close');
+    requestRendererClose();
     return;
   }
   app.isQuitting = true;

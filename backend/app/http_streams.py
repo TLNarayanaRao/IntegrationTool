@@ -1,5 +1,7 @@
 """Replayable bounded file/MIME streams; no complete attachment buffering."""
 from __future__ import annotations
+from .json_exact import dumps_exact
+from decimal import Decimal
 import base64, json, uuid
 from pathlib import Path
 from email.message import Message
@@ -55,7 +57,7 @@ def multipart_stream(envelope,limit,body=None,body_type='application/json'):
                     else:
                         value=item[choice]
                         if choice=='binaryContent':raw=bytes(value) if isinstance(value,(bytes,bytearray,list)) else base64.b64decode(str(value),validate=True)
-                        elif isinstance(value,(dict,list,bool,int,float)):raw=json.dumps(value,ensure_ascii=False).encode()
+                        elif isinstance(value,(dict,list,bool,int,float,Decimal)):raw=dumps_exact(value,ensure_ascii=False).encode()
                         else:raw=str(value).encode()
                         chunks=(raw[i:i+65536] for i in range(0,len(raw),65536))
                     if transfer=='base64':
@@ -147,7 +149,7 @@ def websocket_exchange(cfg, url, headers):
     maximum = int(number(cfg, 'maxResponseBodyBytes', 64*1024**2, 1))
     outgoing = cfg.get('body')
     if outgoing is not None and not isinstance(outgoing, (str, bytes)):
-        outgoing = json.dumps(outgoing, ensure_ascii=False, allow_nan=False)
+        outgoing = dumps_exact(outgoing, ensure_ascii=False, allow_nan=False)
     if outgoing is not None and len(outgoing.encode() if isinstance(outgoing, str) else outgoing) > number(cfg,'maxRequestBodyBytes',64*1024**2,1):
         raise HTTPFault('WebSocket message exceeds the request byte limit', 'HTTP_CONFIGURATION', 400)
     deadline = time.monotonic() + number(cfg, 'activityTimeoutSeconds', 30, 1)

@@ -14,7 +14,12 @@ const handlers = new Map();
 const desktop = vm.createContext({ fs, path, structuredClone, ipcMain: { handle: (name, handler) => handlers.set(name, handler) } });
 vm.runInContext(desktopAst.statements.slice(first, last + 1).map(node => node.getText()).join('\n'), desktop);
 const readProjectFolder = vm.runInContext('readProjectFolder', desktop);
-const saveDesktop = handlers.get('mina:save-project-folder');
+const writeProjectFolderContents = vm.runInContext('writeProjectFolderContents', desktop);
+assert.ok(handlers.has('mina:save-project-folder'));
+// The IPC handler adds sender checks and dialog-approved destinations; the
+// folder writer receives the destination and the artifact allow-list.
+const saveDesktop = async (_event, options, isAllowedArtifact = () => false) =>
+  writeProjectFolderContents(options.path, options, isAllowedArtifact).folderPath;
 
 const browserSource = fs.readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
 const browserAst = ts.createSourceFile('main.tsx', browserSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -91,8 +96,15 @@ test('package-local schema names and code files remain independent across folder
   });
   project.tasks = [{id:'main', activities}];
   const folder = path.join(root, 'Desktop');
+  // Artifacts outside the destination and the user's selections are not copied.
+  const rejected = path.join(root, 'Rejected');
+  const unapproved = writeProjectFolderContents(rejected, {project: structuredClone(project)}, () => false);
+  assert.deepEqual([...unapproved.skippedArtifacts], ['helper.py', 'helper.py']);
+  assert.equal(fs.existsSync(path.join(rejected, 'resources', 'code')), false);
+  const realRoot = fs.realpathSync.native(root);
+  const selected = candidate => schemas.some(({id}) => path.resolve(candidate).toLowerCase().startsWith(path.join(realRoot, id).toLowerCase() + path.sep));
   for (let pass=0; pass<2; pass++) {
-    await saveDesktop(null, {path:folder, project});
+    await saveDesktop(null, {path:folder, project}, selected);
     const loaded = readProjectFolder(folder).project;
     for (const a of loaded.tasks[0].activities) assert.equal(fs.readFileSync(a.config.artifactPath, 'utf8'), a.id);
     project.tasks = loaded.tasks;

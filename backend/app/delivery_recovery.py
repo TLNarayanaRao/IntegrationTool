@@ -12,6 +12,10 @@ from .message_state import _connection, MessageStateException
 _LEASE = 300
 
 
+class DeliveryLeaseLost(MessageStateException):
+    """The delivery lease could not be renewed while a send was in flight."""
+
+
 def _digest(value):
     def encode(obj):
         if isinstance(obj, Decimal) and obj.is_finite():
@@ -124,12 +128,28 @@ async def deliver(activity, ctx, send):
             await transition('renew')
 
     heartbeat = asyncio.create_task(renew())
+    sending = asyncio.ensure_future(send(activity, ctx))
     try:
         try:
-            result = await send(activity, ctx)
+            await asyncio.wait({sending, heartbeat}, return_when=asyncio.FIRST_COMPLETED)
+            if not sending.done():
+                # The lease renewal failed (heartbeat only ends on error): another
+                # replica may now claim this position, so stop sending instead of
+                # racing it into a duplicate delivery.
+                sending.cancel()
+                await asyncio.gather(sending, return_exceptions=True)
+                lease_error = heartbeat.exception() if heartbeat.done() and not heartbeat.cancelled() else None
+                raise DeliveryLeaseLost('Delivery lease lost while sending; the send was cancelled. '
+                                        'Check the broker before replaying.') from lease_error
+            result = sending.result()
         finally:
+            if not sending.done():
+                sending.cancel()
+                await asyncio.gather(sending, return_exceptions=True)
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
+    except DeliveryLeaseLost:
+        raise  # The lease is gone; releasing it would only mask this error.
     except Exception:
         await transition('release')
         raise

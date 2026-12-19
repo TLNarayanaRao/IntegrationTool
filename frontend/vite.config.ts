@@ -5,6 +5,12 @@ import metadata from "./package.json" with { type: "json" };
 
 export default defineConfig({
   plugins: [react(), {
+    // React Fast Refresh injects an inline preamble script in development,
+    // which the production Content-Security-Policy would block.
+    name: "mina-dev-csp",
+    apply: "serve",
+    transformIndexHtml: html => html.replace(/\s*<meta http-equiv="Content-Security-Policy"[^>]*>/, ""),
+  }, {
     name: "mina-verify-studio-chunks",
     apply: "build",
     async writeBundle(options, bundle) {

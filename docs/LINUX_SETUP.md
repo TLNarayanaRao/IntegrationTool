@@ -283,6 +283,41 @@ ready. API update errors other than 404 stop setup instead of creating duplicate
 resources. A failure leaves logs and completed setup steps available for diagnosis;
 correct the INI/prerequisite and rerun after stopping any affected process.
 
+### Upgrade notes: agent keys, HTTPS and package revisions (December 2026)
+
+- **Agent keys.** Each Data Plane agent now authenticates with its own key
+  (`mina-agent_…`), not the Technology admin key. Data Planes registered before
+  this release have no agent key; they keep working with the admin key, the
+  Control Plane logs a warning, and the Data Planes screen shows an
+  "agent key" warning on the plane. To migrate a plane, stop its agent and run
+  the Data Plane `setup` action again (it issues the key and stores it as
+  `[data-plane] agent_key` in the installed `data-plane.ini`, removing
+  `admin_key`), or issue one with `POST /api/data-planes/<id>/agent-key` and set
+  `MINA_AGENT_KEY` for `05-start-data-plane-agent.sh`. Once a plane has an agent
+  key, the admin key is refused on its agent routes. `start`/`restart` keep the
+  stored key; you do not need to copy it into your operator INI. Until then,
+  `mina-setup.py --action start` runs a key-less plane's agent with
+  `MINA_AGENT_ALLOW_ADMIN_KEY=1` and prints a warning; agents started by hand
+  need that variable (or `--allow-admin-key`).
+- **HTTPS.** `mina-setup.py` and the agent require an `https://`
+  `control_plane_url` before any key is sent. For an isolated test network only,
+  set `[control-plane] allow_insecure_http=true` (or `MINA_ALLOW_INSECURE_HTTP=1`).
+- **Delivery teams on localhost.** New delivery-team scopes on the `localhost`
+  plane are refused (its workers run as the Control Plane user). Teams that
+  already had such a scope stay editable, but cannot deploy there unless
+  `MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST=1`.
+- **One-time restarts after upgrading.** The package revision sent to agents now
+  changes only when the package content changes or a deployment is
+  (re)started/redeployed with an edited environment profile. Its format
+  changed, so the Linux agent re-downloads each package and restarts its workers
+  once after the Control Plane upgrade. The Kubernetes agent also adds a
+  `mina-data-plane` label and a keyed `mina/revision` annotation, so each
+  Kubernetes workload rolls once after the agent upgrade. Plan the upgrade in a
+  maintenance window.
+- **Profile edits.** Saving an environment profile without "redeploy" marks
+  running deployments of that environment "redeploy pending"; they keep the
+  previous configuration until restarted or redeployed.
+
 For deployment validation, upload the Engine Python archive to a QA Data
 Plane. Start each application, check its instance PID and healthy state, and
 send a representative request or business event. A remote restart or Starter
@@ -514,6 +549,93 @@ up to 2,000 recent lines per instance and use **Download matching logs** to
 save the filtered output as plain text. Remote logs are limited to the
 output reported by the agent.
 
+### Runtime operations: failed jobs, intake, schedules, runbooks and capacity
+
+Open **Production → Runtime operations**. It works for deployments that run a
+Python archive (`application/main.py`) on the Control Plane host or on a Python
+Data Plane agent. Delivery teams see and act on their own deployments only;
+Application Viewers can only read. Every action requires a reason, and the
+action is written to the audit trail and the hash-chained audit ledger.
+
+- **Failed jobs.** The engine records each failed job. The record holds the
+  fault (message, code, activity), the correlation id and the job input. Inputs
+  of up to 256 KiB are kept, encrypted at rest. The agent uploads the records and
+  then deletes them on the Data Plane. Filter by deployment, status, starter kind or
+  text. **Dead letters only** lists open jobs from message consumers and
+  listeners. Use **Replay** for one job, optionally with an edited JSON payload,
+  or select up to 100 jobs and choose **Replay selected**. **Mark resolved** and
+  **Discard** close jobs and delete their stored input. A job with a pending replay
+  is skipped, so a double click cannot replay it twice. The Control Plane keeps
+  up to 2,000 jobs per deployment for `MINA_ADMIN_FAILED_JOB_RETENTION_DAYS`
+  (default 30).
+- **Intake controls.** Set these per Starter Task:
+  - **Pause intake**: no new jobs start, and running jobs finish.
+  - **Maximum concurrent jobs** and **rate limit (jobs per minute)**, both per
+    worker instance.
+  - **Circuit breaker**: after *n* consecutive failures, intake stops for the
+    cool-down, then one trial job runs.
+
+  Controls are versioned with optimistic concurrency, and **History** can roll
+  back to any revision. Running workers re-read the controls within seconds;
+  nothing restarts or redeploys. The page shows the change as **Applied** when
+  the engine reports that revision. HTTP callers that are refused get `503`
+  (paused or breaker open) or `429` (rate limit) with `Retry-After`. Consumers
+  and timers wait instead. **Pause all intake** covers message and HTTP starters.
+- **Schedules.** For each timer:
+  - **Pause** or **Resume** it.
+  - **Run now** runs it once on its Data Plane, even while it is paused.
+  - See the next run, last job and next blackout.
+
+  Blackout windows are either once (local time, at most 31 days) or weekly
+  HH:MM–HH:MM UTC on chosen days, which may cross midnight. They apply to chosen
+  timers, or to all timers when none are chosen. **Pause during maintenance**
+  pauses the deployment's timers while a production maintenance window covers it.
+- **Runbooks.** A runbook has operator steps and up to 10 safe actions:
+  - **Pause intake** and **Resume intake**.
+  - **Restart workers**, which is skipped during a change freeze.
+  - **Replay recent failed jobs**, up to 50 from the last *n* minutes.
+
+  Run a runbook manually, or use **Dry run** to see what would happen without
+  changing anything. The Technology Team can link runbooks to alert rules and
+  make them automatic. An automatic runbook runs once per firing incident, and
+  is limited by a cool-down and by a maximum number of runs per hour. It acts
+  with the permissions of the operator who saved it.
+- **Capacity.** For each machine and deployment, over 15 minutes to 7 days:
+  - job count, error rate, and job latency p50/p95/p99, measured per job (by
+    correlation id) from activity timing;
+  - a trend;
+  - in-flight jobs, starters that are holding back, failed-job backlog,
+    pending commands and open breakers.
+
+  Host CPU, memory and disk are shown to the Technology Team only.
+- **Command queue.** Replays and **Run now** become commands. The agent
+  receives them on its next poll (`GET /api/data-planes/{id}/agent/ops/sync`)
+  and runs each one at most once in a separate process, with the deployment's
+  secrets and lookups. The failure-capture and intake-control hooks are switched
+  off for these runs. A command that is not delivered expires (15 minutes by
+  default, at most 24 hours). If a run's result is lost, for example because the
+  agent restarted mid-job, the command is reported `UNKNOWN` and is never
+  repeated. You can cancel a command that is still `QUEUED`.
+
+Engine contract: the exported engine reads `MINA_CONTROL_FILE`, writes failed
+jobs to `MINA_FAILED_JOBS_DIR` and reports live starter state to
+`MINA_RUNTIME_STATUS_FILE`. `python -m application.main --replay-file job.json`
+runs one job and prints its result as JSON. It exits with `0` when the job
+completed and `4` when it failed. The Control Plane sets these variables for
+host workers, and the Python agent sets them for its workers. Workers that were
+started before an upgrade need one restart to pick them up. The interval of the
+Control Plane sweep is `MINA_ADMIN_RUNTIME_OPS_INTERVAL_SECONDS` (default 5). The sweep expires
+commands, runs host-worker commands, collects host failed jobs and status, and
+fires automatic runbooks.
+
+Limitations:
+- Kubernetes deployments and the standalone
+  `scripts/linux/remote-data-plane-agent.py` do not run runtime commands or
+  intake controls yet. Their commands expire with a clear message.
+- Limits apply per worker instance.
+- Inputs larger than 256 KiB, or inputs that cannot be serialised, are recorded
+  without the payload and cannot be replayed from the console.
+
 ## REST API summary
 
 - `GET /api/health`, `/api/control-plane/overview`, `/api/monitoring`, `/api/observability`, `/api/audit`
@@ -541,6 +663,7 @@ output reported by the agent.
 - `GET /api/deployments/{id}/logs`
 - `GET|PUT /api/deployments/{id}/activity-metrics`. Use `start=YYYY-MM-DD`, `end=YYYY-MM-DD`, and `format=csv` for an invocation export. Omit both dates for all history.
 - `GET /api/revisions/{package|deployment}/{id}`
+- Runtime operations (`/api/runtime-ops`): `GET /overview`; `GET /failed-jobs?deploymentId=&status=&kind=&deadLetter=&q=&offset=&limit=`, `GET /failed-jobs/{deploymentId}/{jobId}` (decrypted input, audited), `POST /failed-jobs/replay`, `POST /failed-jobs/close`; `GET /intake`, `GET /intake/{deploymentId}`, `PUT /intake/{deploymentId}/{taskId}`, `POST /intake/{deploymentId}/{pause-all|resume-all|rollback}`; `GET /schedules`, `GET /schedules/{deploymentId}`, `POST /schedules/{deploymentId}/{taskId}/{pause|resume|run-now}`, `PUT /schedules/{deploymentId}/settings`, `POST /schedules/{deploymentId}/blackouts`, `DELETE /schedules/{deploymentId}/blackouts/{id}`; `GET|POST /runbooks`, `PUT|DELETE /runbooks/{id}`, `POST /runbooks/{id}/run`, `GET /runbook-runs`; `GET /capacity?window=15m|1h|6h|24h|7d`; `GET /commands`, `POST /commands/{id}/cancel`; `POST /tick` (Technology Team)
 
 ## Security, recovery, and troubleshooting
 

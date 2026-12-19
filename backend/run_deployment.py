@@ -53,22 +53,54 @@ def load_project(application: Path):
     return project
 
 
+PROPERTY_ENV_PREFIX = 'MINA_PROP_'
+LEGACY_ENV_OVERRIDES = 'MINA_ENV_PROPERTY_OVERRIDES'
+
+
+def environment_overrides(environ=None) -> dict:
+    """Deployment values supplied as process environment variables.
+
+    Shared with Engine Python archives; see
+    ``app.raw_python_support.deployment_values.environment_overrides``.
+    ``MINA_PROP_<key>`` always wins; reserved OS variables (PATH, HOME,
+    USERNAME, HOSTNAME ...) never replace a same-named property.
+    """
+    from app.raw_python_support.deployment_values import environment_overrides as shared
+    return shared(environ)
+
+
 def apply_deployment_values(project, environment: str) -> None:
-    """Overlay packaged properties and config fields with deployment values."""
+    """Overlay packaged properties and config fields with deployment values.
+
+    Precedence: MINA_SECRET_VALUES, then MINA_SECRET_FILE, then MINA_PROP_*
+    environment variables, then the packaged value.
+    """
     from app.raw_python_support.deployment_values import deployment_overrides, typed_override
-    overrides = dict(os.environ)
-    overrides.update(deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES')))
+    environment_values = environment_overrides()
+    overrides = {**environment_values,
+                 **deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))}
+    # Windows upper-cases environment names; match those names case-insensitively.
+    folded = {name.casefold(): value for name, value in environment_values.items()} if os.name == 'nt' else {}
+    missing = object()
+
+    def lookup(key):
+        if key in overrides:
+            return overrides[key]
+        return folded.get(key.casefold(), missing)
+
     for prop in project.properties[environment]:
-        if prop.key in overrides:
+        value = lookup(prop.key)
+        if value is not missing:
             try:
-                prop.value = typed_override(prop.data_type, overrides[prop.key])
+                prop.value = typed_override(prop.data_type, value)
             except (TypeError, ValueError, RecursionError):
                 raise ValueError(f'Invalid {prop.data_type} override for property {prop.key}') from None
 
     def apply_config(value, paths):
         for path in paths:
-            if path in overrides:
-                return overrides[path]
+            override = lookup(path)
+            if override is not missing:
+                return override
         if isinstance(value, dict):
             return {key: apply_config(child, [f'{path}.{key}' for path in paths]) for key, child in value.items()}
         if isinstance(value, list):

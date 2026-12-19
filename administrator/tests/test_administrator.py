@@ -231,6 +231,9 @@ class AdministratorTests(unittest.TestCase):
         main.TEAMS_FILE, main.TOKENS_FILE = root / "teams.json", root / "access-tokens.json"
         main.REVISIONS_FILE = root / "revisions.json"
         main.TELEMETRY_FILE = root / "telemetry-history.json"
+        # Without these two the suite wrote into the real administrator/data
+        # (one more "High CPU" alert rule per run).
+        main.ALERTS_FILE, main.PROCESS_STATES_FILE = root / "alerts.json", root / "process-states.json"
         access = patch.object(main, "API_KEY", "admin-test-key")
         access.start()
         self.addCleanup(access.stop)
@@ -245,8 +248,8 @@ class AdministratorTests(unittest.TestCase):
         self.client_context.__exit__(None, None, None)
         self.temporary.cleanup()
 
-    def upload(self, body=None):
-        return self.client.post("/api/packages", files={"file": ("orders.mpkg", body or package_bytes(), "application/zip")})
+    def upload(self, body=None, overwrite=False):
+        return self.client.post("/api/packages" + ("?overwrite=true" if overwrite else ""), files={"file": ("orders.mpkg", body or package_bytes(), "application/zip")})
 
     def test_preflight_requires_secret_names_and_does_not_create_deployment(self):
         self.assertEqual(self.upload().status_code, 200)
@@ -375,7 +378,7 @@ class AdministratorTests(unittest.TestCase):
                 raise OSError("Inventory write failed")
             return write(path, value)
         with patch.object(main, "write_json", side_effect=fail_index):
-            self.assertGreaterEqual(self.upload(package_bytes(target="cloud")).status_code, 400)
+            self.assertGreaterEqual(self.upload(package_bytes(target="cloud"), overwrite=True).status_code, 400)
         self.assertEqual(main.read_json(main.stored_package_path(original) / "manifest.json", {})["target"], "on-prem")
         self.assertEqual(main.package_inventory()[0]["sha256"], original["sha256"])
 
@@ -393,7 +396,7 @@ class AdministratorTests(unittest.TestCase):
             archive.extractall(root)
         first = main.package_inventory()
         self.assertEqual(len(first), 1)
-        updated = self.upload(package_bytes(target="cloud")).json()
+        updated = self.upload(package_bytes(target="cloud"), overwrite=True).json()
         self.assertEqual(main.stored_package_path(updated), root)
         self.assertEqual(main.read_json(root / "manifest.json", {})["target"], "cloud")
         self.assertEqual(main.package_inventory(), [updated])
@@ -620,7 +623,8 @@ class AdministratorTests(unittest.TestCase):
         registered = self.client.post("/api/data-planes", json={"name":"Production Kubernetes", "type":"kubernetes", "host":"cluster.example", "region":"us-west", "namespaces":["integration"], "tags":["production"]})
         self.assertEqual(registered.status_code, 200, registered.text)
         plane_id = registered.json()["id"]
-        heartbeat = self.client.post(f"/api/data-planes/{plane_id}/heartbeat", json={"cpuPercent":21, "memoryPercent":38, "agentVersion":"1.0.0"})
+        agent = {"X-Control-Plane-Key": registered.json()["agentKey"]}
+        heartbeat = self.client.post(f"/api/data-planes/{plane_id}/heartbeat", headers=agent, json={"cpuPercent":21, "memoryPercent":38, "agentVersion":"1.0.0"})
         self.assertEqual(heartbeat.json()["status"], "ONLINE")
         history = self.client.get(f"/api/operator/telemetry-history?dataPlaneId={plane_id}")
         self.assertEqual(history.status_code, 200, history.text)
@@ -632,11 +636,11 @@ class AdministratorTests(unittest.TestCase):
         self.assertEqual(measured["value"], 21)
         # Agent telemetry must not be able to replace Control-Plane-managed
         # namespace assignments with a stale local configuration.
-        stale = self.client.post(f"/api/data-planes/{plane_id}/heartbeat", json={"namespaces":["legacy-namespace"]})
+        stale = self.client.post(f"/api/data-planes/{plane_id}/heartbeat", headers=agent, json={"namespaces":["legacy-namespace"]})
         self.assertEqual(stale.status_code, 200, stale.text)
         self.assertEqual(self.client.get(f"/api/data-planes/{plane_id}").json()["namespaces"], ["integration"])
         main.write_json(main.DEPLOYMENTS_FILE, [{"id":"remote-health", "teamId":main.TECHNOLOGY_TEAM_ID, "packageId":"orders:1.2.3", "application":"Orders", "environment":"dev", "dataPlaneId":plane_id, "machine":plane_id, "namespace":"integration", "desiredInstances":1, "instances":[], "state":"RUNNING", "healthCheckEnabled":True}])
-        reported = self.client.post(f"/api/data-planes/{plane_id}/heartbeat", json={"deploymentHealth":{"remote-health":{"status":"HEALTHY", "message":"readiness probe passed"}}})
+        reported = self.client.post(f"/api/data-planes/{plane_id}/heartbeat", headers=agent, json={"deploymentHealth":{"remote-health":{"status":"HEALTHY", "message":"readiness probe passed"}}})
         self.assertEqual(reported.status_code, 200, reported.text)
         self.assertEqual(self.client.get("/api/deployments/remote-health/health").json()["status"], "HEALTHY")
         capability = self.client.post("/api/capabilities", json={"name":"Production Runtime", "type":"integration-runtime", "version":"1.0.0", "dataPlaneId":plane_id, "namespace":"integration"})
@@ -731,8 +735,11 @@ class AdministratorTests(unittest.TestCase):
              'durationMs':7, 'level':'ERROR'},
             {'kind':'activity', 'time':'2019-12-31T08:00:00Z', 'activityId':'old', 'durationMs':10}]}
         self.assertEqual(self.client.post(remote, headers=headers_a, json=batch).status_code, 403)
+        # The Technology admin key is not an agent credential.
+        self.assertEqual(self.client.post(remote, json=batch).status_code, 403)
+        agent_headers = {'X-Control-Plane-Key': plane['agentKey']}
         for _ in range(2):
-            result = self.client.post(remote, json=batch)
+            result = self.client.post(remote, headers=agent_headers, json=batch)
             self.assertEqual(result.json(), {'offset':120}, result.text)
         self.assertEqual(self.client.get(metrics, headers=headers_a).json()['count'], 2)
         self.assertEqual(self.client.get(metrics + '?start=2020-03-05&end=2020-03-05', headers=headers_a).json()['count'], 1)
@@ -740,7 +747,7 @@ class AdministratorTests(unittest.TestCase):
         with patch.object(main, 'now', return_value='2025-12-01T00:00:00+00:00'):
             self.assertFalse(self.client.put(metrics, headers=headers_a, json={'enabled':False}).json()['enabled'])
         batch.update(start=120, end=240, events=[{**batch['events'][0], 'time':'2025-12-01T01:00:00Z'}])
-        self.assertEqual(self.client.post(remote, json=batch).json(), {'offset':240})
+        self.assertEqual(self.client.post(remote, headers=agent_headers, json=batch).json(), {'offset':240})
         report = self.client.get(metrics + '?format=csv', headers={'X-Control-Plane-Key':viewer})
         self.assertEqual(report.status_code, 200)
         rows = list(csv.DictReader(report.text.splitlines()))

@@ -1,4 +1,4 @@
-import { avroMappingSchema, hasXsdDependencies, isAvroSchemaAsset, isXsdSchema, projectSchemaContract } from "./schemaAssets";
+import { avroMappingSchema, isAvroSchemaAsset, isXsdSchema, projectSchemaContract } from "./schemaAssets";
 import XPathFunctionPalette, {XPathFunctionHelp} from "./XPathFunctionPalette";
 import FunctionHelpDialog, {ProjectFunctionExample} from "./FunctionHelpDialog";
 import {bundledXPathFunctions, designerXPathFunctions} from "./xpathPalette";
@@ -14,19 +14,18 @@ import type { SharedVariable, TaskVariable } from "./TaskVariablesDialog";
 import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { synchronousGroupDataEdges } from "./groupDesigner";
 import { bindSharedVariableConfig, isSharedVariableActivity, legacySharedVariableScope, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
-import TransformationTools, {mappingTestSettings} from "./TransformationTools";
 import TransformerFeatures, {TransformStreamEditor} from "./TransformerFeatures";
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from "react";
+const TransformMapTestEditor = lazy(() => import("./TransformMapTestEditor"));
+const ActivityDocumentation = lazy(() => import("./ActivityDocumentationTab"));
 import { createPortal } from "react-dom";
 import ViewportMenu from "./ViewportMenu";
 import {
   AlertTriangle,
   ArrowRight,
   ExternalLink,
-  BookOpen,
   CalendarClock,
   CheckCircle2,
-  ClipboardCopy,
   Database,
   FlaskConical,
   Plus,
@@ -87,6 +86,8 @@ type Field = {
   required?: boolean;
   help?: string;
   propertyBrowse?: boolean;
+  /** Key material: bind to a protected property; never an Input mapping or a shown value. */
+  secret?: boolean;
   readOnly?: boolean;
   when?: (config: any) => boolean;
 };
@@ -1029,7 +1030,7 @@ export function activityContract(n: any): Contract {
     const destination = [f("queueName", "Queue name"), { ...f("entityType", "Entity type", "select"), options: ["Queue", "Topic"] }, f("entityName", "Entity name"), f("subscriptionName", "Subscription name"), f("durableSubscription", "Durable subscription", "boolean"), f("sharedSubscription", "Shared subscription", "boolean")];
     const message = [{ ...f("messageType", "Message type", "select"), options: op === "receive" ? ["TextMessage", "BytesMessage", "Simple", "Any"] : ["TextMessage", "BytesMessage", "Simple"] }];
     const errors = [{ type: "AMQPPluginException", description: "The AMQP operation failed or its message configuration is invalid." }, { type: "AMQPConnectionException", description: "The broker connection failed or could not be recovered." }];
-    if (op === "send") return { configuration: [resource, { ...f("destinationType", "RabbitMQ destination type", "select"), options: ["Queue", "Exchange"] }, ...destination.slice(0, 3), { ...f("exchangeType", "Exchange type", "select"), options: ["direct", "topic", "fanout", "headers"] }, f("exchangeName", "Exchange name"), f("routingKey", "Routing key"), ...message, f("getMessageID", "Get message ID", "boolean"), { ...f("deliveryMode", "Delivery mode", "select"), options: ["Persistent", "Non-Persistent"] }, f("expiration", "Expiration (msec)", "number"), f("priority", "Priority (0-9)", "number"), f("type", "Message type/property")], input: [d("userProperties", "User properties", "object"), d("deliveryMode", "Dynamic delivery mode"), d("messageID", "Message ID"), d("expiration", "Dynamic expiration", "integer"), d("priority", "Dynamic priority", "integer"), d("type", "Dynamic type"), d("contentType", "Content type"), d("sessionID", "Azure session ID"), d("correlationID", "Correlation ID"), d("exchangeName", "Dynamic exchange"), d("routingKey", "Dynamic routing key"), d("topicName", "Dynamic topic"), d("queueName", "Dynamic queue"), d("body", "Message body", "string|binary", true)], output: [d("sendResult", "Send succeeded", "boolean"), d("MessageId", "Broker message ID")], errors };
+    if (op === "send") return { configuration: [resource, { ...f("destinationType", "RabbitMQ destination type", "select"), options: ["Queue", "Exchange"] }, ...destination.slice(0, 3), { ...f("exchangeType", "Exchange type", "select"), options: ["direct", "topic", "fanout", "headers"] }, f("exchangeName", "Exchange name"), f("routingKey", "Routing key"), { ...f("declareQueue", "Declare queue before sending", "boolean", "Declares the routing-key queue when the destination type is Queue. Clear it when the queue is managed by the broker administrator."), when: (config: any) => (config.destinationType || "Queue") === "Queue" }, { ...f("queueDurable", "Durable queue", "select", "Durability of a declared queue. Default follows the delivery mode (Persistent creates a durable queue)."), options: ["", "true", "false"], when: (config: any) => (config.destinationType || "Queue") === "Queue" && config.declareQueue !== false && config.declareQueue !== "false" }, ...message, f("getMessageID", "Get message ID", "boolean"), { ...f("deliveryMode", "Delivery mode", "select"), options: ["Persistent", "Non-Persistent"] }, f("expiration", "Expiration (msec)", "number"), f("priority", "Priority (0-9)", "number"), f("type", "Message type/property")], input: [d("userProperties", "User properties", "object"), d("deliveryMode", "Dynamic delivery mode"), d("messageID", "Message ID"), d("expiration", "Dynamic expiration", "integer"), d("priority", "Dynamic priority", "integer"), d("type", "Dynamic type"), d("contentType", "Content type"), d("sessionID", "Azure session ID"), d("correlationID", "Correlation ID"), d("exchangeName", "Dynamic exchange"), d("routingKey", "Dynamic routing key"), d("topicName", "Dynamic topic"), d("queueName", "Dynamic queue"), d("body", "Message body", "string|binary", true)], output: [d("sendResult", "Send succeeded", "boolean"), d("MessageId", "Broker message ID")], errors };
     if (op === "dead_letter") return { configuration: [resource, f("useRetry", "Use retry", "boolean"), f("totalTimeoutSeconds", "Total timeout (seconds)", "number"), f("maxAttempts", "Maximum attempts", "number"), f("backoffTimeMsec", "Backoff time (msec)", "number")], input: [d("settlementToken", "Settlement token", "string", true), d("deadLetterReason", "Dead-letter reason"), d("deadLetterErrorDescription", "Dead-letter error description"), d("useRetry", "Dynamic retry", "boolean"), d("totalTimeoutSeconds", "Dynamic total timeout", "integer"), d("maxAttempts", "Dynamic attempts", "integer"), d("backoffTimeMsec", "Dynamic backoff", "integer")], output: [d("status", "Dead-letter status"), d("settlementToken", "Settlement token"), d("messageId", "Processed message ID")], errors };
     return { configuration: [resource, ...destination, ...message, f("maxMessages", "Maximum messages", "number"), { ...f("acknowledgeMode", "Acknowledge mode", "select"), options: op === "receive" ? ["Auto", "Client", "Client or Dead Letter Queue"] : ["Auto", "Client"] }, { ...f("receiverMode", "Azure receiver mode", "select"), options: ["PeekLock", "ReceiveAndDelete"] }, f("getCorrelationID", "Get correlation ID", "boolean"), f("sessionEnabled", "Azure session enabled", "boolean"), { ...f("receiveType", "Session receive type", "select"), options: ["FirstAvailableSession", "SpecificSession", "AllAvailableSessions"] }, f("maxConcurrentSessions", "Maximum concurrent sessions", "number"), f("sessionId", "Specific session ID"), f("prefetchCount", "Prefetch count / credits", "number")], input: [d("queueName", "Dynamic queue"), d("topicName", "Dynamic topic"), d("subscriptionName", "Dynamic subscription")], output: [d("received", "Message received", "boolean"), d("UserProperties", "User properties", "object"), d("MessageProperties", "AMQP message properties", "object"), d("body", "Message body", "string|binary"), d("settlementToken", "Client/dead-letter settlement token"), d("ackId", "Confirm Message handle")], errors };
   }
@@ -1060,19 +1061,45 @@ export function activityContract(n: any): Contract {
       output: [d("rowsAttempted", "Rows attempted", "integer"), d("rowsAffected", "Rows affected", "integer"), d("batchFailures", "Batch failure details", "array")],
       errors: [...documentedErrors, { type: "SNOWFLAKE_DATABASE_JDBC-500016", description: "One or more insert batches failed." }, { type: "SNOWFLAKE_DATABASE_JDBC-500022", description: "Schema or table creation failed." }],
     };
+    // Update and Delete without WHERE columns would affect every row once per
+    // record; the runtime refuses that unless Allow all rows is selected.
+    // Project validation (validateTaskDefinition) reports a missing WHERE clause.
+    const whereColumns = f("parameterColumns", "WHERE / Parameter columns (required)", "text", "Comma-separated key columns for the WHERE clause. Required unless Merge or Allow all rows is selected.");
+    const allowAllRows = f("allowAllRows", "Allow all rows (no WHERE clause)", "boolean", "Intentionally update or delete every table row for each record when no Parameter columns are set.");
     if (op === "update") return {
-      configuration: [...commonConfiguration, f("valueColumns", "SET / Values columns"), f("parameterColumns", "WHERE / Parameter columns"), f("merge", "Insert when record does not exist", "boolean"), f("mergeOnColumns", "Merge on columns"), f("createTableIfNoneExists", "Create table if none exists", "boolean")],
+      configuration: [...commonConfiguration, f("valueColumns", "SET / Values columns"), whereColumns, allowAllRows, f("merge", "Insert when record does not exist", "boolean"), f("mergeOnColumns", "Merge on columns"), f("createTableIfNoneExists", "Create table if none exists", "boolean")],
       input: [d("records", "Rows containing values and parameters", "array", true)], output: [d("rowsAffected", "Rows affected", "integer")], errors: documentedErrors,
     };
     if (op === "delete") return {
-      configuration: [...commonConfiguration, f("parameterColumns", "WHERE / Parameter columns"), f("merge", "Merge when record does not exist", "boolean"), f("mergeOnColumns", "Merge on columns"), f("createTableIfNoneExists", "Create table if none exists", "boolean")],
+      configuration: [...commonConfiguration, whereColumns, allowAllRows, f("merge", "Merge when record does not exist", "boolean"), f("mergeOnColumns", "Merge on columns"), f("createTableIfNoneExists", "Create table if none exists", "boolean")],
       input: [d("records", "Rows containing delete parameters", "array")], output: [d("rowsAffected", "Rows affected", "integer")], errors: documentedErrors,
     };
     return {
-      configuration: [...commonConfiguration, f("createTableFromXsd", "Create table from XSD", "boolean"), f("schemaId", "Table XSD/schema"), f("tableName", "Table name"), { ...f("stageType", "Stage type", "select"), options: ["UserStage", "TableStage", "NamedStage", "AmazonS3"] }, f("namedStage", "Named stage / storage integration stage"), { ...f("fileFormat", "Amazon S3 file format", "select"), options: ["DelimitedFiles", "JSON", "AVRO", "ORC", "PARQUET", "XML"] }, f("validationMode", "Validation mode", "boolean"), f("purgeStageFiles", "Purge stage files", "boolean"), f("compressData", "Compress internal-stage data", "boolean"), { ...f("onError", "On error", "select"), options: ["CONTINUE", "SKIP_FILE", "SKIP_FILE_<num>", "SKIP_FILE_<num>%", "ABORT_STATEMENT"] }, f("skipFileErrorCount", "Skip file at error count", "number"), f("skipFileErrorPercentage", "Skip file at error percentage", "number"), f("merge", "Merge loaded records", "boolean"), f("mergeOnColumns", "Merge on columns")],
+      configuration: [...commonConfiguration, f("createTableFromXsd", "Create table from XSD", "boolean"), f("schemaId", "Table XSD/schema"), f("tableName", "Table name"), { ...f("stageType", "Stage type", "select"), options: ["UserStage", "TableStage", "NamedStage", "AmazonS3"] }, f("namedStage", "Named stage / storage integration stage"), { ...f("fileFormat", "Amazon S3 file format", "select"), options: ["DelimitedFiles", "JSON", "AVRO", "ORC", "PARQUET", "XML"] }, f("validationMode", "Validation mode", "boolean"), f("purgeStageFiles", "Purge stage files", "boolean"), f("keepStageFiles", "Keep staged files after loading", "boolean", "By default MINA removes the files it staged once the load finishes. Select to keep them for auditing or reprocessing."), f("compressData", "Compress internal-stage data", "boolean"), { ...f("onError", "On error", "select"), options: ["CONTINUE", "SKIP_FILE", "SKIP_FILE_<num>", "SKIP_FILE_<num>%", "ABORT_STATEMENT"] }, f("skipFileErrorCount", "Skip file at error count", "number"), f("skipFileErrorPercentage", "Skip file at error percentage", "number"), f("merge", "Merge loaded records", "boolean"), f("mergeOnColumns", "Merge on columns")],
       input: [d("records", "Rows for an internal stage", "array"), d("filePath", "Local file for an internal stage", "string"), d("loadOptions", "Stage load options", "object")],
       output: [d("loadResults", "Per-file load results", "array"), d("loadResults.FILE", "Source file", "string"), d("loadResults.STATUS", "Load status", "string"), d("loadResults.ROWS_PARSED", "Rows parsed", "integer"), d("loadResults.ROWS_LOADED", "Rows loaded", "integer"), d("loadResults.ERRORS_SEEN", "Errors seen", "integer"), d("loadResults.FIRST_ERROR", "First error", "string"), d("loadResults.FIRST_ERROR_LINE", "First error line", "integer"), d("loadResults.FIRST_ERROR_CHARACTER", "First error character", "integer"), d("loadResults.FIRST_ERROR_COLUMN_NAME", "First error column", "string")],
       errors: [...documentedErrors, { type: "SNOWFLAKE_DATABASE_JDBC-500018", description: "Uploading data to the Snowflake stage failed." }, { type: "SNOWFLAKE_DATABASE_JDBC-500020", description: "Bulk-load validation found invalid data." }],
+    };
+  }
+  if (n.type === "excel" && op === "write") {
+    const toFile = (config: any) => config.outputMode === "file";
+    return {
+      configuration: [{ ...f("outputMode", "Output", "select", "Base64 returns the workbook bytes for a later activity. File writes an .xlsx file on the runtime host."), options: ["base64", "file"] },
+        { ...f("filePath", "Workbook file path", "text", "Target .xlsx path on the runtime host. The folder must already exist."), when: toFile },
+        { ...f("overwrite", "Overwrite an existing workbook", "boolean", "When cleared, an existing file is never replaced and the activity fails with EXCEL_WRITE."), when: toFile },
+        f("sheetName", "Worksheet name", "text", "Worksheet for Records. Defaults to Sheet1. Map Worksheets to write several tabs."),
+        f("columns", "Column order", "text", "Optional comma-separated column names. Blank writes every field in first-seen order."),
+        f("includeHeader", "Write header row", "boolean", "Writes the column names as row 1 so Read Excel Workbook can use them as field names."),
+        f("flattenNested", "Flatten nested objects", "boolean", "Writes nested objects as dotted columns such as customer.city. Read Excel Workbook rebuilds them with nested headers."),
+        f("typedDates", "Write ISO dates as Excel dates", "boolean", "Text such as 2026-01-31 or 2026-01-31T10:15:00Z becomes an Excel date or date-time cell."),
+        f("maxOutputBytes", "Maximum workbook bytes", "number", "Base64 output limit. Defaults to 50 MiB.")],
+      input: [d("records", "Records", "array", false, "Rows as JSON objects. If not mapped, an array output from the previous activity is used."),
+        d("sheets", "Worksheets", "array", false, "One entry per tab. Overrides Records and Worksheet name."), d("sheets.name", "Worksheet name"),
+        d("sheets.records", "Worksheet records", "array"), d("sheets.columns", "Worksheet column order", "array")],
+      output: [d("contentBase64", "Workbook bytes (Base64)", "base64"), d("filePath", "Written workbook path"), d("fileName", "Written workbook name"),
+        d("sizeBytes", "Workbook bytes", "integer"), d("sheetCount", "Worksheet count", "integer"), d("sheets", "Worksheets", "array"),
+        d("sheets.name", "Worksheet name"), d("sheets.rowCount", "Data rows written", "integer"), d("sheets.columnCount", "Columns written", "integer"), d("sheets.headers", "Column headers", "array")],
+      errors: [{ type: "EXCEL_WRITE", description: "The records, worksheet names, cell values, size limit or output file were invalid, or the file already exists." }],
     };
   }
   if (n.type === "excel") return {
@@ -1223,19 +1250,16 @@ export function activityContract(n: any): Contract {
             d("ErrorRows.error.message","Error message"),d("ErrorRows.error.raw","Raw record"),d("done","End of input","boolean"),d("nextRecord","Next record offset","integer"),
           ] : [])]
         : n.type === "xml" && cfg.outputStyle === "Binary" ? [d("xmlBytes","Base64 XML bytes","base64"),d("xmlBinary","XML binary","object"),d("xmlBinary.bytes","Base64 XML bytes","base64"),d("xmlBinary.byteCount","Byte count","integer"),d("binaryContent","Base64 XML bytes","base64"),d("bytes","Base64 XML bytes","base64"),d("byteCount","Byte count","integer"),d("encoding","Encoding")] : [d(n.type === "xml" ? "xmlString" : n.type === "json" ? "jsonString" : "text", `Rendered ${format} text`, "string"),d("content","Rendered content"),...(n.type === "flat" ? [d("Text","Formatted data text"),d("recordCount","Record count","integer")] : [])],
+      // Fault types raised by backend/app/data_formats.py, so Catch can select them.
       errors: [
-        {
-          type: `${format}_PARSE`,
-          description: `The ${format} input cannot be parsed.`,
-        },
-        {
-          type: `${format}_RENDER`,
-          description: `The value cannot be rendered as ${format}.`,
-        },
-        {
-          type: "SCHEMA_VALIDATION",
-          description: "The data does not conform to the selected schema.",
-        },
+        parsing
+          ? { type: n.type === "xml" ? "XMLParseException" : n.type === "json" ? "JSONParserException" : "ParseDataException", description: `The ${format} input cannot be parsed.` }
+          : { type: n.type === "xml" ? "XMLRenderException" : n.type === "json" ? "JSONRenderException" : "RenderDataException", description: `The value cannot be rendered as ${format}.` },
+        { type: "ValidationException", description: "The data does not conform to the selected schema, or a required schema is missing." },
+        ...(n.type === "xml" ? [{ type: "UnsupportedEncodingException", description: "The configured character encoding is not supported." }] : []),
+        ...(n.type === "xml" && parsing ? [{ type: "MissingByteCountException", description: "The XML byte count does not match the supplied bytes." }] : []),
+        ...(n.type === "flat" ? [{ type: "BadDataFormatException", description: "The selected shared Data Format asset is not a valid dataFormat object." }] : []),
+        ...(n.type === "flat" && parsing ? [{ type: "FileNotFoundException", description: "The input file name is missing or the file does not exist." }] : []),
       ],
     };
   }
@@ -1269,6 +1293,7 @@ export function activityContract(n: any): Contract {
       output: receiving ? [d("body", "JMS message body", "object|string|binary"), d("headers", "JMS standard headers", "object"), d("properties", "JMS application properties", "object"), d("ackId", "Client acknowledgement handle"), d("ackIds", "Batch acknowledgement handles", "array"), d("received", "Message received", "boolean"), d("correlationId", "Correlation ID"), d("replyTo", "Reply destination")] : op === "request_reply" ? [d("received", "Reply received", "boolean"), d("requestMessageId", "Request message ID"), d("body", "Reply message body", "object|string|binary"), d("headers", "Reply JMS headers", "object"), d("properties", "Reply properties", "object")] : [d("messageId", "JMS message ID"), d("destination", "Resolved destination"), d("timestamp", "JMS timestamp", "dateTime")],
       errors: [
         { type: "JMSInvalidInputException", description: "The JMS activity input is invalid." },
+        { type: "JMSConnectionException", description: "The shared connection is missing or incomplete, or the JMS bridge could not reach the provider." },
         { type: "JMSMessageCreateException", description: "The configured JMS message could not be created." },
         { type: "JMSSessionCreateException", description: "A JMS session could not be created." },
         { type: receiving ? "JMSReceiveException" : "JMSSendException", description: `The JMS message could not be ${receiving ? "received" : "sent"}.` },
@@ -1324,8 +1349,8 @@ export function activityContract(n: any): Contract {
         f("release", "SAP release"),
       ],
       protocol = {
-        ...f("invocationProtocol", "Invocation protocol", "select"),
-        options: ["Request/Reply", "tRFC", "qRFC", "bgRFC"],
+        ...f("invocationProtocol", "Invocation protocol", "select", "bgRFC is not supported by the MINA SAP bridge; a saved bgRFC value is rejected instead of running as synchronous RFC."),
+        options: ["Request/Reply", "tRFC", "qRFC"],
       };
     const configs: Record<string, Field[]> = {
       dynamic_connection: [
@@ -1439,7 +1464,8 @@ export function activityContract(n: any): Contract {
         f("transactional", "Transactional", "boolean"),
         f("autoCommit", "Auto commit", "boolean"),
         f("contextEnd", "Context end", "boolean"),
-        f("timeout", "Timeout (ms)", "number"),
+        f("failOnBapiReturnError", "Fail on BAPI RETURN error", "boolean", "Raise SAP_BAPI_RETURN when RETURN holds a type E or A message; Auto commit then rolls back instead of committing."),
+        f("timeout", "Timeout (ms)", "number", "Maximum wait for the SAP call; overrides the connection's timeoutSeconds."),
       ],
       reply_rfc_bapi: [
         resource,
@@ -1453,12 +1479,45 @@ export function activityContract(n: any): Contract {
         f("where", "ABAP WHERE clauses"),
         f("rowSkip", "Rows to skip", "number"),
         f("rowCount", "Maximum rows", "number"),
-        f("delimiter", "Delimiter"),
+        f("delimiter", "Delimiter", "text", "One character. Leave empty to slice rows by the FIELDS offsets."),
+        { ...f("readTableFunction", "Read function", "select", "RFC_READ_TABLE or a function with the same interface, such as BBP_RFC_READ_TABLE."), options: ["RFC_READ_TABLE", "BBP_RFC_READ_TABLE"] },
+        f("convertTypes", "Convert dates and numbers", "boolean", "Return D fields as YYYY-MM-DD, T as HH:MM:SS, and integer/packed/float fields as numbers."),
       ],
     };
     const listener = ["idoc_listener", "rfc_bapi_listener"].includes(op),
       converter = ["idoc_converter", "idoc_parser"].includes(op),
       invoke = op === "invoke_rfc_bapi";
+    // Optional caller-supplied tRFC/qRFC transaction ID (at most 24 characters).
+    // Map the same ID on a retry so SAP discards the duplicate delivery.
+    const sapTid = d("tid", "tRFC/qRFC transaction ID (optional, max 24 characters)", "string", false,
+      "Leave unmapped to let MINA generate and reuse a TID for retries of the same message.");
+    // The SAP_* fault types backend/app/sap.py raises (SAP_FAULT_TYPES), by operation.
+    const sapFaultDescriptions: Record<string, string> = {
+      SAP_CONFIGURATION: "The activity or connection settings are invalid, or the SAP JCo library is not installed.",
+      SAP_CONNECTION: "The SAP JCo worker or destination could not be started or reached.",
+      SAP_LOGON: "SAP rejected the logon (user, password, client, or SNC).",
+      SAP_COMMUNICATION: "The RFC connection to SAP failed or was cancelled during the call.",
+      SAP_TIMEOUT: "SAP did not answer within the activity timeout, or a reply arrived too late.",
+      SAP_ABAP_EXCEPTION: "The RFC/BAPI raised an ABAP exception; the fault code is the exception name.",
+      SAP_RFC_ERROR: "SAP or JCo reported another RFC error (system failure or unexpected response).",
+      SAP_BAPI_RETURN: "The BAPI RETURN parameter holds a type E or A message; the code is ID/NUMBER.",
+      SAP_SESSION: "The Dynamic Connection session is missing, expired, duplicated, or over the limit.",
+      SAP_LISTENER: "There is no listener request to reply to, or the reply was already sent or could not be delivered.",
+      SAP_IDOC_PARSE: "The IDoc could not be parsed or does not match the expected IDoc type.",
+      SAP_IDOC_RENDER: "The IDoc could not be rendered into EDI_DC40/EDI_DD40 records.",
+    };
+    const sapRemoteFaults = ["SAP_CONFIGURATION", "SAP_CONNECTION", "SAP_LOGON", "SAP_COMMUNICATION", "SAP_TIMEOUT",
+      "SAP_ABAP_EXCEPTION", "SAP_RFC_ERROR", "SAP_SESSION"];
+    const sapFailOnReturn = [true, "true", "1", "yes", "on"].includes(typeof n.config?.failOnBapiReturnError === "string"
+      ? n.config.failOnBapiReturnError.trim().toLowerCase() : n.config?.failOnBapiReturnError);
+    const sapFaults = converter ? ["SAP_CONFIGURATION", "SAP_IDOC_PARSE",
+        ...(String(n.config?.parserEngine || "").toLowerCase().startsWith("sap jidoc") ? ["SAP_CONNECTION", "SAP_TIMEOUT"] : [])]
+      : op === "idoc_renderer" ? ["SAP_CONFIGURATION", "SAP_IDOC_RENDER"]
+      : op === "reply_rfc_bapi" ? ["SAP_CONFIGURATION", "SAP_LISTENER", "SAP_TIMEOUT"]
+      : listener ? ["SAP_CONFIGURATION", "SAP_CONNECTION", "SAP_LOGON", "SAP_COMMUNICATION", "SAP_LISTENER"]
+      : ["post_idoc", "idoc_reader"].includes(op) ? [...sapRemoteFaults, "SAP_IDOC_RENDER"]
+      : invoke && sapFailOnReturn ? [...sapRemoteFaults, "SAP_BAPI_RETURN"]
+      : sapRemoteFaults;
     return {
       configuration: configs[op] || [resource],
       input: listener
@@ -1494,6 +1553,7 @@ export function activityContract(n: any): Contract {
                 d("changingParameters", "RFC changing parameters", "object"),
                 d("tableParameters", "RFC table parameters", "object"),
                 d("sessionID", "Dynamic connection session ID"),
+                sapTid,
               ]
             : op === "read_table"
               ? [
@@ -1503,11 +1563,13 @@ export function activityContract(n: any): Contract {
               : [
                   d("payload", "SAP activity payload", "object", true),
                   d("sessionID", "Dynamic connection session ID"),
+                  ...(op === "post_idoc" ? [sapTid] : []),
                 ],
       output: listener
         ? op === "rfc_bapi_listener" ? [
             d("RfcRequest", "RFC/BAPI request", "object"),
             d("imports", "RFC import parameters", "object"),
+            d("changing", "RFC changing parameters", "object"),
             d("tables", "RFC table parameters", "object"),
             d("functionName", "Invoked RFC/BAPI"),
             d("invocationProtocol", "Invocation protocol"),
@@ -1555,31 +1617,7 @@ export function activityContract(n: any): Contract {
                   d("result", "SAP response", "object"),
                   d("successful", "Completion status", "boolean"),
                 ],
-      errors: [
-        {
-          type: "SAP_CONNECTION",
-          description: "The SAP JCo/RFC connection could not be established.",
-        },
-        {
-          type: "SAP_RFC",
-          description: "SAP returned an RFC or BAPI exception.",
-        },
-        {
-          type: "SAP_IDOC",
-          description:
-            "The IDoc could not be parsed, posted, confirmed, or acknowledged.",
-        },
-        {
-          type: "SAP_TRANSACTION",
-          description:
-            "The tRFC, qRFC, bgRFC, or transactional context failed.",
-        },
-        {
-          type: "SAP_SCHEMA",
-          description:
-            "The downloaded RFC, table, or IDoc metadata is invalid.",
-        },
-      ],
+      errors: sapFaults.map(type => ({type, description: sapFaultDescriptions[type]})),
     };
   }
   const streamPaths = stream.streamEnabled ? [
@@ -1673,6 +1711,140 @@ export function activityContract(n: any): Contract {
       output: [d("result", "Python result", "object"), d("module", "Loaded module"), d("function", "Invoked function")],
       errors: [{ type: "PYTHON_IMPORT", description: "The module or package could not be imported." }, { type: "PYTHON_INVOCATION", description: "The selected Python function raised an exception." }],
     };
+  // Integration patterns (backend/app/integration_patterns.py). Error types are the exact fault types a typed Catch matches.
+  if (n.type === "basic" && ["cache_get", "cache_put", "cache_delete", "rate_limit", "claim_check_store", "claim_check_retrieve", "claim_check_delete", "resequence"].includes(op)) {
+    const redisFields = (store: (config: any) => boolean): Field[] => [
+      { ...f("redisUrl", "Redis connection URL", "text", "redis:// or rediss:// URL used by the Redis store. Bind it to an environment property; deployment packages blank literal values."), propertyBrowse: true, when: store },
+      { ...f("redisTimeoutSeconds", "Redis timeout (seconds)", "number", "Redis connection and socket timeout from 0.1 to 30 seconds. Defaults to 3."), when: store },
+    ];
+    const cacheStore = (when?: (config: any) => boolean): Field[] => [
+      { ...f("cacheStore", "Cache store", "select", "memory keeps a bounded LRU in this runtime process. redis shares entries across runtime instances."), options: ["memory", "redis"], ...(when ? { when } : {}) },
+      ...redisFields(config => (!when || when(config)) && config?.cacheStore === "redis"),
+    ];
+    const cacheNamespace = f("cacheNamespace", "Cache namespace", "text", "Separates independent caches within one application. Defaults to default.");
+    const cacheKey = d("cacheKey", "Cache key", "string", true, "Key of up to 1,024 characters. Entries are scoped to this application and environment.");
+    const cacheIdentity = [d("key", "Cache key"), d("namespace", "Cache namespace", "string", false, "Namespace that held the entry.")];
+    const cacheErrors = [
+      { type: "CACHE_CONFIGURATION", description: "The key, namespace, TTL, store or value is invalid. Cached values must be JSON." },
+      { type: "CACHE_VALUE_TOO_LARGE", description: "The encoded value exceeds Maximum value bytes or the cache byte capacity." },
+      { type: "CACHE_UNAVAILABLE", description: "The Redis store could not be reached or returned an unreadable value." },
+    ];
+    const expiresAt = d("expiresAt", "Expiry time (UTC)", "dateTime", false, "ISO 8601 expiry time, or null when the entry does not expire.");
+    if (op.startsWith("cache_")) {
+      const put = op === "cache_put";
+      return {
+        configuration: [cacheNamespace, ...(put ? [
+          f("ttlSeconds", "Time to live (seconds)", "number", "Seconds before the entry expires. Zero keeps it until it is evicted or deleted. Defaults to 300."),
+          f("maxValueBytes", "Maximum value bytes", "number", "Largest JSON-encoded value to accept, up to 16 MiB. Defaults to 1 MiB."),
+          f("onlyIfAbsent", "Store only if absent", "boolean", "Keep an existing live entry and return stored false."),
+        ] : []), ...cacheStore()],
+        input: [cacheKey, ...(put ? [d("value", "Cached value", "any", true, "JSON value to cache. Decimal numbers keep every digit. Map binary content as Base64 text.")] : [])],
+        output: op === "cache_get"
+          ? [d("hit", "Cache hit", "boolean", false, "False when the key is absent or expired."), d("value", "Cached value", "any", false, "The cached JSON value, or null on a miss."), ...cacheIdentity, expiresAt]
+          : put ? [d("stored", "Value stored", "boolean", false, "False when Store only if absent kept an existing entry."), ...cacheIdentity, expiresAt]
+            : [d("deleted", "Entry deleted", "boolean", false, "False when no live entry existed."), ...cacheIdentity],
+        errors: cacheErrors,
+      };
+    }
+    if (op === "rate_limit") {
+      return {
+        configuration: [
+          f("rateLimitKey", "Rate limit key", "text", "Bucket name. Jobs of this application that use the same key share one bucket. Defaults to default."),
+          { ...f("ratePerSecond", "Rate (permits per second)", "number", "Sustained permits per second. Use a fraction for slower rates, for example 0.5 for one call every two seconds."), required: true },
+          f("burst", "Burst size", "number", "Permits available at once after an idle period. Defaults to the rate rounded up, at least one."),
+          f("cost", "Permits per call", "number", "Permits each execution consumes, from 1 to the burst size. Defaults to 1."),
+          { ...f("rateLimitMode", "When the limit is reached", "select", "wait delays the job until a permit is available; reject raises RATE_LIMITED with the retry time."), options: ["wait", "reject"] },
+          { ...f("maxWaitSeconds", "Maximum wait (seconds)", "number", "Longest wait in wait mode, up to 3600 seconds. A longer wait raises RATE_LIMITED. Defaults to 30."), when: (config: any) => config?.rateLimitMode !== "reject" },
+          { ...f("rateLimitStore", "Rate limit store", "select", "memory shares buckets inside this runtime process. redis uses an atomic Lua script so every runtime instance shares the bucket."), options: ["memory", "redis"] },
+          ...redisFields(config => config?.rateLimitStore === "redis"),
+        ],
+        input: [],
+        output: [d("allowed", "Permit granted", "boolean"), d("key", "Rate limit key"), d("mode", "Limit mode"), d("store", "Rate limit store", "string", false, "memory or redis: the store that granted the permit."),
+          d("waitedMilliseconds", "Wait (milliseconds)", "number", false, "Time this execution waited for its permit."),
+          d("remainingTokens", "Remaining permits", "number", false, "Permits left in the bucket after this call.")],
+        errors: [
+          { type: "RATE_LIMITED", description: "No permit was available within the allowed wait. Details contain retryAfterMilliseconds and retryAfterSeconds." },
+          { type: "RATE_LIMIT_CONFIGURATION", description: "The rate, burst, cost, mode, wait or store setting is invalid." },
+          { type: "RATE_LIMIT_UNAVAILABLE", description: "The Redis store is unreachable or the in-process key capacity is exhausted." },
+        ],
+      };
+    }
+    if (op.startsWith("claim_check_")) {
+      const store = op === "claim_check_store";
+      const storeIs = (name: string) => (config: any) => (config?.claimStore || (store ? "directory" : "")) === name || (!store && !config?.claimStore);
+      const location: Field[] = [
+        { ...f("claimDirectory", "Claim directory", "text", "Runtime folder for claim files. Defaults to MINA_CLAIM_CHECK_DIR or the MINA data folder. Every application that retrieves the claim must use the same folder."), when: storeIs("directory") },
+        { ...f("bucket", "S3 bucket", "text", "Bucket that holds claim objects. Use a lifecycle rule to remove abandoned claims."), when: storeIs("s3") },
+        { ...f("region", "AWS region", "text", "AWS region of the bucket. Leave empty to use the runtime AWS configuration."), when: storeIs("s3") },
+        { ...f("objectPrefix", "Object key prefix", "text", "Prefix for claim object keys. Defaults to mina-claim-check/."), when: storeIs("s3") },
+        ...cacheStore(storeIs("cache")),
+      ];
+      const ticket = d("ticket", "Claim ticket", "object", true, "Ticket returned by Claim Check Store, as an object or JSON text.");
+      return {
+        configuration: [
+          { ...f("claimStore", "Claim store", "select", store ? "directory writes atomic files on the runtime host, s3 writes objects, cache uses the cache store with the claim TTL." : "Leave empty to use the store named in the ticket."), options: store ? ["directory", "s3", "cache"] : ["", "directory", "s3", "cache"] },
+          ...location,
+          ...(store ? [
+            f("ttlSeconds", "Claim lifetime (seconds)", "number", "Seconds until the claim expires. Zero keeps it until it is deleted. Defaults to 86400."),
+            f("maxBytes", "Maximum payload bytes", "number", "Largest payload to store, up to 256 MiB. Defaults to 16 MiB. The cache store accepts about 12 MiB."),
+          ] : op === "claim_check_retrieve" ? [f("deleteOnRetrieve", "Delete after retrieval", "boolean", "Remove the claim after it has passed its integrity check.")] : []),
+        ],
+        input: store
+          ? [d("payload", "Payload to store", "any", false, "JSON value or text. Defaults to the previous activity output."), d("contentBase64", "Binary content (Base64)", "base64", false, "Binary payload. Takes precedence over Payload to store."), d("contentType", "Content type", "string", false, "Optional media type recorded with the claim.")]
+          : [ticket],
+        output: store
+          ? [d("ticket", "Claim ticket", "object", false, "Small reference to pass on instead of the payload."), d("ticket.id", "Ticket ID"), d("ticket.store", "Claim store", "string", false, "directory, s3 or cache: where the payload is kept."),
+            d("ticket.size", "Payload bytes", "integer"), d("ticket.sha256", "SHA-256 checksum", "string", false, "Hex SHA-256 of the stored bytes. Retrieval checks it."), d("ticket.expires", "Expiry time (UTC)", "dateTime", false, "Null when the claim does not expire."),
+            d("ticket.contentKind", "Content kind", "string", false, "json, text or binary."), d("ticket.contentType", "Content type"), d("id", "Ticket ID")]
+          : op === "claim_check_retrieve"
+            ? [d("payload", "Retrieved payload", "any", false, "The JSON value or text. Null for binary content."), d("contentBase64", "Binary content (Base64)", "base64", false, "Set for binary claims."),
+              d("size", "Payload bytes", "integer"), d("sha256", "SHA-256 checksum", "string", false, "Hex SHA-256 of the retrieved bytes, verified against the ticket."), d("contentKind", "Content kind", "string", false, "json, text or binary."), d("contentType", "Content type"),
+              d("deleted", "Claim deleted", "boolean"), d("id", "Ticket ID")]
+            : [d("deleted", "Claim deleted", "boolean", false, "False when the claim did not exist."), d("id", "Ticket ID")],
+        errors: [
+          { type: "CLAIM_CHECK_NOT_FOUND", description: "The claim does not exist, was deleted or has expired." },
+          { type: "CLAIM_CHECK_INTEGRITY", description: "The stored payload or the ticket checksum does not match." },
+          { type: "CLAIM_CHECK_INVALID_TICKET", description: "The ticket is malformed, names another store or contains an unsafe ID." },
+          { type: "CLAIM_CHECK_CONFIGURATION", description: "A store, size, lifetime or payload setting is invalid." },
+          { type: "CLAIM_CHECK_STORE", description: "The directory, S3 bucket or cache store could not be read or written." },
+        ].filter(error => store ? !["CLAIM_CHECK_NOT_FOUND", "CLAIM_CHECK_INTEGRITY", "CLAIM_CHECK_INVALID_TICKET"].includes(error.type) : true),
+      };
+    }
+    const repeating = (key: string, label: string, help: string) => ({ ...d(key, label, "object[]", false, help), minOccurs: "0", maxOccurs: "unbounded", repeating: true });
+    return {
+      configuration: [
+        f("stateFile", "Durable state file", "text", "SQLite message-state file. Defaults to MINA_MESSAGE_STATE_FILE or the MINA data folder."),
+        f("namespace", "Resequence namespace", "text", "Separates independent resequencers in one application. Defaults to default."),
+        { ...f("action", "Resequence action", "select", "submit adds a message. release_expired only checks gap timeouts. flush releases everything buffered, skipping gaps."), options: ["submit", "release_expired", "flush"] },
+        f("firstSequence", "First sequence number", "number", "Sequence number expected first for a new correlation key. Defaults to 1."),
+        f("maxBuffered", "Maximum buffered messages", "number", "Out-of-order messages held per correlation key, up to 10,000. Defaults to 1,000."),
+        f("maxBufferedBytes", "Maximum buffered bytes", "number", "Payload bytes held per correlation key. Defaults to 64 MiB."),
+        f("gapTimeoutSeconds", "Gap timeout (seconds)", "number", "How long a missing sequence number may block later messages before it is skipped. Defaults to 300."),
+        f("groupRetentionSeconds", "Idle key retention (seconds)", "number", "Forget an empty correlation key after this idle time. Defaults to 7 days."),
+      ],
+      input: [d("correlationKey", "Correlation key", "string", true, "Messages with the same key are released in sequence order."),
+        d("sequenceNumber", "Sequence number", "integer", false, "Whole number from 0 to 2^53-1. Required for submit."),
+        d("payload", "Message payload", "any", false, "JSON message to buffer. Defaults to the previous activity output.")],
+      output: [
+        repeating("released", "Released messages", "Messages released by this call, in sequence order."),
+        d("released.sequence", "Sequence number", "integer"), d("released.payload", "Message payload", "any"),
+        d("records", "Released payloads", "array", false, "Payloads of the released messages, in order."),
+        d("count", "Released count", "integer"), d("nextSequence", "Next expected sequence", "integer", false, "Sequence number the resequencer waits for next for this key."),
+        d("buffered", "Buffered messages", "integer", false, "Messages still waiting for a missing sequence number."),
+        d("duplicate", "Duplicate message", "boolean", false, "True when this sequence number is already buffered."),
+        d("late", "Late message", "boolean", false, "True when this sequence number was already released or skipped."),
+        d("gapTimedOut", "Gap timed out", "boolean", false, "True when a missing sequence number was skipped because the gap timeout passed."),
+        repeating("skipped", "Skipped sequence ranges", "Missing sequence numbers skipped after a gap timeout or flush."),
+        d("skipped.from", "First skipped number", "integer"), d("skipped.to", "Last skipped number", "integer"),
+        d("correlationKey", "Correlation key"),
+      ],
+      errors: [
+        { type: "RESEQUENCE_BUFFER_FULL", description: "The correlation key already holds the maximum buffered messages or bytes." },
+        { type: "RESEQUENCE_CONFIGURATION", description: "The key, sequence number, action, limits or payload are invalid." },
+        { type: "RESEQUENCE_STORE", description: "The SQLite message-state file is unavailable, corrupt or busy." },
+      ],
+    };
+  }
   if (n.type === "basic" && ["watermark_read", "watermark_save"].includes(op)) {
     const save = op === "watermark_save";
     return {
@@ -1785,12 +1957,36 @@ export function activityContract(n: any): Contract {
     const interval = f("pollInterval", "Idle poll interval (seconds)", "number");
     const sqsFields = [d("received", "Message available", "boolean"), d("messageId", "Message ID"), d("body", "Message body"), d("receiptHandle", "Receipt handle")];
     const cloudErrors = [{type:"ActivityError", description:"The provider rejected the request, the connection failed, or a required input was missing."}];
+    // Email, GraphQL and LDAP activities (backend/app/email_connectors.py, graphql_connector.py, directory_connectors.py).
+    const mailConnection = (type: string, label: string) => ({...f("resourceId", label, "resource", `Shared ${type.toUpperCase()} connection that supplies the host, TLS mode and credentials.`), resourceType:type, required:true});
+    const directoryConnection = {...f("resourceId", "LDAP connection", "resource", "Shared LDAP connection that supplies the ldaps:// or StartTLS URL, bind identity and trust."), resourceType:"ldap", required:true};
+    const timeoutSeconds = f("timeoutSeconds", "Timeout (seconds)", "number", "Overrides the connection timeout for this activity.");
+    const mailLimits = [f("maxMessageBytes", "Maximum message bytes", "number", "Larger messages are rejected (parse) or skipped (receive). Defaults to 25 MiB."),
+      f("maxAttachmentBytes", "Maximum bytes per attachment", "number", "Defaults to 10 MiB. Larger received attachments are listed with omitted=true and no content.")];
+    const mailInvalid = {type:"VALIDATION", description:"An address, header, attachment, size limit or other activity input is invalid. Line breaks in addresses, subject and headers are rejected."};
+    const mailAuth = {type:"EMAIL_AUTHENTICATION", description:"The mail server rejected the connection credentials."};
+    const people = (key: string, label: string) => [d(key, label, "array"), d(`${key}.name`, "Display name"), d(`${key}.address`, "Email address")];
+    const emailFields = (prefix: string) => [d(`${prefix}messageId`, "Message-ID"), d(`${prefix}subject`, "Subject"), d(`${prefix}from`, "Sender", "object"),
+      d(`${prefix}from.name`, "Sender name"), d(`${prefix}from.address`, "Sender address"), ...people(`${prefix}to`, "To recipients"), ...people(`${prefix}cc`, "Cc recipients"),
+      ...people(`${prefix}replyTo`, "Reply-To addresses"), d(`${prefix}date`, "Sent date", "dateTime"), d(`${prefix}inReplyTo`, "In-Reply-To"), d(`${prefix}references`, "References", "array"),
+      d(`${prefix}headers`, "All headers", "object"), d(`${prefix}text`, "Plain-text body"), d(`${prefix}html`, "HTML body"), d(`${prefix}attachments`, "Attachments", "array"),
+      d(`${prefix}attachments.name`, "Attachment file name"), d(`${prefix}attachments.contentType`, "Attachment content type"), d(`${prefix}attachments.size`, "Attachment bytes", "integer"),
+      d(`${prefix}attachments.disposition`, "Attachment disposition"), d(`${prefix}attachments.contentId`, "Attachment Content-ID"), d(`${prefix}attachments.contentBase64`, "Attachment content (Base64)", "base64"),
+      d(`${prefix}attachments.omitted`, "Attachment content omitted", "boolean"), d(`${prefix}attachmentCount`, "Attachment count", "integer"), d(`${prefix}sizeBytes`, "Message bytes", "integer")];
+    const graphqlErrors = [{type:"VALIDATION", description:"The query, variables, operation name or headers are invalid."},
+      {type:"GRAPHQL_ERROR", description:"The response contained GraphQL errors (details.errors), or was not a GraphQL response. With partial data allowed, errors are returned when data is present."},
+      ...["HTTP_CONFIGURATION:The URL, connection or HTTP settings are invalid.", "HTTP_CONNECTIVITY:The endpoint could not be reached.", "HTTP_TIMEOUT:The endpoint did not respond in time.",
+        "HTTP_CLIENT_ERROR:The endpoint returned a 4xx status.", "HTTP_SERVER_ERROR:The endpoint returned a 5xx status.", "HTTP_BAD_RESPONSE:The response body was invalid or too large."]
+        .map(item => ({type:item.split(":")[0], description:item.slice(item.indexOf(":") + 1)}))];
+    const ldapErrors = [{type:"VALIDATION", description:"A DN, filter, attribute name, change or value is invalid, or the connection is not ldaps:// or StartTLS."},
+      {type:"LDAP_AUTHENTICATION", description:"The directory rejected the bind DN or password."},
+      {type:"LDAP_ERROR", description:"The directory could not be reached, TLS failed, or the operation failed. The code is the LDAP result, for example noSuchObject."}];
     const basic: Record<string, Contract> = {
-      edi_parse:{configuration:[{...f("ediFormat", "EDI interchange format", "select", "Leave empty for auto-detection."),options:["x12","edifact"]},...ediGuide],
+      edi_parse:{configuration:[{...f("ediFormat", "EDI interchange format", "select", "Leave empty for auto-detection."),options:["","x12","edifact"]},...ediGuide],
         input:[d("payload", "EDI document", "string"),d("contentBase64", "Original EDI bytes (Base64)")], output:ediFields, errors:partnerErrors},
       edi_render:{configuration:ediGuide, input:[d("payload", "EDI segment structure", "object")],
         output:[d("text", "Rendered EDI document"),...ediFields], errors:partnerErrors},
-      edi_ack_create:{configuration:[{...f("ackType","Acknowledgement type","select","Choose X12 997, X12 999, or EDIFACT CONTRL."),options:["997","999","CONTRL"]},
+      edi_ack_create:{configuration:[{...f("ackType","Acknowledgement type","select","Choose X12 997, X12 999, or EDIFACT CONTRL. Leave empty to use 997 for X12 and CONTRL for EDIFACT."),options:["","997","999","CONTRL"]},
           f("ackImplementationVersion","X12 implementation version","text","Optional version override for the generated X12 functional acknowledgement.")],
         input:[d("payload","Original interchange or parsed segment structure","any"),d("ackInterchangeControl","New acknowledgement interchange control"),d("ackGroupControl","First new X12 group control"),d("ackMessageControl","New CONTRL message reference"),d("ackTimestamp","Acknowledgement timestamp"),d("ackDecisions","Per-transaction acceptance decisions","array")],
         output:[d("ackType","Acknowledgement type"),d("text","Generated acknowledgement EDI"),...ediFields],errors:partnerErrors},
@@ -1815,6 +2011,141 @@ export function activityContract(n: any): Contract {
       asyncapi_validate: {configuration:[f("asyncApiDocument", "AsyncAPI JSON or YAML", "textarea"), f("operationId", "Operation ID"), f("messageName", "Message name")], input:[d("payload", "Event payload", "any")], output:[d("payload", "Validated event payload", "any")], errors:commonErrors.slice(2)},
       cloudevent_encode: {configuration:[], input:[d("eventAttributes", "CloudEvents context attributes", "object"), d("payload", "Event data", "any"), d("contentBase64", "Binary data (Base64)")], output:[d("id", "Event ID"), d("type", "Event type"), d("source", "Event source"), d("data", "Event data", "any"), d("data_base64", "Binary data (Base64)")], errors:commonErrors.slice(2)},
       cloudevent_decode: {configuration:[], input:[d("payload", "Structured CloudEvent JSON", "any")], output:[d("id", "Event ID"), d("type", "Event type"), d("source", "Event source"), d("data", "Event data", "any"), d("data_base64", "Binary data (Base64)")], errors:commonErrors.slice(2)},
+      // Security and data-quality activities (backend/app/security_activities.py, data_quality.py).
+      ...((): Record<string, Contract> => {
+        const secret = (key: string, label: string, help: string, when?: (config: any) => boolean): Field =>
+          ({...f(key, label, "text", `${help} Bind a protected environment property; inline values and Input mappings are rejected.`), propertyBrowse: true, secret: true, ...(when ? {when} : {})});
+        const pem = (key: string, label: string, help: string, when?: (config: any) => boolean): Field => ({...f(key, label, "text", help), propertyBrowse: true, ...(when ? {when} : {})});
+        const hmacJwt = (config: any) => String(config.jwtAlgorithm || "RS256").startsWith("HS");
+        const hmacSignature = (config: any) => String(config.signatureAlgorithm || "HMAC-SHA256").startsWith("HMAC");
+        const jwks = (config: any) => config.keySource === "jwks";
+        const configurationError = {type:"SECURITY_CONFIGURATION", description:"A key, algorithm or setting is missing, invalid, inline instead of property-bound, or does not match the selected algorithm."};
+        const keyId = (help: string) => f("keyId", "Key ID (kid)", "text", help);
+        const passphrase = (when?: (config: any) => boolean) => secret("privateKeyPassphrase", "Private key passphrase", "Optional passphrase for an encrypted PEM private key.", when);
+        const signatureAlgorithm = {...f("signatureAlgorithm", "Signature algorithm", "select", "HMAC uses a shared secret. RSA-PSS, ECDSA (DER signatures) and Ed25519 use PEM keys."), options:["HMAC-SHA256","HMAC-SHA512","RSA-PSS-SHA256","RSA-PSS-SHA512","ECDSA-SHA256","ECDSA-SHA384","Ed25519"]};
+        const signatureEncoding = {...f("signatureEncoding", "Signature encoding", "select", "Text encoding of the detached signature."), options:["base64","base64url","hex"]};
+        const signedContent = [d("payload", "Content to sign or verify", "any", false, "Text is signed as UTF-8. Objects and arrays are signed as canonical JSON with sorted keys and exact decimals. Defaults to the previous activity output."),
+          d("contentBase64", "Binary content (Base64)", "string", false, "Raw bytes to sign or verify instead of payload.")];
+        const signatureFacts = [d("algorithm", "Signature algorithm", "string", false, "Algorithm used for the signature."), d("keyId", "Key ID", "string", false, "Configured key identifier, for key selection by the receiver."),
+          d("contentType", "Signed content type", "string", false, "json, text or binary: how the content was canonicalized."), d("contentDigest", "Content digest", "string", false, "SHA-256 of the canonical bytes, for correlation. It is not a signature.")];
+        return {
+          jwt_sign: {
+            configuration: [{...f("jwtAlgorithm", "JWT algorithm", "select", "HS algorithms use a shared secret; RS, PS, ES and EdDSA use a PEM private key. The none algorithm is rejected."), options:["RS256","RS384","RS512","PS256","ES256","ES384","EdDSA","HS256","HS384","HS512"]},
+              secret("jwtSecret", "HMAC secret", "Shared secret of at least 32 bytes for HS256, 48 bytes for HS384 or 64 bytes for HS512.", hmacJwt),
+              secret("privateKey", "Private key (PEM)", "PEM private key matching the algorithm: RSA of 2048 bits or more, EC P-256/P-384, or Ed25519.", config => !hmacJwt(config)),
+              passphrase(config => !hmacJwt(config)), keyId("Optional kid header that tells verifiers which key to use."),
+              f("issuer", "Issuer (iss)", "text", "Optional iss claim."), f("subject", "Subject (sub)", "text", "Optional sub claim."), f("audience", "Audience (aud)", "text", "Optional aud claim. Map an array for several audiences."),
+              f("expiresInSeconds", "Lifetime (seconds)", "number", "Sets exp to now plus this many seconds. Defaults to 300; zero omits exp."),
+              f("notBeforeSeconds", "Not before offset (seconds)", "number", "Optional nbf offset from now. Blank omits nbf."),
+              f("includeIssuedAt", "Include issued-at (iat)", "boolean", "Adds iat. Enabled by default."),
+              f("generateJwtId", "Generate JWT ID (jti)", "boolean", "Adds a random jti when JWT ID is blank. Enabled by default."), f("jwtId", "JWT ID (jti)", "text", "Optional fixed jti claim.")],
+            input: [d("claims", "Custom claims", "object", false, "Additional claims. Registered claims set in Configuration take precedence."),
+              d("jwtHeaders", "Custom headers", "object", false, "Additional protected header parameters. alg and crit cannot be set.")],
+            output: [d("token", "Signed JWT", "string", false, "Compact JWS token. It contains no key material."), d("algorithm", "JWT algorithm", "string", false, "Algorithm in the token header."),
+              d("keyId", "Key ID", "string", false, "kid header value, when configured."), d("header", "Token header", "object", false, "Decoded protected header."),
+              d("claims", "Signed claims", "object", false, "Claims carried by the token."), d("expiresAt", "Expiry (epoch seconds)", "integer", false, "exp claim, when set.")],
+            errors: [configurationError],
+          },
+          jwt_verify: {
+            configuration: [{...f("allowedAlgorithms", "Allowed JWT algorithms", "text", "Required comma-separated list such as RS256 or HS256. Tokens with any other alg, including none, are rejected. Do not mix HS and public-key algorithms."), required:true},
+              {...f("keySource", "Key source", "select", "Static uses the configured secret or public key. JWKS discovers public keys by kid from an HTTPS URL."), options:["static","jwks"]},
+              secret("jwtSecret", "HMAC secret", "Shared secret for HS algorithms.", config => !jwks(config)),
+              pem("publicKey", "Public key or certificate (PEM)", "PEM public key or X.509 certificate for RS, PS, ES or EdDSA tokens.", config => !jwks(config)),
+              {...f("jwksUrl", "JWKS URL", "text", "HTTPS URL of the issuer key set. Tokens must carry a kid. Keys are cached and refreshed for unknown kids."), when: jwks},
+              {...f("jwksCaFile", "JWKS CA bundle (PEM)", "text", "Optional runtime path to extra trusted CA certificates for the JWKS host."), when: jwks},
+              {...f("jwksCacheSeconds", "JWKS cache (seconds)", "number", "How long fetched keys are reused. Defaults to 300."), when: jwks},
+              {...f("jwksRefreshSeconds", "JWKS refresh cooldown (seconds)", "number", "Minimum time between refreshes triggered by an unknown kid. Defaults to 10."), when: jwks},
+              f("audience", "Expected audience", "text", "Comma-separated accepted aud values. Tokens with an aud claim are rejected when this is blank."),
+              f("issuer", "Expected issuer", "text", "Required iss value. Blank skips the issuer check."),
+              f("leewaySeconds", "Clock leeway (seconds)", "number", "Tolerance for exp, nbf and iat checks, from 0 to 3600."),
+              f("requiredClaims", "Required claims", "text", "Comma-separated claims that must be present, such as sub,jti."),
+              f("requireExpiration", "Require expiry (exp)", "boolean", "Rejects tokens without exp. Enabled by default.")],
+            input: [d("token", "JWT", "string", false, "Compact JWT, optionally prefixed with Bearer. Defaults to the previous activity output.")],
+            output: [d("valid", "Token valid", "boolean", false, "Always true on success; failures raise a fault."), d("claims", "Verified claims", "object", false, "Token claims after signature and claim checks."),
+              d("header", "Token header", "object", false, "Decoded protected header."), d("algorithm", "JWT algorithm", "string", false, "Verified alg header."), d("keyId", "Key ID", "string", false, "kid header value."),
+              d("subject", "Subject", "string", false, "sub claim, when present."), d("expiresAt", "Expiry (epoch seconds)", "integer", false, "exp claim, when present.")],
+            errors: [{type:"JWT_INVALID", description:"The token is malformed, uses a disallowed algorithm, is not yet valid, or fails the audience, issuer or required-claim checks."},
+              {type:"JWT_EXPIRED", description:"The token exp time has passed, beyond the configured leeway."},
+              {type:"JWT_SIGNATURE", description:"The signature does not verify, or no JWKS key matches the token kid."},
+              {type:"JWT_KEY_UNAVAILABLE", description:"The JWKS URL could not be fetched or returned an unusable key set."}, configurationError],
+          },
+          encrypt_payload: {
+            configuration: [{...f("encryptionMode", "Encryption mode", "select", "AES-256-GCM uses a shared key. RSA-OAEP-256 wraps a random AES-256-GCM key for the recipient public key."), options:["AES-256-GCM","RSA-OAEP-256"]},
+              secret("encryptionSecret", "AES-256 key", "32-byte key encoded as Base64 or 64 hexadecimal characters.", config => (config.encryptionMode || "AES-256-GCM") === "AES-256-GCM"),
+              pem("recipientPublicKey", "Recipient public key (PEM)", "RSA public key or certificate of at least 2048 bits.", config => config.encryptionMode === "RSA-OAEP-256"),
+              keyId("Key identifier written to the envelope and authenticated with it."),
+              {...f("envelopeFormat", "Envelope format", "select", "json returns an object; base64 encodes that object; compact returns header.ek.iv.ciphertext text."), options:["json","base64","compact"]}],
+            input: [d("payload", "Content to encrypt", "any", false, "Text, JSON value or bytes. Defaults to the previous activity output."), d("contentBase64", "Binary content (Base64)", "string", false, "Raw bytes to encrypt instead of payload."),
+              d("aad", "Associated data", "string", false, "Optional authenticated context such as an order ID. Supply the same value to decrypt.")],
+            output: [d("envelope", "Encrypted envelope", "any", false, "Self-describing envelope with v, alg, kid, cty, iv and ct (and ek for RSA-OAEP)."),
+              d("algorithm", "Envelope algorithm", "string", false, "A256GCM or RSA-OAEP-256+A256GCM."), d("keyId", "Key ID", "string", false, "kid written to the envelope."),
+              d("contentType", "Plaintext type", "string", false, "json, text or binary, restored on decryption."), d("envelopeFormat", "Envelope format", "string", false, "Selected envelope encoding.")],
+            errors: [configurationError],
+          },
+          decrypt_payload: {
+            configuration: [secret("encryptionSecret", "AES-256 key", "Key for A256GCM envelopes: 32 bytes as Base64 or 64 hexadecimal characters."),
+              secret("privateKey", "Private key (PEM)", "RSA private key for RSA-OAEP-256 envelopes."), passphrase(),
+              keyId("Optional expected kid. A different envelope kid fails with DECRYPTION_FAILED.")],
+            input: [d("envelope", "Encrypted envelope", "any", false, "Envelope object, Base64 or compact text. Defaults to the previous activity output."),
+              d("aad", "Associated data", "string", false, "The associated data used at encryption, if any.")],
+            output: [d("payload", "Decrypted content", "any", false, "JSON values with exact decimals, or text. Absent for binary content."),
+              d("contentBase64", "Decrypted bytes (Base64)", "string", false, "Present only when binary content was encrypted."),
+              d("algorithm", "Envelope algorithm", "string", false, "Algorithm from the envelope."), d("keyId", "Key ID", "string", false, "kid from the envelope."),
+              d("contentType", "Plaintext type", "string", false, "json, text or binary.")],
+            errors: [{type:"DECRYPTION_FAILED", description:"Wrong key, wrong associated data, unexpected kid, or a modified or malformed envelope. No partial plaintext is returned."}, configurationError],
+          },
+          sign_payload: {
+            configuration: [signatureAlgorithm,
+              secret("signingSecret", "HMAC secret", "Shared secret of at least 32 bytes.", hmacSignature),
+              secret("privateKey", "Private key (PEM)", "PEM private key: RSA (2048 bits or more) for RSA-PSS, EC P-256/P-384 for ECDSA, or Ed25519.", config => !hmacSignature(config)),
+              passphrase(config => !hmacSignature(config)), keyId("Optional key identifier returned with the signature."), signatureEncoding],
+            input: signedContent,
+            output: [d("signature", "Detached signature", "string", false, "Signature in the selected encoding."), ...signatureFacts],
+            errors: [configurationError],
+          },
+          verify_signature: {
+            configuration: [signatureAlgorithm,
+              secret("signingSecret", "HMAC secret", "Shared secret used by the signer. Compared in constant time.", hmacSignature),
+              pem("publicKey", "Public key or certificate (PEM)", "Signer PEM public key or X.509 certificate.", config => !hmacSignature(config)),
+              keyId("Optional key identifier returned with the result."), signatureEncoding,
+              f("failOnInvalid", "Fault on invalid signature", "boolean", "Enabled by default. When disabled, an invalid signature returns valid=false.")],
+            input: [...signedContent, d("signature", "Detached signature", "string", true, "Signature to verify, in the selected encoding.")],
+            output: [d("valid", "Signature valid", "boolean", false, "True when the signature verifies."), d("payload", "Verified content", "any", false, "The content as supplied."), ...signatureFacts],
+            errors: [{type:"SIGNATURE_INVALID", description:"The signature does not match the content and key, or is not in the selected encoding."}, configurationError],
+          },
+          data_mask: {
+            configuration: [f("maskPaths", "Paths to mask", "textarea", "One path per line, such as $.customer.email, cards[*].number or **.ssn. A key also matches inside arrays."),
+              f("detectors", "Detectors", "text", "Comma-separated: email, phone, card (Luhn-checked), iban (checksum), ssn, ip. Detectors scan text values."),
+              {...f("maskMode", "Mask mode", "select", "mask keeps the last characters, redact replaces, remove drops the field, hash is salted SHA-256 and tokenize is a deterministic HMAC token."), options:["mask","redact","remove","hash","tokenize"]},
+              {...f("keepLast", "Keep last characters", "number", "Letters and digits left visible in mask mode. Defaults to 4."), when: (config: any) => (config.maskMode || "mask") === "mask"},
+              {...f("maskCharacter", "Mask character", "text", "Single replacement character. Defaults to *."), when: (config: any) => (config.maskMode || "mask") === "mask"},
+              {...f("redactionText", "Redaction text", "text", "Replacement text in redact mode. Defaults to [REDACTED]."), when: (config: any) => config.maskMode === "redact"},
+              secret("maskSecret", "Hash salt or token key", "Secret of at least 16 bytes for hash and tokenize modes.", (config: any) => ["hash","tokenize"].includes(config.maskMode)),
+              {...f("tokenPrefix", "Token prefix", "text", "Prefix for tokenize output. Defaults to tok_."), when: (config: any) => config.maskMode === "tokenize"}],
+            input: [d("payload", "Payload to mask", "any", false, "JSON value or text. Defaults to the previous activity output. The input is never modified.")],
+            output: [d("payload", "Masked payload", "any", false, "Copy of the payload with masked values. Numbers outside masked paths, including exact decimals, are unchanged."),
+              d("report", "Masking report", "object", false, "Counts only. It never contains original values."), d("report.total", "Values masked", "integer", false, "Total masked values and matches."),
+              d("report.byDetector", "Counts per detector", "object", false, "Matches per detector, with path for path targets."), d("report.removedFields", "Removed fields", "integer", false, "Fields dropped in remove mode."),
+              d("report.mode", "Mask mode", "string", false, "Mode that was applied.")],
+            errors: [{type:"DATA_MASK_CONFIGURATION", description:"A path, detector, mode or secret is invalid, or the payload exceeds the size or nesting limit."}],
+          },
+          validate_document: {
+            configuration: [{...f("documentType", "Document type", "select", "auto detects XML text or an XSD; otherwise JSON."), options:["auto","json","xml"]},
+              f("schemaText", "Inline schema", "textarea", "JSON Schema or XSD used when no project schema is selected. Leave blank to run only business rules."),
+              f("rules", "Business rules (JSON)", "textarea", "Array of rules for JSON documents: required, pattern, range (min/max), allowed (values) and compare (operator, otherPath). Each has a path and optional message."),
+              {...f("validationMode", "Validation mode", "select", "fail raises VALIDATION with every error in details. report returns valid and errors with the unchanged payload."), options:["fail","report"]},
+              f("maxErrors", "Maximum errors", "number", "Errors collected before stopping, from 1 to 1000. Defaults to 100.")],
+            input: [d("document", "Document", "any", false, "JSON value, JSON text or XML text. Defaults to the previous activity output.")],
+            output: [d("valid", "Document valid", "boolean", false, "True when no schema or rule errors were found."), d("errors", "Validation errors", "object[]", false, "Every error found, up to Maximum errors."),
+              d("errors.path", "Error path", "string", false, "JSON path such as $.items[0].qty, or the XML element path."), d("errors.message", "Error message", "string", false, "What failed."),
+              d("errors.rule", "Failed rule", "string", false, "schema, xsd, xml, json, required, pattern, range, allowed or compare."),
+              d("errorCount", "Error count", "integer", false, "Number of returned errors."), d("truncated", "More errors exist", "boolean", false, "True when Maximum errors was reached."),
+              d("documentType", "Document type", "string", false, "json or xml, as validated."), d("payload", "Unchanged payload", "any", false, "The document as supplied, for the next activity.")],
+            errors: [{type:"VALIDATION", description:"In fail mode, the document broke the schema or a business rule. details.errors lists every error with its path."},
+              {type:"VALIDATION_CONFIGURATION", description:"The schema, project schema reference or rules are missing or invalid."}],
+          },
+        };
+      })(),
       s3_list: {configuration:[awsRegion,bucket,f("limit", "Objects per page", "number")], input:[d("prefix", "Key prefix"),d("continuationToken", "Continuation token")], output:[d("objects", "Objects", "array"),d("continuationToken", "Next continuation token")], errors:cloudErrors},
       s3_get: {configuration:[awsRegion,bucket,f("maxBytes", "Maximum object bytes", "number")], input:[d("objectKey", "Object key")], output:[d("key", "Object key"),d("contentBase64", "Content (Base64)"),d("contentType", "Content type"),d("size", "Object bytes", "integer"),d("etag", "ETag")], errors:cloudErrors},
       s3_put: {configuration:[awsRegion,bucket,f("maxBytes", "Maximum object bytes", "number"),f("ifAbsent", "Write only if the key does not exist", "boolean")], input:[d("objectKey", "Object key"),d("payload", "Object content", "any"),d("contentBase64", "Binary content (Base64)"),d("contentType", "Content type")], output:[d("key", "Object key"),d("etag", "ETag"),d("versionId", "Version ID")], errors:cloudErrors},
@@ -1824,6 +2155,62 @@ export function activityContract(n: any): Contract {
       s3_event: {configuration:[awsRegion,queue,visibility,interval,f("waitSeconds", "Long poll wait (seconds)", "number")], input:[], output:[...sqsFields,d("records", "S3 change records", "array")], errors:cloudErrors},
       cdc_receive: {configuration:[channel,visibility,interval], input:[], output:[d("received", "Change available", "boolean"),d("changeId", "Change ID", "integer"),d("table", "Source table"),d("operation", "Database operation"),d("before", "Previous row", "object"),d("after", "New row", "object"),d("leaseToken", "Receipt token")], errors:cloudErrors},
       cdc_ack: {configuration:[channel], input:[d("changeId", "Change ID", "integer"),d("leaseToken", "Receipt token")], output:[d("acknowledged", "Acknowledged", "boolean")], errors:cloudErrors},
+      email_send: {configuration:[mailConnection("smtp", "SMTP connection"), f("from", "From address", "text", "Sender address. Leave blank to use the connection's default sender."),
+          f("subject", "Subject", "text", "Single-line subject. Unicode is encoded automatically."), f("textBody", "Plain-text body", "textarea", "Plain-text content. Combine with the HTML body to send both alternatives."),
+          f("htmlBody", "HTML body", "textarea", "HTML content. Sent as an alternative to the plain-text body when both are set."), ...mailLimits, timeoutSeconds],
+        input:[d("to", "To recipients", "any", false, "One address, a comma-separated list, an array of addresses, or {name, address} objects."),
+          d("cc", "Cc recipients", "any", false, "Same formats as To."), d("bcc", "Bcc recipients", "any", false, "Delivered but never written to the message headers."),
+          d("replyTo", "Reply-To addresses", "any", false, "Same formats as To."),
+          d("attachments", "Attachments", "array", false, "Each attachment has a name, optional contentType and exactly one of contentBase64 or filePath."),
+          d("attachments.name", "Attachment file name"), d("attachments.contentType", "Attachment content type"),
+          d("attachments.contentBase64", "Attachment content (Base64)", "base64"), d("attachments.filePath", "Attachment file path"),
+          d("headers", "Custom headers", "object", false, "Extra name/value headers such as X-Correlation-ID. Structural headers such as From, To and Content-Type are reserved.")],
+        output:[d("messageId", "Message-ID"), d("accepted", "Accepted recipients", "array"), d("rejected", "Rejected recipients", "array"),
+          d("rejected.address", "Rejected address"), d("rejected.code", "SMTP reply code", "integer"), d("rejected.message", "SMTP reply text"),
+          d("recipientCount", "Recipients submitted", "integer"), d("sizeBytes", "Message bytes", "integer")],
+        errors:[mailInvalid, mailAuth, {type:"EMAIL_SEND", description:"The SMTP server could not be reached, TLS failed, the sender or every recipient was refused, or the message was not accepted. The code is the SMTP reply or TIMEOUT, TLS, TLS_VERIFICATION, CONNECTION or RECIPIENTS_REFUSED."}]},
+      email_receive: {configuration:[mailConnection("imap", "IMAP connection"), f("mailbox", "Mailbox", "text", "Mailbox to read. Defaults to INBOX."),
+          f("unseenOnly", "Unread messages only", "boolean", "Search only messages without the \\Seen flag."), f("fromFilter", "From contains", "text", "Optional sender text to match."),
+          f("subjectFilter", "Subject contains", "text", "Optional subject text to match."), f("since", "Received since (YYYY-MM-DD)", "text", "Optional earliest internal date."),
+          f("maxMessages", "Maximum messages", "number", "Oldest matching messages first, from 1 to 500. Defaults to 10."),
+          {...f("postAction", "After reading", "select", "mark_seen flags each returned message as read; none leaves the mailbox unchanged; move and delete act only on returned messages."), options:["mark_seen", "none", "move", "delete"]},
+          {...f("moveToMailbox", "Move to mailbox", "text", "Destination mailbox for the move action."), when:(config: any) => config.postAction === "move"},
+          ...mailLimits, f("includeAttachmentContent", "Include attachment content", "boolean", "Clear to return attachment metadata without Base64 content."), timeoutSeconds],
+        input:[], output:[d("mailbox", "Mailbox"), d("count", "Messages returned", "integer"), d("available", "Matching messages", "integer"), d("messages", "Messages", "array"),
+          ...emailFields("messages."), d("messages.uid", "IMAP UID"), d("messages.postAction", "Action applied"),
+          d("skipped", "Skipped messages", "array"), d("skipped.uid", "Skipped IMAP UID"), d("skipped.sizeBytes", "Skipped message bytes", "integer"), d("skipped.reason", "Reason skipped")],
+        errors:[mailInvalid, mailAuth, {type:"EMAIL_RECEIVE", description:"The IMAP server could not be reached, TLS failed, or the mailbox, search, fetch or post-action command failed."}]},
+      email_parse: {configuration:[...mailLimits, f("includeAttachmentContent", "Include attachment content", "boolean", "Clear to return attachment metadata without Base64 content.")],
+        input:[d("payload", "Message (.eml text)", "string", false, "Raw RFC 5322 / MIME message text. If not mapped, the previous output is used."),
+          d("contentBase64", "Message bytes (Base64)", "base64", false, "Raw .eml bytes, for example from Read File or S3 Read Object. Takes precedence over payload.")],
+        output:emailFields(""), errors:[{type:"VALIDATION", description:"The content is empty, not a message, not valid Base64, too large or has too many MIME parts."}]},
+      graphql_invoke: {configuration:[{...f("resourceId", "HTTP client connection", "resource", "Optional shared HTTP client connection for the base URL, authentication, TLS, proxy, retries and redirects."), resourceType:"http"},
+          f("url", "Endpoint URL or path", "text", "Absolute GraphQL endpoint URL, or a path such as /graphql relative to the connection's base URL."),
+          {...f("query", "Query or mutation", "textarea", "GraphQL document sent as the query member of the request body."), required:true},
+          f("operationName", "Operation name", "text", "Selects one operation when the document defines several."),
+          f("allowPartialData", "Return partial data with errors", "boolean", "When the response has both data and errors, return them instead of raising GRAPHQL_ERROR.")],
+        input:[d("variables", "Variables", "object", false, "JSON object of GraphQL variables."), d("headers", "Request headers", "object", false, "Extra HTTP headers. Content-Type and Accept are set by the activity.")],
+        output:[d("data", "Response data", "any"), d("errors", "GraphQL errors", "array"), d("errors.message", "Error message"), d("errors.path", "Error path", "array"),
+          d("errors.extensions", "Error extensions", "object"), d("hasErrors", "Errors returned", "boolean"), d("extensions", "Response extensions", "object"), d("statusCode", "HTTP status", "integer")],
+        errors:graphqlErrors},
+      ldap_search: {configuration:[directoryConnection, f("baseDn", "Search base DN", "text", "Defaults to the connection's base DN."),
+          f("filter", "Filter", "text", "LDAP filter such as (&(objectClass=user)(sAMAccountName={account})). Each {name} is replaced by the escaped Filter parameter value."),
+          {...f("scope", "Scope", "select", "subtree searches below the base, one searches direct children, base reads only the base entry."), options:["subtree", "one", "base"]},
+          f("attributes", "Attributes", "text", "Comma-separated attribute names. Blank returns all user attributes."),
+          f("sizeLimit", "Maximum entries", "number", "Entries returned at most, from 1 to 100000. Defaults to 1000. truncated is true when more exist."),
+          f("pageSize", "Page size (0 = no paging)", "number", "Uses the simple paged results control for large directories such as Active Directory."),
+          f("timeLimitSeconds", "Server time limit (seconds)", "number", "Zero leaves the limit to the server."), timeoutSeconds],
+        input:[d("filterParameters", "Filter parameters", "object", false, "Values for {name} placeholders. Each value is escaped, so it cannot change the filter.")],
+        output:[d("entries", "Entries", "array"), d("entries.dn", "Entry DN"), d("entries.attributes", "Entry attributes (lists of values)", "object"),
+          d("count", "Entries returned", "integer"), d("truncated", "More entries exist", "boolean"), d("pages", "Pages read", "integer"), d("baseDn", "Search base DN"), d("filter", "Filter sent")],
+        errors:ldapErrors},
+      ldap_modify: {configuration:[directoryConnection, {...f("changeType", "Change", "select", "modify changes attribute values, add creates an entry, delete removes an entry."), options:["modify", "add", "delete"]}, timeoutSeconds],
+        input:[d("dn", "Entry DN", "string", true, "Distinguished name of the entry to change."),
+          d("attributes", "Attributes for add", "object", false, "Attribute name to value or list of values. Include objectClass. Use {\"base64\": \"...\"} for binary values."),
+          d("changes", "Attribute changes", "array", false, "Changes for modify. Each has attribute, action (replace, add or delete) and values."),
+          d("changes.attribute", "Attribute name"), d("changes.action", "Change action"), d("changes.values", "Values", "array")],
+        output:[d("dn", "Entry DN"), d("changeType", "Change applied"), d("success", "Succeeded", "boolean"), d("resultCode", "LDAP result code", "integer"), d("description", "LDAP result")],
+        errors:ldapErrors},
       empty: { configuration: [], input: [], output: [d("payload", "Unchanged payload", "object")], errors: [] },
       assign: { configuration: [f("variable", "Variable", "taskVariable", "Select a Task Variable or a local variable in an enclosing group.")], input: [d("value", "Assigned value", "any", true)], output: [d("name", "Variable name"), d("value", "Assigned value", "any")], errors: commonErrors.slice(2) },
       get_process_variable: { configuration: [f("variable", "Variable", "taskVariable", "Select a variable in the activity’s current scope.")], input: [d("default", "Default value", "any")], output: [d("name", "Variable name"), d("value", "Variable value", "any")], errors: commonErrors.slice(2) },
@@ -2162,15 +2549,99 @@ function resolvedActivityContract(node: any, task: any, tasks: any[], schemas: a
   return contract;
 }
 
+// Build Catch creates Catches that compare the fault type exactly. Several
+// documented contract names differ from what the runtime raises (File, FTP and
+// SFTP raise Python class names; DataCompose raises generic Python errors;
+// Snowflake reports its JDBC number as the fault code). Offer the names a
+// Catch can actually match. Keys are "type" or "type:operation".
+const runtimeFaultCatalog: Record<string, {drop?: string[]; add?: string[]; only?: string[]}> = {
+  // Listener starters validate requests before a job starts; no Catch sees those faults.
+  "http_listener": {only: []}, "rest:receiver": {only: []}, "soap:service": {only: []},
+  file: {drop: ["FILE_NOT_FOUND", "FILE_IO", "PERMISSION"], add: ["FileNotFoundError", "FileExistsError", "PermissionError", "OSError", "ValueError"]},
+  "file:path_parts": {only: []},
+  ftp: {only: ["TimeoutError", "ConnectionRefusedError", "error_perm", "error_temp", "FileExistsError", "ValueError"]},
+  sftp: {only: ["TimeoutError", "ConnectionRefusedError", "AuthenticationException", "SSHException", "NoValidConnectionsError",
+    "FileNotFoundError", "PermissionError", "FileExistsError", "ValueError"]},
+  "soap:request_reply": {only: ["SOAP_FAULT", "HTTP_CONNECTIVITY", "HTTP_TIMEOUT", "HTTP_CLIENT_ERROR", "HTTP_SERVER_ERROR", "HTTP_CONFIGURATION"]},
+  mapper: {only: ["ValueError", "ValidationException", "MappingExecutionLimit"]},
+  log: {only: []},
+  // SAP raises the SAP_* types documented per operation; listener faults occur before a job starts.
+  "sap:idoc_listener": {only: []}, "sap:rfc_bapi_listener": {only: []},
+  jdbc: {drop: ["InvalidSQLTypeException", "InvalidTimeZoneException", "LoginTimedOutException"], add: ["JDBCConnectionException"]},
+  jms: {drop: ["ActivityTimedOutException", "JMSInvalidInputException", "JMSSessionCreateException"]},
+  ems: {drop: ["ActivityTimedOutException", "JMSInvalidInputException", "JMSSessionCreateException"]},
+  // Email, GraphQL, LDAP and Excel write raise exactly these types (email_connectors.py, graphql_connector.py, directory_connectors.py).
+  "basic:email_send": {only: ["VALIDATION", "EMAIL_AUTHENTICATION", "EMAIL_SEND"]},
+  "basic:email_receive": {only: ["VALIDATION", "EMAIL_AUTHENTICATION", "EMAIL_RECEIVE"]},
+  "basic:email_parse": {only: ["VALIDATION"]},
+  "basic:graphql_invoke": {only: ["VALIDATION", "GRAPHQL_ERROR", "HTTP_CONFIGURATION", "HTTP_CONNECTIVITY", "HTTP_TIMEOUT", "HTTP_CLIENT_ERROR", "HTTP_SERVER_ERROR", "HTTP_BAD_RESPONSE", "HTTP_CIRCUIT_OPEN"]},
+  "basic:ldap_search": {only: ["VALIDATION", "LDAP_AUTHENTICATION", "LDAP_ERROR"]},
+  "basic:ldap_modify": {only: ["VALIDATION", "LDAP_AUTHENTICATION", "LDAP_ERROR"]},
+  "excel:write": {only: ["EXCEL_WRITE"]},
+};
+// Never raised under these names: retries re-raise the last fault, and
+// connection failures use each activity's documented connection fault.
+const unraisedFaultNames = new Set(["CONNECTIVITY", "RETRY_EXHAUSTED"]);
+
+export function runtimeActivityFaults(activity: any, documented: string[]): string[] {
+  const operation = String(activity?.config?.operation || "");
+  const rule = runtimeFaultCatalog[`${activity?.type}:${operation}`] ?? runtimeFaultCatalog[activity?.type];
+  let names = rule?.only ?? documented.filter(name => !unraisedFaultNames.has(name) && !rule?.drop?.includes(name));
+  if (rule?.add && !rule.only) names = [...names, ...rule.add];
+  if (activity?.type === "file" && operation === "checksum" && !names.includes("FileChecksumMismatchError")) names = [...names, "FileChecksumMismatchError"];
+  // Snowflake raises SNOWFLAKE_DATABASE_JDBC with the numbered JDBC error as its code.
+  names = names.map(name => /^SNOWFLAKE_DATABASE_JDBC-\d+$/.test(name) ? "SNOWFLAKE_DATABASE_JDBC" : name);
+  return [...new Set(names)];
+}
+
+/** Resolve a Call Sub Task reference as the runtime does: exact ID, then name or package path. */
+export function calledSubtaskFor(tasks: any[], reference: unknown): any {
+  const value = String(reference ?? "").trim();
+  if (!value) return undefined;
+  const subtasks = tasks.filter(candidate => (candidate?.kind ?? "subtask") === "subtask");
+  const exact = subtasks.find(candidate => candidate.id === value);
+  if (exact) return exact;
+  const key = (text: string) => text.split("/").map(part => part.normalize("NFKC").trim().split(/\s+/).join("-").toLowerCase()).join("/");
+  const qualified = value.includes("/");
+  const matches = subtasks.filter(candidate => key(qualified ? `${candidate.package_path || "Default"}/${candidate.name}` : String(candidate.name ?? "")) === key(value));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+type TaskExceptionAnalysis = { options: string[]; evidence: Map<string, Set<string>> };
+// Results are cached per immutable task, task list and schema list, so the
+// Build Catch dialog and its callers do not repeat the contract analysis.
+const taskExceptionCache = new WeakMap<object, WeakMap<object, WeakMap<object, TaskExceptionAnalysis>>>();
+const emptyCacheKey = {};
+
 export function possibleTaskExceptions(task: any, tasks: any[] = [], schemas: any[] = [], evidence = new Map<string, Set<string>>()): string[] {
+  const cacheable = !!task && typeof task === "object";
+  const byTasks = cacheable ? taskExceptionCache.get(task) : undefined;
+  const cached = byTasks?.get(tasks || emptyCacheKey)?.get(schemas || emptyCacheKey);
+  const analysis = cached ?? analyseTaskExceptions(task, tasks || [], schemas || []);
+  if (!cached && cacheable) {
+    const tasksMap = byTasks ?? new WeakMap();
+    const schemaMap = tasksMap.get(tasks || emptyCacheKey) ?? new WeakMap();
+    schemaMap.set(schemas || emptyCacheKey, analysis);
+    tasksMap.set(tasks || emptyCacheKey, schemaMap);
+    taskExceptionCache.set(task, tasksMap);
+  }
+  for (const [type, sites] of analysis.evidence) evidence.set(type, new Set([...(evidence.get(type) ?? []), ...sites]));
+  return [...analysis.options];
+}
+
+function analyseTaskExceptions(task: any, tasks: any[], schemas: any[]): TaskExceptionAnalysis {
   const values = new Set<string>(["RUNTIME"]), visited = new Set<any>();
+  const evidence = new Map<string, Set<string>>();
   const priorities = new Map<string, number>();
+  const network = ['http','rest','soap','jdbc','ftp','sftp','amqp','kafka','pubsub','ems','jms','sap','snowflake'];
   const visit = (current: any) => {
     if (!current || visited.has(current)) return;
     visited.add(current);
     for (const activity of current.activities || []) {
       if (activity.type === "catch" || activity.config?.generatedByCatchAI) continue;
       const record = (type: string, weight: number) => {
+        // A dynamic type such as ${vars.kind} is only known at runtime; a literal Catch cannot match it.
+        if (!type || type.includes("${")) return;
         values.add(type);
         const sites = evidence.get(type) ?? new Set<string>();
         sites.add(`${current.name || current.id} / ${activity.name || activity.id}`);
@@ -2178,19 +2649,15 @@ export function possibleTaskExceptions(task: any, tasks: any[] = [], schemas: an
         priorities.set(type, Math.max(priorities.get(type) || 0, weight));
       };
       if (activity.type === "throw") record(String(activity.config?.errorType || "UserDefinedException"), 9);
-      else resolvedActivityContract(activity, current, tasks, schemas).errors.forEach(error => {
-        if (activity.config?.operation === 'parse' && /_RENDER$/.test(error.type)) return;
-        if (activity.config?.operation === 'render' && /_PARSE$/.test(error.type)) return;
-        const retry = activity.config?.advanced?.retryEnabled === true;
-        const network = ['http','rest','soap','jdbc','ftp','sftp','amqp','kafka','pubsub','ems','jms','sap','snowflake'].includes(activity.type);
-        const frequent = /timeout|connectivity|connection/i.test(error.type) && network ||
-          /parse|validation|mapping/i.test(error.type) && ['mapper','xml','json','avro','flat'].includes(activity.type);
-        record(error.type, frequent ? 6 : error.type === 'RETRY_EXHAUSTED' ? (retry ? 5 : 0) :
-          error.type === 'TASK_NOT_FOUND' ? 0 : 2);
-      });
-      if (['http','rest','soap','jdbc','ftp','sftp','amqp','kafka','pubsub','ems','jms','sap','snowflake'].includes(activity.type)) {
-        record('TimeoutError', 6);
-        record('ConnectionError', 6);
+      else {
+        const documented = resolvedActivityContract(activity, current, tasks, schemas).errors.map(error => error.type)
+          .filter(type => !(activity.config?.operation === 'parse' && /_RENDER$/.test(type)) &&
+            !(activity.config?.operation === 'render' && /_PARSE$/.test(type)));
+        runtimeActivityFaults(activity, documented).forEach(type => {
+          const frequent = /timeout|connectivity|connection|connectionrefused/i.test(type) && network.includes(activity.type) ||
+            /parse|validation|mapping|valueerror/i.test(type) && ['mapper','xml','json','avro','flat'].includes(activity.type);
+          record(type, frequent ? 6 : type === 'TASK_NOT_FOUND' ? 0 : 2);
+        });
       }
       if (activity.config?.advanced?.circuitEnabled === true) {
         record("CircuitOpen", 4);
@@ -2199,14 +2666,18 @@ export function possibleTaskExceptions(task: any, tasks: any[] = [], schemas: an
       if (activity.type === "call_task") {
         const dynamic = String(activity.config?.dynamicTaskId || "").trim();
         const target = dynamic && !dynamic.includes("${") ? dynamic : activity.config?.taskId;
-        const called = target ? tasks.find(candidate => [candidate.id,candidate.name].some(value => String(value).toLowerCase() === String(target).toLowerCase())) : null;
-        visit(called);
+        const called = calledSubtaskFor(tasks, target);
+        const spawned = activity.config?.spawn === true || String(activity.config?.spawn).toLowerCase() === "true";
+        const protectedLibrary = called?.library_origin && called.library_origin.alias !== current.library_origin?.alias;
+        // A spawned child runs detached, and a protected library task reports only LibraryTaskException.
+        if (protectedLibrary && !spawned) record("LibraryTaskException", 4);
+        else if (!spawned) visit(called);
       }
     }
   };
   visit(task);
   const score = (type: string) => (priorities.get(type) ?? -1) + Math.min(4, evidence.get(type)?.size ?? 0);
-  return [...values].filter(Boolean).sort((left,right) => score(right) - score(left) || left.localeCompare(right));
+  return { options: [...values].sort((left,right) => score(right) - score(left) || left.localeCompare(right)), evidence };
 }
 
 function runtimeMappableInputs(node: any, contract: Contract): DataField[] {
@@ -2216,7 +2687,7 @@ function runtimeMappableInputs(node: any, contract: Contract): DataField[] {
   const existing = new Set(contract.input.map((field) => field.key));
   const inferred = (field: Field) => field.type === "number" ? "number" : field.type === "boolean" ? "boolean" : "string";
   const dynamic = contract.configuration
-    .filter((field) => !existing.has(field.key) && !["resource", "task", "taskVariable", "idoc", "snowflake_entity"].includes(field.type || "text"))
+    .filter((field) => !existing.has(field.key) && !field.secret && !["resource", "task", "taskVariable", "idoc", "snowflake_entity"].includes(field.type || "text"))
     .map((field) => d(field.key, field.label, inferred(field), !!field.required, field.help));
   const configuredJdbcParameters = Array.isArray(node.config?.preparedParameters) ? node.config.preparedParameters : [];
   const jdbcParameters = node.type === "jdbc"
@@ -2256,81 +2727,9 @@ function formatInputMappings(config: any, contract: Contract) {
   return { values, legacy };
 }
 
-const activityDocumentation: Record<string, { summary: string; behavior: string }> = {
-  http_listener: {
-    summary: "Starts a Starter Task when an inbound HTTP request matches its configured method and path.",
-    behavior: "Choose the server connection, methods, route, content types, and schema references when creating the task. Setup adds HTTP Send Response for the reply. Run or Debug shows the live endpoint, Swagger link, and Postman download when API documentation is enabled. JSON request fields appear under body. Parsed XSD fields appear under xmlBody, with the original XML under body.",
-  },
-  http: { summary: "Sends an outbound HTTP request and exposes the response to downstream activities.", behavior: "Select a shared HTTP client connection. In Input → RestInputRequest, map the URI, method, body, and query parameters under Config. Choose CustomHeaders → Add header to map each name/value pair independently, or use For Each for a collection. Set Content-Type and Accept under Headers." },
-  sse_read: { summary: "Reads a bounded batch from a Server-Sent Events endpoint.", behavior: "Map an HTTP or HTTPS URL, maximum events and optional Last-Event-ID. The activity sends Accept: text/event-stream and closes after the requested event count, end of stream or timeout." },
-  websocket_exchange: { summary: "Exchanges messages with a WebSocket server.", behavior: "Map a ws or wss URL, an optional outbound message and the maximum replies. Received binary messages are base64. The activity closes its connection when it finishes." },
-  write_precondition: { summary: "Evaluates request validators before a write.", behavior: "Map inbound request headers and the current ETag, Last-Modified and existence. Branch on allowed, send 412 or 428 on rejection, and guard the actual write atomically in the datastore." },
-  http_response: { summary: "Completes the active inbound HTTP exchange.", behavior: "Place HTTP Send Response on the same execution path as the listener or receiver. In Input, optional HTTPHeaders contains Content-Type, complex StatusLine and repeating Cookies. Map StatusLine.httpVersion, StatusLine.statusCode and StatusLine.reasonPhrase independently. Native HTTP/1 listeners send the mapped version (1.0 or 1.1) and custom reason phrase, including an empty phrase. HTTP/1.0 responses use Content-Length and close the connection. HTTP/2 and HTTP/3 require a matching negotiated version and no nonempty reason phrase; unsupported overrides fail before sending headers. HTTP/1 fallback on an HTTP/2 or HTTP/3 listener does not support custom reason phrases. Unmapped fields use existing defaults, and existing full status-line strings still work. Mapped settings remain visible in statusLine execution output. DynamicHTTPHeaders contains repeating Headers with headerName and headerValue. Dynamic headers override standard/legacy headers; duplicate names remain separate header lines, including Set-Cookie. Legacy statusCode, contentType and headers mappings still work. If the endpoint declares a response schema, its fields are available for body mapping. An explicit Content-Type must be offered by the endpoint and acceptable to the caller." },
-  rest_receiver: { summary: "Starts a task for a matching REST method and route.", behavior: "In Request parameters, declare URI path placeholders, query values, and custom headers. Select a type and mark required entries. Invalid or missing required values return HTTP 400. Output provides pathParameters, query, headers with lowercase names, and body or xmlBody. Use HTTP Send Response to reply. Run or Debug exposes the live endpoint and, when enabled, Swagger and Postman." },
-  rest_invoke: { summary: "Calls a remote REST API through a shared HTTP client connection.", behavior: "In Input → RestInputRequest.Config, map the URI and query parameters, request body, and optional OpenAPI contract and operation ID. Use CustomHeaders → Add header for repeating name/value pairs, or use For Each for a collection. RestOutputResponse exposes the status, headers, and body." },
-  soap: { summary: "Hosts a SOAP service or invokes a request/reply web service.", behavior: "Service mode publishes the configured contract and begins the task for a matching SOAP request. Request/reply mode uses the selected HTTP connection and WSDL metadata for outbound invocation." },
-  file: { summary: "Performs the selected filesystem operation.", behavior: "File paths and operation-specific values accept constants, property expressions, or mappings from earlier execution-path outputs. Runtime output contains operation-specific metadata and content." },
-  ftp: { summary: "Performs the selected FTP operation through a shared FTP connection.", behavior: "Connection defaults come from the resource; paths, names, content, and transfer settings may be mapped dynamically for each invocation." },
-  sftp: { summary: "Performs the selected secure file-transfer operation.", behavior: "Authentication and host-key policy come from the SFTP shared connection. Operation inputs remain dynamically mappable at runtime." },
-  jdbc: { summary: "Executes a JDBC Query, Update, Call Procedure, or SQL Direct contract.", behavior: "The JDBC designer runs and fetches SQL metadata, derives prepared parameters and result fields, supports dynamic SQL overrides, batching, subsets, NULL handling, maximum rows, transaction overrides, and database-specific drivers." },
-  snowflake: { summary: "Runs Snowflake Insert, Query, Update, Delete, or staged Bulk Load operations.", behavior: "The Snowflake JDBC shared connection supplies authentication, warehouse, database, schema, pooling, and downloaded table/view metadata. Activity inputs and outputs use MINA's schema-aware Snowflake contracts." },
-  amqp: { summary: "Sends, receives, gets, or dead-letters AMQP messages.", behavior: "The shared connection supports RabbitMQ AMQP 0.9.1/1.0 and AMQP 1.0 broker profiles. Destinations, subscriptions, typed messages, properties, settlement handles, recovery, SSL, sessions, and Azure dead-letter behavior are configured in MINA." },
-  excel: { summary: "Reads an Excel workbook and publishes every selected worksheet as nested JSON.", behavior: "Leave Worksheet blank to read every tab. The configured header row becomes field names; dotted headers such as customer.address.city create nested objects. Formula cells can return their cached calculated values." },
-  basic: { summary: "Executes the selected general-purpose activity.", behavior: "External Command runs an executable without a shell, accepts stdin/environment/working-directory overrides, can capture or persist stdout and stderr, applies configured line splitting, and publishes the process return code." },
-  pack_zip_payload: { summary: "Packages named files into a ZIP payload.", behavior: "Map Archive entries as a collection or add one mapping per file. Give each entry a relative path and map either UTF-8 text or Base64 bytes. Send or save the Base64 ZIP output using the next activity." },
-  unpack_zip_payload: { summary: "Reads the files inside a ZIP payload.", behavior: "Map the Base64 ZIP bytes from a file, web request, or message. The activity returns repeating entries with paths, byte counts, and Base64 content. Use For Each to process the returned files. Nothing is extracted to disk." },
-  ems: { summary: "Sends, receives, browses, or acknowledges EMS messages.", behavior: "Destination, delivery, selector, acknowledgement, and message properties follow the selected EMS operation. Client acknowledgement handles can be passed to Confirm Message." },
-  kafka: { summary: "Produces, receives, or commits Apache Kafka records.", behavior: "Broker security comes from the shared Kafka connection. Topic, key, headers, value, partitions, offsets, and acknowledgement handles are available for hierarchical mapping." },
-  pubsub: { summary: "Publishes, receives, or acknowledges Google Cloud Pub/Sub messages.", behavior: "Project and credential defaults come from the shared connection. Message data, attributes, ordering keys, and acknowledgement handles remain available on the execution path." },
-  sap: { summary: "Executes the selected SAP ECC operation.", behavior: "The shared SAP connection supplies system and authentication settings. IDoc metadata selected from SAP defines listener, parser, renderer, and sender structures." },
-  mapper: { summary: "Maps execution-path data into a selected target schema.", behavior: "In Input, drop a repeating complex source onto a repeating complex target. Copy-Of copies the whole collection and hides child bindings. For-Each creates editable child bindings for matching names; SmartMap also matches names that differ by underscores or hyphens. The loop shows the collection expression once and child expressions relative to the current item. Run Map & Test to check the output." },
-  transform: { summary: "Legacy DataCompose activity retained for project compatibility.", behavior: "Existing Transform nodes continue to execute with DataCompose behavior. New projects should use DataCompose for visual/XPath mappings or Transform for scripts." },
-  ai_transform: { summary: "Legacy AI Mapping activity retained for project compatibility.", behavior: "Existing AI Transform nodes continue to use the consolidated DataCompose and its AI recommendation/review workflow." },
-  script_transform: { summary: "Transforms payloads with MINA's embedded transform language.", behavior: "Supports configured script libraries, atomic payload/attribute/variable outputs, visual/script expression synchronization, JSON Schema/XSD contracts and bounded JSON/JSONL/XML/CSV file streaming. Each output reads the original message snapshot. Streaming returns file metadata and validates each record. Map & Test uses the same contracts and engine as Run, Debug and Python exports. See Help for supported module exports and syntax limits." },
-  call_task: { summary: "Invokes a reusable Sub Task and waits for its result.", behavior: "Mapped values become the Sub Task Start input. Dynamic Sub Task ID/name is resolved per invocation; the selected Sub Task is its design-time schema and runtime fallback. The Sub Task End output returns to this activity." },
-  confirm: { summary: "Acknowledges one or more client-managed messages.", behavior: "Map the acknowledgement handle emitted by an EMS, Kafka, Pub/Sub, or compatible future receiver. The runtime dispatches confirmation to the originating connector." },
-  start: { summary: "Defines the task input boundary.", behavior: "For Sub Tasks, the Start schema is the callable input contract. Starter Tasks normally use one external event activity instead." },
-  end: { summary: "Defines the task output boundary.", behavior: "Mapped values become the final task result. For a Sub Task, this result is returned to its Call Sub Task activity." },
-  log: { summary: "Writes a structured application log event.", behavior: "Message, level, and payload accept constants or dynamic mappings. Advanced automatic payload logging can be used when a dedicated Log activity is unnecessary." },
-  xml: { summary: "Parses XML text into an XSD-defined tree or renders an XSD-defined tree as XML.", behavior: "Parse XML accepts serialized XML in Input and defines its published tree in Output Editor. Render XML defines and maps its source tree in Input Editor, then emits xmlString (or binary output when selected)." },
-  json: { summary: "Converts between serialized JSON and a schema-defined activity tree.", behavior: "Parse JSON accepts jsonString and publishes the structure selected in Output Editor. Render JSON maps the structure selected in Input Editor and emits jsonString." },
-  avro: { summary: "Parses or renders schema-based Apache Avro data.", behavior: "Select project Avro writer and reader schemas or map them dynamically in Input. A container carries its writer schema and returns an array of records. Raw datum and single-object modes use an explicit writer schema. Single-object mode checks the writer fingerprint. Render Avro emits base64 bytes and a record count." },
-  flat: { summary: "Parses/renders delimited and fixed-width data with nested records, HDT groups and bounded file streaming.", behavior: "Select streaming, nested/HDT grouping and validation in Configuration; map paths, recordLayouts and wholeFileRules dynamically in Input. Streaming Parse/Render returns file/count metadata. Trailer controls and whole-file counts, totals, disk-backed uniqueness and optional full XSD validation complete before atomic publication. Complete-file XSD replaces batch XSD checks for that stream. Continue on record errors supports bounded recovery; framing/control errors remain fatal." },
-};
-
 function DocumentationStructure({ title, fields }: { title: string; fields: DataField[] }) {
   const rows = dataTreeRows(fields), tree = useTreeCollapse();
   return <section><h3>{title}</h3>{fields.length ? <div className="documentation-tree">{rows.map((field) => { if (!tree.visible(field.path)) return null; const group = field.group || hasTreeChildren(rows, field); return <div key={field.path} style={{ "--doc-depth": field.depth } as React.CSSProperties} className={group ? "group" : ""}>{group ? <TreeToggle path={field.path} label={field.label} collapsed={tree.collapsed.has(field.path)} toggle={tree.toggle}/> : <i className="tree-elbow"/>}<span>{field.name}</span><code>{group ? "object" : field.type}</code><b>{field.required ? "required" : ""}</b><small>{field.help}</small></div>; })}</div> : <p>No explicit {title.toLowerCase()} fields are required for this operation.</p>}</section>;
-}
-
-function ActivityDocumentation({ node, contract }: { node: any; contract: Contract }) {
-  const [help,setHelp] = useState<(typeof mapperFunctionCatalog)[number]>();
-  const configurationFields = contract.configuration;
-  const doc = activityDocumentation[node.type === "rest" ? (node.config?.operation === "invoke" ? "rest_invoke" : "rest_receiver") : ["http", "basic"].includes(node.type) && activityDocumentation[node.config?.operation] ? node.config.operation : node.type] || {
-    summary: `Executes the ${node.name} activity on the current task path.`,
-    behavior: "Choose resources, schemas and defaults in Configuration. Use Input to map runtime values.",
-  };
-  return <div className="activity-tab activity-documentation">
-    <header><BookOpen/><span><h2>{node.name}</h2><small>{node.type} / {node.config?.operation || "default"}</small></span><a href={`/help/index.html#activity-${String(node.type).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${String(node.config?.operation || "default").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`} target="_blank" rel="noreferrer"><BookOpen/> Full activity reference and PDF</a></header>
-    <section><h3>Purpose</h3><p>{doc.summary}</p><p>{doc.behavior}</p></section>
-    {node.type === "jdbc" && <section className="jdbc-documentation"><h3>Prepared SQL examples</h3><p>Use named parameters in the SQL editor. Each <code>:name</code> is automatically created as a typed field under <b>Input → parameters</b>.</p><pre>{`SELECT id, customer_name, status\nFROM orders\nWHERE status = :status AND created_at >= :fromDate;\n\nUPDATE orders SET status = :status WHERE id = :orderId;`}</pre><p>Choose the JDBC datatype beside every derived parameter. Runtime mappings and constants are converted to that datatype before the prepared statement is executed.</p></section>}
-    {configurationFields.length > 0 && <section><h3>Configuration reference</h3>
-      <div className="documentation-fields">{configurationFields.map(field =>
-        <article key={field.key}><b>{field.label}{field.required && " *"}</b><code>{field.key}</code>
-          <p>{field.help || `Sets the ${field.label.toLowerCase()} used by this activity.`}</p></article>)}</div>
-    </section>}
-    <DocumentationStructure title="Input contract" fields={runtimeMappableInputs(node, contract)}/>
-    <DocumentationStructure title="Output contract" fields={contract.output}/>
-    <section><h3>Errors and runtime policy</h3><div className="documentation-errors">{contract.errors.map((error) => <article key={error.type}><code>{error.type}</code><span>{error.description}</span></article>)}</div><p>Use the Errors tab to choose propagate, continue, or transition handling. The Advanced tab controls automatic payload logging and retry behavior for outbound calls.</p></section>
-    <section><h3>Mapping rules</h3><p>Every mappable field accepts a typed constant, an environment property such as <code>{'${properties.connections.http.host}'}</code>, a function expression, or a field selected from the hierarchical execution-path data tree. String constants require matching single or double quotes. Press Enter to validate; invalid mappings appear in dark red.</p></section>
-    <ActivityEditorGuidance type={node.type}/>
-    <section><h3>Mapping function reference</h3><div className="documentation-fields">{mapperFunctionCatalog.map(definition =>
-      <article key={definition.name} onDoubleClick={()=>setHelp(definition)}>
-        <b>{definition.signature}</b><code>{definition.category}</code><p>{definition.description}</p>
-        <button type="button" onClick={()=>setHelp(definition)} aria-label={`Examples for ${definition.name}`}>View example</button>
-      </article>)}</div></section>
-    {help && <FunctionHelpDialog {...help} onClose={()=>setHelp(undefined)}/>}
-  </div>;
 }
 
 function ActivityEditorGuidance({ type }: { type: string }) {
@@ -2646,7 +3045,7 @@ export default function ActivityEditor({
           ) : (
             <FieldEditor
               key={field.key}
-              field={node.type === "catch" && field.key === "errorType" ? { ...field, type: "select", options: ["", ...exceptionTypes] } : field}
+              field={node.type === "catch" && field.key === "errorType" ? { ...field, type: "select", options: ["", ...exceptionTypes.filter(type => type !== "RUNTIME")] } : field}
               value={derivedConfiguration[field.key] ?? (field.type === "methods" ? cfg.method || "POST" :
                 (["representationExists", "raiseForStatus"].includes(field.key) || (["validateRequest", "validateResponse"].includes(field.key) && derivedConfiguration.openApiDocument)
                   || (node.type === "json" && cfg.schemaType === "XSD" && ["validateOutput", "validateInput"].includes(field.key))) ? true
@@ -2680,7 +3079,7 @@ export default function ActivityEditor({
         )}
     </>
   );
-  if (tab === "documentation") return <ActivityDocumentation node={node} contract={contract} />;
+  if (tab === "documentation") return <Suspense fallback={<div className="activity-tab activity-documentation" role="status">Loading documentation...</div>}><ActivityDocumentation node={node} contract={contract} inputFields={runtimeMappableInputs(node, contract)} structure={(title, fields) => <DocumentationStructure title={title} fields={fields}/>} guidance={<ActivityEditorGuidance type={node.type}/>}/></Suspense>;
   if (tab === "configuration")
     return (
       <div className="activity-tab contract-config">
@@ -2730,6 +3129,18 @@ export default function ActivityEditor({
                 }}/>
             </label>)}
             {(cfg.inputMappings?.eventAttributes || typeof cfg.eventAttributes === "string") && <small>Event attributes are supplied by a mapping.</small>}
+          </div>
+        )}
+        {node.type === "basic" && cfg.operation === "validate_document" && (
+          <div className="contract-grid">
+            <label>Project schema
+              <select value={cfg.schemaId || ""} onChange={event => set("schemaId", event.target.value)}>
+                <option value="">Inline schema text or no schema</option>
+                {(schemas || []).map((asset: any) => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
+                {cfg.schemaId && !(schemas || []).some((asset: any) => asset.id === cfg.schemaId) && <option value={cfg.schemaId}>Missing schema asset</option>}
+              </select>
+              <small>A selected JSON Schema, JSON sample or XSD asset replaces the inline schema text.</small>
+            </label>
           </div>
         )}
         {node.type === "rethrow" && <p>Rethrows the current exception from its handler. No additional settings are required.</p>}
@@ -2792,7 +3203,7 @@ export default function ActivityEditor({
       />
     );
   if (tab === "map_test" && isMapperActivity(node.type))
-    return <TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} task={task} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
+    return <Suspense fallback={<div className="activity-tab transform-map-test" role="status">Loading Map &amp; Test...</div>}><TransformMapTestEditor key={JSON.stringify([projectId, task?.id, node.id])} task={task} config={cfg} schemas={schemas || []} customFunctions={customFunctions} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/></Suspense>;
   if (tab === "map_test" && node.type === "script_transform")
     return <ScriptTransformTestEditor config={cfg} schemas={schemas || []} setConfig={(next: any) => update({ config: { ...cfg, ...next } })}/>;
   if (tab === "output")
@@ -3286,7 +3697,9 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
   const [propertySearch, setPropertySearch] = useState("");
   const mappedKey = typeof value === "string" ? value.match(/^\$\{properties\.([^}]+)\}$/)?.[1] : "";
   const mappedProperty = mappedKey ? properties.find((property: any) => property.key === mappedKey) : null;
+  const propertyText = (property: any) => field.secret || property.data_type === "password" ? (String(property.value ?? "") ? "••••••" : "empty") : String(property.value ?? "") || "empty";
   const compatibleProperties = properties.filter((property: any) => {
+    if (field.secret) return ["password", "string"].includes(property.data_type);
     if (field.type === "number") return ["integer", "long", "number"].includes(property.data_type);
     return ["string", "dateTime", "integer", "long", "number"].includes(property.data_type);
   }).filter((property: any) => !propertySearch || property.key.toLowerCase().includes(propertySearch.toLowerCase()));
@@ -3394,7 +3807,8 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
       ) : (
         field.propertyBrowse ? <span className="configuration-property-field">
           <input
-            type={field.type === "number" && !mappedKey ? "number" : "text"}
+            type={field.type === "number" && !mappedKey ? "number" : field.secret && !String(value ?? "").startsWith("${") ? "password" : "text"}
+            autoComplete={field.secret ? "off" : undefined}
             value={value ?? ""}
             readOnly={field.readOnly}
             onChange={(e) => change(field.type === "number" && !e.target.value.startsWith("${") ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value)}
@@ -3402,10 +3816,10 @@ function FieldEditor({ field, value, set, resources, tasks, properties = [], sel
           <details ref={propertyPanel} className="configuration-property-picker" onToggle={(event) => { const panel = event.currentTarget; if (panel.open) { setPropertySearch(""); window.setTimeout(() => panel.querySelector<HTMLInputElement>("input")?.focus(), 0); } }}>
             <summary aria-label={`Browse environment properties for ${field.label}`} title={`Browse environment properties for ${field.label}`}><DataNodeIcon/></summary>
             <div><header><PropertiesIcon aria-hidden="true" size={16}/><span><b>ENVIRONMENT PROPERTY</b><small>Map {field.label}</small></span></header><input aria-label={`Search properties for ${field.label}`} value={propertySearch} onChange={(event) => setPropertySearch(event.target.value)} placeholder="Search active environment…"/>
-              <section>{compatibleProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change(`\${properties.${property.key}}`); if (propertyPanel.current) propertyPanel.current.open = false; }}><PropertiesIcon aria-hidden="true" size={14}/><span><b>{property.key}</b><small>{property.data_type} · {String(property.value ?? "") || "empty"}</small></span></button>)}{!compatibleProperties.length && <p>No compatible properties match.</p>}</section>
+              <section>{compatibleProperties.map((property: any) => <button type="button" key={property.key} onClick={() => { change(`\${properties.${property.key}}`); if (propertyPanel.current) propertyPanel.current.open = false; }}><PropertiesIcon aria-hidden="true" size={14}/><span><b>{property.key}</b><small>{property.data_type} · {propertyText(property)}</small></span></button>)}{!compatibleProperties.length && <p>No compatible properties match.</p>}</section>
             </div>
           </details>
-          {mappedProperty && <small className="configuration-property-resolution">{mappedProperty.key} = {String(mappedProperty.value ?? "") || "empty"}</small>}
+          {mappedProperty && <small className="configuration-property-resolution">{mappedProperty.key} = {propertyText(mappedProperty)}</small>}
         </span> : <input
         type={field.type === "number" ? "number" : "text"}
         value={value ?? ""}
@@ -3830,12 +4244,22 @@ function MappingConnections({ root, mappings, targetRows, collapsed }: any) {
   return <svg className="field-mapping-lines" aria-hidden="true">{paths.map((path) => <g key={path.key}><path className="mapping-line-glow" d={path.d}/><path d={path.d}/></g>)}</svg>;
 }
 
-function ExpandedInputMappingDialog({ title, mappingCount, onClose, onApply, children }: { title: string; mappingCount: number; onClose: () => void; onApply: () => void; children: React.ReactNode }) {
+function ExpandedInputMappingDialog({ title, mappingCount, onClose, onApply, isDirty, children }: { title: string; mappingCount: number; onClose: () => void; onApply: () => void; isDirty?: () => boolean; children: React.ReactNode }) {
+  const latest = useRef({ onClose, isDirty });
+  latest.current = { onClose, isDirty };
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Esc while typing belongs to the field (completion lists, inline
+      // editors); it must not discard the whole mapping draft.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea, select, [contenteditable='true'], [contenteditable='']")) return;
+      if (latest.current.isDirty?.() && !window.confirm("Discard the input mapping changes you have not applied?")) return;
+      latest.current.onClose();
+    };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
+  }, []);
   return createPortal(<ModalLayer className="modal-backdrop input-mapper-backdrop" role="presentation">
     <div className="input-mapper-dialog" role="dialog" aria-modal="true" aria-label={`${title} input mapping`}>
       <header><div><Pencil/><span><b>{title}</b></span></div><i>{mappingCount} MAPPED</i><button type="button" aria-label="Close input mapping" title="Close" onClick={onClose}><X/></button></header>
@@ -4151,7 +4575,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
         tree.reveal(contextMenu.revealKeys);
       }}
       remove={() => contextMenu && deleteRule(contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot)}/>
-  </div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={`${node.name} · Input Mapping`} mappingCount={Object.keys(draftMappings).length} onClose={() => setDialogOpen(false)} onApply={() => {set(draftMappings);setDialogOpen(false);}}><InputEditor node={node} fields={fields} mappings={draftMappings} set={setDraftMappings} properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} before={before} resourceIcon={resourceIcon} expanded/></ExpandedInputMappingDialog>}</>;
+  </div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={`${node.name} · Input Mapping`} mappingCount={Object.keys(draftMappings).length} isDirty={() => JSON.stringify(draftMappings) !== JSON.stringify(mappings)} onClose={() => setDialogOpen(false)} onApply={() => {set(draftMappings);setDialogOpen(false);}}><InputEditor node={node} fields={fields} mappings={draftMappings} set={setDraftMappings} properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} before={before} resourceIcon={resourceIcon} expanded/></ExpandedInputMappingDialog>}</>;
 }
 
 function FormatCdataPicker({ fields, expression, set }: { fields: DataField[]; expression: unknown; set: (value: string) => void }) {
@@ -4594,10 +5018,13 @@ function MapperXPathBuilder({ config, target, targetType, savedSource, apply }: 
   const [functionFilter, setFunctionFilter] = useState("");
   const [migration, setMigration] = useState<{key:string; candidate?:string; message:string}>();
   const [expressionVersion,setExpressionVersion] = useState<string>();
-  const saved = typeof savedSource === "string" ? savedSource.match(/^xpath([12]?)\(("(?:\\.|[^"\\])*")\)$/s) : null;
+  const savedPattern = /^xpath([12]?)\(("(?:\\.|[^"\\])*")\)$/s;
+  const saved = typeof savedSource === "string" ? savedSource.match(savedPattern) : null;
   const version = expressionVersion || (saved?.[1] ? saved[1] + ".0" : config.xpathVersion || "1.0");
   useEffect(() => {
-    try {setFormula(saved ? JSON.parse(saved[2]) : "");}
+    // Parse inside the effect so it depends only on the saved source.
+    const restored = typeof savedSource === "string" ? savedSource.match(/^xpath([12]?)\(("(?:\\.|[^"\\])*")\)$/s) : null;
+    try {setFormula(restored ? JSON.parse(restored[2]) : "");}
     catch {setFormula("");}
     setDiagnostic("");setExpressionVersion(undefined);
   }, [savedSource, target]);
@@ -4932,7 +5359,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       addChild={(path:string, expression:string, custom:boolean) => {
         updateRule(path,contextMenu.occurrenceId,{source:expression,...(custom ? {customChild:true} : {})});
         tree.reveal(contextMenu.revealKeys);
-      }} remove={() => {if (!contextMenu) return; setMappings(removeMappingSubtree(mappings,contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot));}}/></div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishRepeatingDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={editorTitle} mappingCount={draftMappings.length} onClose={() => setDialogOpen(false)} onApply={() => {
+      }} remove={() => {if (!contextMenu) return; setMappings(removeMappingSubtree(mappings,contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot));}}/></div>{repeatingDrop && <RepeatingDropDialog drop={repeatingDrop} close={() => setRepeatingDrop(null)} finish={finishRepeatingDrop}/>}{dialogOpen && <ExpandedInputMappingDialog title={editorTitle} mappingCount={draftMappings.length} isDirty={() => JSON.stringify(draftMappings) !== JSON.stringify(mappings) || JSON.stringify(draftSourceCoercions ?? null) !== JSON.stringify(config.sourceCoercions ?? null)} onClose={() => setDialogOpen(false)} onApply={() => {
     if (saveInputDraft) saveInputDraft(draftMappings, draftSourceCoercions);
     else setMappings(draftMappings);
     setDialogOpen(false);
@@ -4963,131 +5390,6 @@ export function mapperXmlSchemaDocuments(schemas: any[]) {
   return Object.fromEntries(schemas.map(asset => [asset.source_path || asset.name, asset.content]).filter(([path]) => /\.xsd$/i.test(path)));
 }
 
-type MappingTestDiagnostic = { target?: string; source?: string; message: string; functions?: string[] };
-
-function TransformMapTestEditor({ task, config, schemas = [], customFunctions = [], setConfig }: any) {
-  const selectedTarget = (schemas.find((schema: any) => schema.id === config.targetSchemaId) ?? schemas.find((schema: any) => schema.name === config.targetSchemaId));
-  const selectedSource = (schemas.find((schema: any) => schema.id === config.sourceSchemaId) ?? schemas.find((schema: any) => schema.name === config.sourceSchemaId));
-  const targetSchemaText = selectedTarget ? selectedSchemaText(selectedTarget.content, config.targetSchemaText)
-    : config.targetSchemaText || (typeof config.targetSchema === "string" ? config.targetSchema : "");
-  const sourceSchemaText = selectedSource ? selectedSchemaText(selectedSource.content, config.sourceSchemaText) : config.sourceSchemaText;
-  const initialInput = config.sampleInput ?? {};
-  const savedInputText = config.sampleInputText ?? (typeof initialInput === "string" && initialInput.trimStart().startsWith("<") ? initialInput : JSON.stringify(initialInput, null, 2));
-  const [inputText, setInputText] = useState(savedInputText);
-  const [outputText, setOutputText] = useState("");
-  const [baseline, setBaseline] = useState<string>();
-  const [status, setStatus] = useState<"idle" | "running" | "valid" | "error">("idle");
-  const [message, setMessage] = useState("Enter representative input data, then execute the mappings saved in the Input tab.");
-  const [diagnostics, setDiagnostics] = useState<MappingTestDiagnostic[]>([]);
-  const [copyStatus, setCopyStatus] = useState<"copied" | "manual" | null>(null);
-  const errorText = useRef<HTMLTextAreaElement>(null);
-  const preview = useRef<AbortController | null>(null);
-  useEffect(() => () => preview.current?.abort(), []);
-  useEffect(() => {
-    if (copyStatus === "manual") {
-      errorText.current?.focus();
-      errorText.current?.select();
-    }
-  }, [copyStatus]);
-  const mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
-  const xmlSchemaDocuments = useMemo(() => hasXsdDependencies(targetSchemaText) || hasXsdDependencies(sourceSchemaText) || config.xmlStylesheet || config.generatedXmlBinding || config.sourceCoercions || config.nativeXmlOutput
-    ? {...config.xmlSchemaDocuments, ...mapperXmlSchemaDocuments(schemas)} : undefined,
-    [targetSchemaText, sourceSchemaText, config.xmlStylesheet, config.generatedXmlBinding, config.sourceCoercions, config.nativeXmlOutput, config.xmlSchemaDocuments, schemas]);
-  const xmlTargetSchemaPath = selectedTarget?.source_path || selectedTarget?.name || config.xmlTargetSchemaPath;
-  const interfaceFields = task?.input_schema?.properties;
-  const stageInput = interfaceFields && typeof interfaceFields === "object" &&
-    ["request", "value", "original", "transactionId"].every(key => key in interfaceFields);
-  const lookupTables = useLookups();
-  const previewConfig = {...config, sourceSchemaText, xmlSchemaDocuments, xmlTargetSchemaPath,
-    sampleSource: stageInput ? { ...config.sampleSource, stageInput: true } : config.sampleSource,
-    xmlSourceSchemaPath: selectedSource?.source_path || selectedSource?.name || config.xmlSourceSchemaPath,
-    targetSchema: targetSchemaText || config.targetSchema, targetSchemaText};
-  const changeInput = (text: string) => {
-    preview.current?.abort();
-    setBaseline(undefined);
-    setDiagnostics([]);
-    setCopyStatus(null);
-    setInputText(text); setOutputText(""); setStatus("idle"); setMessage("Run the mapping test for this input.");
-  };
-  const run = async () => {
-    preview.current?.abort();
-    setBaseline(undefined);
-    const controller = new AbortController();
-    preview.current = controller;
-    setDiagnostics([]);
-    setCopyStatus(null);
-    setOutputText("");
-    setStatus("running"); setMessage("Executing mapping rules and formulas…");
-    try {
-      const xml = inputText.trimStart().startsWith("<");
-      const sample = xml ? {input: inputText} : {inputJson: inputText};
-      const settings = mappingTestSettings(previewConfig,lookupTables);
-      const functions = [...new Map([...(config.customFunctions || []), ...customFunctions].map((item:any)=>[item.name,item])).values()];
-      const response = await fetch("/api/mapper/test", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...sample, mappings, options: {...settings, customFunctions:functions} }) });
-      const result = await response.json();
-      if (controller.signal.aborted) return;
-      if (!response.ok && result.mappingErrors?.length) {
-        const errors: MappingTestDiagnostic[] = result.mappingErrors;
-        setDiagnostics(errors);
-        setStatus("error");
-        setMessage(result.mappingErrorsTruncated ? `Mapping failed. Showing the first ${errors.length} errors.` :
-          `Mapping failed with ${errors.length} ${errors.length === 1 ? "error" : "errors"}.`);
-        return;
-      }
-      if (!response.ok) throw new Error(result.detail || result.message || "Mapping test failed");
-      setOutputText(result.outputText ?? (typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? {}, null, 2)));
-      setStatus(result.valid === false ? "error" : "valid");
-      const recovered = result.mappingErrors || [];
-      setDiagnostics([...recovered, ...(result.validationErrors || []).map((message: string) => ({ message }))]);
-      const recoveryMessage = recovered.length ? ` The mapping error policy handled ${result.mappingErrorsTruncated ? "at least " : ""}${recovered.length} field ${recovered.length === 1 ? "error" : "errors"}.` : "";
-      setMessage((result.valid === false ? "Output validation failed." : config.xmlStylesheet ? "XSLT binding executed successfully." : `${result.mappingCount ?? mappings.length} mapping rule${(result.mappingCount ?? mappings.length) === 1 ? "" : "s"} executed.`) + recoveryMessage);
-      if (result.valid !== false) setBaseline(result.outputFormat === "text" ? JSON.stringify(result.output) : result.outputText);
-      setConfig({ sampleInput: xml ? inputText : JSON.parse(inputText.replace(/^\uFEFF/, "")), sampleInputText: inputText, lastTestOutput: result.output, lastTestOutputText: result.outputText });
-    } catch (error: any) {
-      if (controller.signal.aborted) return;
-      setStatus("error"); setMessage(error.message || "Mapping test failed"); setOutputText("");
-    } finally { if (preview.current === controller) preview.current = null; }
-  };
-  const report = [message, ...diagnostics.map(({ target, source, message, functions }, index) => [
-    `${index + 1}. ${target ? `${target}: ` : ""}${message}`,
-    source && `   Source: ${source}`,
-    functions?.length && `   Functions: ${functions.join(" → ")}`,
-  ].filter(Boolean).join("\n"))].join("\n\n");
-  const copyErrors = async () => {
-    try {
-      await navigator.clipboard.writeText(report);
-      setCopyStatus("copied");
-    } catch {
-      setCopyStatus("manual");
-    }
-  };
-  return <div className="activity-tab transform-map-test">
-    <header><FlaskConical/><span><b>DataCompose · Map &amp; Test</b></span><i>{mappings.length} RULE{mappings.length === 1 ? "" : "S"}</i></header>
-    <main>
-      <section className="map-test-input"><header><span><b>TEST INPUT</b></span><button type="button" onClick={() => changeInput(savedInputText)}>Reset</button></header><textarea aria-label="Transform test input" value={inputText} onChange={(event) => changeInput(event.target.value)} spellCheck={false}/></section>
-      <section className="map-test-rules"><header><span><b>APPLIED MAPPINGS &amp; FORMULAS</b></span></header><div>{mappings.map((rule: any, index: number) => <article key={`${rule.target}-${index}`} className={rule.enabled === false ? "disabled" : ""}><em>{index + 1}</em><span><code>{rule.source ?? ("constant" in rule ? JSON.stringify(rule.constant) : "No source")}</code><ArrowRight/><b>{rule.target || "result"}</b><small>{[rule.operator, ...(rule.functions || []).map((fn: any) => typeof fn === "string" ? fn : fn.name)].filter(Boolean).join(" → ") || "Direct mapping"}</small></span></article>)}{!mappings.length && <p>No mappings are saved. Configure target mappings in the Input tab first.</p>}</div></section>
-      <section className="map-test-output"><header><span><b>GENERATED OUTPUT</b></span></header><textarea aria-label="Generated mapping output" readOnly spellCheck={false} value={outputText} placeholder="Run the mapping test to generate output."/></section>
-    </main>
-    {(status === "error" || diagnostics.length > 0) && <section className="mapping-test-diagnostics" aria-label="Mapping test errors">
-      <header><b role="alert">{message}</b><button type="button" onClick={() => void copyErrors()}><ClipboardCopy/> Copy errors</button></header>
-      {copyStatus === "copied" && <small role="status">Errors copied.</small>}
-      {copyStatus === "manual" && <label>Copy the selected error report with Ctrl+C or Command+C.
-        <textarea ref={errorText} aria-label="Mapping error report" readOnly value={report}/>
-      </label>}
-      {diagnostics.length > 0 && <ol>{diagnostics.map(({ target, source, message, functions }, index) => <li key={index}>
-        {target && <strong><code>{target}</code></strong>}
-        <span>{message}</span>
-        {source && <small>Source <code>{source}</code></small>}
-        {!!functions?.length && <small>Functions <code>{functions.join(" → ")}</code></small>}
-      </li>)}</ol>}
-    </section>}
-    <TransformationTools config={previewConfig} sampleInputText={inputText} baseline={baseline} setConfig={(patch:any)=>{
-      if (Object.keys(patch).some(key=>!["testCases","templateName","templateVersion","templateHistory","contractBaseline"].includes(key))) changeInput(inputText);
-      setConfig(patch);
-    }} customFunctions={customFunctions}/>
-    <footer className={status}><span>{status === "valid" ? <CheckCircle2/> : status === "error" ? <AlertTriangle/> : <FlaskConical/>}<b>{message}</b></span><button type="button" className="run-map-test" disabled={status === "running" || (!mappings.length && !config.xmlStylesheet)} onClick={run}><FlaskConical/>{status === "running" ? "Running…" : "Run mapping test"}</button></footer>
-  </div>;
-}
 function OutputEditor({ fields, config, set, before }: any) {
   const rows = dataTreeRows(fields);
   const tree = useTreeCollapse();

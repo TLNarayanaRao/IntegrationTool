@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>Send email</title>
+  <rect x="2" y="3" width="44" height="42" rx="10" fill="#142c49" stroke="#73c9ef" stroke-width="2"/>
+  <rect x="7" y="13" width="26" height="19" rx="3" fill="none" stroke="#7be8ff" stroke-width="2.5"/>
+  <path d="m8 15 12 9 12-9" fill="none" stroke="#7be8ff" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M30 35h12m-5-5 5 5-5 5" fill="none" stroke="#72edb6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

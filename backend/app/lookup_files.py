@@ -34,14 +34,20 @@ def read_table(filename, content):
         from .ai_build_assets import _open_workbook
         book = _open_workbook(content)
         try:
+            from .ai_workbook_rules import MAX_LOOKUP_SHEET_ROWS
             sheet = book.worksheets[0]
-            if (sheet.max_row or 0) > 5001 or (sheet.max_column or 0) > 3:
+            # Formatted blank rows below the table do not count; only entries do.
+            if (sheet.max_row or 0) > MAX_LOOKUP_SHEET_ROWS or (sheet.max_column or 0) > 3:
                 raise ValueError('Use at most 5,000 rows plus headers and three columns.')
             rows = []
-            for row in islice(sheet.iter_rows(max_col=3), 5002):
+            for row in sheet.iter_rows(max_row=MAX_LOOKUP_SHEET_ROWS, max_col=3):
+                if all(cell.value is None for cell in row):
+                    continue
                 if any(cell.data_type in ('f', 'e') for cell in row):
                     raise ValueError('Paste spreadsheet values instead of formulas or error cells.')
                 rows.append([cell.value for cell in row])
+                if len(rows) > 5001:
+                    break
         finally:
             book.close()
     else:

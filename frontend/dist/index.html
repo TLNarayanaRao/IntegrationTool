@@ -2,16 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Studio loads only its own scripts and talks only to its own runtime origin.
+         Inline styles cover React style props; Google Fonts is imported by styles.css.
+         The Vite dev server removes this tag because React Fast Refresh uses inline scripts. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; media-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MINA Studio</title>
-    <script type="module" crossorigin src="/assets/index-C_yvB613.js"></script>
+    <script type="module" crossorigin src="/assets/index-gYrqOjYs.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-WkwZ5CU-.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-DunIvqfU.js">
-    <link rel="modulepreload" crossorigin href="/assets/mapping-BJffWzwf.js">
-    <link rel="modulepreload" crossorigin href="/assets/icons-CnUwgdgR.js">
-    <link rel="modulepreload" crossorigin href="/assets/activity-editor-GyKKt-2s.js">
-    <link rel="modulepreload" crossorigin href="/assets/workspace-0CTQsJ29.js">
-    <link rel="stylesheet" crossorigin href="/assets/styles-CI8hwW0i.css">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-meQ1PGjR.js">
+    <link rel="modulepreload" crossorigin href="/assets/mapping-BTAc9nzF.js">
+    <link rel="modulepreload" crossorigin href="/assets/icons-BkXjP2Bb.js">
+    <link rel="modulepreload" crossorigin href="/assets/activity-editor-A8ucv4Qp.js">
+    <link rel="modulepreload" crossorigin href="/assets/workspace-BxW4qL5Q.js">
+    <link rel="stylesheet" crossorigin href="/assets/styles-BdJ4cxw8.css">
   </head>
   <body>
     <div id="root"></div>

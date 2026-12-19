@@ -1,5 +1,7 @@
 """Portable transformation assets, regression tests and bounded batch execution."""
+from .json_exact import dumps_exact, exact_float
 import copy
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -123,7 +125,7 @@ def preview_output(config, mapped):
         shape = xsd_shape(schema, bundle=bundle)
         value = output.get(shape['xml']['name'], output) if isinstance(output, dict) else output
         return render_xsd_value(shape, value, pretty=True, default_namespace=True), 'xml'
-    return json.dumps(output, indent=2, ensure_ascii=False, allow_nan=False), 'json'
+    return dumps_exact(output, indent=2, ensure_ascii=False, allow_nan=False), 'json'
 
 
 def case_json(case, field):
@@ -141,8 +143,12 @@ def case_json(case, field):
         raise ValueError(f'Non-finite number in {field}')
     def finite(token):
         number = float(token)
-        return number if math.isfinite(number) else invalid(token)
+        # Keep amounts a float would round (12345678901234567.89), like Map & Test does.
+        return exact_float(token, number) if math.isfinite(number) else invalid(token)
     return json.loads(text.removeprefix('\ufeff'), object_pairs_hook=unique, parse_constant=invalid, parse_float=finite)
+
+
+NUMBERS = (int, float, Decimal)
 
 
 def differences(expected, actual, path='$', limit=100):
@@ -166,7 +172,8 @@ def differences(expected, actual, path='$', limit=100):
                 if index >= len(received): add('missing', child, wanted[index])
                 elif index >= len(wanted): add('unexpected', child, received=received[index])
                 else: walk(wanted[index], received[index], child)
-        elif type(wanted) is not type(received) and not (type(wanted) in (int, float) and type(received) in (int, float)) or wanted != received:
+        elif (type(wanted) is not type(received) and not (type(wanted) in NUMBERS and type(received) in NUMBERS)
+              or wanted != received):
             add('changed', current, wanted, received)
     walk(expected, actual, path)
     return result
@@ -252,7 +259,7 @@ ASSET_KEYS += ('sampleSource', 'xmlSourceSchemaPath')
 def template(config, name, version):
     if not isinstance(name, str) or not isinstance(version, str) or not name.strip() or not version.strip(): raise ValueError('Template name and version are required')
     content = {key: copy.deepcopy(config[key]) for key in ASSET_KEYS if key in config}
-    encoded = json.dumps(content, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    encoded = dumps_exact(content, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     if len(encoded) > 2 * 1024 * 1024: raise ValueError('Transformation template exceeds 2 MB')
     return {'format': 'mina-transformation-template', 'formatVersion': 1, 'name': name, 'version': version,
             'sha256': hashlib.sha256(encoded).hexdigest(), 'config': content}
@@ -278,14 +285,14 @@ def execute_batches(records, config, batch_size=100):
     while True:
         batch = []; consumed = 0
         for value in islice(iterator, batch_size):
-            consumed += len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+            consumed += len(dumps_exact(value, ensure_ascii=False, allow_nan=False).encode())
             if consumed > maximum_bytes: raise ValueError('Batch input exceeds memory limit; reduce batch size')
             batch.append(value)
         if not batch: return
         result = []
         for value in batch:
             mapped = test_mapping(config, value)
-            consumed += len(json.dumps(mapped, ensure_ascii=False, allow_nan=False).encode())
+            consumed += len(dumps_exact(mapped, ensure_ascii=False, allow_nan=False).encode())
             if consumed > maximum_bytes: raise ValueError('Batch input/output exceeds memory limit; reduce batch size')
             result.append(mapped)
         yield result

@@ -142,7 +142,7 @@ class ResilienceTests(unittest.TestCase):
 
     def test_retry_filters(self):
         self.assertEqual(retry_options('only on HTTP 503, connection errors or 503 with fixed backoff.'),
-                         {'retryBackoff': 'fixed', 'retryFaultTypes': '503,ConnectionError'})
+                         {'retryBackoff': 'fixed', 'retryFaultTypes': '503,ConnectionError,HTTP_CONNECTIVITY'})
         for clause in ('only on permanent faults', 'except 403', 'only on 503 and something else'):
             with self.assertRaises(ValueError):
                 retry_options(clause)

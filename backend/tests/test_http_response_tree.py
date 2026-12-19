@@ -66,7 +66,9 @@ class ResponseTreeTests(unittest.TestCase):
         from app.http_listener import _response_json
         amount = "12345678901234567890.123400"
         encoded = _response_json({'rows': [Decimal(amount), 12, None]})
-        self.assertEqual(json.loads(encoded), {'rows': [amount, 12, None]})
+        # An exact JSON number: every digit kept, never rounded through a float.
+        self.assertEqual(encoded, ('{"rows": [' + amount + ', 12, null]}').encode())
+        self.assertEqual(json.loads(encoded, parse_float=Decimal), {'rows': [Decimal(amount), 12, None]})
         with self.assertRaises(ValueError):
             _response_json([Decimal('NaN')])
         with self.assertRaises(TypeError):

@@ -1,4 +1,5 @@
 """Offline XML bindings for the portable DataCompose."""
+from .json_exact import dumps_exact
 import base64
 import json
 import os
@@ -507,7 +508,7 @@ def _run_xml_worker(payload, timeout, name):
         bootstrap = (f'import sys; sys.path.insert(0, {str(package_root)!r}); '
                      f'from {__name__} import xslt_worker; sys.exit(xslt_worker())')
         command = [sys.executable, '-I', '-c', bootstrap]
-    request = json.dumps(payload).encode()
+    request = dumps_exact(payload).encode()
     if not _XSLT_WORKERS.acquire(timeout=timeout):
         raise ValueError(f'{name} worker limit reached')
     try:
@@ -549,7 +550,7 @@ def xslt_worker():
         if isinstance(request, dict):
             value = xpath_value(parse_xml(request['source']), request['expression'], '2.0', request['namespaces'],
                                 request['variables'], request['properties'], _regex_worker=True)
-            result = json.dumps(value).encode()
+            result = dumps_exact(value).encode()
             if len(result) > MAX_XML_BYTES:
                 raise ValueError('XPath result exceeds 8 MiB')
             sys.stdout.buffer.write(result)

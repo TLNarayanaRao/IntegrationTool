@@ -32,7 +32,8 @@ class CompleteFlowHarnessTests(unittest.TestCase):
                 try:
                     with patch.object(module,'terminate_execution_processes',side_effect=cleanup):
                         result=await executor.execute('publish',{'records':[module.record('qa',0,1024)[0]]})
-                    self.assertEqual(result[0]['seq'],0)
+                    # Debug now publishes a non-object result as {"result": value}, like Run.
+                    self.assertEqual(result['result'][0]['seq'],0)
                 finally:await executor.close()
             asyncio.run(exercise())
 

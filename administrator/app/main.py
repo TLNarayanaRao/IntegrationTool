@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hashlib
 import hmac
 import io
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -30,7 +32,7 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -75,7 +77,29 @@ MAX_MEMBERS = int(env_value("MINA_ADMIN_MAX_PACKAGE_FILES", "10000"))
 RUNTIME_COMMAND = env_value("MINA_ADMIN_RUNTIME_COMMAND", "").strip()
 API_KEY = env_value("MINA_ADMIN_API_KEY", "").strip()
 ALLOW_LOCAL_OWNER = os.environ.get("MINA_ADMIN_ALLOW_LOCAL_OWNER", "").strip() == "1"
+# Migration only: older Linux installs run the data-plane agent with the
+# Technology admin key. Agent routes accept only the plane's own agent key
+# unless an operator explicitly re-enables the legacy behavior.
+ALLOW_ADMIN_KEY_FOR_AGENTS = env_value("MINA_ADMIN_ALLOW_ADMIN_KEY_FOR_AGENTS", "").strip() == "1"
+# The localhost data plane runs workers as the Control Plane OS user, so a
+# delivery team's code could read Control Plane data. Delivery teams may use it
+# only when the operator explicitly accepts that shared-trust model.
+ALLOW_DELIVERY_TEAMS_ON_LOCALHOST = env_value("MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST", "").strip() == "1"
+TEAM_TOKEN_DEFAULT_DAYS = max(1, int(env_value("MINA_ADMIN_TEAM_TOKEN_DAYS", "90")))
+ROLLOUT_STALE_SECONDS = 30 * 60
 STATE_LOCK = threading.RLock()
+METRICS_LOCK = threading.Lock()  # guards REQUEST_METRICS only; held for microseconds
+
+
+def locked(function):
+    """Run a synchronous read-modify-write route under STATE_LOCK."""
+    import functools
+
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with STATE_LOCK:
+            return function(*args, **kwargs)
+    return wrapper
 PROCESS_HANDLES: dict[str, subprocess.Popen] = {}
 LOCAL_SYSTEM_SAMPLE: dict[str, Any] = {}
 HEALTH_INTERVAL_SECONDS = max(5, int(env_value("MINA_ADMIN_HEALTH_INTERVAL_SECONDS", "30")))
@@ -91,26 +115,75 @@ def now() -> str:
     return log_timestamp()
 
 
+def state_backup_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.bak")
+
+
 def read_json(path: Path, default: Any) -> Any:
     with STATE_LOCK:
         if not path.exists():
             return default
         try:
             return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return default
+        except (OSError, ValueError) as error:
+            # A torn or corrupt state file must never silently become an empty
+            # inventory: the next write would erase every deployment, plane or
+            # secret. Keep the damaged bytes and fall back to the last good copy.
+            logger = logging.getLogger(__name__)
+            try:
+                quarantine = path.with_name(f"{path.name}.corrupt-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}")
+                shutil.copy2(path, quarantine)
+            except OSError:
+                quarantine = None
+            backup = state_backup_path(path)
+            try:
+                value = json.loads(backup.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                logger.error("State file %s is unreadable (%s) and has no usable backup; copy kept at %s",
+                             path, error, quarantine)
+                return default
+            logger.error("State file %s is unreadable (%s); recovered the previous version. Damaged copy kept at %s",
+                         path, error, quarantine)
+            return value
 
 
 def write_json(path: Path, value: Any) -> None:
     with STATE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{uuid4().hex}.tmp")
-        temporary.write_bytes(json.dumps(value, indent=2).encode("utf-8"))
-        temporary.replace(path)
+        # Large state files (deployments, revisions, telemetry) are rewritten
+        # often: the indented encoder is pure Python and several times slower.
+        body = json.dumps(value, separators=(",", ":"))
+        if len(body) < 65536:
+            body = json.dumps(value, indent=2)
+        try:
+            with temporary.open("wb") as stream:
+                stream.write(body.encode("utf-8"))
+                stream.flush()
+                os.fsync(stream.fileno())  # survive power loss after the rename
+            if path.exists():
+                # Keep the previous version (a hard link, no copy) for recovery.
+                backup = state_backup_path(path)
+                try:
+                    backup.unlink(missing_ok=True)
+                    os.link(path, backup)
+                except OSError:
+                    pass
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
         try:
             path.chmod(0o600)
         except OSError:
             pass
+
+
+def remove_stale_temporary_files() -> None:
+    """Delete temporary files left by a write interrupted by a crash."""
+    for directory in (DATA_DIR, DATA_DIR / "remote-logs"):
+        for candidate in directory.glob(".*.tmp"):
+            if re.fullmatch(r"\.[0-9a-f]{32}\.tmp", candidate.name):
+                candidate.unlink(missing_ok=True)
 
 
 def safe(value: str) -> str:
@@ -125,6 +198,12 @@ def audit(action: str, target: str = "administrator", outcome: str = "success", 
         events = read_json(AUDIT_FILE, [])
         events.append({"id": str(uuid4()), "time": now(), "actor": actor, "teamId": team_id, "action": action, "target": target, "outcome": outcome, "detail": detail})
         write_json(AUDIT_FILE, events[-5000:])
+        for listener in AUDIT_LISTENERS:  # e.g. the hash-chained ledger (production.py)
+            listener(events[-1])
+
+
+AUDIT_LISTENERS: list = []
+WORKER_ENV_HOOKS: list = []  # callables (deployment, instance_id) -> extra localhost worker environment (runtime_ops.py)
 
 def record_revision(asset_type: str, asset_id: str, action: str, snapshot: dict, *, actor: str, team_id: str, detail: str = "") -> dict:
     with STATE_LOCK:
@@ -217,7 +296,8 @@ def require_technology(request: Request) -> dict[str, Any]:
     return value
 
 
-AGENT_ROUTE = re.compile(r"^/api/data-planes/([^/]+)/(heartbeat|agent/deployments(?:/[^/]+/(?:package|report|activity-metrics))?)$")
+AGENT_ROUTE = re.compile(r"^/api/data-planes/([^/]+)/(heartbeat|agent/deployments(?:/[^/]+/(?:package|report|activity-metrics))?"
+                         r"|agent/ops/(?:sync|commands/[^/]+/result|deployments/[^/]+/(?:failed-jobs|status)))$")  # runtime_ops.py
 
 
 def agent_identity(request: Request) -> dict | None:
@@ -237,8 +317,104 @@ def agent_identity(request: Request) -> dict | None:
 
 def require_runtime_agent(request: Request, plane_id: str) -> None:
     caller = getattr(getattr(request, "state", None), "identity", None) or {}
-    if caller.get("planeId") != plane_id:
+    if caller.get("planeId") == plane_id:
+        return
+    if ALLOW_ADMIN_KEY_FOR_AGENTS:
+        # Legacy migration path; see ALLOW_ADMIN_KEY_FOR_AGENTS.
         require_technology(request)
+        return
+    if plane_id != "localhost" and caller.get("teamId") == TECHNOLOGY_TEAM_ID:
+        # Upgrade path: planes registered before per-plane agent keys existed
+        # have no agentKeyHash and their agents still send the Technology key.
+        # Keep them working (with a warning) until a key is issued; once a
+        # plane has an agent key, only that key is accepted.
+        plane = next((value for value in read_json(MACHINES_FILE, []) if value.get("id") == plane_id), None)
+        if plane is not None and not plane.get("agentKeyHash"):
+            require_technology(request)
+            if plane_id not in LEGACY_AGENT_WARNED:
+                LEGACY_AGENT_WARNED.add(plane_id)
+                logging.getLogger(__name__).warning(
+                    "Data plane %s authenticates its agent with the Technology admin key. Issue an agent key "
+                    "(POST /api/data-planes/%s/agent-key) and configure MINA_AGENT_KEY on the agent.", plane_id, plane_id)
+            return
+    raise HTTPException(403, "Data-plane agent routes require this data plane's agent key")
+
+
+LEGACY_AGENT_WARNED: set[str] = set()
+LEGACY_AGENT_KEY_WARNING = ("This data plane has no agent key, so its agent uses the Technology admin key. "
+                            "Issue an agent key and configure MINA_AGENT_KEY on the agent host.")
+
+
+REPORTED_HEALTH_STATUSES = {"HEALTHY", "DEGRADED", "UNHEALTHY", "UNRESPONSIVE", "UNKNOWN", "PENDING", "STALE"}
+REPORTED_WORKER_STATES = {"RUNNING", "STOPPED", "FAILED", "PENDING", "STARTING", "RESTART_PENDING", "SUSPENDED", "UNKNOWN"}
+REPORTED_STARTER_STATES = {"STARTED", "STOPPED", "RUNNING", "FAILED", "UNKNOWN"}
+REPORTED_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
+REPORTED_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")
+
+
+def reported_number(value: Any) -> int | float | None:
+    """Agents are untrusted inputs: telemetry values must be finite numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def reported_text(value: Any, limit: int = 2000) -> str | None:
+    return None if value is None else str(value)[:limit]
+
+
+def reported_enum(value: Any, allowed: set[str], fallback: str = "UNKNOWN") -> str:
+    text = str(value or fallback).upper()
+    return text if text in allowed else fallback
+
+
+def reported_health(value: dict) -> dict:
+    output: dict[str, Any] = {"status": reported_enum(value.get("status"), REPORTED_HEALTH_STATUSES),
+                              "message": reported_text(value.get("message")) or ""}
+    if isinstance(value.get("source"), str) and REPORTED_TOKEN.fullmatch(value["source"]):
+        output["source"] = value["source"]
+    for key in ("readyInstances",):
+        if reported_number(value.get(key)) is not None: output[key] = reported_number(value[key])
+    if isinstance(value.get("checks"), list):
+        output["checks"] = [{"instanceId": reported_text(row.get("instanceId"), 160) or "",
+                             "status": reported_enum(row.get("status"), REPORTED_HEALTH_STATUSES),
+                             **({"source": row["source"]} if isinstance(row.get("source"), str) and REPORTED_TOKEN.fullmatch(row["source"]) else {}),
+                             **({"lastSignalAt": row["lastSignalAt"][:64]} if isinstance(row.get("lastSignalAt"), str) else {})}
+                            for row in value["checks"][:100] if isinstance(row, dict)]
+    return output
+
+
+def reported_instance(row: dict) -> dict:
+    output: dict[str, Any] = {"id": row["id"], "state": reported_enum(row.get("state"), REPORTED_WORKER_STATES)}
+    for key in ("pid", "ordinal", "rssBytes", "threadCount", "averageCpuPercent", "processCreatedAt"):
+        if reported_number(row.get(key)) is not None: output[key] = reported_number(row[key])
+    for key in ("startedAt", "stoppedAt"):
+        if isinstance(row.get(key), str): output[key] = row[key][:64]
+    if isinstance(row.get("threads"), list):
+        output["threads"] = [{key: reported_number(thread.get(key)) for key in ("pid", "id", "cpuSeconds")}
+                             for thread in row["threads"][:128] if isinstance(thread, dict)]
+    if isinstance(row.get("childPids"), list):
+        output["childPids"] = [value for value in row["childPids"][:64] if isinstance(value, int) and not isinstance(value, bool)]
+    return output
+
+
+def reported_logs(values: list) -> list[dict]:
+    return [{"instanceId": reported_text(group.get("instanceId"), 160) or "",
+             "lines": [str(line)[:4000] for line in group.get("lines", [])[-200:]] if isinstance(group.get("lines"), list) else []}
+            for group in values[-20:] if isinstance(group, dict)]
+
+
+def reported_telemetry(value: dict) -> dict:
+    system = value.get("system") or {}
+    output: dict[str, Any] = {"system": {str(key)[:64]: reported_number(number) for key, number in list(system.items())[:64]
+                                         if reported_number(number) is not None}}
+    execution = value.get("execution")
+    if isinstance(execution, dict):
+        output["execution"] = {name: [{"name": reported_text(row.get("name"), 200) or "unknown",
+                                       **{key: int(reported_number(row.get(key)) or 0) for key in ("total", "completed", "failed")}}
+                                      for row in execution.get(name, [])[:50] if isinstance(row, dict)]
+                               for name in ("tasks", "activities") if isinstance(execution.get(name), list)}
+    return output
 
 
 def team_record(team_id: str) -> dict[str, Any]:
@@ -287,26 +463,76 @@ def require_application_write(request: Request, item: dict) -> dict:
 
 def team_can_use_namespace(team_id: str, data_plane_id: str, namespace: str) -> bool:
     if team_id == TECHNOLOGY_TEAM_ID: return True
+    if data_plane_id == "localhost" and not ALLOW_DELIVERY_TEAMS_ON_LOCALHOST:
+        # Fail closed even for scopes saved before this restriction existed.
+        return False
     team = team_record(team_id)
     return any(scope.get("dataPlaneId") in (data_plane_id, "*") and scope.get("namespace") in (namespace, "*") for scope in team.get("namespaceScopes", []))
+
+
+# Credential guessing: after FAILED_AUTH_LIMIT *different* wrong keys from one
+# client address within the window, that address gets 429 for every keyed
+# request (a right key included, so a guesser cannot test candidates). A
+# revoked key that a console or agent keeps presenting counts once, so it never
+# locks out other users behind the same address. Requests without a key are
+# not counted. MINA_ADMIN_AUTH_FAILURE_LIMIT=0 disables the throttle.
+FAILED_AUTH_LIMIT = max(0, int(env_value("MINA_ADMIN_AUTH_FAILURE_LIMIT", "30")))
+FAILED_AUTH_WINDOW_SECONDS = 300
+FAILED_AUTH: dict[str, dict[str, float]] = {}  # address -> {key fingerprint: monotonic time}; METRICS_LOCK
+
+
+def auth_retry_after(client: str) -> float:
+    """Seconds until ``client`` may present credentials again (0 when allowed)."""
+    if not FAILED_AUTH_LIMIT:
+        return 0
+    with METRICS_LOCK:
+        current = time.monotonic()
+        recent = {key: stamp for key, stamp in FAILED_AUTH.get(client, {}).items() if current - stamp < FAILED_AUTH_WINDOW_SECONDS}
+        if recent:
+            FAILED_AUTH[client] = recent
+        else:
+            FAILED_AUTH.pop(client, None)
+        return FAILED_AUTH_WINDOW_SECONDS - (current - min(recent.values())) if len(recent) >= FAILED_AUTH_LIMIT else 0
+
+
+def record_auth_failure(client: str, credential: str) -> None:
+    if not FAILED_AUTH_LIMIT:
+        return
+    with METRICS_LOCK:
+        if len(FAILED_AUTH) > 10000 and client not in FAILED_AUTH:
+            FAILED_AUTH.clear()  # bounded memory under an address-spraying attack
+        FAILED_AUTH.setdefault(client, {})[hashlib.sha256(credential.encode()).hexdigest()[:24]] = time.monotonic()
 
 
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
-        request.state.identity = agent_identity(request) or resolve_identity(request)
+        credential = (request.headers.get("x-control-plane-key") or request.headers.get("x-admin-key") or "").strip()
+        presented = bool(credential)
+        client = request.client.host if request.client else "unknown"
+        wait = auth_retry_after(client) if presented else 0
+        if wait:
+            return JSONResponse(status_code=429, content={"detail": "Too many failed sign-in attempts from this address; retry later"},
+                                headers={"Retry-After": str(max(1, math.ceil(wait)))})
+        # Identity lookups read state files under STATE_LOCK. Run them in a
+        # worker thread so a long lock holder never stalls the event loop.
+        request.state.identity = await asyncio.to_thread(lambda: agent_identity(request) or resolve_identity(request))
         if not request.state.identity:
-            from fastapi.responses import JSONResponse
+            if presented:
+                record_auth_failure(client, credential)
             return JSONResponse(status_code=401, content={"detail": "A valid Control Plane credential is required"})
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
-        with STATE_LOCK:
+        with METRICS_LOCK:  # never STATE_LOCK on the event loop
             REQUEST_METRICS["total"] += 1
             if response.status_code >= 400:
                 REQUEST_METRICS["errors"] += 1
                 REQUEST_METRICS["recentErrors"].append({"time": now(), "method": request.method, "path": request.url.path, "status": response.status_code})
                 REQUEST_METRICS["recentErrors"] = REQUEST_METRICS["recentErrors"][-200:]
-            key = f"{request.method} {request.url.path}"
+            # Count by route template: concrete paths (one key per deployment
+            # id, or per probed URL) made this map grow without bound.
+            route = request.scope.get("route")
+            key = f"{request.method} {getattr(route, 'path', None) or '(unmatched)'}"
             REQUEST_METRICS["routes"][key] = REQUEST_METRICS["routes"].get(key, 0) + 1
     return response
 
@@ -464,7 +690,13 @@ def _package_inventory() -> list[dict]:
     # Only package roots are deployable. Embedded assets can also contain manifests.
     teams = {team["id"] for team in read_json(TEAMS_FILE, [])} | {TECHNOLOGY_TEAM_ID}
     indexed = {Path(value["storagePath"]) for value in values}
-    for pattern in ("*/*/manifest.json", "*/*/*/manifest.json"):
+    # Discovering package folders copied in by hand walked and stat-ed the
+    # whole package store on every call (most API requests and agent polls).
+    # Scan when the index or team list changed, and otherwise at most every
+    # PACKAGE_SCAN_SECONDS.
+    scan_key = (str(PACKAGES_DIR), file_signature(PACKAGES_FILE), file_signature(TEAMS_FILE))
+    scan = scan_key != PACKAGE_SCAN.get("key") or time.monotonic() - PACKAGE_SCAN.get("at", 0) >= PACKAGE_SCAN_SECONDS
+    for pattern in ("*/*/manifest.json", "*/*/*/manifest.json") if scan else ():
         for descriptor in PACKAGES_DIR.glob(pattern):
             relative = descriptor.parent.relative_to(PACKAGES_DIR)
             if relative in indexed or not descriptor.is_file():
@@ -485,7 +717,21 @@ def _package_inventory() -> list[dict]:
             discovered = True
     if discovered or changed:
         write_json(PACKAGES_FILE, values)
+    if scan:
+        PACKAGE_SCAN.update(key=(str(PACKAGES_DIR), file_signature(PACKAGES_FILE), file_signature(TEAMS_FILE)), at=time.monotonic())
     return sorted(values, key=lambda value: value.get("receivedAt", ""), reverse=True)
+
+
+PACKAGE_SCAN_SECONDS = 30
+PACKAGE_SCAN: dict[str, Any] = {}  # {"key": index signature, "at": monotonic time}; STATE_LOCK
+
+
+def file_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
 
 def stored_package_path(item: dict) -> Path:
     target = (PACKAGES_DIR / item.get("storagePath", "")).resolve()
@@ -541,8 +787,10 @@ def data_plane_inventory() -> list[dict]:
     values = [public_machine(item) for item in machine_inventory()]
     capabilities = read_json(CAPABILITIES_FILE, [])
     deployments = [item for item in read_json(DEPLOYMENTS_FILE, []) if item.get("state") != "UNDEPLOYED"]
-    reserved = Counter()
+    reserved, applications = Counter(), Counter()
+    capability_counts = Counter(capability.get("dataPlaneId") for capability in capabilities)
     for deployment in deployments:
+        applications[deployment.get("dataPlaneId") or deployment.get("machine")] += 1
         if deployment.get("state") in {"RUNNING", "DEPLOYED"}:
             reserved[deployment.get("dataPlaneId") or deployment.get("machine")] += int(deployment.get("desiredInstances") or 1)
     for item in values:
@@ -551,8 +799,8 @@ def data_plane_inventory() -> list[dict]:
         item.setdefault("namespaces", ["default"])
         item.setdefault("tags", [])
         item.setdefault("tunnelStatus", "CONNECTED" if item.get("status") == "ONLINE" else "DISCONNECTED")
-        item["capabilityCount"] = len([capability for capability in capabilities if capability.get("dataPlaneId") == item.get("id")])
-        item["applicationCount"] = len([deployment for deployment in deployments if (deployment.get("dataPlaneId") or deployment.get("machine")) == item.get("id")])
+        item["capabilityCount"] = capability_counts[item.get("id")]
+        item["applicationCount"] = applications[item.get("id")]
         item["reservedInstances"] = reserved[item["id"]]
         item["freeSlots"] = max(0, int(item.get("capacity") or 0) - item["reservedInstances"])
         if item["id"] == "localhost" and LOCAL_SYSTEM_SAMPLE:
@@ -707,10 +955,27 @@ def collect_local_activity_metrics():
                 cursors[batch['source']] = activity_metrics.ingest(path, deployment_id, batch)
 
 
+ACTIVITY_METRICS_RETENTION_DAYS = max(1, int(env_value("MINA_ADMIN_ACTIVITY_METRICS_RETENTION_DAYS", "30")))
+METRICS_PRUNE_INTERVAL_SECONDS = 3600
+
+
+def prune_activity_metrics() -> int:
+    """Drop timing rows older than the retention window (the table grew forever)."""
+    path = metrics_path()
+    if not path.exists():
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=ACTIVITY_METRICS_RETENTION_DAYS)).isoformat(timespec="microseconds")
+    return activity_metrics.prune(path, cutoff)
+
+
 async def activity_metrics_loop():
+    pruned_at = 0.0
     while True:
         try:
             await asyncio.to_thread(collect_local_activity_metrics)
+            if time.monotonic() - pruned_at >= METRICS_PRUNE_INTERVAL_SECONDS:
+                pruned_at = time.monotonic()
+                await asyncio.to_thread(prune_activity_metrics)
         except Exception:
             logging.getLogger(__name__).exception('Local activity metric collection failed')
         await asyncio.sleep(2)
@@ -730,8 +995,12 @@ async def deployment_health_loop():
 async def initialize() -> None:
     for directory in (DATA_DIR, PACKAGES_DIR, STAGING_DIR, LOGS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
+    FAILED_AUTH.clear()
+    PACKAGE_SCAN.clear()
+    remove_stale_temporary_files()
     ensure_control_plane_defaults()
     migrate_deployment_names()
+    clear_interrupted_rollouts()
     reconcile_instances()
     await asyncio.to_thread(sample_deployment_health)
     app.state.activity_metrics_task = asyncio.create_task(activity_metrics_loop())
@@ -748,7 +1017,11 @@ async def stop_monitoring():
 
 
 @app.get("/api/health")
-def health():
+def health(request: Request):
+    # Unauthenticated probes get liveness only: the inventory counts are
+    # reconnaissance data and computing them scanned the package store.
+    if not (agent_identity(request) or resolve_identity(request)):
+        return {"status": "ok", "component": "mina-control-plane", "uptimeSeconds": int(time.time() - STARTED_AT)}
     deployments = read_json(DEPLOYMENTS_FILE, [])
     planes = data_plane_inventory()
     return {"status": "ok", "component": "mina-control-plane", "version": ADMIN_VERSION, "uptimeSeconds": int(time.time() - STARTED_AT), "runtimeAdapterConfigured": bool(RUNTIME_COMMAND), "dataPlanes": len(planes), "onlineDataPlanes": len([item for item in planes if item.get("status") == "ONLINE"]), "capabilities": len(read_json(CAPABILITIES_FILE, [])), "packages": len(package_inventory()), "deployments": len([item for item in deployments if item.get("state") != "UNDEPLOYED"]), "failedDeployments": len([item for item in deployments if item.get("state") == "FAILED"])}
@@ -840,19 +1113,43 @@ def get_package(artifact: str, version: str, request: Request, teamId: str | Non
     return {**item, "tasks": package_task_inventory(item)}
 
 
+def package_revision(item: dict, packages: list[dict] | None = None) -> str | None:
+    """Content revision of a deployment's stored package.
+
+    Changes when the package content changes (re-upload with overwrite, or a
+    different version) and when *this* deployment adopts an edited
+    environment profile through a redeploy/start (packageConfigurationRevision).
+    Profile edits saved without redeploy, and edits to other environments,
+    leave it unchanged so running remote workers are not restarted."""
+    team = item.get("teamId", TECHNOLOGY_TEAM_ID)
+    package = next((value for value in (package_inventory() if packages is None else packages)
+                    if value.get("packageId") == item.get("packageId") and value.get("teamId", TECHNOLOGY_TEAM_ID) == team), None)
+    if not package:
+        return None
+    marker = "|".join(str(value or "") for value in (package.get("sha256"), package.get("receivedAt"),
+                                                      item.get("packageConfigurationRevision")))
+    return hashlib.sha256(marker.encode()).hexdigest()[:32]
+
+
 def agent_deployment_record(plane_id: str, deployment_id: str | None = None):
     deployments = [item for item in deployment_inventory() if (item.get("dataPlaneId") or item.get("machine")) == plane_id]
+    packages = package_inventory()
     if deployment_id:
         item = next((value for value in deployments if value.get("id") == deployment_id), None)
         if not item: raise HTTPException(404, "Deployment not found")
-        item = dict(item); item["secrets"] = deployment_secret_values(item["id"]); return item
+        item = dict(item); item["secrets"] = deployment_secret_values(item["id"])
+        item["packageRevision"] = package_revision(item, packages); return item
     output = []
     path = metrics_path()
+    # Loaded once per poll: every agent poll used to re-read the secret store,
+    # the key, each package manifest and open SQLite once per deployment.
+    store, cipher, manifests = read_json(SECRETS_FILE, {}), secret_cipher(), {}
+    history = activity_metrics.history_deployments(path)
     for item in deployments:
-        record = {**item, 'secrets': deployment_secret_values(item['id'])}
-        if lookup_names(item):
+        record = {**item, 'secrets': deployment_secret_values(item['id'], store, cipher), 'packageRevision': package_revision(item, packages)}
+        if lookup_names(item, manifests):
             record['runtimeLookups'] = lookup_document(item)
-        if activity_metrics.settings(path, item['id'])['hasHistory']:
+        if item['id'] in history:
             record['activityMetricOffsets'] = activity_metrics.offsets(path, item['id'])
         output.append(record)
     return output
@@ -878,7 +1175,8 @@ def agent_package(plane_id: str, deployment_id: str, request: Request):
             if not path.is_symlink() and path.is_file() and name.casefold() != "deployment-state.json":
                 archive.write(path, name)
     body = buffer.getvalue()
-    return Response(body, media_type="application/zip", headers={"Content-Disposition": f"attachment; filename={safe(item.get('id', deployment_id))}.zip", "x-mina-package-sha256": hashlib.sha256(body).hexdigest()})
+    return Response(body, media_type="application/zip", headers={"Content-Disposition": f"attachment; filename={safe(item.get('id', deployment_id))}.zip", "x-mina-package-sha256": hashlib.sha256(body).hexdigest(),
+                                                                 "x-mina-package-revision": item.get("packageRevision") or ""})
 
 
 @app.post("/api/data-planes/{plane_id}/agent/deployments/{deployment_id}/report")
@@ -887,10 +1185,18 @@ def agent_deployment_report(plane_id: str, deployment_id: str, request: Request,
     if "instances" in payload:
         instances = payload["instances"]
         if (not isinstance(instances, list) or len(instances) > 100 or
-                any(not isinstance(worker, dict) or not isinstance(worker.get("id"), str) or not worker["id"] for worker in instances)):
+                any(not isinstance(worker, dict) or not isinstance(worker.get("id"), str) or not REPORTED_ID.fullmatch(worker["id"]) for worker in instances)):
             raise HTTPException(422, "Agent reports must contain a list of up to 100 identified workers")
     if "state" in payload and payload["state"] not in ("DEPLOYED", "RUNNING", "STOPPED", "FAILED", "UNDEPLOYED"):
         raise HTTPException(422, "Invalid reported deployment state")
+    if "health" in payload and payload["health"] is not None and not isinstance(payload["health"], dict):
+        raise HTTPException(422, "Agent health reports must be objects")
+    # Everything below is rendered by the administrator console. Normalize
+    # agent-supplied values to enums, numbers and bounded text.
+    payload = dict(payload)
+    if "instances" in payload: payload["instances"] = [reported_instance(worker) for worker in payload["instances"]]
+    for key in ("message", "lastError"):
+        if key in payload: payload[key] = reported_text(payload[key])
     with STATE_LOCK:
         deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id and (value.get("dataPlaneId") or value.get("machine")) == plane_id), None)
         if not item: raise HTTPException(404, "Deployment not found")
@@ -898,12 +1204,54 @@ def agent_deployment_report(plane_id: str, deployment_id: str, request: Request,
             item.get('state') in {'STOPPED', 'UNDEPLOYED'} and payload.get('state') != item['state']
         ):
             return item  # A heartbeat from the previous process must not undo a lifecycle command.
+        before = report_fingerprint(item)
         for key in ("state", "instances", "message", "lastError"):
             if key in payload: item[key] = payload[key]
-        if isinstance(payload.get("health"), dict): item["healthReport"] = {**payload["health"], 'checkedAt': now()}
-        if isinstance(payload.get("logs"), list): item["remoteLogs"] = payload["logs"][-20:]
-        item["updatedAt"] = now(); write_json(DEPLOYMENTS_FILE, deployments)
+        if isinstance(payload.get("health"), dict): item["healthReport"] = {**reported_health(payload["health"]), 'checkedAt': now()}
+        migrated = item.pop("remoteLogs", None) is not None
+        if isinstance(payload.get("logs"), list): save_remote_logs(deployment_id, reported_logs(payload["logs"]))
+        # Agents report every few seconds. Rewriting the whole inventory for
+        # unchanged reports serialized every API call behind STATE_LOCK; persist
+        # real changes at once and volatile telemetry (usage, checkedAt) at most
+        # every REPORT_PERSIST_SECONDS, well inside the stale-health window.
+        persisted = REPORT_PERSISTED.get(deployment_id)
+        if (migrated or before != report_fingerprint(item) or persisted is None
+                or persisted[0] != item.get("runtimeGeneration")
+                or time.monotonic() - persisted[1] >= REPORT_PERSIST_SECONDS):
+            item["updatedAt"] = now(); write_json(DEPLOYMENTS_FILE, deployments)
+            REPORT_PERSISTED[deployment_id] = (item.get("runtimeGeneration"), time.monotonic())
         return item
+
+
+REPORT_PERSIST_SECONDS = max(1, min(60, AGENT_HEALTH_STALE_SECONDS // 6))
+REPORT_PERSISTED: dict[str, tuple[Any, float]] = {}
+
+
+def report_fingerprint(item: dict) -> str:
+    """Agent-reported values that matter to operators, without volatile usage numbers or timestamps."""
+    health = item.get("healthReport") or {}
+    return json.dumps([item.get("state"), item.get("message"), item.get("lastError"),
+                       [(worker.get("id"), worker.get("state"), worker.get("pid"), worker.get("ordinal"))
+                        for worker in item.get("instances") or [] if isinstance(worker, dict)],
+                       {key: value for key, value in health.items() if key != "checkedAt"}], sort_keys=True, default=str)
+
+
+def remote_logs_path(deployment_id: str) -> Path:
+    return DATA_DIR / "remote-logs" / f"{safe(deployment_id)}.json"
+
+
+def save_remote_logs(deployment_id: str, logs: list[dict]) -> None:
+    """Agent log tails live outside deployments.json (up to 800 KB per deployment)."""
+    path = remote_logs_path(deployment_id)
+    if read_json(path, None) != logs:
+        write_json(path, logs)
+
+
+def load_remote_logs(item: dict) -> list:
+    path = remote_logs_path(item["id"])
+    if path.is_file():
+        return read_json(path, [])
+    return item.get("remoteLogs", [])  # records written before logs moved out
 
 
 @app.post('/api/data-planes/{plane_id}/agent/deployments/{deployment_id}/activity-metrics')
@@ -965,14 +1313,20 @@ def _delete_package(artifact, version, request, teamId):
 
 
 @app.post("/api/packages")
-async def upload_package(request: Request, file: UploadFile = File(...), teamId: str | None = None):
+async def upload_package(request: Request, file: UploadFile = File(...), teamId: str | None = None, overwrite: bool = False):
     require_application_manager(request)
-    asset_team = requested_asset_team(request, teamId)
+    asset_team = await asyncio.to_thread(requested_asset_team, request, teamId)
     if (file.filename or '').lower().endswith('.ifpkg'):
         raise HTTPException(400, "Unsupported deployment package. Export the project as .mpkg.")
     body = await file.read(MAX_PACKAGE_BYTES + 1)
     if len(body) > MAX_PACKAGE_BYTES:
         raise HTTPException(413, f"Package exceeds {MAX_PACKAGE_BYTES // 1024 // 1024} MB")
+    # Inspection, extraction and the locked inventory commit are blocking:
+    # keep them off the event loop so other requests continue to be served.
+    return await asyncio.to_thread(store_uploaded_package, request, file, body, asset_team, overwrite)
+
+
+def store_uploaded_package(request: Request, file: UploadFile, body: bytes, asset_team: str, overwrite: bool):
     stage = STAGING_DIR / uuid4().hex
     try:
         manifest, entries = inspect_archive(body)
@@ -994,6 +1348,15 @@ async def upload_package(request: Request, file: UploadFile = File(...), teamId:
                 if (item["packageId"] != record["packageId"] or
                         (item.get("artifact", artifact), item.get("version", version)) != (manifest["artifact"], manifest["version"])):
                     raise HTTPException(409, "Package name and version conflict with an existing storage path")
+                # A version is immutable while deployments use it; otherwise
+                # replacing it needs an explicit overwrite request.
+                in_use = [value["id"] for value in read_json(DEPLOYMENTS_FILE, [])
+                          if value.get("packageId") == record["packageId"] and value.get("teamId", TECHNOLOGY_TEAM_ID) == asset_team
+                          and value.get("state") != "UNDEPLOYED"]
+                if in_use:
+                    raise HTTPException(409, f"Package {record['packageId']} is used by {len(in_use)} active deployment(s). Upload a new version instead of overwriting it.")
+                if not overwrite:
+                    raise HTTPException(409, f"Package {record['packageId']} already exists. Upload a new version, or confirm overwrite to replace it.")
                 # Upgraded deployments may still refer to the original two-level layout.
                 destination = stored_package_path(item)
                 record["storagePath"] = item["storagePath"]
@@ -1013,6 +1376,11 @@ async def upload_package(request: Request, file: UploadFile = File(...), teamId:
             shutil.rmtree(stage)
 
 
+# An agent is OFFLINE after this many seconds without a heartbeat. Raise it with
+# MINA_ADMIN_PLANE_OFFLINE_SECONDS when agents poll slower than every 30 s.
+PLANE_OFFLINE_SECONDS = max(15, int(env_value("MINA_ADMIN_PLANE_OFFLINE_SECONDS", "90")))
+
+
 def machine_inventory():
     with STATE_LOCK:
         return checked_machine_inventory()
@@ -1030,7 +1398,7 @@ def checked_machine_inventory():
             age = (current - datetime.fromisoformat(machine["lastHeartbeat"])).total_seconds()
         except (KeyError, TypeError, ValueError):
             age = 999999
-        if age > 90:
+        if age > PLANE_OFFLINE_SECONDS:
             machine["status"] = "OFFLINE"
             changed = True
     if changed:
@@ -1048,27 +1416,32 @@ def list_machines(request: Request):
 def register_machine(payload: MachineRequest, request: Request):
     require_technology(request)
     machine_id = safe(payload.id or payload.name.lower())
-    machines = read_json(MACHINES_FILE, [])
-    if any(item.get("id") == machine_id for item in machines):
-        raise HTTPException(409, "Machine already exists")
     if payload.driver not in {"agent", "command"}:
         raise HTTPException(400, "driver must be agent or command")
-    item = payload.model_dump()
-    item.update(id=machine_id, type="agent", region="local", namespaces=["default"], tags=[], status="REGISTERED", tunnelStatus="DISCONNECTED", runtimeConfigured=False, lastHeartbeat=now(), createdAt=now())
-    machines.append(item)
-    write_json(MACHINES_FILE, machines)
-    audit("machine.register", machine_id, detail=payload.host)
-    return item
+    with STATE_LOCK:
+        machines = read_json(MACHINES_FILE, [])
+        if any(item.get("id") == machine_id for item in machines):
+            raise HTTPException(409, "Machine already exists")
+        item = payload.model_dump()
+        item.update(id=machine_id, type="agent", region="local", namespaces=["default"], tags=[], status="REGISTERED", tunnelStatus="DISCONNECTED", runtimeConfigured=False, lastHeartbeat=now(), createdAt=now())
+        machines.append(item)
+        write_json(MACHINES_FILE, machines)
+        audit("machine.register", machine_id, detail=payload.host)
+        return item
 
 
-def record_machine_heartbeat(machine_id: str):
-    machines = read_json(MACHINES_FILE, [])
-    item = next((value for value in machines if value.get("id") == machine_id), None)
-    if not item:
-        raise HTTPException(404, "Machine not found")
-    item.update(status="ONLINE", tunnelStatus="CONNECTED", runtimeConfigured=True, lastHeartbeat=now())
-    write_json(MACHINES_FILE, machines)
-    return item
+def record_machine_heartbeat(machine_id: str, machines: list[dict] | None = None):
+    """Mark a machine online. With ``machines`` the caller writes the inventory."""
+    with STATE_LOCK:
+        persist = machines is None
+        machines = read_json(MACHINES_FILE, []) if machines is None else machines
+        item = next((value for value in machines if value.get("id") == machine_id), None)
+        if not item:
+            raise HTTPException(404, "Machine not found")
+        item.update(status="ONLINE", tunnelStatus="CONNECTED", runtimeConfigured=True, lastHeartbeat=now())
+        if persist:
+            write_json(MACHINES_FILE, machines)
+        return item
 
 
 @app.post("/api/machines/{machine_id}/heartbeat")
@@ -1130,7 +1503,10 @@ def register_data_plane(payload: DataPlaneRequest, request: Request):
 
 
 def public_machine(item: dict) -> dict:
-    return {key: value for key, value in item.items() if key not in {"agentKeyHash", "registrationToken"}}
+    output = {key: value for key, value in item.items() if key not in {"agentKeyHash", "registrationToken"}}
+    if item.get("id") != "localhost" and not item.get("agentKeyHash"):
+        output["agentKeyWarning"] = LEGACY_AGENT_KEY_WARNING
+    return output
 
 
 @app.post("/api/data-planes/{plane_id}/agent-key")
@@ -1168,6 +1544,9 @@ def apply_data_plane_update(plane_id: str, payload: DataPlaneRequest, request: R
     if not item: raise HTTPException(404, "Data plane not found")
     if payload.id and safe(payload.id) != plane_id: raise HTTPException(400, "The data-plane id cannot be changed")
     if payload.type not in {"kubernetes", "on-premises", "agent"}: raise HTTPException(400, "Data plane type must be kubernetes, on-premises, or agent")
+    # Same rule as registration: namespaces become Kubernetes names, file paths and scope keys.
+    if not payload.namespaces or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) for name in payload.namespaces):
+        raise HTTPException(400, "Namespace IDs must start with a letter or digit and use letters, digits, hyphens or underscores")
     removed = set(item.get("namespaces", [])) - set(payload.namespaces)
     active = [value for value in read_json(DEPLOYMENTS_FILE, []) if (value.get("dataPlaneId") or value.get("machine")) == plane_id and value.get("state") != "UNDEPLOYED" and value.get("namespace") in removed]
     if active: raise HTTPException(409, "Cannot remove namespaces used by active deployments")
@@ -1195,23 +1574,26 @@ def apply_data_plane_heartbeat(plane_id: str, request: Request, payload: dict[st
         telemetry = payload["telemetry"]
         if not isinstance(telemetry, dict) or any(not isinstance(telemetry.get(key, {}), dict) for key in ("system", "execution")):
             raise HTTPException(422, "Telemetry system and execution fields must be objects")
-    item = record_machine_heartbeat(plane_id)
+    machines = read_json(MACHINES_FILE, [])
+    item = record_machine_heartbeat(plane_id, machines)  # written once, below
     # Agents may report host capacity and execution counters in addition to
-    # their liveness signal. Keep the complete telemetry document so the
-    # operator console can show what the runtime is actually consuming.
+    # their liveness signal. Keep the telemetry document so the operator
+    # console can show what the runtime is actually consuming, normalized to
+    # numbers and bounded text because agents are untrusted.
     # A heartbeat reports health and capacity only.  The data-plane namespace
     # list is deployment topology managed through the Control Plane/UI.  Do
     # not let an older agent INI overwrite it on every heartbeat.
-    for key in ("runtimeVersion", "agentVersion", "cpuPercent", "memoryPercent", "memoryUsedBytes", "memoryAvailableBytes", "memoryTotalBytes", "diskPercent", "diskFreeBytes", "loadAverage", "processCount", "availableCapacity", "telemetry"):
-        if key in payload: item[key] = payload[key]
-    machines = read_json(MACHINES_FILE, [])
-    stored = next(value for value in machines if value.get("id") == plane_id); stored.update(item); stored["runtimeConfigured"] = True; write_json(MACHINES_FILE, machines)
+    for key in ("runtimeVersion", "agentVersion"):
+        if key in payload: item[key] = reported_text(payload[key], 64)
+    for key in ("cpuPercent", "memoryPercent", "memoryUsedBytes", "memoryAvailableBytes", "memoryTotalBytes", "diskPercent", "diskFreeBytes", "loadAverage", "processCount", "availableCapacity"):
+        if key in payload: item[key] = reported_number(payload[key])
+    if "telemetry" in payload: item["telemetry"] = reported_telemetry(payload["telemetry"])
+    payload = {**payload, **({"telemetry": item["telemetry"]} if "telemetry" in payload else {})}
+    stored = item; write_json(MACHINES_FILE, machines)
     if any(key in payload for key in ("cpuPercent", "memoryPercent", "diskPercent", "processCount", "telemetry")):
         system = payload.get("telemetry", {}).get("system", {}) if isinstance(payload.get("telemetry"), dict) else {}
-        sample = {"time": now(), "cpuPercent": system.get("cpuPercent", payload.get("cpuPercent")),
-                  "memoryPercent": system.get("memoryPercent", payload.get("memoryPercent")),
-                  "diskPercent": system.get("diskPercent", payload.get("diskPercent")),
-                  "processCount": system.get("processCount", payload.get("processCount"))}
+        sample = {"time": now(), **{key: reported_number(system.get(key, payload.get(key)))
+                                    for key in ("cpuPercent", "memoryPercent", "diskPercent", "processCount")}}
         with STATE_LOCK:
             history = read_json(TELEMETRY_FILE, {})
             recent = history.get(plane_id, [])
@@ -1239,8 +1621,21 @@ def apply_data_plane_heartbeat(plane_id: str, request: Request, payload: dict[st
             if not isinstance(report, dict) or (deployment.get("dataPlaneId") or deployment.get("machine")) != plane_id: continue
             health_status = str(report.get("status") or "UNKNOWN").upper()
             if health_status not in {"HEALTHY", "DEGRADED", "UNHEALTHY", "UNKNOWN"}: continue
-            deployment["healthReport"] = {"status":health_status, "message":str(report.get("message") or "Data-plane application health report"), "checkedAt":now()}
-            if isinstance(report.get("starterStates"), dict): deployment["reportedStarterStates"] = report["starterStates"]
+            previous_health = deployment.get("healthReport") or {}
+            previous_starters = deployment.get("reportedStarterStates")
+            health_report = {"status":health_status, "message":reported_text(report.get("message") or "Data-plane application health report"), "checkedAt":now()}
+            if isinstance(report.get("starterStates"), dict):
+                deployment["reportedStarterStates"] = {str(task)[:120]: reported_enum(value, REPORTED_STARTER_STATES)
+                                                       for task, value in list(report["starterStates"].items())[:200]}
+            try:
+                fresh = datetime.now(timezone.utc) - token_expiry(previous_health.get("checkedAt")) < timedelta(seconds=REPORT_PERSIST_SECONDS)
+            except (TypeError, ValueError, AttributeError):
+                fresh = False
+            # Unchanged reports are persisted only when the stored one is aging.
+            if (fresh and previous_starters == deployment.get("reportedStarterStates")
+                    and {key: previous_health.get(key) for key in ("status", "message")} == {key: health_report[key] for key in ("status", "message")}):
+                continue
+            deployment["healthReport"] = health_report
             changed = True
         if changed: write_json(DEPLOYMENTS_FILE, deployments)
     return public_machine(item)
@@ -1249,12 +1644,28 @@ def apply_data_plane_heartbeat(plane_id: str, request: Request, payload: dict[st
 def unregister_data_plane(plane_id: str, request: Request, force: bool = False):
     require_technology(request)
     if plane_id == "localhost": raise HTTPException(409, "The local data plane cannot be unregistered")
-    active = [item for item in read_json(DEPLOYMENTS_FILE, []) if (item.get("dataPlaneId") or item.get("machine")) == plane_id and item.get("state") != "UNDEPLOYED"]
-    if active and not force: raise HTTPException(409, "Undeploy applications from this data plane first")
-    write_json(MACHINES_FILE, [item for item in read_json(MACHINES_FILE, []) if item.get("id") != plane_id])
-    write_json(CAPABILITIES_FILE, [item for item in read_json(CAPABILITIES_FILE, []) if item.get("dataPlaneId") != plane_id])
-    audit("data-plane.unregister", plane_id, detail=f"force={force}")
-    return {"deleted":True, "dataPlaneId":plane_id}
+    with STATE_LOCK:
+        active = [item for item in read_json(DEPLOYMENTS_FILE, []) if (item.get("dataPlaneId") or item.get("machine")) == plane_id and item.get("state") != "UNDEPLOYED"]
+        if active and not force: raise HTTPException(409, "Undeploy applications from this data plane first")
+        machines = read_json(MACHINES_FILE, [])
+        if not any(item.get("id") == plane_id for item in machines): raise HTTPException(404, "Data plane not found")
+        write_json(MACHINES_FILE, [item for item in machines if item.get("id") != plane_id])
+        write_json(CAPABILITIES_FILE, [item for item in read_json(CAPABILITIES_FILE, []) if item.get("dataPlaneId") != plane_id])
+        # Drop team namespace assignments for the removed plane so a later
+        # plane registered with the same id does not inherit them.
+        teams, teams_changed = read_json(TEAMS_FILE, []), False
+        for team in teams:
+            if team.get("id") == TECHNOLOGY_TEAM_ID: continue
+            scopes = [scope for scope in team.get("namespaceScopes", []) if scope.get("dataPlaneId") != plane_id]
+            if len(scopes) != len(team.get("namespaceScopes", [])):
+                team.update(namespaceScopes=scopes, updatedAt=now()); teams_changed = True
+        if teams_changed: write_json(TEAMS_FILE, teams)
+        # Its telemetry history (up to 720 samples) stayed in the shared file
+        # forever and was shown again for a new plane registered with the id.
+        history = read_json(TELEMETRY_FILE, {})
+        if isinstance(history, dict) and history.pop(plane_id, None) is not None: write_json(TELEMETRY_FILE, history)
+        audit("data-plane.unregister", plane_id, detail=f"force={force}")
+        return {"deleted":True, "dataPlaneId":plane_id}
 
 
 @app.get("/api/capabilities")
@@ -1265,6 +1676,7 @@ def list_capabilities(request: Request, dataPlaneId: str | None = None):
 
 
 @app.post("/api/capabilities")
+@locked
 def provision_capability(payload: CapabilityRequest, request: Request):
     require_technology(request)
     plane = next((item for item in data_plane_inventory() if item.get("id") == payload.dataPlaneId), None)
@@ -1279,6 +1691,7 @@ def provision_capability(payload: CapabilityRequest, request: Request):
 
 
 @app.put("/api/capabilities/{capability_id}")
+@locked
 def update_capability(capability_id: str, payload: CapabilityRequest, request: Request):
     require_technology(request)
     values = read_json(CAPABILITIES_FILE, [])
@@ -1294,6 +1707,7 @@ def update_capability(capability_id: str, payload: CapabilityRequest, request: R
 
 
 @app.delete("/api/capabilities/{capability_id}")
+@locked
 def deprovision_capability(capability_id: str, request: Request):
     require_technology(request)
     values = read_json(CAPABILITIES_FILE, []); item = next((value for value in values if value.get("id") == capability_id), None)
@@ -1316,6 +1730,7 @@ def list_resources(request: Request, dataPlaneId: str | None = None):
 
 
 @app.post("/api/resources")
+@locked
 def create_resource(payload: ResourceRequest, request: Request):
     require_technology(request)
     if payload.type not in {"observability", "ingress", "storage", "secret-provider", "service-account"}: raise HTTPException(400, "Unsupported control-plane resource type")
@@ -1326,6 +1741,7 @@ def create_resource(payload: ResourceRequest, request: Request):
 
 
 @app.delete("/api/resources/{resource_id}")
+@locked
 def delete_resource(resource_id: str, request: Request):
     require_technology(request)
     values = read_json(RESOURCES_FILE, [])
@@ -1334,12 +1750,23 @@ def delete_resource(resource_id: str, request: Request):
     return {"deleted":True, "resourceId":resource_id}
 
 
-def validate_team_scopes(team_id: str, scopes: list[dict[str, str]]) -> list[dict[str, str]]:
+def validate_team_scopes(team_id: str, scopes: list[dict[str, str]],
+                         existing: list[dict[str, str]] | None = None) -> list[dict[str, str]]:
+    """Normalize scopes. ``existing`` (on update) grandfathers localhost scopes
+    the team already had so it stays editable; only newly added ones are refused.
+    team_can_use_namespace still denies their use unless the operator opts in."""
+    kept = {(item.get("dataPlaneId"), item.get("namespace")) for item in (existing or [])}
     normalized = []
     for scope in scopes:
         plane_id, namespace = safe(scope.get("dataPlaneId", "")), safe(scope.get("namespace", ""))
         plane = next((item for item in data_plane_inventory() if item.get("id") == plane_id), None)
         if not plane: raise HTTPException(400, f"Unknown data plane in team scope: {plane_id}")
+        if plane_id == "localhost" and not ALLOW_DELIVERY_TEAMS_ON_LOCALHOST and (plane_id, namespace) not in kept:
+            # Local workers run as the Control Plane OS user and could read its
+            # data directory (secrets, keys, tokens). Delivery teams need a
+            # remote data plane unless the operator explicitly accepts this.
+            raise HTTPException(400, "Delivery teams cannot use the local data plane: its workers run as the Control Plane user. "
+                                     "Assign a remote data plane, or set MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST=1 to accept the shared trust boundary.")
         if namespace not in plane.get("namespaces", []): raise HTTPException(400, f"Namespace {namespace} is not registered on {plane_id}")
         normalized.append({"dataPlaneId":plane_id, "namespace":namespace})
     if len({(item["dataPlaneId"], item["namespace"]) for item in normalized}) != len(normalized):
@@ -1397,7 +1824,7 @@ def update_team(team_id: str, payload: TeamRequest, request: Request):
     with STATE_LOCK:
         teams = read_json(TEAMS_FILE, []); item = next((value for value in teams if value.get("id") == team_id), None)
         if not item: raise HTTPException(404, "Team not found")
-        scopes = validate_team_scopes(team_id, payload.namespaceScopes)
+        scopes = validate_team_scopes(team_id, payload.namespaceScopes, item.get("namespaceScopes") or [])
         if not scopes: raise HTTPException(400, "A delivery team requires at least one isolated data-plane namespace")
         active = [value for value in read_json(DEPLOYMENTS_FILE, []) if value.get("teamId") == team_id and value.get("state") != "UNDEPLOYED" and not any(scope["dataPlaneId"] == (value.get("dataPlaneId") or value.get("machine")) and scope["namespace"] == value.get("namespace") for scope in scopes)]
         if active: raise HTTPException(409, "The new scope would orphan active team deployments")
@@ -1421,12 +1848,16 @@ def delete_team(team_id: str, request: Request):
 
 
 def new_team_key(team_id: str, payload: TeamTokenRequest):
-    allowed = {"Application Manager", "Application Viewer"}
-    if not payload.roles or any(role not in allowed for role in payload.roles): raise HTTPException(400, "Delivery tokens support Application Manager or Application Viewer roles")
+    allowed = {"Application Manager", "Application Viewer", "Release Approver"}  # Release Approver: promotions (production.py)
+    if not payload.roles or any(role not in allowed for role in payload.roles): raise HTTPException(400, "Delivery tokens support Application Manager, Application Viewer or Release Approver roles")
     if payload.expiresAt:
         try:
             if token_expiry(payload.expiresAt) <= datetime.now(timezone.utc): raise ValueError()
         except (ValueError, TypeError): raise HTTPException(400, "expiresAt must be a future ISO-8601 timestamp with a timezone")
+    else:
+        # New credentials expire by default; tokens issued earlier without an
+        # expiry keep working until they are revoked.
+        payload = payload.model_copy(update={"expiresAt": (datetime.now(timezone.utc) + timedelta(days=TEAM_TOKEN_DEFAULT_DAYS)).isoformat(timespec="seconds")})
     raw = "ifcp_" + secrets.token_urlsafe(32); token_id = str(uuid4())
     item = {"id":token_id, "name":payload.name, "teamId":team_id, "principalId":payload.principalId or f"{team_id}-automation", "principalName":payload.name, "roles":payload.roles, "tokenHash":token_hash(raw), "status":"ACTIVE", "createdAt":now(), "expiresAt":payload.expiresAt}
     return item, {"id":token_id, "teamId":team_id, "token":raw, "shownOnce":True, "roles":payload.roles, "expiresAt":payload.expiresAt}
@@ -1474,6 +1905,7 @@ def list_principals(request: Request):
 
 
 @app.post("/api/access/principals")
+@locked
 def create_principal(payload: PrincipalRequest, request: Request):
     require_technology(request)
     if payload.type not in {"user", "team", "idp-group"}: raise HTTPException(400, "Principal type must be user, team, or idp-group")
@@ -1490,6 +1922,7 @@ def create_principal(payload: PrincipalRequest, request: Request):
 
 
 @app.put("/api/access/principals/{principal_id}")
+@locked
 def update_principal(principal_id: str, payload: PrincipalRequest, request: Request):
     require_technology(request)
     if payload.type not in {"user", "team", "idp-group"}: raise HTTPException(400, "Principal type must be user, team, or idp-group")
@@ -1513,9 +1946,11 @@ def save_deployment_secrets(deployment_id: str, values: dict[str, str]) -> None:
         write_json(SECRETS_FILE, store)
 
 
-def deployment_secret_values(deployment_id: str) -> dict[str, str]:
-    cipher, output = secret_cipher(), {}
-    for key, value in read_json(SECRETS_FILE, {}).get(deployment_id, {}).items():
+def deployment_secret_values(deployment_id: str, store: dict | None = None, cipher: Fernet | None = None) -> dict[str, str]:
+    """Decrypted secrets of one deployment. Callers handling many deployments
+    pass the secret ``store`` and ``cipher`` they loaded once."""
+    cipher, output = cipher or secret_cipher(), {}
+    for key, value in (read_json(SECRETS_FILE, {}) if store is None else store).get(deployment_id, {}).items():
         try:
             output[key] = cipher.decrypt(value.encode()).decode()
         except InvalidToken as exc:
@@ -1547,7 +1982,9 @@ def deployment_health(item: dict) -> dict:
             health.update(status="DEGRADED", message="Fewer worker instances are running than configured")
         return {**health, "checkedAt": now()}
     if isinstance(report, dict):
-        report = {"source": "agent-report", **report, "status": report.get("status") or "UNKNOWN"}
+        # Stored reports may predate input validation; never return an
+        # agent-supplied status outside the known set.
+        report = {"source": "agent-report", **report, "status": reported_enum(report.get("status"), REPORTED_HEALTH_STATUSES)}
         if agent_health_overdue(report.get('checkedAt')):
             return {**report, 'status': 'STALE', 'message': 'The data plane has not sent a recent application health report'}
         return report
@@ -1642,6 +2079,11 @@ def delete_application_record(deployment_id: str, request: Request):
     if item.get("state") != "UNDEPLOYED": raise HTTPException(409, "Undeploy the application before deleting it")
     write_json(DEPLOYMENTS_FILE, [value for value in deployments if value.get("id") != deployment_id])
     secrets_store = read_json(SECRETS_FILE, {}); secrets_store.pop(deployment_id, None); write_json(SECRETS_FILE, secrets_store)
+    # Timing history and agent log tails are per deployment and grew forever.
+    activity_metrics.purge_deployment(metrics_path(), deployment_id)
+    for path in (remote_logs_path(deployment_id), state_backup_path(remote_logs_path(deployment_id))):
+        path.unlink(missing_ok=True)
+    REPORT_PERSISTED.pop(deployment_id, None)
     directory = lookup_path(item).parent
     if directory.is_dir() and not directory.is_symlink():
         for path in directory.glob('*.json'):
@@ -1799,6 +2241,18 @@ def create_deployment(payload: DeploymentRequest, request: Request):
         return item
 
 
+def clear_interrupted_rollouts() -> None:
+    """Rollouts run inside this process; a token left by a previous process is stale."""
+    with STATE_LOCK:
+        deployments = read_json(DEPLOYMENTS_FILE, [])
+        stale = [item for item in deployments if item.pop("rolloutToken", None) is not None]
+        for item in stale:
+            item.pop("rolloutStartedAt", None)
+            item.update(message="A worker operation was interrupted by a Control Plane restart; check the workers and retry", updatedAt=now())
+        if stale:
+            write_json(DEPLOYMENTS_FILE, deployments)
+
+
 def allocate_deployment_name(base: str, taken: set[str]) -> str:
     name, index = base, 2
     while name.casefold() in taken:
@@ -1856,7 +2310,10 @@ def apply_deployment_secrets(deployment_id: str, payload: SecretRequest, request
     item = next((value for value in deployments if value.get('id') == deployment_id), None)
     if not item: raise HTTPException(404, 'Deployment not found')
     require_application_write(request, item)
-    unknown = set(payload.values) - set(item.get("requiredSecrets", []))
+    require_no_rollout(item)
+    package = deployment_package(item)
+    allowed = set(item.get("requiredSecrets", [])) | set(required_secrets(package, item["environment"]) if package else [])
+    unknown = set(payload.values) - allowed
     if unknown:
         raise HTTPException(400, f"Unknown secret keys: {', '.join(sorted(unknown))}")
     current = deployment_secret_values(deployment_id)
@@ -1869,6 +2326,105 @@ def apply_deployment_secrets(deployment_id: str, payload: SecretRequest, request
     caller = identity(request); audit("deployment.secrets.update", deployment_id, detail=f"Updated {len(payload.values)} secret values", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
     record_revision("deployment", deployment_id, "deployment.secrets.update", {"configuredSecretKeys":sorted(current)}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=f"Updated {len(payload.values)} secret values")
     return {"updated": sorted(payload.values), "valuesExposed": False}
+
+
+def deployment_package(item: dict) -> dict | None:
+    return next((value for value in package_inventory() if value.get("packageId") == item.get("packageId")
+                 and value.get("teamId", TECHNOLOGY_TEAM_ID) == item.get("teamId", TECHNOLOGY_TEAM_ID)), None)
+
+
+def missing_deployment_secrets(item: dict, environment: str, package: dict | None = None,
+                               supplied: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """Return (required, missing) secret names for ``environment``.
+
+    Required names come from the package profile, not from the stored record,
+    because a restore, revert or profile edit can change the environment."""
+    package = package if package is not None else deployment_package(item)
+    required = required_secrets(package, environment) if package else list(item.get("requiredSecrets") or [])
+    configured = {**deployment_secret_values(item["id"]), **(supplied or {})}
+    return required, [name for name in required if not configured.get(name)]
+
+
+def require_deployment_secrets(item: dict, environment: str, action: str, package: dict | None = None) -> list[str]:
+    required, missing = missing_deployment_secrets(item, environment, package)
+    if missing:
+        raise HTTPException(409, f"Cannot {action}: required secrets for environment {environment} are not configured: "
+                                 f"{', '.join(missing)}. Configure the deployment secrets first.")
+    return required
+
+
+def rollout_active(item: dict) -> bool:
+    if not item.get("rolloutToken"):
+        return False
+    try:
+        return datetime.now(timezone.utc) - token_expiry(item.get("rolloutStartedAt")) < timedelta(seconds=ROLLOUT_STALE_SECONDS)
+    except (TypeError, ValueError):
+        return False
+
+
+def require_no_rollout(item: dict) -> None:
+    if rollout_active(item):
+        raise HTTPException(409, "A worker operation (start, stop or redeploy) is in progress for this deployment. Retry when it completes.")
+
+
+class ProcessPlan:
+    """Local worker changes planned under STATE_LOCK and executed without it.
+
+    Starting and stopping processes can take seconds (taskkill, process-group
+    waits). Holding the global lock for that long blocked every API request,
+    so writers follow plan (locked) -> act (unlocked) -> commit (locked). While
+    the plan runs, the stored record carries a rollout token: other writers get
+    409 and the local reconciler leaves its workers alone."""
+
+    def __init__(self, deployment_id: str, token: str, working: dict, act, finish, rollback=None):
+        self.deployment_id, self.token, self.working = deployment_id, token, working
+        self.act, self.finish, self.rollback = act, finish, rollback
+
+
+def claim_deployment(deployments: list[dict], item: dict, original: dict, message: str) -> tuple[str, dict]:
+    """Caller holds STATE_LOCK and has applied the planned changes to ``item``.
+
+    Store ``original`` plus a claim token and return (token, planned copy)."""
+    token = uuid4().hex
+    working = copy.deepcopy(item)
+    item.clear(); item.update(copy.deepcopy(original))
+    item.update(rolloutToken=token, rolloutStartedAt=now(), message=message)
+    write_json(DEPLOYMENTS_FILE, deployments)
+    return token, working
+
+
+def run_process_plan(result):
+    """Execute a ProcessPlan outside STATE_LOCK and commit it; pass other results through."""
+    if not isinstance(result, ProcessPlan):
+        return result
+    plan, error = result, None
+    try:
+        plan.act(plan.working)
+    except Exception as exc:  # committed as a failure below
+        error = exc
+    with STATE_LOCK:
+        deployments = read_json(DEPLOYMENTS_FILE, [])
+        item = next((value for value in deployments if value.get("id") == plan.deployment_id), None)
+        if item is not None and item.get("rolloutToken") == plan.token:
+            item.clear(); item.update(plan.working)
+            item.pop("rolloutToken", None); item.pop("rolloutStartedAt", None)
+            return plan.finish(deployments, item, error)
+    if error is None and plan.rollback is not None:
+        plan.rollback(plan.working)
+    raise HTTPException(409, "The deployment changed while its workers were being updated; the new workers were stopped")
+
+
+def adopt_package_configuration(item: dict, package: dict | None = None) -> None:
+    """Record that this deployment now runs the package's current profile revision.
+
+    Called only when a deployment is (re)started or redeployed, so editing a
+    profile without redeploy does not change other deployments' packageRevision."""
+    package = package if package is not None else deployment_package(item)
+    revision = (package or {}).get("configurationRevision")
+    if revision is None:
+        item.pop("packageConfigurationRevision", None)
+    else:
+        item["packageConfigurationRevision"] = revision
 
 
 def deployment_package_path(item: dict) -> Path:
@@ -1911,10 +2467,14 @@ def lookup_path(item):
     return DATA_DIR / 'lookup-overrides' / safe(item['id']) / (profile + '.json')
 
 
-def lookup_names(item):
+def lookup_names(item, manifests: dict | None = None):
     if not item.get('packageStoragePath') and ':' not in str(item.get('packageId', '')):
         return []
-    manifest = read_json(deployment_package_path(item) / 'manifest.json', {})
+    source = deployment_package_path(item) / 'manifest.json'
+    if manifests is None:
+        manifest = read_json(source, {})
+    else:  # a per-request cache: deployments of one package share its manifest
+        manifest = manifests[source] if source in manifests else manifests.setdefault(source, read_json(source, {}))
     names = manifest.get('runtimeLookupTables', [])
     if manifest.get('runtimeLookupVersion') != 1 or not isinstance(names, list):
         return []
@@ -1991,6 +2551,13 @@ def edit_deployment_lookup(deployment_id: str, payload: LookupEdit, request: Req
 def start_instance(item: dict, ordinal: int) -> dict:
     instance_id = f"{item['id'][:8]}-{ordinal}"
     log_path = LOGS_DIR / f"{instance_id}.log"
+    # SECURITY LIMITATION: localhost workers run as the Control Plane OS user,
+    # with the package directory (below DATA_DIR) as their working directory.
+    # worker_environment() strips Control Plane credentials and MINA_ADMIN_*
+    # settings, but the OS still lets worker code read DATA_DIR (secrets.json,
+    # .secret.key, access tokens). This plane is therefore reserved for the
+    # Technology Team unless MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST=1;
+    # isolate delivery teams on remote data planes running as other users.
     environment = worker_environment()
     environment['PYTHONUNBUFFERED'] = '1'
     enabled_starters = [task_id for task_id, state in (item.get("starterStates") or {}).items() if state != "STOPPED"]
@@ -2005,6 +2572,8 @@ def start_instance(item: dict, ordinal: int) -> dict:
                 write_json(path, lookup_document(item))
             environment['MINA_LOOKUP_FILE'] = str(path.resolve())
     environment.update(prepare_worker_heartbeat(log_path))
+    for hook in WORKER_ENV_HOOKS:
+        environment.update(hook(item, instance_id))
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
     with log_path.open("ab") as log_handle:
         process = subprocess.Popen(runtime_arguments(item, instance_id), cwd=deployment_package_path(item), env=environment, stdout=log_handle, stderr=subprocess.STDOUT, creationflags=flags, start_new_session=os.name == 'posix')
@@ -2150,6 +2719,8 @@ def reconcile_local_workers() -> None:
             continue
         if (item.get("dataPlaneId") or item.get("machine")) != "localhost":
             continue
+        if rollout_active(item):
+            continue  # roll_local_workers owns these worker slots until it commits.
         dead = []
         for instance in item.get("instances", []):
             if instance.get('state') not in {'RUNNING', 'RESTART_PENDING'}:
@@ -2192,13 +2763,34 @@ def reconcile_local_workers() -> None:
         write_json(DEPLOYMENTS_FILE, deployments)
 
 
-ALLOWED_ACTIONS = {"start": {"DEPLOYED", "STOPPED", "FAILED"}, "stop": {"RUNNING"}, "restart": {"RUNNING", "STOPPED", "FAILED"}, "kill": {"RUNNING"}, "undeploy": {"DEPLOYED", "STOPPED", "FAILED"}}
+# stop accepts FAILED: a failed deployment can still have surviving workers
+# (one of several exited, or a Kubernetes rollout that keeps serving).
+ALLOWED_ACTIONS = {"start": {"DEPLOYED", "STOPPED", "FAILED"}, "stop": {"RUNNING", "FAILED"}, "restart": {"RUNNING", "STOPPED", "FAILED"}, "kill": {"RUNNING"}, "undeploy": {"DEPLOYED", "STOPPED", "FAILED"}}
 
 
 @app.post("/api/deployments/{deployment_id}/revert")
 def revert_deployment_action(deployment_id: str, payload: dict[str, Any], request: Request):
     with STATE_LOCK:
-        return apply_deployment_revert(deployment_id, payload, request)
+        result = apply_deployment_revert(deployment_id, payload, request)
+    if isinstance(result, DeploymentConfigurationRequest):
+        if result.rolling:
+            # A healthy running local deployment reverts its version with a
+            # rolling upgrade; it re-validates under the lock and waits for
+            # replacement workers outside it.
+            return rolling_deployment_configuration(deployment_id, result, request)
+        # Remote, stopped, failed or degraded deployments: replace the version
+        # directly (stop/replace/start locally, new generation remotely).
+        with STATE_LOCK:
+            result = apply_deployment_configuration(deployment_id, result, request, allow_version_change=True)
+    return run_process_plan(result)
+
+
+def rolling_revert_applicable(item: dict, instances: int | None) -> bool:
+    slots = int(item.get("desiredInstances") or 1)
+    return (item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
+            and item.get("healthCheckEnabled", True) is not False and not item.get("configurationPending")
+            and deployment_health(item)["status"] == "HEALTHY" and (instances is None or int(instances) == slots)
+            and len(item.get("instances", [])) == slots and all(instance_running(worker) for worker in item["instances"]))
 
 
 def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request: Request):
@@ -2207,16 +2799,25 @@ def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request
     item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
     require_application_write(request, item)
+    require_no_rollout(item)
     revisions = [value for value in read_json(REVISIONS_FILE, []) if value.get("assetType") == "deployment" and value.get("assetId") == deployment_id]
     selected = payload.get("revision") or payload.get("revisionId")
     revision = next((value for value in revisions if str(value.get("revision")) == str(selected) or value.get("id") == selected), None)
     if not revision: raise HTTPException(404, "Deployment revision not found")
     snapshot = revision.get("snapshot") or {}
     if snapshot.get('packageId') and snapshot['packageId'] != item.get('packageId'):
-        return apply_deployment_configuration(deployment_id, DeploymentConfigurationRequest(
+        rolling = rolling_revert_applicable(item, snapshot.get('instances'))
+        local = (item.get("dataPlaneId") or item.get("machine")) == "localhost"
+        return DeploymentConfigurationRequest(
             packageId=snapshot['packageId'], environment=snapshot.get('environment'),
             instances=snapshot.get('instances'), healthCheckEnabled=snapshot.get('healthCheckEnabled'),
-            restartOnFailure=snapshot.get('restartOnFailure'), redeploy=True, rolling=True), request)
+            restartOnFailure=snapshot.get('restartOnFailure') if local else None,
+            redeploy=item.get("state") == "RUNNING", rolling=rolling)
+    target_environment = snapshot.get("environment") or item["environment"]
+    package = deployment_package(item)
+    if package and target_environment not in package_environments(package):
+        raise HTTPException(409, f"Environment {target_environment} is no longer available in package {item.get('packageId')}")
+    required = require_deployment_secrets(item, target_environment, "revert", package)
     was_running_locally = item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
     if was_running_locally:
         plane = next((value for value in data_plane_inventory() if value["id"] == "localhost"), None)
@@ -2225,24 +2826,44 @@ def apply_deployment_revert(deployment_id: str, payload: dict[str, Any], request
         current_slots = int(item.get("desiredInstances") or 1)
         check_machine_capacity(plane, snapshot.get("environment") or item["environment"],
                                int(snapshot.get("instances") or current_slots), reserved_by_deployment=current_slots)
+    original = copy.deepcopy(item)
     if snapshot.get("environment"): item["environment"] = snapshot["environment"]
+    item["requiredSecrets"] = required
     if snapshot.get("instances") is not None: item["desiredInstances"] = int(snapshot["instances"])
     if snapshot.get("healthCheckEnabled") is not None: item["healthCheckEnabled"] = bool(snapshot["healthCheckEnabled"])
     if snapshot.get('restartOnFailure') is not None: item['restartOnFailure'] = bool(snapshot['restartOnFailure'])
     if isinstance(snapshot.get("starterStates"), dict): item["starterStates"] = snapshot["starterStates"]
-    if was_running_locally: terminate_instances(item); start_instances(item)
-    item.update(updatedAt=now(), lastError=None, message=f"Reverted to deployment revision {revision.get('revision')}")
-    write_json(DEPLOYMENTS_FILE, deployments)
     caller = identity(request)
-    record_revision("deployment", deployment_id, "deployment.revert", {"revertedRevision": revision.get("revision"), "environment": item.get("environment"), "instances": item.get("desiredInstances"), "healthCheckEnabled": item.get("healthCheckEnabled", True), "starterStates": item.get("starterStates", {})}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"])
-    audit("deployment.revert", deployment_id, detail=item["message"], actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
-    return {**item, "health": deployment_health(item)}
+
+    def finish(all_deployments: list[dict], target: dict, error: Exception | None):
+        if error is not None:
+            target.update(state="FAILED", updatedAt=now(), lastError=str(getattr(error, "detail", error)), message="Revert failed")
+            write_json(DEPLOYMENTS_FILE, all_deployments)
+            audit("deployment.revert", deployment_id, "failure", target["lastError"], actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+            if isinstance(error, HTTPException): raise error
+            raise HTTPException(500, f"Runtime adapter failed: {error}") from error
+        if target.get("state") == "RUNNING":
+            adopt_package_configuration(target, package)
+            if not was_running_locally: target["runtimeGeneration"] = uuid4().hex  # remote agents restart workers
+        target.update(updatedAt=now(), lastError=None, message=f"Reverted to deployment revision {revision.get('revision')}")
+        write_json(DEPLOYMENTS_FILE, all_deployments)
+        record_revision("deployment", deployment_id, "deployment.revert", {"revertedRevision": revision.get("revision"), "environment": target.get("environment"), "instances": target.get("desiredInstances"), "healthCheckEnabled": target.get("healthCheckEnabled", True), "starterStates": target.get("starterStates", {})}, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID), detail=target["message"])
+        audit("deployment.revert", deployment_id, detail=target["message"], actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+        return {**target, "health": deployment_health(target)}
+
+    if not was_running_locally:
+        return finish(deployments, item, None)
+    token, working = claim_deployment(deployments, item, original, "Revert in progress")
+    return ProcessPlan(deployment_id, token, working, act=lambda target: (terminate_instances(target), start_instances(target)),
+                       finish=finish, rollback=lambda target: terminate_instances(target, force=True))
 
 
-@app.post("/api/deployments/{deployment_id}/{action}")
+# Registered at the end of this module (see LIFECYCLE ROUTE): a catch-all
+# "/{action}" route declared here would shadow the later /move and /restore routes.
 def lifecycle(deployment_id: str, action: str, request: Request):
     with STATE_LOCK:
-        return apply_deployment_lifecycle(deployment_id, action, request)
+        result = apply_deployment_lifecycle(deployment_id, action, request)
+    return run_process_plan(result)
 
 
 def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request):
@@ -2253,6 +2874,8 @@ def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request
     if not item:
         raise HTTPException(404, "Deployment not found")
     require_application_write(request, item); caller = identity(request)
+    require_no_rollout(item)
+    original = copy.deepcopy(item)
     if item.get("state") not in ALLOWED_ACTIONS[action]:
         raise HTTPException(409, f"Cannot {action} a deployment in {item.get('state')} state")
     if action in {"start", "restart"}:
@@ -2262,14 +2885,38 @@ def apply_deployment_lifecycle(deployment_id: str, action: str, request: Request
         require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         slots = int(item.get("desiredInstances") or 1)
         check_machine_capacity(plane, item["environment"], slots, reserved_by_deployment=slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
+        item["requiredSecrets"] = require_deployment_secrets(item, item["environment"], action)
         item.pop("forceStop", None)
+    # start also stops first: from FAILED, surviving workers were orphaned when
+    # start_instances replaced the instance list.
+    stop_local = ((action in {"stop", "kill", "restart", "undeploy"} or (action == "start" and item.get("instances")))
+                  and (item.get('dataPlaneId') or item.get('machine')) == 'localhost')
+    start_local = action in {"start", "restart"} and item.get("machine") == "localhost"
+
+    def act(target: dict) -> None:
+        if stop_local: terminate_instances(target, action == "kill")
+        if start_local: start_instances(target)
+
+    def finish(all_deployments: list[dict], target: dict, error: Exception | None):
+        return finish_deployment_lifecycle(deployment_id, action, all_deployments, target, caller, error)
+
+    if not (stop_local or start_local):
+        return finish(deployments, item, None)
+    token, working = claim_deployment(deployments, item, original, f"{action.title()} in progress")
+    return ProcessPlan(deployment_id, token, working, act, finish,
+                       rollback=(lambda target: terminate_instances(target, force=True)) if start_local else None)
+
+
+def finish_deployment_lifecycle(deployment_id: str, action: str, deployments: list[dict], item: dict,
+                                caller: dict, error: Exception | None):
+    """Commit a lifecycle action (caller holds STATE_LOCK); workers were already changed."""
     try:
-        if action in {"stop", "kill", "restart", "undeploy"} and (item.get('dataPlaneId') or item.get('machine')) == 'localhost':
-            terminate_instances(item, action == "kill")
+        if error is not None:
+            raise error
         if action in {"start", "restart"}:
             item.pop('configurationPending', None)
+            adopt_package_configuration(item)
             if item.get("machine") == "localhost":
-                start_instances(item)
                 item.update(state="RUNNING", message=f"{len(item['instances'])} runtime instance(s) started", lastError=None)
             else:
                 item.pop('healthReport', None)
@@ -2366,7 +3013,14 @@ def export_environment_profile(artifact: str, version: str, environment: str, re
 @app.put("/api/packages/{artifact}/{version}/environments/{environment}")
 def update_environment_profile(artifact: str, version: str, environment: str, payload: ProfileUpdateRequest, request: Request, teamId: str | None = None):
     with STATE_LOCK:
-        return _update_environment_profile(artifact, version, environment, payload, request, teamId)
+        result, plans = _update_environment_profile(artifact, version, environment, payload, request, teamId)
+    for plan in plans:  # local worker restarts happen without the global lock
+        try:
+            run_process_plan(plan)
+        except HTTPException as error:
+            result["redeployed"] = [value for value in result["redeployed"] if value != plan.deployment_id]
+            result.setdefault("failed", []).append({"id": plan.deployment_id, "error": error.detail})
+    return result
 
 
 def _update_environment_profile(artifact, version, environment, payload, request, teamId):
@@ -2378,6 +3032,7 @@ def _update_environment_profile(artifact, version, environment, payload, request
     affected = [item for item in read_json(DEPLOYMENTS_FILE, []) if item.get("packageId") == package["packageId"] and item.get("teamId", TECHNOLOGY_TEAM_ID) == package.get("teamId", TECHNOLOGY_TEAM_ID) and item.get("environment") == environment]
     if payload.redeploy:
         for deployment in affected:
+            require_no_rollout(deployment)
             missing = [key for key in new_required if not deployment_secret_values(deployment["id"]).get(key)]
             if missing: raise HTTPException(422, f"Deployment {deployment['id']} requires new secret values before redeploy: {', '.join(missing)}")
     update_stored_profile(package, environment, values)
@@ -2389,35 +3044,132 @@ def _update_environment_profile(artifact, version, environment, payload, request
         stored.setdefault("secretKeysByEnvironment", {})[environment] = sorted(value["key"] for value in values if value.get("data_type") == "password")
         stored.update(status="CONFIGURED", configurationRevision=revision["revision"], updatedAt=now()); write_json(PACKAGES_FILE, packages)
     audit("environment.update", package["packageId"], detail=f"{environment} / revision {revision['revision']}", actor=caller["name"], team_id=asset_team)
-    redeployed = []
-    if payload.redeploy:
-        deployments = read_json(DEPLOYMENTS_FILE, [])
-        for item in deployments:
-            if item.get("packageId") != package["packageId"] or item.get("teamId", TECHNOLOGY_TEAM_ID) != asset_team or item.get("environment") != environment: continue
-            item["requiredSecrets"] = new_required
-            if item.get("state") != "RUNNING": continue
-            if (item.get("dataPlaneId") or item.get("machine")) == "localhost": terminate_instances(item); start_instances(item)
-            item.update(updatedAt=now(), message=f"Environment revision {revision['revision']} redeployed")
-            redeployed.append(item["id"])
+    redeployed, plans = [], []
+    deployments = read_json(DEPLOYMENTS_FILE, [])
+    for item in deployments:
+        if item.get("packageId") != package["packageId"] or item.get("teamId", TECHNOLOGY_TEAM_ID) != asset_team or item.get("environment") != environment: continue
+        if item.get("state") != "RUNNING":
+            continue  # start/restart adopts the new profile and re-checks secrets
+        if not payload.redeploy:
+            # Running workers keep the previous profile (and packageRevision)
+            # until an operator redeploys this deployment.
+            item.update(configurationPending=True, updatedAt=now(),
+                        message=f"Environment revision {revision['revision']} saved; redeploy pending")
+            continue
+        original = copy.deepcopy(item)
+        item["requiredSecrets"] = new_required
+        item["packageConfigurationRevision"] = revision["revision"]
+        item.pop("configurationPending", None)
+        item.update(updatedAt=now(), message=f"Environment revision {revision['revision']} redeployed")
+        redeployed.append(item["id"])
+        if (item.get("dataPlaneId") or item.get("machine")) != "localhost":
+            item["runtimeGeneration"] = uuid4().hex  # remote agents re-fetch the changed package
+            continue
+        token, working = claim_deployment(deployments, item, original, "Environment redeploy in progress")
+        plans.append(ProcessPlan(item["id"], token, working,
+                                 act=lambda target: (terminate_instances(target), start_instances(target)),
+                                 finish=lambda all_deployments, target, error, caller=caller: finish_profile_redeploy(all_deployments, target, error, caller),
+                                 rollback=lambda target: terminate_instances(target, force=True)))
+    write_json(DEPLOYMENTS_FILE, deployments)
+    result = {"packageId":package["packageId"], "environment":environment, "revision":revision["revision"], "redeployed":redeployed, "values":values}
+    return result, plans
+
+
+def finish_profile_redeploy(deployments: list[dict], item: dict, error: Exception | None, caller: dict):
+    if error is not None:
+        item.update(state="FAILED", updatedAt=now(), lastError=str(getattr(error, "detail", error)), message="Environment redeploy failed")
         write_json(DEPLOYMENTS_FILE, deployments)
-    return {"packageId":package["packageId"], "environment":environment, "revision":revision["revision"], "redeployed":redeployed, "values":values}
+        audit("deployment.redeploy", item["id"], "failure", item["lastError"], actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
+        raise HTTPException(500, f"Runtime adapter failed: {item['lastError']}")
+    write_json(DEPLOYMENTS_FILE, deployments)
+    return item
 
 @app.put("/api/deployments/{deployment_id}/configuration")
 def update_deployment_configuration(deployment_id: str, payload: DeploymentConfigurationRequest, request: Request):
+    if payload.rolling:
+        return rolling_deployment_configuration(deployment_id, payload, request)
     with STATE_LOCK:
-        return apply_deployment_configuration(deployment_id, payload, request)
+        result = apply_deployment_configuration(deployment_id, payload, request)
+    return run_process_plan(result)
 
 
-def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfigurationRequest, request: Request):
+def configuration_snapshot(item: dict, environment: str, rolling: bool, secret_values: dict) -> dict:
+    return {"environment":environment, "instances":item["desiredInstances"], "healthCheckEnabled":item.get("healthCheckEnabled", True),
+            "restartOnFailure":item.get('restartOnFailure', False), "rolling":rolling, "packageId":item['packageId'],
+            "configuredSecretKeys":sorted(secret_values)}
+
+
+def rolling_deployment_configuration(deployment_id: str, payload: DeploymentConfigurationRequest, request: Request):
+    """Validate and plan under STATE_LOCK, replace workers without it, then commit.
+
+    Waiting for replacement heartbeats can take up to 15 s per worker. Holding
+    the global lock for that long froze every API call and let remote planes
+    time out. While the rollout runs, the stored record carries a rollout token
+    that makes other lifecycle writers refuse with 409 and the local
+    reconciler leave these workers alone."""
+    plan: dict[str, Any] = {"token": uuid4().hex}
+    with STATE_LOCK:
+        apply_deployment_configuration(deployment_id, payload, request, rollout=plan)
+    working = plan["item"]
+    succeeded = roll_local_workers(working, plan["previous"], plan["oldSecrets"])
+    with STATE_LOCK:
+        deployments = read_json(DEPLOYMENTS_FILE, [])
+        item = next((value for value in deployments if value.get("id") == deployment_id), None)
+        conflict = not item or item.get("rolloutToken") != plan["token"]
+        if conflict:
+            # Another writer took over (stale claim). Put the previous secrets
+            # back. A failed rollout already restored the old workers: leave
+            # them running. Only a successful rollout's new workers are stopped.
+            save_deployment_secrets(deployment_id, plan["oldSecrets"])
+        if not conflict:
+            item.clear(); item.update(working)
+            item.pop("rolloutToken", None); item.pop("rolloutStartedAt", None)
+            caller = identity(request)
+            if not succeeded:
+                write_json(DEPLOYMENTS_FILE, deployments)
+                audit('deployment.rollout', deployment_id, 'failure', item['message'], actor=caller['name'], team_id=item.get('teamId', TECHNOLOGY_TEAM_ID))
+                raise HTTPException(409, item['message'])
+            item.pop('configurationPending', None)
+            adopt_package_configuration(item)
+            item.update(message='Rolling redeploy completed', updatedAt=now())
+            write_json(DEPLOYMENTS_FILE, deployments)
+            snapshot = configuration_snapshot(item, plan["environment"], True, plan["secretValues"])
+            revision = record_revision("deployment", deployment_id, "deployment.configuration", snapshot, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"])
+            audit("deployment.configuration", deployment_id, detail=f"revision {revision['revision']}", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
+            return {**item, "health":deployment_health(item), "revision":revision["revision"]}
+    if succeeded:
+        terminate_instances(working, force=True)
+        raise HTTPException(409, "The deployment changed during the rolling redeploy; its replacement workers were stopped")
+    raise HTTPException(409, "The deployment changed during the rolling redeploy; the previous workers were restored")
+
+
+def same_application(package: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Whether ``package`` is a version of the application ``item`` runs.
+
+    Packages exported before manifests carried an applicationId have None on
+    both sides, which compared equal and let any such package replace any
+    other application. Without both ids the package artifact must match."""
+    if package.get("applicationId") and item.get("applicationId"):
+        return package["applicationId"] == item["applicationId"]
+    artifact = lambda value: str(value or "").rsplit(":", 1)[0].casefold()  # noqa: E731
+    return bool(artifact(package.get("packageId"))) and artifact(package.get("packageId")) == artifact(item.get("packageId"))
+
+
+def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfigurationRequest, request: Request,
+                                   rollout: dict[str, Any] | None = None, allow_version_change: bool = False):
     require_application_manager(request)
     deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
     require_application_write(request, item)
+    require_no_rollout(item)
+    if payload.rolling and rollout is None:
+        raise HTTPException(500, "Rolling redeploys must be planned through rolling_deployment_configuration")
     package_id = payload.packageId or item.get('packageId')
     package = next((value for value in package_inventory() if value.get("packageId") == package_id and value.get("teamId", TECHNOLOGY_TEAM_ID) == item.get("teamId", TECHNOLOGY_TEAM_ID)), None)
     if not package: raise HTTPException(404, "Deployment package not found")
     upgrading = package_id != item.get('packageId')
-    if upgrading and (not payload.rolling or package.get('applicationId') != item.get('applicationId')
+    # allow_version_change: internal non-rolling version revert (stop/replace/start).
+    if upgrading and (not (payload.rolling or allow_version_change) or not same_application(package, item)
                       or package.get('target') != item.get('target')):
         raise HTTPException(409, 'Select a version of the same application and deployment target for rolling upgrade')
     environment = payload.environment or item["environment"]
@@ -2447,8 +3199,7 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
         require_namespace(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, item.get("namespace", "default"))
         check_machine_capacity(plane, environment, payload.instances or current_slots,
                                reserved_by_deployment=current_slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
-    previous = dict(item)
-    if was_running and payload.redeploy and local and not payload.rolling: terminate_instances(item)
+    previous = copy.deepcopy(item)
     item.update(environment=environment, requiredSecrets=required, updatedAt=now())
     if upgrading:
         item.update(packageId=package_id, packageStoragePath=package.get('storagePath'), pythonSource=package.get('pythonSource'),
@@ -2459,43 +3210,89 @@ def apply_deployment_configuration(deployment_id: str, payload: DeploymentConfig
     if payload.restartOnFailure is not None: item['restartOnFailure'] = payload.restartOnFailure
     save_deployment_secrets(deployment_id, secret_values)
     if payload.rolling:
-        if not roll_local_workers(item, previous, old_secrets):
-            write_json(DEPLOYMENTS_FILE, deployments)
-            caller = identity(request)
-            audit('deployment.rollout', deployment_id, 'failure', item['message'], actor=caller['name'], team_id=item.get('teamId', TECHNOLOGY_TEAM_ID))
-            raise HTTPException(409, item['message'])
-    elif was_running and payload.redeploy and local: start_instances(item)
-    elif was_running and payload.redeploy: item['runtimeGeneration'] = uuid4().hex
-    if payload.redeploy:
-        item.pop('configurationPending', None)
-    elif was_running and (environment != previous['environment'] or current_slots != item['desiredInstances'] or payload.secrets):
-        item['configurationPending'] = True
-    item['message'] = ('Rolling redeploy completed' if payload.rolling else 'Configuration saved and redeployed'
-                       if payload.redeploy else 'Configuration saved; redeploy pending' if item.get('configurationPending')
-                       else 'Configuration saved')
-    write_json(DEPLOYMENTS_FILE, deployments)
-    caller = identity(request); snapshot = {"environment":environment, "instances":item["desiredInstances"], "healthCheckEnabled":item.get("healthCheckEnabled", True), "restartOnFailure":item.get('restartOnFailure', False), "rolling":payload.rolling, "packageId":item['packageId'], "configuredSecretKeys":sorted(secret_values)}
-    revision = record_revision("deployment", deployment_id, "deployment.configuration", snapshot, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"])
-    audit("deployment.configuration", deployment_id, detail=f"revision {revision['revision']}", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
-    return {**item, "health":deployment_health(item), "revision":revision["revision"]}
+        # Hand the planned record to rolling_deployment_configuration. The
+        # stored record keeps its current configuration plus a rollout token
+        # until the replacement workers are confirmed.
+        plan_item, plan_previous = copy.deepcopy(item), copy.deepcopy(previous)
+        item.clear(); item.update(copy.deepcopy(plan_previous))
+        item.update(rolloutToken=rollout["token"], rolloutStartedAt=now(), message="Rolling redeploy in progress")
+        write_json(DEPLOYMENTS_FILE, deployments)
+        rollout.update(item=plan_item, previous=plan_previous, oldSecrets=old_secrets, secretValues=secret_values, environment=environment)
+        return None
+    caller = identity(request)
+    redeploy_now = was_running and payload.redeploy
+
+    def finish(all_deployments: list[dict], target: dict, error: Exception | None):
+        if error is not None:
+            target.update(state="FAILED", updatedAt=now(), lastError=str(getattr(error, "detail", error)), message="Redeploy failed")
+            write_json(DEPLOYMENTS_FILE, all_deployments)
+            audit("deployment.configuration", deployment_id, "failure", target["lastError"], actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+            if isinstance(error, HTTPException): raise error
+            raise HTTPException(500, f"Runtime adapter failed: {error}") from error
+        if redeploy_now:
+            adopt_package_configuration(target, package)
+            if not local: target['runtimeGeneration'] = uuid4().hex
+        if payload.redeploy:
+            target.pop('configurationPending', None)
+        elif was_running and (environment != previous['environment'] or current_slots != target['desiredInstances']
+                              or payload.secrets or upgrading):
+            target['configurationPending'] = True
+        target['message'] = ('Configuration saved and redeployed'
+                             if payload.redeploy else 'Configuration saved; redeploy pending' if target.get('configurationPending')
+                             else 'Configuration saved')
+        write_json(DEPLOYMENTS_FILE, all_deployments)
+        snapshot = configuration_snapshot(target, environment, payload.rolling, secret_values)
+        revision = record_revision("deployment", deployment_id, "deployment.configuration", snapshot, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID), detail=target["message"])
+        audit("deployment.configuration", deployment_id, detail=f"revision {revision['revision']}", actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+        return {**target, "health":deployment_health(target), "revision":revision["revision"]}
+
+    if not (redeploy_now and local):
+        return finish(deployments, item, None)
+    # Stop the old workers and start the new ones outside STATE_LOCK.
+    token, working = claim_deployment(deployments, item, previous, "Redeploy in progress")
+    return ProcessPlan(deployment_id, token, working, act=lambda target: (terminate_instances(target), start_instances(target)),
+                       finish=finish, rollback=lambda target: terminate_instances(target, force=True))
 
 @app.post("/api/deployments/{deployment_id}/starters/{task_id}/{action}")
 def starter_lifecycle(deployment_id: str, task_id: str, action: str, request: Request):
+    with STATE_LOCK:
+        result = apply_starter_lifecycle(deployment_id, task_id, action, request)
+    return run_process_plan(result)
+
+
+def apply_starter_lifecycle(deployment_id: str, task_id: str, action: str, request: Request):
     if action not in {"start", "stop"}: raise HTTPException(400, "Starter action must be start or stop")
     require_application_manager(request)
     deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
     require_application_write(request, item)
-    package = next((value for value in package_inventory() if value.get("packageId") == item.get("packageId") and value.get("teamId", TECHNOLOGY_TEAM_ID) == item.get("teamId", TECHNOLOGY_TEAM_ID)), None)
+    require_no_rollout(item)
+    package = deployment_package(item)
     if not package or task_id not in (package.get("starterTaskIds") or []): raise HTTPException(404, "Starter Task not found in this deployment package")
+    original = copy.deepcopy(item)
     item.setdefault("starterStates", {})[task_id] = "STARTED" if action == "start" else "STOPPED"
-    if item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost": terminate_instances(item); start_instances(item)
-    elif item.get('state') == 'RUNNING': item['runtimeGeneration'] = uuid4().hex
-    item.update(updatedAt=now(), message=f"Starter {task_id} {action}ed")
-    write_json(DEPLOYMENTS_FILE, deployments)
-    caller = identity(request); record_revision("deployment", deployment_id, f"starter.{action}", {"starterStates":item["starterStates"]}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=task_id)
-    audit(f"starter.{action}", deployment_id, detail=task_id, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
-    return {"deploymentId":deployment_id, "starterTaskId":task_id, "state":item["starterStates"][task_id], "starterStates":item["starterStates"]}
+    local_restart = item.get("state") == "RUNNING" and (item.get("dataPlaneId") or item.get("machine")) == "localhost"
+    if item.get('state') == 'RUNNING' and not local_restart: item['runtimeGeneration'] = uuid4().hex
+    caller = identity(request)
+
+    def finish(all_deployments: list[dict], target: dict, error: Exception | None):
+        if error is not None:
+            target.update(state="FAILED", updatedAt=now(), lastError=str(getattr(error, "detail", error)), message=f"Starter {task_id} {action} failed")
+            write_json(DEPLOYMENTS_FILE, all_deployments)
+            audit(f"starter.{action}", deployment_id, "failure", target["lastError"], actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+            if isinstance(error, HTTPException): raise error
+            raise HTTPException(500, f"Runtime adapter failed: {error}") from error
+        target.update(updatedAt=now(), message=f"Starter {task_id} {action}ed")
+        write_json(DEPLOYMENTS_FILE, all_deployments)
+        record_revision("deployment", deployment_id, f"starter.{action}", {"starterStates":target["starterStates"]}, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID), detail=task_id)
+        audit(f"starter.{action}", deployment_id, detail=task_id, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+        return {"deploymentId":deployment_id, "starterTaskId":task_id, "state":target["starterStates"][task_id], "starterStates":target["starterStates"]}
+
+    if not local_restart:
+        return finish(deployments, item, None)
+    token, working = claim_deployment(deployments, item, original, f"Starter {task_id} {action} in progress")
+    return ProcessPlan(deployment_id, token, working, act=lambda target: (terminate_instances(target), start_instances(target)),
+                       finish=finish, rollback=lambda target: terminate_instances(target, force=True))
 
 @app.get("/api/deployments/{deployment_id}/health")
 def get_deployment_health(deployment_id: str, request: Request, history: bool = False):
@@ -2555,7 +3352,7 @@ def deployment_logs(deployment_id: str, request: Request, lines: int = 300):
     item = get_deployment(deployment_id, request)
     output = []
     limit = min(max(lines, 1), 2000)
-    for entry in item.get("remoteLogs", []):
+    for entry in load_remote_logs(item):
         if isinstance(entry, dict) and isinstance(entry.get("lines"), list):
             output.append({"instanceId": entry.get("instanceId", "remote"), "lines": entry["lines"][-limit:]})
     for instance in item.get("instances", []):
@@ -2613,20 +3410,22 @@ def observability(request: Request, dataPlaneId: str | None = None, teamId: str 
     planes = [item for item in data_plane_inventory() if not dataPlaneId or item.get("id") == dataPlaneId] if caller.get("teamId") == TECHNOLOGY_TEAM_ID else []
     running = [instance for item in deployments for instance in item.get("instances", []) if instance.get("state") == "RUNNING"]
     total = int(REQUEST_METRICS["total"]) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else 0; errors = int(REQUEST_METRICS["errors"]) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else 0
-    return {"time":now(), "filter":{"dataPlaneId":dataPlaneId or "*", "teamId":teamId or caller.get("teamId")}, "summary":{"applications":len({item.get('application') for item in deployments}), "deployments":len(deployments), "runningInstances":len(running), "requestCount":total, "errorCount":errors, "errorRate":round(errors / total * 100, 2) if total else 0}, "dataPlanes":[{"id":item.get("id"), "name":item.get("name"), "status":item.get("status"), "tunnelStatus":item.get("tunnelStatus"), "cpuPercent":item.get("cpuPercent"), "memoryPercent":item.get("memoryPercent"), "memoryUsedBytes":item.get("memoryUsedBytes"), "memoryAvailableBytes":item.get("memoryAvailableBytes"), "memoryTotalBytes":item.get("memoryTotalBytes"), "diskPercent":item.get("diskPercent"), "diskFreeBytes":item.get("diskFreeBytes"), "loadAverage":item.get("loadAverage"), "processCount":item.get("processCount"), "telemetry":item.get("telemetry", {}), "lastHeartbeat":item.get("lastHeartbeat")} for item in planes], "applications":[{"id":item.get("id"), "name":item.get("application"), "state":item.get("state"), "dataPlaneId":item.get("dataPlaneId") or item.get("machine"), "namespace":item.get("namespace", "default"), "instances":len(item.get("instances", [])), "lastError":item.get("lastError")} for item in deployments], "requests":{"total":total, "errors":errors, "routes":REQUEST_METRICS["routes"] if caller.get("teamId") == TECHNOLOGY_TEAM_ID else {}, "recentErrors":REQUEST_METRICS["recentErrors"] if caller.get("teamId") == TECHNOLOGY_TEAM_ID else []}, "resources":resource_inventory(dataPlaneId) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else []}
+    return {"time":now(), "filter":{"dataPlaneId":dataPlaneId or "*", "teamId":teamId or caller.get("teamId")}, "summary":{"applications":len({item.get('application') for item in deployments}), "deployments":len(deployments), "runningInstances":len(running), "requestCount":total, "errorCount":errors, "errorRate":round(errors / total * 100, 2) if total else 0}, "dataPlanes":[{"id":item.get("id"), "name":item.get("name"), "status":item.get("status"), "tunnelStatus":item.get("tunnelStatus"), "cpuPercent":item.get("cpuPercent"), "memoryPercent":item.get("memoryPercent"), "memoryUsedBytes":item.get("memoryUsedBytes"), "memoryAvailableBytes":item.get("memoryAvailableBytes"), "memoryTotalBytes":item.get("memoryTotalBytes"), "diskPercent":item.get("diskPercent"), "diskFreeBytes":item.get("diskFreeBytes"), "loadAverage":item.get("loadAverage"), "processCount":item.get("processCount"), "telemetry":item.get("telemetry", {}), "lastHeartbeat":item.get("lastHeartbeat")} for item in planes], "applications":[{"id":item.get("id"), "name":item.get("application"), "state":item.get("state"), "dataPlaneId":item.get("dataPlaneId") or item.get("machine"), "namespace":item.get("namespace", "default"), "instances":len(item.get("instances", [])), "lastError":item.get("lastError")} for item in deployments], "requests":{"total":total, "errors":errors, "routes":dict(REQUEST_METRICS["routes"]) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else {}, "recentErrors":list(REQUEST_METRICS["recentErrors"]) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else []}, "resources":resource_inventory(dataPlaneId) if caller.get("teamId") == TECHNOLOGY_TEAM_ID else []}
 
 
 @app.get("/api/operator/runtime-tree")
 def runtime_tree(request: Request):
     caller = identity(request); deployments = visible_assets(request, deployment_inventory())
     planes = data_plane_inventory(); capabilities = read_json(CAPABILITIES_FILE, [])
+    process_states = read_json(PROCESS_STATES_FILE, {})  # once, not once per worker
+    if not isinstance(process_states, dict): process_states = {}
     result = []
     for plane in planes:
         if caller.get("teamId") != TECHNOLOGY_TEAM_ID and not any((item.get("dataPlaneId") or item.get("machine")) == plane.get("id") for item in deployments): continue
         plane_caps = [dict(item) for item in capabilities if item.get("dataPlaneId") == plane.get("id")
                       and team_can_use_namespace(caller["teamId"], plane["id"], item.get("namespace", "default"))]
         plane_apps = [item for item in deployments if (item.get("dataPlaneId") or item.get("machine")) == plane.get("id")]
-        result.append({"id":plane.get("id"), "name":plane.get("name"), "status":plane.get("status"), "capabilities":[{**cap, "applications":[{**item, "instances":[{**instance, "taskId":(read_json(PROCESS_STATES_FILE, {}).get(instance.get("id"), {}) or {}).get("taskId", "runtime")} for instance in item.get("instances", [])]} for item in plane_apps if item.get("capabilityId") == cap.get("id")]} for cap in plane_caps]})
+        result.append({"id":plane.get("id"), "name":plane.get("name"), "status":plane.get("status"), "capabilities":[{**cap, "applications":[{**item, "instances":[{**instance, "taskId":(process_states.get(instance.get("id"), {}) or {}).get("taskId", "runtime")} for instance in item.get("instances", [])]} for item in plane_apps if item.get("capabilityId") == cap.get("id")]} for cap in plane_caps]})
     return {"time":now(), "dataPlanes":result}
 
 
@@ -2690,30 +3489,62 @@ def operator_commands(request: Request, limit: int = 250):
 
 
 @app.get("/api/alerts")
+@locked
 def list_alerts(request: Request):
     require_technology(request); values = read_json(ALERTS_FILE, [])
     planes, deployments = data_plane_inventory(), deployment_inventory()
+    # Aggregate once per plane: evaluating each rule against every deployment
+    # (with a health check per deployment) was O(rules x deployments).
+    offline, failed, unhealthy = Counter(), Counter(), Counter()
+    for plane in planes:
+        if plane.get("status") != "ONLINE": offline[plane.get("id")] += 1
+    for deployment in deployments:
+        plane_id = deployment.get("dataPlaneId") or deployment.get("machine")
+        if deployment.get("state") == "FAILED": failed[plane_id] += 1
+        if deployment.get("state") != "UNDEPLOYED" and deployment_health(deployment)["status"] in HEALTH_ATTENTION_STATUSES:
+            unhealthy[plane_id] += 1
+    resources: dict[tuple[str, str | None], list[float]] = {}
+    def measured(metric: str, plane_id: str | None) -> list[float]:
+        key = (metric, plane_id)
+        if key not in resources:
+            reported = [(plane.get("telemetry") or {}).get("system", {}).get(metric, plane.get(metric))
+                        for plane in planes if not plane_id or plane.get("id") == plane_id]
+            resources[key] = [float(item) for item in reported if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item)]
+        return resources[key]
+    evaluated_at, transitioned = now(), False
     for alert in values:
-        if not alert.get("enabled", True): alert["state"] = "DISABLED"; continue
-        kind = alert.get("type"); threshold = float(alert.get("threshold", 0)); value = 0
-        selected_planes = [plane for plane in planes if not alert.get("dataPlaneId") or plane.get("id") == alert.get("dataPlaneId")]
-        selected_deployments = [deployment for deployment in deployments if not alert.get("dataPlaneId") or (deployment.get("dataPlaneId") or deployment.get("machine")) == alert.get("dataPlaneId")]
-        if kind == "offline-data-plane": value = len([x for x in selected_planes if x.get("status") != "ONLINE"])
-        elif kind == "failed-deployment": value = len([x for x in selected_deployments if x.get("state") == "FAILED"])
-        elif kind == "unhealthy-application": value = len([x for x in selected_deployments if deployment_health(x)["status"] in HEALTH_ATTENTION_STATUSES])
+        previous = alert.get("state")
+        plane_id = alert.get("dataPlaneId") or None
+        pick = lambda counts: counts[plane_id] if plane_id else sum(counts.values())
+        kind = alert.get("type"); value: float | None = 0
+        try:
+            threshold = float(alert.get("threshold", 0))
+        except (TypeError, ValueError):
+            threshold = math.inf
+        if not alert.get("enabled", True):
+            state, value = "DISABLED", None
+        elif kind == "offline-data-plane": value = pick(offline)
+        elif kind == "failed-deployment": value = pick(failed)
+        elif kind == "unhealthy-application": value = pick(unhealthy)
         elif kind == "resource-threshold":
-            metric = alert.get("metric", "cpuPercent")
-            reported = [(plane.get("telemetry") or {}).get("system", {}).get(metric, plane.get(metric)) for plane in selected_planes]
-            measured = [float(item) for item in reported if item is not None]
-            if not measured:
-                alert.update(value=None, state="NO_DATA", evaluatedAt=now())
-                continue
-            value = max(measured)
-        alert.update(value=value, state="FIRING" if value >= threshold else "OK", evaluatedAt=now())
-    write_json(ALERTS_FILE, values); return values
+            samples = measured(alert.get("metric") or "cpuPercent", plane_id)
+            value = max(samples) if samples else None
+        if alert.get("enabled", True):
+            state = "NO_DATA" if value is None else "FIRING" if value >= threshold else "OK"
+        alert.update(value=value, state=state, evaluatedAt=evaluated_at)
+        if state != previous:
+            # Persist only lifecycle transitions; a GET no longer rewrites the file.
+            alert.update(previousState=previous, lastTransitionAt=evaluated_at,
+                         **({"firingSince": evaluated_at} if state == "FIRING" else {}))
+            if state != "FIRING": alert.pop("firingSince", None)
+            transitioned = True
+    if transitioned:
+        write_json(ALERTS_FILE, values)
+    return values
 
 
 @app.post("/api/alerts")
+@locked
 def create_alert(payload: dict[str, Any], request: Request):
     require_technology(request)
     if payload.get("type") not in {"offline-data-plane", "failed-deployment", "unhealthy-application", "resource-threshold"}: raise HTTPException(400, "Unsupported alert type")
@@ -2721,12 +3552,27 @@ def create_alert(payload: dict[str, Any], request: Request):
     if payload["type"] == "resource-threshold" and metric not in {"cpuPercent", "memoryPercent", "diskPercent"}: raise HTTPException(400, "Unsupported resource metric")
     plane_id = str(payload.get("dataPlaneId") or "")
     if plane_id and not any(plane.get("id") == plane_id for plane in data_plane_inventory()): raise HTTPException(404, "Data plane not found")
-    threshold = float(payload.get("threshold", 1))
-    if threshold <= 0 or (payload["type"] == "resource-threshold" and threshold > 100): raise HTTPException(400, "Alert threshold is out of range")
-    values = read_json(ALERTS_FILE, []); item = {"id":str(uuid4()), "name":str(payload.get("name") or payload["type"]), "type":payload["type"], "threshold":threshold, "metric":metric if payload["type"] == "resource-threshold" else None, "dataPlaneId":plane_id or None, "enabled":bool(payload.get("enabled", True)), "createdAt":now()}; values.append(item); write_json(ALERTS_FILE, values); audit("alert.create", item["id"], detail=item["name"]); return item
+    raw_threshold = payload.get("threshold", 1)
+    try:
+        if isinstance(raw_threshold, bool) or not isinstance(raw_threshold, (int, float, str)): raise ValueError
+        threshold = float(raw_threshold)  # non-numeric text used to fail with HTTP 500
+    except ValueError:
+        raise HTTPException(400, "Alert threshold must be a number") from None
+    if not math.isfinite(threshold) or threshold <= 0 or (payload["type"] == "resource-threshold" and threshold > 100): raise HTTPException(400, "Alert threshold is out of range")
+    values = read_json(ALERTS_FILE, []); item = {"id":str(uuid4()), "name":str(payload.get("name") or payload["type"])[:200], "type":payload["type"], "threshold":threshold, "metric":metric if payload["type"] == "resource-threshold" else None, "dataPlaneId":plane_id or None, "enabled":bool(payload.get("enabled", True)), "createdAt":now()}
+    # Repeated submissions created dozens of identical rules (alerts.json grew
+    # without bound and every rule fired separately).
+    if any((value.get("type"), value.get("metric"), value.get("dataPlaneId") or None, value.get("threshold")) == (item["type"], item["metric"], item["dataPlaneId"], threshold) for value in values):
+        raise HTTPException(409, "An identical alert rule already exists")
+    if len(values) >= LEGACY_ALERT_LIMIT: raise HTTPException(409, f"At most {LEGACY_ALERT_LIMIT} alert rules can be defined")
+    values.append(item); write_json(ALERTS_FILE, values); audit("alert.create", item["id"], detail=item["name"]); return item
+
+
+LEGACY_ALERT_LIMIT = 200
 
 
 @app.delete("/api/alerts/{alert_id}")
+@locked
 def delete_alert(alert_id: str, request: Request):
     require_technology(request); values = read_json(ALERTS_FILE, []); updated = [item for item in values if item.get("id") != alert_id]
     if len(updated) == len(values): raise HTTPException(404, "Alert not found")
@@ -2737,7 +3583,8 @@ def delete_alert(alert_id: str, request: Request):
 def instance_action(deployment_id: str, instance_id: str, action: str, request: Request,
                     expectedPid: int | None = None, expectedStart: str | None = None):
     with STATE_LOCK:
-        return apply_instance_action(deployment_id, instance_id, action, request, expectedPid, expectedStart)
+        result = apply_instance_action(deployment_id, instance_id, action, request, expectedPid, expectedStart)
+    return run_process_plan(result)
 
 
 def apply_instance_action(deployment_id: str, instance_id: str, action: str, request: Request,
@@ -2745,7 +3592,8 @@ def apply_instance_action(deployment_id: str, instance_id: str, action: str, req
     if action not in {"start", "stop", "restart", "suspend", "resume", "kill"}: raise HTTPException(400, "Unsupported instance action")
     require_application_manager(request); deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
-    require_application_write(request, item); instance = next((value for value in item.get("instances", []) if value.get("id") == instance_id), None)
+    require_application_write(request, item); require_no_rollout(item)
+    instance = next((value for value in item.get("instances", []) if value.get("id") == instance_id), None)
     if not instance: raise HTTPException(404, "Runtime instance not found")
     states = read_json(PROCESS_STATES_FILE, {}); current = states.get(instance_id, {}) if isinstance(states, dict) else {}
     if action in {"suspend", "resume"}:
@@ -2757,9 +3605,6 @@ def apply_instance_action(deployment_id: str, instance_id: str, action: str, req
                 raise HTTPException(409, "This runtime instance is no longer running")
             if action == "kill" and (expected_pid != instance.get("pid") or expected_start != instance.get("startedAt")):
                 raise HTTPException(409, "The runtime worker has changed. Refresh the list before killing it.")
-            terminate_instance(instance, force=action == "kill")
-            if not any(value.get("state") == "RUNNING" for value in item.get("instances", [])):
-                item.update(state="STOPPED", message="All runtime instances stopped")
         else:
             require_local_runtime(item)
             if action == "start" and instance_running(instance):
@@ -2768,12 +3613,37 @@ def apply_instance_action(deployment_id: str, instance_id: str, action: str, req
             slots = int(item.get("desiredInstances") or 1)
             check_machine_capacity(plane, item["environment"], slots,
                                    reserved_by_deployment=slots if item["state"] in {"RUNNING", "DEPLOYED"} else 0)
+        caller = identity(request)
+        find = lambda target: next(value for value in target.get("instances", []) if value.get("id") == instance_id)
+
+        def act(target: dict) -> None:
+            worker = find(target)
+            if action in {"stop", "kill"}:
+                terminate_instance(worker, force=action == "kill")
+                return
             if action == "restart":
-                terminate_instance(instance)
-            instance.update(start_instance(item, int(instance["ordinal"])))
-            item["state"] = "RUNNING"
-        item["updatedAt"] = now()
-        write_json(DEPLOYMENTS_FILE, deployments)
+                terminate_instance(worker)
+            worker.update(start_instance(target, int(worker["ordinal"])))
+
+        def finish(all_deployments: list[dict], target: dict, error: Exception | None):
+            target["updatedAt"] = now()
+            if error is None:
+                if action in {"stop", "kill"}:
+                    if not any(value.get("state") == "RUNNING" for value in target.get("instances", [])):
+                        target.update(state="STOPPED", message="All runtime instances stopped")
+                else:
+                    target["state"] = "RUNNING"
+            write_json(DEPLOYMENTS_FILE, all_deployments)
+            if error is not None:
+                audit(f"instance.{action}", instance_id, "failure", str(getattr(error, "detail", error)), actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+                if isinstance(error, HTTPException): raise error
+                raise HTTPException(500, f"Runtime adapter failed: {error}") from error
+            audit(f"instance.{action}", instance_id, actor=caller["name"], team_id=target.get("teamId", TECHNOLOGY_TEAM_ID))
+            return {"deploymentId":deployment_id, "instanceId":instance_id, "action":action, "state":find(target).get("state")}
+
+        token, working = claim_deployment(deployments, item, copy.deepcopy(item), f"Instance {action} in progress")
+        return ProcessPlan(deployment_id, token, working, act, finish,
+                           rollback=None if action in {"stop", "kill"} else lambda target: terminate_instance(find(target), force=True))
     audit(f"instance.{action}", instance_id, actor=identity(request)["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID))
     return {"deploymentId":deployment_id, "instanceId":instance_id, "action":action, "state":instance.get("state", current.get("status"))}
 
@@ -2782,11 +3652,17 @@ def apply_instance_action(deployment_id: str, instance_id: str, action: str, req
 def bulk_deployment_action(payload: dict[str, Any], request: Request):
     action = payload.get("action"); ids = payload.get("deploymentIds") or []
     if action not in {"start", "stop", "restart", "undeploy"} or not isinstance(ids, list) or not ids: raise HTTPException(400, "Provide deploymentIds and a supported action")
+    # One request ran an unbounded list, and a repeated id ran the action twice.
+    ids = list(dict.fromkeys(str(value) for value in ids))
+    if len(ids) > BULK_LIMIT: raise HTTPException(422, f"At most {BULK_LIMIT} deployments per bulk action")
     results = []
     for deployment_id in ids:
         try: results.append(lifecycle(str(deployment_id), action, request))
         except HTTPException as error: results.append({"id":deployment_id, "error":error.detail})
     return {"action":action, "results":results}
+
+
+BULK_LIMIT = 500
 
 
 @app.get("/api/deployments/{deployment_id}/compare")
@@ -2804,17 +3680,30 @@ def backup_deployment(deployment_id: str, request: Request):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in root.rglob("*"):
-            if path.is_file(): archive.write(path, path.relative_to(root).as_posix())
-        archive.writestr("deployment-state.json", json.dumps({"deploymentId":item.get("id"), "packageId":item.get("packageId"), "environment":item.get("environment"), "dataPlaneId":item.get("dataPlaneId"), "namespace":item.get("namespace"), "desiredInstances":item.get("desiredInstances"), "healthCheckEnabled":item.get("healthCheckEnabled", True)}, indent=2))
+            name = path.relative_to(root).as_posix()
+            # A packaged deployment-state.json made the backup unrestorable (two
+            # state documents); dot files are write_json recovery copies.
+            if path.is_file() and not path.is_symlink() and name.casefold() != "deployment-state.json" and not path.name.startswith("."):
+                archive.write(path, name)
+        archive.writestr("deployment-state.json", json.dumps({"deploymentId":item.get("id"), "packageId":item.get("packageId"), "environment":item.get("environment"), "dataPlaneId":item.get("dataPlaneId") or item.get("machine"), "namespace":item.get("namespace") or "default", "desiredInstances":item.get("desiredInstances"), "healthCheckEnabled":item.get("healthCheckEnabled", True)}, indent=2))
     return Response(buffer.getvalue(), media_type="application/zip", headers={"Content-Disposition":f"attachment; filename={safe(item.get('application', deployment_id))}-backup.zip"})
 
 
 @app.post("/api/deployments/{deployment_id}/restore")
-def restore_deployment(deployment_id: str, request: Request, file: UploadFile = File(...)):
+def restore_deployment(deployment_id: str, request: Request, file: UploadFile = File(...),
+                       secret_json: str | None = Form(None, alias="secrets")):
     require_application_manager(request)
     state = read_backup_state(file)
+    supplied: dict[str, str] = {}
+    if secret_json:
+        try:
+            supplied = json.loads(secret_json)
+        except ValueError as error:
+            raise HTTPException(400, "secrets must be a JSON object of secret names and values") from error
+        if not isinstance(supplied, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in supplied.items()):
+            raise HTTPException(400, "secrets must be a JSON object of secret names and values")
     with STATE_LOCK:
-        return apply_deployment_restore(deployment_id, request, state, file.filename or "backup")
+        return apply_deployment_restore(deployment_id, request, state, file.filename or "backup", supplied)
 
 
 def read_backup_state(file: UploadFile) -> dict:
@@ -2842,16 +3731,39 @@ def read_backup_state(file: UploadFile) -> dict:
         raise HTTPException(400, "The backup archive is invalid or missing deployment-state.json") from error
 
 
-def apply_deployment_restore(deployment_id: str, request: Request, state: dict, filename: str):
+def require_no_live_local_workers(item: dict, action: str) -> None:
+    """A FAILED local deployment can keep surviving workers; replacing its
+    instance list or placement would orphan them as untracked processes."""
+    if (item.get("dataPlaneId") or item.get("machine")) != "localhost":
+        return
+    alive = [worker.get("id") for worker in item.get("instances") or [] if isinstance(worker, dict) and instance_running(worker)]
+    if alive:
+        raise HTTPException(409, f"Runtime workers are still running ({', '.join(map(str, alive))}). "
+                                 f"Stop the deployment before {action} it.")
+
+
+def forget_plane_reports(item: dict) -> None:
+    """Reports from the previous data plane do not describe the new one."""
+    item["instances"] = []
+    for key in ("healthReport", "remoteLogs", "reportedStarterStates", "forceStop"):
+        item.pop(key, None)
+    remote_logs_path(item["id"]).unlink(missing_ok=True)
+    REPORT_PERSISTED.pop(item["id"], None)
+
+
+def apply_deployment_restore(deployment_id: str, request: Request, state: dict, filename: str,
+                             supplied_secrets: dict[str, str] | None = None):
     deployments = read_json(DEPLOYMENTS_FILE, [])
     item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
-    require_application_write(request, item)
+    require_application_write(request, item); require_no_rollout(item)
     if item.get("state") not in {"UNDEPLOYED", "STOPPED", "FAILED", "DEPLOYED"}: raise HTTPException(409, "Stop or undeploy the application before restoring it")
+    require_no_live_local_workers(item, "restoring")
     if state.get("packageId") and state.get("packageId") != item.get("packageId"): raise HTTPException(400, "Backup belongs to a different application package")
     old_plane = item.get("dataPlaneId") or item.get("machine")
-    plane_id = state.get("dataPlaneId", old_plane)
-    namespace = state.get("namespace", item.get("namespace", "default"))
+    # Backups of records that predate data planes carry null placement fields.
+    plane_id = state.get("dataPlaneId") if state.get("dataPlaneId") is not None else old_plane
+    namespace = state.get("namespace") if state.get("namespace") is not None else item.get("namespace") or "default"
     environment = state.get("environment", item.get("environment"))
     replicas = state.get("desiredInstances", item.get("desiredInstances", 1))
     health = state.get("healthCheckEnabled", item.get("healthCheckEnabled", True))
@@ -2870,10 +3782,23 @@ def apply_deployment_restore(deployment_id: str, request: Request, state: dict, 
         raise HTTPException(400, "Environment is not available in this package")
     reserved = int(item.get("desiredInstances") or 1) if old_plane == plane_id and item["state"] == "DEPLOYED" else 0
     check_machine_capacity(plane, environment, replicas, reserved_by_deployment=reserved)
+    supplied_secrets = supplied_secrets or {}
+    required, missing = missing_deployment_secrets(item, environment, package, supplied_secrets)
+    unknown = sorted(set(supplied_secrets) - set(required))
+    if unknown:
+        raise HTTPException(400, f"Unknown secret keys for environment {environment}: {', '.join(unknown)}")
+    if missing:
+        # Undeploy discards secrets, and the backup never contains them.
+        raise HTTPException(409, f"Cannot restore: environment {environment} requires secrets that are not configured: "
+                                 f"{', '.join(missing)}. Supply them with the restore request.")
+    if supplied_secrets:
+        save_deployment_secrets(deployment_id, {**deployment_secret_values(deployment_id), **supplied_secrets})
     item.update(machine=plane_id, dataPlaneId=plane_id, namespace=namespace, capabilityId=capability["id"],
                 environment=environment, desiredInstances=replicas, healthCheckEnabled=health,
-                requiredSecrets=required_secrets(package, environment), state="DEPLOYED", instances=[],
+                requiredSecrets=required, state="DEPLOYED", instances=[],
                 updatedAt=now(), lastError=None, message="Deployment configuration restored from backup")
+    if old_plane != plane_id:
+        forget_plane_reports(item)
     write_json(DEPLOYMENTS_FILE, deployments)
     caller = identity(request)
     audit("deployment.restore", deployment_id, detail=filename, actor=caller["name"], team_id=team)
@@ -2892,7 +3817,7 @@ def move_deployment(deployment_id: str, payload: dict[str, Any], request: Reques
 def apply_deployment_move(deployment_id: str, payload: dict[str, Any], request: Request):
     require_application_manager(request); deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id), None)
     if not item: raise HTTPException(404, "Deployment not found")
-    require_application_write(request, item)
+    require_application_write(request, item); require_no_rollout(item)
     plane_id, namespace = str(payload.get("dataPlaneId") or ""), str(payload.get("namespace") or item.get("namespace", "default"))
     plane = next((value for value in data_plane_inventory() if value.get("id") == plane_id), None)
     if not plane: raise HTTPException(404, "Data plane not found")
@@ -2900,8 +3825,31 @@ def apply_deployment_move(deployment_id: str, payload: dict[str, Any], request: 
         raise HTTPException(400, "Cloud packages require a Kubernetes data plane")
     capability = runtime_placement(item.get("teamId") or TECHNOLOGY_TEAM_ID, plane, namespace, payload.get("capabilityId"))
     if item.get("state") == "RUNNING": raise HTTPException(409, "Stop or undeploy the application before moving it")
+    require_no_live_local_workers(item, "moving")
+    # Same placement rules as a new deployment: paused machines, environment
+    # allow-lists and free slots apply to the destination.
+    slots = int(item.get("desiredInstances") or 1)
+    same_plane = (item.get("dataPlaneId") or item.get("machine")) == plane_id
+    check_machine_capacity(plane, item["environment"], slots,
+                           reserved_by_deployment=slots if same_plane and item.get("state") == "DEPLOYED" else 0)
     item.update(dataPlaneId=plane_id, machine=plane_id, namespace=namespace, capabilityId=capability["id"], updatedAt=now(), message="Deployment target updated; start to activate the new target")
+    if not same_plane:
+        forget_plane_reports(item)
     write_json(DEPLOYMENTS_FILE, deployments); caller = identity(request); audit("deployment.move", deployment_id, detail=f"{plane_id} / {namespace}", actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID)); record_revision("deployment", deployment_id, "deployment.move", {"dataPlaneId":plane_id, "namespace":namespace, "capabilityId":capability["id"]}, actor=caller["name"], team_id=item.get("teamId", TECHNOLOGY_TEAM_ID), detail=item["message"]); return item
+
+
+# PRODUCTION RUNTIME: /api/production/* (rollouts, promotions, alert rules, SLOs, tracking,
+# audit ledger, maintenance windows, drift, state backups). See administrator/app/production.py.
+from . import production as _production  # noqa: E402
+_production.install(app, sys.modules[__name__])
+# RUNTIME OPERATIONS: /api/runtime-ops/* (failed-job replay, intake controls, schedules, runbooks,
+# capacity) and the agent's /api/data-planes/{id}/agent/ops/*. See administrator/app/runtime_ops.py.
+from . import runtime_ops as _runtime_ops  # noqa: E402
+_runtime_ops.install(app, sys.modules[__name__])
+
+
+# LIFECYCLE ROUTE: keep this after every specific POST /api/deployments/{id}/<name> route.
+app.add_api_route("/api/deployments/{deployment_id}/{action}", lifecycle, methods=["POST"])
 
 
 static_candidates = [Path(env_value("MINA_ADMIN_WEB")) if env_value("MINA_ADMIN_WEB") else None, Path(getattr(sys, "_MEIPASS", "")) / "web" if getattr(sys, "_MEIPASS", None) else None, Path(__file__).parents[1] / "web"]

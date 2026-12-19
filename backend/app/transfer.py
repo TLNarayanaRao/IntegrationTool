@@ -1,4 +1,5 @@
 """Shared FTP/FTPS/SFTP transfers with verified TLS and bounded socket waits."""
+from .json_exact import dumps_exact
 import base64
 import ftplib
 import io
@@ -21,7 +22,22 @@ class _CheckedReader:
     def __getattr__(self,name):return getattr(self.stream,name)
 
 
-class _ImplicitFTP(ftplib.FTP_TLS):
+class _SessionReuseFTP(ftplib.FTP_TLS):
+    # ftplib opens each protected data channel with a new TLS session. vsftpd
+    # (require_ssl_reuse, on by default) and FileZilla Server reject that.
+    def ntransfercmd(self, cmd, rest=None):
+        conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+        if self._prot_p:
+            try:
+                conn = self.context.wrap_socket(conn, server_hostname=self.host,
+                                                session=getattr(self.sock, 'session', None))
+            except BaseException:
+                conn.close()
+                raise
+        return conn, size
+
+
+class _ImplicitFTP(_SessionReuseFTP):
     # ftplib's normal FTP_TLS performs explicit AUTH TLS after the greeting.
     @property
     def sock(self): return self._sock
@@ -63,7 +79,7 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
     value = config.get('content', payload)
     if operation == 'put' and local is None:
         raw = base64.b64decode(value, validate=True) if _boolean(config.get('binary')) and isinstance(value,str) else (
-            value if isinstance(value,bytes) else value.encode(config.get('encoding') or 'utf-8') if isinstance(value,str) else json.dumps(value).encode('utf-8'))
+            value if isinstance(value,bytes) else value.encode(config.get('encoding') or 'utf-8') if isinstance(value,str) else dumps_exact(value).encode('utf-8'))
     ssh = client = None;pending_remote=None
     stack=ExitStack()
     try:
@@ -85,7 +101,7 @@ def transfer(kind, operation, config, payload=None, *, cancel=None):
                 context = ssl.create_default_context(cafile=config.get('caFile') or None, capath=config.get('caDirectory') or None)
                 context.minimum_version = ssl.TLSVersion.TLSv1_2
                 if config.get('certFile'): context.load_cert_chain(config['certFile'], config.get('keyFile'), config.get('keyPassword'))
-                cls = _ImplicitFTP if _boolean(config.get('implicitTls')) else ftplib.FTP_TLS
+                cls = _ImplicitFTP if _boolean(config.get('implicitTls')) else _SessionReuseFTP
                 client = cls(context=context, encoding=config.get('encoding') or 'utf-8')
             else: client = ftplib.FTP(encoding=config.get('encoding') or 'utf-8')
             client.connect(str(config.get('host') or ''), int(config.get('port') or (990 if _boolean(config.get('implicitTls')) else 21)), timeout=timeout)

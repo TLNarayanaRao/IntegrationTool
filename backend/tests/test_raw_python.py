@@ -235,10 +235,11 @@ class RawPythonTests(unittest.TestCase):
                     if item['type'] not in compiler.STRUCTURAL
                     and (item['type'], item['operation']) not in compiler.SUPPORTED]
         self.assertEqual(unmapped, [], 'Studio activities missing from Direct Python support')
-        self.assertEqual(compiler.SUPPORTED_GROUP_TYPES, {
-            'if', 'for_each', 'iterate', 'while', 'repeat', 'repeat_on_error',
-            'critical_section', 'transaction_jdbc', 'scope', 'none',
-        })
+        # Every Studio group type, including routed groups, runs in the engine.
+        from app.models import GroupDefinition
+        from typing import get_args
+        self.assertEqual(compiler.SUPPORTED_GROUP_TYPES,
+                         set(get_args(GroupDefinition.model_fields['type'].annotation)))
 
     def test_future_supported_operation_cannot_be_silently_omitted(self):
         future = ('future_connector', 'future_operation')

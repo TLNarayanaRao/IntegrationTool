@@ -48,13 +48,31 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   fn("String", "padLeft", "padLeft(value, width, fill?)", "Left-pad text to a fixed width.", "padLeft($value, 10, \"0\")", "padLeft(10,\"0\")"),
   fn("String", "padRight", "padRight(value, width, fill?)", "Right-pad text to a fixed width.", "padRight($value, 10, \" \")", "padRight(10,\" \")"),
   fn("String", "tokenize", "tokenize(value, pattern)", "Split text using a regular expression.", "tokenize($value, \",\")", "tokenize(\",\")"),
+  fn("String", "regexExtract", "regexExtract(value, pattern, group?)", "Return the first regular-expression match, or one capture group by number or name. Group 0 (the default) is the whole match. Returns null when nothing matches.", 'regexExtract($value, "PO-(\\\\d+)", 1)', 'regexExtract("PO-(\\\\d+)", 1)'),
+  fn("String", "regexExtractAll", "regexExtractAll(value, pattern, group?)", "Return every regular-expression match, or one capture group of each match, as an array. Returns an empty array when nothing matches.", 'regexExtractAll($value, "\\\\d+")', 'regexExtractAll("\\\\d+")'),
+  fn("String", "titleCase", "titleCase(value)", "Capitalize the first letter of each word and lowercase the rest. Apostrophes stay inside words (O'neil).", "titleCase($value)"),
+  fn("String", "camelCase", "camelCase(value)", "Convert words, snake_case, kebab-case or PascalCase to camelCase.", "camelCase($value)"),
+  fn("String", "snakeCase", "snakeCase(value)", "Convert words or camelCase to lowercase snake_case. Acronyms stay one word (XMLParser becomes xml_parser).", "snakeCase($value)"),
+  fn("String", "kebabCase", "kebabCase(value)", "Convert words or camelCase to lowercase kebab-case.", "kebabCase($value)"),
+  fn("String", "splitTrim", "splitTrim(value, separator?, keepEmpty?)", "Split text on a literal separator (default comma), trim each part and drop empty parts unless keepEmpty is true. Null returns an empty array.", 'splitTrim($value, ",")', 'splitTrim(",")'),
+  fn("String", "stripAccents", "stripAccents(value)", "Remove accents and fold special letters to ASCII (é to e, ß to ss, Ø to O) for systems that accept only plain Latin text.", "stripAccents($value)"),
+  fn("String", "truncate", "truncate(value, maxLength, suffix?)", "Limit text to a maximum length. An optional suffix such as ... is included within the limit.", 'truncate($value, 40, "...")', 'truncate(40, "...")'),
 
   fn("Date & Time", "currentDate", "currentDate()", "Current UTC date in ISO format.", "currentDate()"),
   fn("Date & Time", "currentTime", "currentTime()", "Return the current UTC time as HH:mm:ss, without a date or timezone suffix.", "currentTime()"),
   fn("Date & Time", "currentDateTime", "currentDateTime()", "Current UTC timestamp in ISO format.", "currentDateTime()"),
-  fn("Date & Time", "parseDate", "parseDate(value)", "Parse an ISO date or timestamp.", "parseDate($value)"),
-  fn("Date & Time", "formatDate", "formatDate(value, pattern)", "Format a date with yyyy/MM/dd-style patterns.", "formatDate($value, \"yyyy-MM-dd\")", "formatDate(\"yyyy-MM-dd\")"),
-  fn("Date & Time", "formatDateTime", "formatDateTime(value, pattern)", "Format a timestamp using yyyy for year, MM for month, dd for day, HH for hour, mm for minutes and ss for seconds.", "formatDateTime($value, \"yyyy-MM-dd HH:mm:ss\")", "formatDateTime(\"yyyy-MM-dd HH:mm:ss\")"),
+  fn("Date & Time", "parseDate", "parseDate(value, pattern?, timeZone?)", "Parse an ISO date or timestamp, or text in a pattern such as dd/MM/yyyy or dd-MMM-yyyy h:mm a. Text without an offset uses the time zone (default UTC). Returns an ISO timestamp.", "parseDate($value, \"dd/MM/yyyy\")", "parseDate(\"dd/MM/yyyy\")"),
+  fn("Date & Time", "formatDate", "formatDate(value, pattern, timeZone?)", "Format a date with yyyy, yy, MM, MMM, dd, HH, hh, mm, ss, SSS, a, EEE and XXX (offset). Quote literal text, for example 'T'. An optional time zone converts the timestamp first.", "formatDate($value, \"yyyy-MM-dd\")", "formatDate(\"yyyy-MM-dd\")"),
+  fn("Date & Time", "formatDateTime", "formatDateTime(value, pattern, timeZone?)", "Format a timestamp using yyyy for year, MM for month, dd for day, HH for hour, mm for minutes, ss for seconds, SSS for milliseconds and XXX for the offset. An optional time zone converts the timestamp first.", "formatDateTime($value, \"yyyy-MM-dd HH:mm:ss\")", "formatDateTime(\"yyyy-MM-dd HH:mm:ss\")"),
+  fn("Date & Time", "convertTimeZone", "convertTimeZone(value, timeZone)", "Convert a timestamp to an IANA time zone (Europe/Berlin), a UTC offset (+05:30) or UTC. Daylight saving time is applied. Date-only values are treated as midnight UTC.", 'convertTimeZone($value, "Europe/Berlin")', 'convertTimeZone("Europe/Berlin")'),
+  fn("Date & Time", "toEpoch", "toEpoch(value, unit?)", "Convert a timestamp to Unix epoch seconds (default) or milliseconds as a whole number.", 'toEpoch($value, "milliseconds")', 'toEpoch("milliseconds")'),
+  fn("Date & Time", "fromEpoch", "fromEpoch(value, unit?)", "Convert Unix epoch seconds (default) or milliseconds to an ISO UTC timestamp.", 'fromEpoch($value, "seconds")', 'fromEpoch("seconds")'),
+  fn("Date & Time", "addBusinessDays", "addBusinessDays(value, days, holidays?)", "Add or subtract working days, skipping Saturdays, Sundays and an optional array of holiday dates. A date-only input returns a date.", 'addBusinessDays($value, 5, ["2026-12-25"])', 'addBusinessDays(5)'),
+  fn("Date & Time", "businessDaysBetween", "businessDaysBetween(from, to, holidays?)", "Count working days after the first date up to and including the second, skipping weekends and holidays. Negative when the second date is earlier.", 'businessDaysBetween($value, "2026-12-31")', 'businessDaysBetween("2026-12-31")'),
+  fn("Date & Time", "isoWeek", "isoWeek(value)", "Return the ISO 8601 week number (1–53).", "isoWeek($value)"),
+  fn("Date & Time", "dayOfWeek", "dayOfWeek(value)", "Return the ISO day of the week: 1 for Monday through 7 for Sunday.", "dayOfWeek($value)"),
+  fn("Date & Time", "lastDayOfMonth", "lastDayOfMonth(value)", "Return the last calendar date of the value's month as yyyy-MM-dd, including leap years.", "lastDayOfMonth($value)"),
+  fn("Date & Time", "isDate", "isDate(value, pattern?)", "Test whether text is a valid ISO date or timestamp, or matches a parseDate pattern. Impossible dates such as 2026-02-30 return false.", 'isDate($value, "dd.MM.yyyy")', 'isDate("dd.MM.yyyy")'),
   fn("Date & Time", "addDays", "addDays(value, days)", "Add days to a date or timestamp.", "addDays($value, 1)", "addDays(1)"),
   fn("Date & Time", "addMonths", "addMonths(value, months)", "Add calendar months safely.", "addMonths($value, 1)", "addMonths(1)"),
   fn("Date & Time", "addHours", "addHours(value, hours)", "Add hours to a timestamp.", "addHours($value, 1)", "addHours(1)"),
@@ -70,15 +88,15 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   fn("Comparison", "lessThan", "lessThan(value, other)", "Compare values using <.", "lessThan($value, 0)", "lessThan(0)"),
   fn("Comparison", "greaterOrEqual", "greaterOrEqual(value, other)", "Compare values using >=.", "greaterOrEqual($value, 0)", "greaterOrEqual(0)"),
   fn("Comparison", "lessOrEqual", "lessOrEqual(value, other)", "Compare values using <=.", "lessOrEqual($value, 0)", "lessOrEqual(0)"),
-  fn("Number", "add", "add(value, other)", "Add numeric values.", "add($value, 2)", "add(2)"),
-  fn("Number", "subtract", "subtract(value, other)", "Subtract numeric values.", "subtract($value, 2)", "subtract(2)"),
-  fn("Number", "multiply", "multiply(value, other)", "Multiply numeric values.", "multiply($value, 2)", "multiply(2)"),
+  fn("Number", "add", "add(value, other)", "Add numbers as written, so amounts stay exact: 0.1 + 0.2 = 0.3.", "add($value, 2)", "add(2)"),
+  fn("Number", "subtract", "subtract(value, other)", "Subtract numbers as written, so amounts stay exact: 1.1 - 0.9 = 0.2.", "subtract($value, 2)", "subtract(2)"),
+  fn("Number", "multiply", "multiply(value, other)", "Multiply numbers as written, so amounts stay exact: 19.99 x 3 = 59.97.", "multiply($value, 2)", "multiply(2)"),
   fn("Number", "divide", "divide(value, other)", "Divide numeric values.", "divide($value, 2)", "divide(2)"),
   fn("Number", "mod", "mod(value, other)", "Return the remainder after division by the second number. The divisor must be nonzero.", "mod($value, 2)", "mod(2)"),
 
   fn("Number", "number", "number(value)", "Convert a value to a number.", "number($value)"),
   fn("Number", "integer", "integer(value)", "Convert a value to an integer.", "integer($value)"),
-  fn("Number", "round", "round(value, precision?)", "Round to an optional decimal precision.", "round($value, 2)", "round(2)"),
+  fn("Number", "round", "round(value, precision?)", "Round the value as written to an optional decimal precision. Halves round up, like XPath round(): 2.675 becomes 2.68, 2.5 becomes 3 and -2.5 becomes -2.", "round($value, 2)", "round(2)"),
   fn("Number", "roundHalfToEven", "roundHalfToEven(value, precision?)", "Banker's rounding for financial values.", "roundHalfToEven($value, 2)", "roundHalfToEven(2)"),
   fn("Number", "floor", "floor(value)", "Round down to an integer.", "floor($value)"),
   fn("Number", "ceiling", "ceiling(value)", "Round up to an integer.", "ceiling($value)"),
@@ -87,6 +105,9 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   fn("Number", "power", "power(value, exponent)", "Raise a value to a power.", "power($value, 2)", "power(2)"),
   fn("Number", "modulo", "modulo(value, divisor)", "Return the division remainder.", "modulo($value, 2)", "modulo(2)"),
   fn("Number", "clamp", "clamp(value, minimum, maximum)", "Constrain a number to a range.", "clamp($value, 0, 100)", "clamp(0,100)"),
+  fn("Number", "roundDecimal", "roundDecimal(value, scale, mode?)", "Round exactly as written (2.675 becomes 2.68) to a number of decimal places. Modes: HALF_UP (default), HALF_EVEN, HALF_DOWN, UP, DOWN, CEILING and FLOOR. A negative scale rounds to tens or hundreds.", 'roundDecimal($value, 2, "HALF_UP")', 'roundDecimal(2, "HALF_UP")'),
+  fn("Number", "formatNumber", "formatNumber(value, pattern, locale?, mode?)", "Format a number as text with a pattern such as #,##0.00, 0000, 0.### or $#,##0.00;(#,##0.00). A locale such as de-DE or fr-FR sets the separators. Rounding defaults to HALF_EVEN; % multiplies by 100.", 'formatNumber($value, "#,##0.00", "en-US")', 'formatNumber("#,##0.00", "en-US")'),
+  fn("Number", "parseNumber", "parseNumber(value, default?, locale?)", "Safely read numeric text such as 1,234.56, 1.234,56 (with de-DE) or (42). Invalid text returns the default (null if omitted) instead of failing. Whole numbers stay integers and decimals stay exact.", 'parseNumber($value, 0, "en-US")', 'parseNumber(0, "en-US")'),
   ...["min", "max", "sum", "average", "count"].map((name) => fn("Number", name, `${name}(values)`, `${name[0].toUpperCase()}${name.slice(1)} collection values.`, `${name}($value)`)),
 
   fn("Collection", "lookup", "lookup(value, table, default?)", "Look up a key in an object table.", 'lookup($value, ${input.table}, "Unknown")', 'lookup({})'),
@@ -112,6 +133,12 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   fn("Collection", "flatten", "flatten(values)", "Flatten one level of nested arrays.", "flatten($value)"),
   fn("Collection", "join", "join(values, separator)", "Join collection values into text.", "join($value, \",\")", "join(\",\")"),
   fn("Collection", "split", "split(value, pattern)", "Split text into a collection.", "split($value, \",\")", "split(\",\")"),
+  fn("Collection", "orderBy", "orderBy(records, keys)", "Sort records by several fields, each ascending or with desc, for example [\"region\", \"amount desc\"]. Ties keep their order and null fields come last.", 'orderBy($value, ["region", "amount desc"])', 'orderBy(["region", "amount desc"])'),
+  fn("Collection", "zip", "zip(values, other)", "Pair items by position into [first, second] arrays. Stops at the end of the shorter array.", "zip($value, ${input.other})", "zip([])"),
+  fn("Collection", "minBy", "minBy(records, path)", "Return the record with the smallest numeric or text field. Null fields are skipped; the first record wins a tie.", 'minBy($value, "price")', 'minBy("price")'),
+  fn("Collection", "maxBy", "maxBy(records, path)", "Return the record with the largest numeric or text field. Null fields are skipped; the first record wins a tie.", 'maxBy($value, "price")', 'maxBy("price")'),
+  fn("Collection", "averageBy", "averageBy(records, path)", "Average a numeric field across records, adding decimals as written. Null fields are skipped; no values returns null. Numeric text is rejected.", 'averageBy($value, "amount")', 'averageBy("amount")'),
+  fn("Collection", "countBy", "countBy(records, path)", "Count records per field value and return an object such as {\"OPEN\": 2, \"SHIPPED\": 5}. Null fields are skipped.", 'countBy($value, "status")', 'countBy("status")'),
   fn("Collection", "deepEqual", "deepEqual(value, other)", "Compare nested values by JSON type and content. Array order matters. Numeric 1 equals 1.0, but neither equals true.", "deepEqual($value, ${input})", "deepEqual({})"),
 
   fn("Conversion", "string", "string(value)", "Convert a value to text.", "string($value)"),
@@ -127,6 +154,9 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   fn("General", "not", "not(value)", "Negate a boolean value.", "not($value)"),
   fn("General", "ifThenElse", "ifThenElse(condition, trueValue, falseValue)", "Choose between two values.", "ifThenElse($value, \"yes\", \"no\")", "ifThenElse(\"yes\",\"no\")"),
   fn("General", "uuid", "uuid()", "Generate a UUID.", "uuid()"),
+  fn("General", "switchCase", "switchCase(value, match, result, …, default?)", "Return the result paired with the first matching value, else the optional default (or null). Only the chosen result is evaluated. Numbers match by value; text and numbers never match each other.", 'switchCase($value, "A", "Approved", "R", "Rejected", "Unknown")', 'switchCase("A", "Approved", "Unknown")'),
+  fn("General", "nullIf", "nullIf(value, …sentinels)", "Return null when the value equals any sentinel, such as \"N/A\" or \"\". Otherwise return the value unchanged.", 'nullIf($value, "N/A", "")', 'nullIf("N/A", "")'),
+  fn("General", "isBlank", "isBlank(value)", "Return true for null, whitespace-only text, an empty array or an empty object. Zero and false are not blank.", "isBlank($value)"),
 
   fn("Encoding", "base64Encode", "base64Encode(value)", "Encode UTF-8 text as Base64.", "base64Encode($value)"),
   fn("Encoding", "base64Decode", "base64Decode(value)", "Decode Base64 into UTF-8 text.", "base64Decode($value)"),
@@ -134,8 +164,21 @@ export const mapperFunctionCatalog: MapperFunctionDefinition[] = [
   fn("Encoding", "hexDecode", "hexDecode(value)", "Decode hexadecimal into UTF-8 text.", "hexDecode($value)"),
   fn("Encoding", "urlEncode", "urlEncode(value)", "Percent-encode text for a URL.", "urlEncode($value)"),
   fn("Encoding", "urlDecode", "urlDecode(value)", "Decode URL-encoded text.", "urlDecode($value)"),
-  fn("Encoding", "hash", "hash(value, algorithm?)", "Hash text with SHA-256 or another supported algorithm.", "hash($value, \"sha256\")", "hash(\"sha256\")"),
+  fn("Encoding", "hash", "hash(value, algorithm?)", "Hash UTF-8 text and return lowercase hex. Algorithms: sha256 (default), sha1, sha224, sha384, sha512, sha3_256, sha3_512, blake2b, blake2s and md5 (legacy checksums only).", "hash($value, \"sha256\")", "hash(\"sha256\")"),
+  fn("Encoding", "hmac", "hmac(value, key, algorithm?, output?)", "Sign UTF-8 text with an HMAC, for example to verify webhooks. Algorithms: sha256 (default), sha1, sha384 and sha512. Output is hex (default) or base64. Keep keys in project properties, not literals.", 'hmac($value, ${properties.webhookSecret}, "sha256", "hex")', 'hmac(${properties.webhookSecret})'),
 ];
+
+/** Functions that generated XSLT bindings can translate; all others need visual mapping execution. */
+export const xsltBindingFunctions = new Set([
+  "trim", "normalizeSpace", "upperCase", "lowerCase", "decimalMath", "partitionRequired", "filterBy", "partitionBy", "sortBy", "pluck",
+  "indexBy", "sumBy", "jsonPointer", "jsonPatch", "jsonMergePatch", "jsonDiff", "joinRecords", "deduplicateRecords", "redactKeys",
+  "maskText", "reconcileRecords", "aggregateRecords", "pivotRecords", "unpivotRecords",
+]);
+
+export function functionBindingSupport(name: string) {
+  return xsltBindingFunctions.has(name) ? "Available in generated XSLT bindings." :
+    "Visual mapping execution only. A generated XSLT binding reports this function instead of translating it.";
+}
 
 export const mapperFunctionCategories = [...new Set(mapperFunctionCatalog.map((item) => item.category))];
 

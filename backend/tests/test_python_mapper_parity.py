@@ -2211,7 +2211,7 @@ asyncio.run(main())
             project = self.project(input_mappings={
                 'result.missing':'${input.absent}', 'result.nil':'${input.nil}',
                 'result.zero':'${input.zero}', **sibling})
-            expected = {'missing':'','nil':None,'zero':0}
+            expected = {'missing':None,'nil':None,'zero':0}  # missing is null, not '' stored as data
             if sibling: expected['upper'] = 'A'
             payload = {'nil':None,'zero':0}
             self.assert_studio(project, payload, expected)
@@ -2223,7 +2223,7 @@ asyncio.run(main())
             'result.profile':'${input.profile}', 'result.profile.id':'"changed"',
             'result.original':'${input.profile.id}'})
         payload = {'rows':[{'id':1},{'id':2}], 'profile':{'id':'original','region':'west'}}
-        expected = {'first':1,'missing':'','profile':{'id':'changed','region':'west'},'original':'original'}
+        expected = {'first':1,'missing':None,'profile':{'id':'changed','region':'west'},'original':'original'}
         self.assert_studio(project, payload, expected)
         self.assert_exports(project, payload, expected, test_zip=True)
 
@@ -2856,9 +2856,10 @@ asyncio.run(main())
                   '<E1HEADER SEGMENT="1"><SDATA>HEAD</SDATA><E1ITEM SEGMENT="1"><SDATA>ITEM</SDATA>' \
                   '</E1ITEM></E1HEADER></IDOC></ORDERS05>'
         expected = SapAdapter().execute('idoc_renderer', cfg, payload)
+        # EDI_DD40: the control record is level 01, so top-level data segments are 02.
         self.assertEqual(expected['rawIDoc']['data'], [
-            {'SEGNAM': 'E1HEADER', 'SEGNUM': '1', 'PSGNUM': '0', 'HLEVEL': '01', 'MANDT': '100', 'DOCNUM': '42', 'SDATA': 'HEAD'},
-            {'SEGNAM': 'E1ITEM', 'SEGNUM': '2', 'PSGNUM': '1', 'HLEVEL': '02', 'MANDT': '100', 'DOCNUM': '42', 'SDATA': 'ITEM'},
+            {'SEGNAM': 'E1HEADER', 'SEGNUM': '1', 'PSGNUM': '0', 'HLEVEL': '02', 'MANDT': '100', 'DOCNUM': '42', 'SDATA': 'HEAD'},
+            {'SEGNAM': 'E1ITEM', 'SEGNUM': '2', 'PSGNUM': '1', 'HLEVEL': '03', 'MANDT': '100', 'DOCNUM': '42', 'SDATA': 'ITEM'},
         ])
         self.assert_studio(project, payload, expected)
         self.assert_exports(project, payload, expected)

@@ -90,6 +90,13 @@ def matches_fault(names, error):
         type(error).__name__, str(getattr(error, 'fault_type', '')), str(getattr(error, 'code', '')),
         str(getattr(error, 'status', '')), str(getattr(error, 'status_code', '')),
     }
+    # Activities that raise a documented fault type keep the original
+    # exception class in `cause` (and as __cause__). Rules written with the
+    # original class name, e.g. TimeoutError, must keep matching.
+    if isinstance(getattr(error, 'cause', None), str):
+        codes.add(error.cause)
+    if error.__cause__ is not None:
+        codes.add(type(error.__cause__).__name__)
     response = getattr(error, 'response', None)
     if isinstance(response, dict):
         # AWS SDK errors expose their service code and status through response metadata.

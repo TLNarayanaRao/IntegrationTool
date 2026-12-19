@@ -189,14 +189,32 @@ def settings(config, role, config_file, *, from_bundle=False):
         required(config, 'data-plane', 'name'); required(config, 'data-plane', 'host')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', identifier) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', namespace):
             raise ValueError('Data Plane id and namespace must contain letters, digits, underscores or hyphens')
-        agent_key = get(config, 'data-plane', 'agent_key', '').strip()
+        url = urllib.parse.urlsplit(required(config, 'control-plane', 'control_plane_url'))
+        if url.scheme not in ('http', 'https') or not url.hostname or url.query or url.fragment or url.username or url.password:
+            raise ValueError('control_plane_url must be an HTTP(S) base URL without query or fragment')
+        # Same transport rule as the agent, checked before any key is sent,
+        # registered or rotated: no admin or agent key over plain HTTP.
+        insecure = (config.getboolean('control-plane', 'allow_insecure_http', fallback=False)
+                    or os.environ.get('MINA_ALLOW_INSECURE_HTTP', '').strip().lower() in {'1', 'true', 'yes', 'on'})
+        if url.scheme == 'http' and not insecure:
+            raise ValueError('control_plane_url must use https://. For an isolated test network only, set '
+                             '[control-plane] allow_insecure_http=true (or MINA_ALLOW_INSECURE_HTTP=1).')
+        if insecure:
+            env['MINA_ALLOW_INSECURE_HTTP'] = '1'
+        state_root = absolute(get(config, 'data-plane', 'state_dir') or str(root / 'agent' / identifier), 'state_dir')
+        installed_ini = state_root / 'data-plane.ini'
+        installed_key = ''
+        if installed_ini.is_file():
+            installed_config = read_config(installed_ini)
+            if get(installed_config, 'data-plane', 'id') == identifier:
+                installed_key = get(installed_config, 'data-plane', 'agent_key', '').strip()
+        # Prefer an operator-supplied key, then the key setup stored at the
+        # installed INI (start/restart must not lose it), then the admin key.
+        agent_key = get(config, 'data-plane', 'agent_key', '').strip() or installed_key
         if agent_key:
             env['MINA_AGENT_KEY'] = agent_key
         else:
             env['ADMIN_KEY'] = required(config, 'control-plane', 'admin_key')
-        url = urllib.parse.urlsplit(required(config, 'control-plane', 'control_plane_url'))
-        if url.scheme not in ('http', 'https') or not url.hostname or url.query or url.fragment or url.username or url.password:
-            raise ValueError('control_plane_url must be an HTTP(S) base URL without query or fragment')
         if int(get(config, 'data-plane', 'heartbeat_seconds', '30')) < 1 or not 1 <= int(get(config, 'data-plane', 'available_capacity', '20')) <= 10000:
             raise ValueError('Heartbeat seconds must be positive; capacity must be 1..10000')
         if get(config, 'control-plane', 'ca_bundle') and not Path(get(config, 'control-plane', 'ca_bundle')).is_file():
@@ -249,6 +267,27 @@ def register_plane(config, api):
     api.upsert('/api/data-planes', identifier, {'id': identifier, 'name': required(config, 'data-plane', 'name'), 'type': get(config, 'data-plane', 'type', 'on-premises'), 'host': required(config, 'data-plane', 'host'), 'region': get(config, 'data-plane', 'region', 'local'), 'namespaces': namespaces, 'capacity': int(get(config, 'data-plane', 'available_capacity', '20')), 'driver': 'agent', 'tags': existing_plane.get('tags', []), 'environments': existing_plane.get('environments', []), 'acceptDeployments': existing_plane.get('acceptDeployments', True)})
     capability = f'integration-runtime-{identifier}-{namespace}'
     api.upsert('/api/capabilities', capability, {'name': get(config, 'data-plane', 'capability_name', 'Integration Runtime'), 'type': 'integration-runtime', 'version': get(config, 'setup', 'version', '1.0.0'), 'dataPlaneId': identifier, 'namespace': namespace, 'tags': []})
+    print(f'Registered Data Plane {identifier}; capability {capability}')
+    # Agents authenticate with a per-plane key; the Control Plane no longer
+    # accepts the Technology admin key on agent routes. Issue it before the
+    # optional team/user steps so a problem there cannot leave the plane
+    # registered without a usable agent credential.
+    issued = api.request('POST', f'/api/data-planes/{urllib.parse.quote(identifier, safe="")}/agent-key')
+    agent_key = str(issued.get('agentKey') or '')
+    if not agent_key:
+        raise ValueError('The Control Plane did not issue a Data Plane agent key')
+    try:
+        register_team_access(config, api, identifier, namespace)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode('utf-8', 'replace') if error.fp else str(error)
+        error.close()
+        print(f'WARNING: Data Plane {identifier} is registered and its agent key was issued, but the optional '
+              f'[delivery-team]/[user] setup failed (HTTP {error.code}): {detail}. Correct it in the Administrator '
+              'console (Teams / Access).', file=sys.stderr)
+    return agent_key
+
+
+def register_team_access(config, api, identifier, namespace):
     if config.has_section('delivery-team') and get(config, 'delivery-team', 'id'):
         team = required(config, 'delivery-team', 'id')
         scopes = [{'dataPlaneId': identifier, 'namespace': namespace}]
@@ -261,7 +300,18 @@ def register_plane(config, api):
     if config.has_section('user') and get(config, 'user', 'id'):
         user = required(config, 'user', 'id')
         api.upsert('/api/access/principals', user, {'id': user, 'name': get(config, 'user', 'name') or user, 'type': 'user', 'teamId': required(config, 'user', 'team_id'), 'permissions': [{'role': get(config, 'user', 'role', 'Application Manager'), 'scope': get(config, 'user', 'scope', 'namespace'), 'resourceId': get(config, 'user', 'resource_id') or namespace}]})
-    print(f'Registered Data Plane {identifier}; capability {capability}')
+
+
+def store_agent_key(installed_ini, agent_key):
+    """Persist the issued agent key and drop the admin key from the agent's INI."""
+    installed = read_config(installed_ini)
+    if not installed.has_section('data-plane'):
+        installed.add_section('data-plane')
+    installed.set('data-plane', 'agent_key', agent_key)
+    if installed.has_section('control-plane'):
+        installed.remove_option('control-plane', 'admin_key')
+    with open(installed_ini, 'w', encoding='utf-8') as handle:
+        installed.write(handle)
 
 
 def administrator_archive(config, source):
@@ -405,6 +455,7 @@ def data_plane(config, config_file, action, root, source, env):
         if action == 'setup':
             raise ValueError('Stop this Data Plane before changing its INI/setup')
         print(f'Already running (PID {pid})'); return
+    issued_agent_key = None
     if action == 'setup':
         key = env.get('MINA_AGENT_KEY') or env['ADMIN_KEY']
         api = Api(required(config, 'control-plane', 'control_plane_url'), key, get(config, 'control-plane', 'ca_bundle'))
@@ -414,11 +465,28 @@ def data_plane(config, config_file, action, root, source, env):
             api.request('GET', '/api/health')
         bash(source / 'scripts/linux/install-runtime.sh', env)
         if not env.get('MINA_AGENT_KEY'):
-            register_plane(config, api)
+            issued_agent_key = register_plane(config, api)
+            env['MINA_AGENT_KEY'] = issued_agent_key
+            env.pop('ADMIN_KEY', None)
+    # The operator INI never contains the setup-issued agent key. Keep the key
+    # already stored in the installed INI when start/restart/setup re-copy it.
+    preserved_key = ''
+    if installed_ini.is_file():
+        preserved_key = get(read_config(installed_ini), 'data-plane', 'agent_key', '').strip()
     if config_file.resolve() != installed_ini.resolve():
         shutil.copyfile(config_file, installed_ini)
     installed_ini.chmod(0o600)
+    key_to_store = issued_agent_key or (preserved_key if not get(config, 'data-plane', 'agent_key', '').strip() else '')
+    if key_to_store:
+        store_agent_key(installed_ini, key_to_store)
+        installed_ini.chmod(0o600)
     env['MINA_CONFIG_FILE'] = str(installed_ini)
+    if not env.get('MINA_AGENT_KEY') and not key_to_store:
+        # Upgrade path: a plane installed before agent keys. The Control Plane
+        # accepts the admin key only until a key is issued for this plane.
+        env['MINA_AGENT_ALLOW_ADMIN_KEY'] = '1'
+        print('WARNING: this Data Plane has no agent key and will use the admin key. Run the setup action '
+              'to issue one (see LINUX_SETUP.md upgrade notes).', file=sys.stderr)
     if action != 'setup' or config.getboolean('setup', 'start', fallback=True):
         if not Path(env['MINA_PYTHON_EXECUTABLE']).is_file():
             raise ValueError('Runtime is not installed; run the Data Plane setup action first')

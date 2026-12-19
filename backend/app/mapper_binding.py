@@ -386,6 +386,10 @@ def generate_binding(mappings, schema='', source_schema='', *, preferences=None,
                 if not isinstance(formula, str) or not formula.strip() or len(formula) > 4096:
                     raise ValueError(f'{target}: XPath requires a formula of at most 4096 characters')
                 return '(' + formula + ')'
+            if call and call[1] not in ('current-grouping-key', 'parent-item'):
+                # Without this, the call text was reported as an invalid XML field path.
+                raise ValueError(f'{target}: {call[1]}() is not available in generated XSLT bindings. '
+                                 'Use visual mapping execution or an xpath("...") formula.')
             return field_expression(source)
 
         if operator == 'choose':

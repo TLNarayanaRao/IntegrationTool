@@ -38,6 +38,13 @@ def worker_environment():
                  'FABRIC_ADMIN_SECRET_KEY', 'MINA_AGENT_KEY', 'FABRIC_AGENT_KEY', 'MINA_AGENT_KEY_FILE',
                  'FABRIC_AGENT_KEY_FILE'):
         result.pop(name, None)
+    # Control Plane settings (data directory, web root, keys, policy switches)
+    # are not part of the worker contract. Removing them does not stop a
+    # worker running as the same OS user from finding the data directory; see
+    # the localhost isolation note in administrator/app/main.py:start_instance.
+    for name in list(result):
+        if name.upper().startswith(('MINA_ADMIN_', 'FABRIC_ADMIN_')):
+            result.pop(name, None)
     if sys.platform.startswith('linux') and getattr(sys, 'frozen', False):
         original = result.pop('LD_LIBRARY_PATH_ORIG', None)
         if original is None:

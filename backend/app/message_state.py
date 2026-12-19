@@ -3,7 +3,9 @@
 Claims use fencing tokens. This does not make external side effects exactly-once:
 complete a claim only after downstream work and acknowledge the broker last.
 """
+from .json_exact import dumps_exact, loads_exact
 import json
+import logging
 import math
 from .retry_policy import retry_boolean
 import os
@@ -14,7 +16,7 @@ from pathlib import Path
 
 
 def _encode(value):
-    body = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    body = dumps_exact(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     if len(body.encode()) > 1024 * 1024: raise ValueError('Durable message payload exceeds 1 MB')
     return body
 
@@ -214,7 +216,7 @@ def _operate(operation, config, payload):
             else:
                 rows = db.execute(f"SELECT {columns} FROM messages WHERE namespace=? AND (status IN ('failed','ready') OR status='processing' AND expires<=?) ORDER BY updated,key LIMIT ?", (namespace, now, limit)).fetchall()
             result = {'messages': [{'messageKey': row[0], 'status': row[1], **(
-                {} if metadata_only else {'payload': json.loads(row[2]), 'error': row[3]}
+                {} if metadata_only else {'payload': loads_exact(row[2]), 'error': row[3]}
             )} for row in rows], 'count': len(rows), 'purged': purged}
         elif operation == 'aggregate_messages':
             action = str(config.get('action') or 'append')
@@ -266,9 +268,22 @@ def _operate(operation, config, payload):
                            'legacy_correlation=COALESCE(excluded.legacy_correlation,aggregate_progress.legacy_correlation)',
                            (namespace, key, deadline, count, group_bytes, now if ready else None, legacy_correlation))
             # Partial timeout delivery is explicit; later duplicates do not emit again.
-            records = [json.loads(row[0]) for row in db.execute('SELECT payload FROM aggregate_items WHERE namespace=? AND key=? ORDER BY position', (namespace, key))] if ready else []
+            records = [loads_exact(row[0]) for row in db.execute('SELECT payload FROM aggregate_items WHERE namespace=? AND key=? ORDER BY position', (namespace, key))] if ready else []
             if ready: db.execute("UPDATE aggregates SET status='completed' WHERE namespace=? AND key=?", (namespace, key))
-            result = {'correlationKey': key, 'ready': ready, 'duplicate': duplicate, 'timedOut': timed_out, 'count': count, 'records': records, 'status': 'completed' if ready or status == 'completed' else 'timed_out' if timed_out else 'pending'}
+            # A message that arrives after its group completed or timed out is
+            # not added. Report it (late=True, appended=False) and log a warning
+            # so the flow can route it instead of losing it silently.
+            late = action == 'append' and not appended and not duplicate and (status != 'pending' or timed_out)
+            if late and db.execute('SELECT 1 FROM aggregate_items WHERE namespace=? AND key=? AND message_id=?',
+                                   (namespace, key, _identifier(config.get('messageId')))).fetchone() is not None:
+                late, duplicate = False, True  # A redelivery of a message the group already holds.
+            if late:
+                logging.getLogger(__name__).warning(
+                    'Late aggregate message %r for correlation key %r was not added: the group is %s',
+                    _identifier(config.get('messageId')), key, 'completed' if status == 'completed' else 'timed out')
+            result = {'correlationKey': key, 'ready': ready, 'duplicate': duplicate, 'timedOut': timed_out, 'count': count, 'records': records,
+                      'appended': appended, 'late': late,
+                      'status': 'completed' if ready or status == 'completed' else 'timed_out' if timed_out else 'pending'}
         else: raise ValueError(f'Unsupported mediation operation {operation}')
         db.commit()
         return result

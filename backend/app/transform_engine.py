@@ -116,6 +116,7 @@ def execute_activity(config, payload, attributes=None, variables=None, schemas=(
             raise ScriptTransformError('Multiple streamed targets require JSON or JSON Lines output envelopes')
         from .transform_stream import execute_file
         settings = {**config}
+        contracts = []
         # Stream contracts and scripts describe one record, never the complete file.
         def transform(record):
             if kind == 'script_transform':
@@ -125,8 +126,11 @@ def execute_activity(config, payload, attributes=None, variables=None, schemas=(
                     return {'payload': plan['output'], 'attributes': plan.get('attributes', attributes or {}), 'variables': plan['variables']}
                 return plan['output']
             from .mapper import execute
-            local = resolved_contracts(settings, schemas)
-            local.setdefault('validateTarget', local.get('validateOutput', True))
+            if not contracts:
+                # Resolve schemas once per stream, not once per record.
+                contracts.append(resolved_contracts(settings, schemas))
+                contracts[0].setdefault('validateTarget', contracts[0].get('validateOutput', True))
+            local = contracts[0]
             validate_contract(record, local, 'source', 'application/json')
             value = execute({**(record if isinstance(record, dict) else {}), **(mapping_context or {}), 'input': record, 'last': record, 'vars': variables or {}, 'properties': (mapping_context or {}).get('properties', {})}, local.get('mappings'), local)
             validate_contract(value, local, 'target', 'application/json')

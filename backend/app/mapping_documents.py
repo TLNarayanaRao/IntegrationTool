@@ -1,4 +1,5 @@
 """Bounded JSON document operations and indexed record transformations."""
+from .json_exact import dumps_exact
 import json
 import math
 import re
@@ -41,7 +42,7 @@ class Budget:
                 for child in item: walk(child, depth + 1)
             active.remove(id(item))
         walk(value)
-        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode())
+        size = len(dumps_exact(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode())
         self.bytes += size
         if size > MAX_BYTES: raise ValueError('JSON transformation document exceeds 8 MiB')
         if self.bytes > 128 * 1024 * 1024: raise ValueError('JSON transformation work budget exceeded')
@@ -187,7 +188,7 @@ def json_diff(before, after):
     def add(operation):
         nonlocal generated_bytes
         if len(operations) >= 10000: raise ValueError('Generated JSON Patch exceeds 10000 operations')
-        generated_bytes += len(json.dumps(operation, ensure_ascii=False, allow_nan=False).encode()) + 1
+        generated_bytes += len(dumps_exact(operation, ensure_ascii=False, allow_nan=False).encode()) + 1
         if generated_bytes > MAX_BYTES: raise ValueError('Generated JSON Patch exceeds 8 MiB')
         operations.append(operation)
     def walk(left, right, path):

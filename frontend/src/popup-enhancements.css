@@ -12,6 +12,15 @@
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
+/* Dialog bodies that are not a <main> element (for example Rename activity)
+   also shrink and scroll, so the footer actions stay reachable in short
+   windows and at large font sizes. Low specificity keeps dialog-specific
+   layouts in charge. */
+.runtime-modal:not(:has(> main)) > :where(div:only-of-type, section:only-of-type, .contract-grid) {
+  flex-shrink: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
 .runtime-modal > footer {
   position: relative;
   z-index: 3;

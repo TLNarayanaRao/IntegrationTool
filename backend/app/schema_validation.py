@@ -71,7 +71,21 @@ def _cached_validator_type(base):
             _charge()
             yield from function(*args)
         return check
-    checks={**base.VALIDATORS,'items':items,'pattern':pattern,'patternProperties':pattern_properties,'additionalProperties':additional_properties}
+    def multiple_of(validator, divisor, instance, definition):
+        # Exact decimals (JDBC NUMERIC, exact JSON parsing) cannot be divided by
+        # a float divisor. Compare both as decimals instead of raising TypeError.
+        from decimal import Decimal, InvalidOperation
+        if (isinstance(instance, Decimal) or isinstance(divisor, Decimal)) and not isinstance(instance, bool) \
+                and isinstance(instance, (int, float, Decimal)) and isinstance(divisor, (int, float, Decimal)):
+            try:
+                remainder = Decimal(str(instance)) % Decimal(str(divisor))
+            except (InvalidOperation, ArithmeticError):
+                remainder = None
+            if remainder is None or remainder != 0:
+                yield jsonschema.ValidationError(f'{instance} is not a multiple of {divisor}')
+            return
+        yield from base.VALIDATORS['multipleOf'](validator, divisor, instance, definition)
+    checks={**base.VALIDATORS,'multipleOf':multiple_of,'items':items,'pattern':pattern,'patternProperties':pattern_properties,'additionalProperties':additional_properties}
     return jsonschema.validators.extend(base,{key:bounded(value) for key,value in checks.items()})
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import base64
+from collections import OrderedDict
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
@@ -10,18 +11,20 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 import re
+from threading import Lock
+from xml.etree.ElementTree import ParseError as ElementTreeParseError
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
 from jsonschema.exceptions import SchemaError
 
-from .ai_activity_catalog import SOURCE_OUTPUTS
+from .ai_activity_catalog import SOURCE_OUTPUTS, publication_operation
 from .ai_builder import QUEUE_RECEIVERS
 from .ai_delivery import worksheet_plan
 from .ai_publication_route import worksheet_destinations
 from .ai_repeating_mappings import collection, compatible, compile_workbook_mappings, preserve_choice_order
-from .ai_workbook_rules import (lookup_instruction, lookup_sheet_name, pipeline_expression, read_lookup_sheet, recalculate_expression,
-                                repeating_rule, transformation_pipeline, workbook_expression)
+from .ai_workbook_rules import (lookup_instruction, lookup_sheet_name, number_literal, pipeline_expression, read_lookup_sheet,
+                                recalculate_expression, repeating_rule, transformation_pipeline, workbook_expression)
 from .data_formats import DataFormats
 from .faults import MinaFault
 from .mapper import local_schema_target, rewrite_references, validate_mapping_rules
@@ -34,6 +37,10 @@ from .xsd_openapi import XsdProjection
 MAX_ASSET = 2 * 1024 * 1024
 MAPPING_TASK_ID = 'ai-contract-mapping'
 EXTENSIONS = {'.xsd', '.xml', '.json', '.schema', '.xlsx'}
+XML_ENCODING = re.compile(rb'''\s*<\?xml[^>]*?\bencoding\s*=\s*["']([^"']*)["']''')
+# Mapping worksheets allow 5,000 rules. Formatted blank rows below them are
+# skipped, up to this many physical rows per worksheet.
+MAX_SHEET_ROWS = 100_000
 REFERENCE = re.compile(r'''["'`]([^"'`\r\n]+?\.(?:xsd|xml|json|schema|xlsx))["'`]|(?<![\w./\\:-])([^\s"'`(),;]+?\.(?:xsd|xml|json|schema|xlsx))(?=$|[\s),;.])''', re.IGNORECASE)
 
 
@@ -114,7 +121,15 @@ def _uploaded_assets(uploads):
 
 
 def _xsd_catalog(schemas, workspace_schemas):
-    catalog = {asset_path(item['source_path']): item for item in schemas if item['source_path'].lower().endswith('.xsd')}
+    catalog = {}
+    for item in schemas:
+        if item['source_path'].lower().endswith('.xsd'):
+            try:
+                catalog[asset_path(item['source_path'])] = item
+            except ValueError:
+                # An upload named outside the project (../x.xsd) cannot be an
+                # import target. Its own analysis reports the path error.
+                continue
     for item in workspace_schemas:
         path = item.source_path or item.name
         if not path.lower().endswith('.xsd') or len(item.content.encode()) > MAX_ASSET:
@@ -209,8 +224,35 @@ def _closed_path_missing(schema, parts):
     return schema.get('additionalProperties') is False and not schema.get('patternProperties')
 
 
+_RULE_PATHS = OrderedDict()
+_RULE_PATHS_LOCK = Lock()
+
+
+def _rule_paths(source_shape, structures):
+    """Field paths of a source schema, shared by every rule checked against it.
+
+    Each inferred rule used to walk the whole schema again (250 rules on a
+    4,000-field schema took about 11 s). The cache is keyed by the schema
+    content, so a changed or different schema is never served stale paths.
+    """
+    try:
+        key = (json.dumps(source_shape, sort_keys=True, default=str), structures)
+    except (TypeError, ValueError, RecursionError):
+        return {item['path'] for item in fields(source_shape, include_structures=structures)}
+    with _RULE_PATHS_LOCK:
+        paths = _RULE_PATHS.get(key)
+        if paths is not None:
+            _RULE_PATHS.move_to_end(key)
+            return paths
+    paths = frozenset(item['path'] for item in fields(source_shape, include_structures=structures))
+    with _RULE_PATHS_LOCK:
+        _RULE_PATHS[key] = paths
+        while len(_RULE_PATHS) > 8:
+            _RULE_PATHS.popitem(last=False)
+    return paths
+
+
 def _check_rule_fields(condition, source_shape, location, *, infer=False, structures=False):
-    from .mapper_assistant import fields
     paths = None
 
 
@@ -221,7 +263,7 @@ def _check_rule_fields(condition, source_shape, location, *, infer=False, struct
             path = reference[len(prefix):-1]
             if infer and path not in (source_shape.get('properties') or {}) and not any(part.isdigit() for part in path.split('.')):
                 if paths is None:
-                    paths = {item['path'] for item in fields(source_shape, include_structures=structures)}
+                    paths = _rule_paths(source_shape, structures)
                 if path in paths:
                     return reference
                 matches = sorted(key for key in paths if key.endswith('.' + path))
@@ -245,9 +287,10 @@ def _check_rule_fields(condition, source_shape, location, *, infer=False, struct
 
 
 def _read_rule_sheet(sheet, source_shape):
-    if (sheet.max_row or 0) > 251 or (sheet.max_column or 0) > 64:
+    if (sheet.max_row or 0) > MAX_SHEET_ROWS or (sheet.max_column or 0) > 64:
         raise ValueError(f'{sheet.title} supports up to 250 rules and 64 columns.')
-    rows = sheet.iter_rows(max_col=64)
+    rows = sheet.iter_rows(max_row=MAX_SHEET_ROWS + 1, max_col=64)
+    count = 0
     titles = [str(cell.value or '').strip().casefold() for cell in next(rows, ())]
     condition_names = ('condition', 'reject when', 'filter when', 'fail when')
     conditions = [index for index, title in enumerate(titles) if title in condition_names]
@@ -256,9 +299,12 @@ def _read_rule_sheet(sheet, source_shape):
         raise ValueError(f'{sheet.title} needs one Condition column and may include one Message column.')
     for index, row in enumerate(rows, 2):
         condition, message = row[conditions[0]], row[messages[0]] if messages else None
+        if index > MAX_SHEET_ROWS:
+            raise ValueError(f'{sheet.title} supports up to 250 rules.')
         if condition.value in (None, '') and (message is None or message.value in (None, '')):
             continue
-        if index > 251:
+        count += 1
+        if count > 250:
             raise ValueError(f'{sheet.title} supports up to 250 rules.')
         if any(cell.data_type == 'f' or cell.value is not None and not isinstance(cell.value, str)
                for cell in (condition, message) if cell is not None) or not str(condition.value or '').strip():
@@ -295,16 +341,28 @@ def _open_workbook(content):
             for info in members:
                 if info.filename.endswith(('.xml', '.rels')):
                     xml = archive.read(info)
+                    # Spreadsheet parts are UTF-8. Other encodings (UTF-7, EBCDIC,
+                    # UTF-16/32) can hide a DTD from the byte-level check below.
+                    declared = XML_ENCODING.match(xml)
+                    if declared and declared[1].lower().replace(b'_', b'-') not in (b'utf-8', b'utf8'):
+                        raise ValueError('The workbook contains unsupported XML declarations or encoding.')
+                    try:
+                        xml.decode('utf-8')
+                    except UnicodeDecodeError:
+                        raise ValueError('The workbook contains unsupported XML declarations or encoding.') from None
                     if b'\0' in xml or re.search(rb'<!\s*(DOCTYPE|ENTITY)\b', xml, re.I):
                         raise ValueError('The workbook contains unsupported XML declarations or encoding.')
         return load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
-    except (BadZipFile, InvalidFileException, OSError, KeyError, etree.Error) as exc:
+    except (BadZipFile, InvalidFileException, OSError, KeyError, etree.Error, ElementTreeParseError) as exc:
         raise ValueError('Select a readable .xlsx mapping workbook.') from exc
 
 
 def _mapping_sheets(book):
-    return [sheet.title for sheet in book.worksheets
-            if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan', 'destinations') and not lookup_sheet_name(sheet.title)]
+    # Offer visible worksheets first so a hidden helper sheet never becomes
+    # the default mapping sheet. Hidden sheets stay selectable by name.
+    sheets = [sheet for sheet in book.worksheets
+              if sheet.title.strip().casefold() not in (*RULE_SHEETS, 'delivery plan', 'destinations') and not lookup_sheet_name(sheet.title)]
+    return [sheet.title for sheet in sorted(sheets, key=lambda sheet: getattr(sheet, 'sheet_state', 'visible') != 'visible')]
 
 
 def inspect_assets(uploads, workspace_schemas=()):
@@ -339,7 +397,16 @@ def inspect_assets(uploads, workspace_schemas=()):
     return result
 
 
-def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, destinations=None, tables=None, infer=None):
+def _workbook(*args, **kwargs):
+    # openpyxl parses worksheet XML lazily while rows are read. Report a
+    # malformed part like any other unreadable workbook instead of a 500.
+    try:
+        yield from _workbook_rows(*args, **kwargs)
+    except (etree.Error, ElementTreeParseError, BadZipFile) as exc:
+        raise ValueError('Select a readable .xlsx mapping workbook.') from exc
+
+
+def _workbook_rows(content, sheet_name, stage_rules, source_shape=None, *, selected_sheet=False, delivery=None, destinations=None, tables=None, infer=None):
     with closing(_open_workbook(content)) as book:
         mapping_sheets = _mapping_sheets(book)
         if sheet_name and (mapping_sheets or selected_sheet) and sheet_name not in mapping_sheets:
@@ -364,9 +431,9 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_s
         if not mapping_sheets:
             return
         sheet = book[sheet_name or mapping_sheets[0]]
-        if sheet.max_row and sheet.max_row > 5032 or sheet.max_column and sheet.max_column > 64:
+        if sheet.max_row and sheet.max_row > MAX_SHEET_ROWS or sheet.max_column and sheet.max_column > 64:
             raise ValueError('A mapping worksheet supports up to 5,000 rows and 64 columns.')
-        rows = sheet.iter_rows(max_col=64)
+        rows = sheet.iter_rows(max_row=MAX_SHEET_ROWS + 1, max_col=64)
         for header_row in range(1, 33):
             normals = [re.sub(r'[^a-z]', '', str(cell.value or '').lower()) for cell in next(rows, ())]
             columns = [[index for index, label in enumerate(normals) if label in (
@@ -385,13 +452,17 @@ def _workbook(content, sheet_name, stage_rules, source_shape=None, *, selected_s
         legacy = (normals[source_column], normals[target_column]) == ('sourcefield', 'targetfield') and 'transformationrule' not in normals
         if not transforms and not legacy:
             raise ValueError(f'Workbook row {header_row} needs a Transformation Rule column.')
+        mapped = 0
         for index, row in enumerate(rows, header_row + 1):
-            if index > header_row + 5000:
+            if index > MAX_SHEET_ROWS:
                 raise ValueError('A mapping worksheet supports up to 5,000 rows.')
             cells = [row[source_column], row[target_column]]
             transform = row[transforms[0]] if transforms else None
             if all(cell.value in (None, '') for cell in cells) and (transform is None or transform.value in (None, '')):
                 continue
+            mapped += 1
+            if mapped > 5000:
+                raise ValueError('A mapping worksheet supports up to 5,000 rows.')
             if any(not isinstance(cell.value, str) or cell.data_type == 'f' or not cell.value.strip() for cell in cells):
                 raise ValueError(f'Workbook row {index} needs literal source and target field paths.')
             if transform and (transform.data_type == 'f' or transform.value is not None and not isinstance(transform.value, str)):
@@ -428,7 +499,8 @@ def _calculation(text, known_source, target, row, primary):
     if re.search(r'[^0-9.()+*/\s-]', re.sub(r'\$\{[^{}]+\}', '', text)):
         raise ValueError(invalid)
     try:
-        tree = ast.parse(re.sub(r'\$\{([^{}]+)\}', bind, text), mode='eval')
+        source = re.sub(r'\$\{([^{}]+)\}', bind, text)
+        tree = ast.parse(source, mode='eval')
     except SyntaxError:
         raise ValueError(invalid) from None
     if primary not in references.values():
@@ -442,7 +514,7 @@ def _calculation(text, known_source, target, row, primary):
             return '${last.' + references[node.id] + '}'
         if isinstance(node, ast.Constant) and (type(node.value) is int and node.value.bit_length() <= 128 or
                                               type(node.value) is float and math.isfinite(node.value)):
-            return repr(node.value)
+            return number_literal(node.value, ast.get_source_segment(source, node))
         if isinstance(node, ast.BinOp) and type(node.op) in operators:
             return f'{operators[type(node.op)]}({compile_node(node.left, depth + 1)}, {compile_node(node.right, depth + 1)})'
         if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
@@ -460,10 +532,30 @@ def _field(path, known, row, role):
     path = re.sub(r'(^|\.)[\w-]+:', r'\1', path) if ':' in path else path
     if path in known:
         return path
-    matches = [name for name in known if name.endswith('.'+path)]
+    matches = _suffix_matches(known, path)
     if len(matches) == 1:
         return matches[0]
     raise ValueError(f'Workbook row {row} has an unknown or ambiguous {role} field: {path}.')
+
+
+class _KnownFields(dict):
+    """Field table with a lazy dotted-suffix index for workbook path resolution."""
+    suffixes = None
+
+
+def _suffix_matches(known, path):
+    """Return known names ending in '.' + path, in table order."""
+    if not isinstance(known, _KnownFields):
+        return [name for name in known if name.endswith('.' + path)]
+    if known.suffixes is None:
+        index = {}
+        for name in known:
+            dot = name.find('.')
+            while dot != -1:
+                index.setdefault(name[dot + 1:], []).append(name)
+                dot = name.find('.', dot + 1)
+        known.suffixes = index
+    return known.suffixes.get(path, [])
 
 
 def _json_root_kinds(shape):
@@ -767,7 +859,7 @@ def prepare_assets(requirement, uploads=(), workspace_schemas=(), project_root=N
     workbook_rows = 0
     mapping_review = []
     tables, used_tables = dict(inline_tables or {}), {}
-    known_source, known_target = ({item['path']: item for item in fields(shape, include_structures=True)}
+    known_source, known_target = (_KnownFields((item['path'], item) for item in fields(shape, include_structures=True))
                                    for shape in (source_mapping, target_mapping))
     if books or inline_mappings:
         def compile_rows(rows, label, position):
@@ -1088,7 +1180,8 @@ def attach_mapping(proposal, assets, requirement=''):
     if any(task['id'] == child_id for task in tasks):
         raise ValueError('The generated design uses a reserved mapping task identifier.')
     if marker is None:
-        target_node = next((node for node in activities if (operation(node) in DESTINATIONS and not is_enrichment(node))
+        target_node = next((node for node in activities if ((operation(node) in DESTINATIONS or publication_operation(operation(node)))
+                                                            and not is_enrichment(node))
                             or node['config'].get('aiTransportPlaceholder', {}).get('role') == 'target'
                             or node['type'] in ('end', 'http_response')), None)
         if target_node is None:

@@ -72,6 +72,14 @@ def set_enabled(path, deployment, enabled, now):
     return settings(path, deployment)
 
 
+def history_deployments(path):
+    """Deployments that ever collected metrics (settings()['hasHistory'] for all, in one query)."""
+    if not path.exists():
+        return set()
+    with database(path) as conn:
+        return {row[0] for row in conn.execute('SELECT DISTINCT deployment FROM collection')}
+
+
 def offsets(path, deployment):
     if not path.exists():
         return {}
@@ -112,13 +120,38 @@ def where(deployment, start, end):
 
 def summary(path, deployment, start, end):
     clause, values = where(deployment, start, end)
+    # One scan: totals are the sum over every group (a separate count(*) query
+    # scanned the whole range a second time).
     with database(path) as conn:
-        count, failed = conn.execute(f'SELECT count(*), coalesce(sum(failed),0) FROM timings WHERE {clause}', values).fetchone()
         cursor = conn.execute(f'''SELECT task,activity,name,type,operation,count(*),sum(failed),min(duration),avg(duration),max(duration),sum(duration)
-            FROM timings WHERE {clause} GROUP BY task,activity,name,type,operation ORDER BY sum(duration) DESC LIMIT 201''', values)
+            FROM timings WHERE {clause} GROUP BY task,activity,name,type,operation''', values)
         keys = ('taskId','activityId','activityName','activityType','operation','count','failed','minMs','averageMs','maxMs','totalMs')
         activities = [dict(zip(keys, row)) for row in cursor]
+    count = sum(row['count'] for row in activities)
+    failed = sum(row['failed'] or 0 for row in activities)
+    activities.sort(key=lambda row: row['totalMs'] or 0, reverse=True)
     return {'count': count, 'failed': failed, 'activities': activities[:200], 'truncated': len(activities) > 200}
+
+
+def prune(path, cutoff, batch=50000):
+    """Delete timings older than ``cutoff`` (UTC ISO text) in bounded transactions."""
+    removed = 0
+    while True:
+        with database(path) as conn:
+            deleted = conn.execute('DELETE FROM timings WHERE id IN (SELECT id FROM timings WHERE time<? LIMIT ?)',
+                                   (cutoff, batch)).rowcount
+        removed += deleted
+        if deleted < batch:
+            return removed
+
+
+def purge_deployment(path, deployment):
+    """Remove every timing, offset and collection interval of a deleted deployment."""
+    if not path.exists():
+        return
+    with database(path) as conn:
+        for table in ('timings', 'offsets', 'collection'):
+            conn.execute(f'DELETE FROM {table} WHERE deployment=?', (deployment,))
 
 
 def csv_report(path, deployment, start, end):

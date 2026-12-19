@@ -272,19 +272,24 @@ def retry_options(tail):
         clause = (clause[:backoff.start()] + clause[backoff.end():]).strip(' ,')
     condition = re.match(r'^(?:only )?(?:on|for)\s+(.+)$', clause, re.I)
     if condition:
-        names = {'timeouts': 'TimeoutError', 'timeout': 'TimeoutError', 'timeout error': 'TimeoutError',
-                 'connection loss': 'ConnectionError', 'connection errors': 'ConnectionError',
-                 'connection error': 'ConnectionError', 'rate limits': '429', 'rate limiting': '429',
-                 'service unavailable': '503', 'bad gateway': '502', 'gateway timeout': '504'}
-        selected = []
+        # Each condition lists the names real faults carry: HTTP activities raise
+        # HTTP_TIMEOUT / HTTP_CONNECTIVITY; other connectors keep the Python
+        # class (TimeoutError, ConnectionError) as the fault or its cause.
+        timeout, connection = ('TimeoutError', 'HTTP_TIMEOUT'), ('ConnectionError', 'HTTP_CONNECTIVITY')
+        names = {'timeouts': timeout, 'timeout': timeout, 'timeout error': timeout,
+                 'connection loss': connection, 'connection errors': connection,
+                 'connection error': connection, 'rate limits': ('429',), 'rate limiting': ('429',),
+                 'service unavailable': ('503',), 'bad gateway': ('502',), 'gateway timeout': ('504',)}
+        selected, conditions = [], 0
         for raw in re.split(r'\s*(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)\s*', condition[1].lower()):
             label = re.sub(r'^http(?: status)?\s+', '', raw.strip())
-            value = label if re.fullmatch(r'[45]\d\d', label) else names.get(label)
-            if not value:
+            values = (label,) if re.fullmatch(r'[45]\d\d', label) else names.get(label)
+            if not values:
                 raise ValueError(f'Unrecognized publication retry condition {raw!r}. Use timeouts, connection errors or HTTP status codes.')
-            if value not in selected:
-                selected.append(value)
-        if len(selected) > 10:
+            if any(value not in selected for value in values):
+                conditions += 1
+            selected.extend(value for value in values if value not in selected)
+        if conditions > 10:
             raise ValueError('Choose up to ten publication retry conditions.')
         extra['retryFaultTypes'] = ','.join(selected)
     elif re.search(r'\b(?:on|only|except|excluding|unless|backoff)\b', clause, re.I):
@@ -306,7 +311,14 @@ def apply_publication_retry(proposal, requirement, publication):
     for item in publication:
         config = item['config']
         if outbound_activity(item['type'], config.get('operation', '')):
-            config.setdefault('advanced', {}).update(retryEnabled=count > 0, retryCount=count, retryIntervalSeconds=seconds, **options)
+            settings = dict(options)
+            if 'retryFaultTypes' in settings:
+                # HTTP clients raise HTTP_TIMEOUT / HTTP_CONNECTIVITY; other connectors
+                # keep the Python class name. Give each activity only names it can raise.
+                http = item['type'] in ('http', 'rest', 'soap')
+                skip = {'TimeoutError', 'ConnectionError'} if http else {'HTTP_TIMEOUT', 'HTTP_CONNECTIVITY'}
+                settings['retryFaultTypes'] = ','.join(name for name in settings['retryFaultTypes'].split(',') if name not in skip)
+            config.setdefault('advanced', {}).update(retryEnabled=count > 0, retryCount=count, retryIntervalSeconds=seconds, **settings)
             configured.append(item['name'])
     if configured:
         proposal.setdefault('planningDecisions', []).append(

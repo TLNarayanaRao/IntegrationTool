@@ -89,7 +89,7 @@ class PythonAgentTests(unittest.TestCase):
 
     def test_control_plane_ignores_agent_reports_for_previous_generation(self):
         current = {'id': 'deployment', 'dataPlaneId': 'qa', 'state': 'RUNNING', 'runtimeGeneration': 'two'}
-        with patch.object(control_plane, 'require_technology'), patch.object(control_plane, 'read_json', return_value=[current]), \
+        with patch.object(control_plane, 'require_runtime_agent'), patch.object(control_plane, 'read_json', return_value=[current]), \
                 patch.object(control_plane, 'write_json') as write:
             result = control_plane.agent_deployment_report('qa', 'deployment', None,
                                                            {'runtimeGeneration': 'one', 'state': 'FAILED'})
@@ -123,6 +123,7 @@ class PythonAgentTests(unittest.TestCase):
         record = {'id': '11111111-2222-3333-4444-555555555555', 'dataPlaneId': 'remote-host',
                   'state': 'UNDEPLOYED'}
         with patch.object(control_plane, 'deployment_inventory', return_value=[record]), \
+             patch.object(control_plane, 'package_inventory', return_value=[]), \
              patch.object(control_plane, 'deployment_secret_values', return_value={}):
             self.assertEqual(control_plane.agent_deployment_record('remote-host')[0]['state'], 'UNDEPLOYED')
 

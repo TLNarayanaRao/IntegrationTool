@@ -122,7 +122,7 @@ class InputXPathAndConnectorTests(unittest.TestCase):
     def test_ftp_tls_passive_mode_and_cleanup_even_on_login_failure(self):
         client=MagicMock()
         sent=[];client.storbinary.side_effect=lambda command,stream:sent.append(stream.read())
-        with patch('app.transfer.ftplib.FTP_TLS',return_value=client),patch('app.transfer.ssl.create_default_context',return_value=ssl.create_default_context()):
+        with patch('app.transfer._SessionReuseFTP',return_value=client),patch('app.transfer.ssl.create_default_context',return_value=ssl.create_default_context()):
             result=transfer('ftp','put',{'host':'host','tls':'true','passiveMode':'false','remotePath':'file','content':base64.b64encode(b'\x00\xff').decode(),'binary':True})
             self.assertEqual(result['size'],2);client.prot_p.assert_called_once();client.set_pasv.assert_called_once_with(False)
             self.assertEqual(sent,[b'\x00\xff']);self.assertTrue(client.storbinary.call_args.args[1].closed);client.close.assert_called_once()

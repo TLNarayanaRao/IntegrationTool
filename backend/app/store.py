@@ -1,3 +1,4 @@
+from .json_exact import dumps_exact
 import json, os, re, shutil, sqlite3, threading
 from unicodedata import normalize
 from contextlib import closing
@@ -18,6 +19,18 @@ class WorkspaceReadError(ValueError):
     """Safe to show in Studio without exposing saved configuration values."""
 
 
+class InvalidIdentifierError(ValueError):
+    """A project, task or resource identifier cannot name a workspace file."""
+
+
+class ProjectRevisionConflict(ValueError):
+    """The saved project changed after the caller loaded the revision it edited."""
+
+    def __init__(self, current: str):
+        super().__init__('The project was changed after you opened it. Reload it or save again to replace the newer version.')
+        self.current = current
+
+
 def password_cipher() -> PasswordCipher:
     return PasswordCipher(DATA_DIR)
 
@@ -31,13 +44,62 @@ def synchronized(operation):
 def safe_component(value: str) -> str:
     reserved = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
     if not value or not re.fullmatch(r'[A-Za-z0-9_.-]+', value) or value in ('.','..') or value.endswith('.') or value.split('.')[0].upper() in reserved:
-        raise ValueError('Identifiers may contain only letters, numbers, dot, dash, and underscore')
+        raise InvalidIdentifierError('Identifiers may contain only letters, numbers, dot, dash, and underscore')
     return value
 
 def project_dir(project_id: str) -> Path:
     safe = safe_component(project_id)
     root = PROJECTS_DIR.resolve(); target = (PROJECTS_DIR / safe).resolve()
-    if target.parent != root: raise ValueError('Invalid project id')
+    if target.parent != root: raise InvalidIdentifierError('Invalid project id')
+    return target
+
+
+def _revision_of(folder: Path) -> str:
+    """Hash the committed workspace files. Empty when the project is not saved."""
+    import hashlib
+    descriptor = folder / 'project.json'
+    try:
+        digest = hashlib.sha256(b'project.json\0' + descriptor.read_bytes())
+    except FileNotFoundError:
+        return ''
+    for category in ('tasks', 'resources'):
+        for path in sorted((folder / category).glob('*.json')):
+            try:
+                content = path.read_bytes()
+            except FileNotFoundError:
+                continue
+            digest.update(f'\0{category}/{path.name}\0'.encode('utf-8'))
+            digest.update(hashlib.sha256(content).digest())
+    return digest.hexdigest()[:32]
+
+
+@synchronized
+def project_revision(project_id: str) -> str:
+    """Opaque revision of the saved project, used for optimistic concurrency."""
+    return _revision_of(project_dir(project_id))
+
+
+@synchronized
+def project_exists(project_id: str) -> str | None:
+    """Return the saved folder name of a project with this id (case-insensitive), if any."""
+    folder = project_dir(project_id)
+    if (folder / 'project.json').exists() or _has_workspace_files(folder):
+        return folder.name
+    return _project_id_conflict(folder, project_id)
+
+
+@synchronized
+def backup_project(project_id: str) -> Path | None:
+    """Copy the saved project folder to DATA_DIR/backups/projects before it is replaced."""
+    from datetime import datetime, timezone
+    name = project_exists(project_id)
+    if name is None:
+        return None
+    source = PROJECTS_DIR / name
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    target = PROJECTS_DIR.parent / 'backups' / 'projects' / f'{name}-{stamp}'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, target)
     return target
 
 def _project_id_conflict(folder: Path, project_id: str) -> str | None:
@@ -52,7 +114,7 @@ def _project_id_conflict(folder: Path, project_id: str) -> str | None:
 
 
 def write_json(path: Path, value, *, undo=None):
-    encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    encoded = dumps_exact(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     try:
         previous = path.read_bytes()
     except FileNotFoundError:
@@ -97,7 +159,12 @@ def _object_names(project: Project | None) -> dict:
 
 
 @synchronized
-def save_project(project: Project, *, enforce_names: bool = False) -> Project:
+def save_project(project: Project, *, enforce_names: bool = False, expected_revision: str | None = None) -> Project:
+    """Save a project. With ``expected_revision``, refuse to replace a newer saved revision."""
+    if expected_revision is not None:
+        current = _revision_of(project_dir(project.id))
+        if current != expected_revision:
+            raise ProjectRevisionConflict(current)
     if project.libraries or any(item.library_origin for item in (*project.tasks, *project.resources, *project.schemas)):
         from .integration_libraries import validate_project_references
         validate_project_references(project)
@@ -279,8 +346,16 @@ def list_project_summaries() -> list[dict[str, str]]:
 def delete_project(project_id: str) -> bool:
     folder = project_dir(project_id)
     descriptor = folder / 'project.json'
-    if descriptor.is_file() and json.loads(descriptor.read_text(encoding='utf-8-sig')).get('id') != project_id:
-        return False
+    if descriptor.is_file():
+        try:
+            saved = json.loads(descriptor.read_text(encoding='utf-8-sig'))
+            saved_id = saved.get('id') if isinstance(saved, dict) else None
+        except (ValueError, RecursionError):
+            # A corrupt descriptor must not make the project undeletable. Only
+            # delete the folder whose name exactly matches the requested id.
+            saved_id = project_id if folder.name == project_id else None
+        if saved_id != project_id:
+            return False
     deleted = folder.exists()
     if deleted: shutil.rmtree(folder)
     if LEGACY_DB.exists():

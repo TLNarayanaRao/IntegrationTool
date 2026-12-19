@@ -368,6 +368,16 @@ class HostedAPIDocs:
             public_base(connection)
             if any(documentation_route_reserved(cfg['path']) for _,cfg in routes):raise ValueError('The /_mina path is reserved for API documentation. Change the route or disable API documentation.')
         self.spec=generate_openapi(self.routes,connection.get('apiPublicBaseUrl') or '/') if self.enabled else None
+        self._policy=None
+
+    def policy(self):
+        """Connection policy for client address and throttling, scoped to the documentation path."""
+        if self._policy is None:
+            from .http_policy import fault, proxy_networks
+            try:networks=self.connection.get('_trustedProxyNetworks') or proxy_networks(self.connection)
+            except ValueError:raise fault('Trusted proxy networks must be valid IP addresses or CIDRs') from None
+            self._policy={**self.connection,'_trustedProxyNetworks':networks,'path':DOC_PREFIX}
+        return self._policy
 
     async def handle(self,scope,send):
         path=scope['path']
@@ -380,12 +390,18 @@ class HostedAPIDocs:
             pairs=scope.get('headers',[])
             from .http_transport import number
             if sum(len(k)+len(v)+4 for k,v in pairs)>number(self.connection,'maxHeaderBytes',65536,1024):raise HTTPFault('HTTP headers too large','HTTP_BAD_REQUEST',431)
+            # Match the listener: trusted proxies, then the IP allowlist, then rate limiting.
+            from .http_policy import client_address, rate_limit
+            policy=self.policy()
+            forwarded=[v.decode('latin1') for k,v in pairs if k.lower()==b'x-forwarded-for']
+            remote=client_address(policy,(scope.get('client') or ('',0))[0],{'x-forwarded-for':','.join(forwarded)} if forwarded else {})
             allowed=str(self.connection.get('allowedIps') or '').replace(',',' ').split()
             if allowed:
                 import ipaddress
-                try:permitted=any(ipaddress.ip_address((scope.get('client') or ('',0))[0]) in ipaddress.ip_network(network,strict=False) for network in allowed)
+                try:permitted=any(ipaddress.ip_address(remote) in ipaddress.ip_network(network,strict=False) for network in allowed)
                 except ValueError:permitted=False
                 if not permitted:raise HTTPFault('Access denied','HTTP_SECURITY',403)
+            rate_limit(policy,remote)
             if any(sum(key.lower()==name for key,_ in pairs)>1 for name in (b'host',b'authorization')):raise HTTPFault('Duplicate request header','HTTP_BAD_REQUEST',400)
             if scope['method'] not in ('GET','HEAD'):raise HTTPFault('Documentation supports GET and HEAD','HTTP_METHOD_NOT_ALLOWED',405)
             if path.startswith(DOC_PREFIX+'/assets/'):
@@ -421,6 +437,8 @@ class HostedAPIDocs:
             status=error.status;body=json.dumps({'error':str(error)}).encode()
             if status==401:headers.append((b'www-authenticate',b'Basic realm="MINA API"' if str(self.connection.get('authentication') or '').lower() in ('basic','ldap') else b'Bearer'))
             if status==405:headers.append((b'allow',b'GET, HEAD'))
+            for name,value in (getattr(error,'headers',None) or {}).items():
+                if str(name).lower() in ('retry-after',):headers.append((str(name).lower().encode(),str(value).encode('latin1')))
         headers.extend([(b'content-type',content_type.encode()),(b'content-length',str(len(body)).encode())])
         await send({'type':'http.response.start','status':status,'headers':headers})
         await send({'type':'http.response.body','body':b'' if scope['method']=='HEAD' else body})

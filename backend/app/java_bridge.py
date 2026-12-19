@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .json_exact import dumps_exact
 from .retry_policy import retry_boolean as flag
 
 import json
@@ -13,12 +14,17 @@ import threading
 import time
 import hashlib
 import atexit
+import logging
 from pathlib import Path
 from typing import Any
 
+_logger = logging.getLogger(__name__)
+
 
 class JavaBridgeError(RuntimeError):
-    pass
+    # The bridge's JSON reply when the Java side answered with a failure;
+    # None when the call timed out or the JVM stopped without answering.
+    response: dict[str, Any] | None = None
 
 
 _active_process_lock = threading.Lock()
@@ -106,11 +112,15 @@ class SapJcoListener:
                     detail = self._stderr_detail()
                     self._put_event({"event": "bridge_error", "message": detail or f"SAP JCo listener stopped with exit code {self.process.poll()}"})
                     return
-                try:
-                    output = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    self._put_event({"event": "bridge_error", "message": f"SAP JCo listener returned invalid output: {line.strip()}", "cause": str(exc)})
-                    return
+                output = _protocol_message(line)
+                if output is None:
+                    # Vendor code writing to stdout must not end the listener.
+                    if line.strip(): _logger.warning("Ignoring non-protocol Java bridge output: %s", line.strip()[:500])
+                    continue
+                # The JVM loaded its startup properties (SAP password included)
+                # before emitting any protocol message; remove them from disk.
+                try: self.descriptor.unlink(missing_ok=True)
+                except OSError: pass
                 if not self._put_event(output): return
         except Exception as exc:
             self._put_event({"event": "bridge_error", "message": f"SAP JCo listener reader failed: {exc}"})
@@ -161,7 +171,9 @@ class SapJcoListener:
         if output.get("event") == "bridge_error":
             raise JavaBridgeError(str(output.get("message") or "SAP JCo listener failed"))
         if not output.get("ok", True) and output.get("event") != "idoc":
-            raise JavaBridgeError(str(output.get("message") or "SAP JCo listener failed"))
+            error = JavaBridgeError(str(output.get("message") or "SAP JCo listener failed"))
+            error.response = output
+            raise error
         return output
 
     def acknowledge(self, delivery_id: str, success: bool, response: dict[str, Any] | None = None) -> None:
@@ -172,8 +184,10 @@ class SapJcoListener:
         try:
             with self._command_lock:
                 if success and isinstance(response, dict):
-                    exports = response.get("exports") if isinstance(response.get("exports"), dict) else {key: value for key, value in response.items() if key not in ("tables", "imports", "RfcRequest")}
+                    exports = response.get("exports") if isinstance(response.get("exports"), dict) else {key: value for key, value in response.items() if key not in ("tables", "imports", "changing", "RfcRequest")}
                     tables = response.get("tables") if isinstance(response.get("tables"), dict) else {}
+                    # CHANGING parameters are returned to the SAP caller as well.
+                    changing = response.get("changing") if isinstance(response.get("changing"), dict) else {}
                     flattened_exports: list[tuple[str, Any]] = []
                     def flatten_export(prefix: str, value: Any) -> None:
                         if isinstance(value, dict):
@@ -182,10 +196,12 @@ class SapJcoListener:
                         else:
                             flattened_exports.append((prefix, value))
                     for key, value in exports.items():
-                        flatten_export(str(key), value)
+                        flatten_export(f"export.{key}", value)
+                    for key, value in changing.items():
+                        flatten_export(f"changing.{key}", value)
                     for key, value in flattened_exports:
                         encoded = base64.b64encode(str(value if value is not None else "").encode("utf-8")).decode("ascii")
-                        self.process.stdin.write(f"set\t{delivery_id}\texport.{key}\t{encoded}\n")
+                        self.process.stdin.write(f"set\t{delivery_id}\t{key}\t{encoded}\n")
                     for table_name, rows in tables.items():
                         rows = rows if isinstance(rows, list) else [rows]
                         for index, row in enumerate(rows):
@@ -202,7 +218,8 @@ class SapJcoListener:
         """Reply on the live provider session so temporary JMS destinations remain valid."""
         if not delivery_id or not self.process.stdin or self.process.poll() is not None:
             raise JavaBridgeError("JMS listener is not available to reply to the request")
-        body = payload if isinstance(payload, str) else json.dumps(payload, default=str)
+        payload = _jms_text_body(payload)
+        body = payload if isinstance(payload, str) else dumps_exact(payload, default=str)
         encoded = base64.b64encode(body.encode('utf-8')).decode('ascii')
         for key, value in (properties or {}).items():
             for part in (key, value):
@@ -247,15 +264,24 @@ class SapJcoWorker:
             self.close()
             raise JavaBridgeError(f"{self.connector_name} worker startup timed out{': ' + detail if detail else ''}") from exc
         if ready.get("event") != "ready" or not ready.get("ok", False):
-            self.close(); raise JavaBridgeError(str(ready.get("message") or f"{self.connector_name} worker did not become ready"))
+            self.close()
+            error = JavaBridgeError(str(ready.get("message") or f"{self.connector_name} worker did not become ready"))
+            # Keep the bridge's error class (for example a missing JCo class) for fault mapping.
+            if ready.get("errorType"): error.response = ready
+            raise error
+        # The JVM read its startup properties (which can hold the SAP or JDBC
+        # password) before reporting ready; do not leave them on disk while it runs.
+        self.descriptor.unlink(missing_ok=True)
 
     def _read_stdout(self) -> None:
         try:
             while not self._closed.is_set():
                 line = self.process.stdout.readline() if self.process.stdout else ""
                 if not line: return
-                try: value = json.loads(line)
-                except json.JSONDecodeError: value = {"ok":False, "message":f"Invalid SAP worker output: {line.strip()}"}
+                value = _protocol_message(line)
+                if value is None:
+                    if line.strip(): _logger.warning("Ignoring non-protocol %s worker output: %s", self.connector_name, line.strip()[:500])
+                    continue
                 self._responses.put(value)
         except Exception as exc:
             if not self._closed.is_set():
@@ -274,7 +300,8 @@ class SapJcoWorker:
         except Exception: return
 
     def request(self, action: str, values: dict[str, Any] | None = None, timeout: float = 35) -> dict[str, Any]:
-        if self.process.poll() is not None or not self.process.stdin: raise JavaBridgeError(f"{self.connector_name} worker is not running")
+        if self._closed.is_set() or self.process.poll() is not None or not self.process.stdin or self.process.stdin.closed:
+            raise JavaBridgeError(f"{self.connector_name} worker is not running")
         request_id = str(__import__('uuid').uuid4())
         encoded = ""
         if values is not None:
@@ -287,15 +314,24 @@ class SapJcoWorker:
                 while True:
                     if self._closed.is_set(): raise JavaBridgeError(f"{self.connector_name} worker was stopped")
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0: raise queue.Empty()
+                    if remaining <= 0:
+                        error = JavaBridgeError(f"{self.connector_name} worker request timed out after {timeout:g} seconds")
+                        error.timed_out = True
+                        raise error
                     try: response = self._responses.get(timeout=min(.2, remaining))
                     except queue.Empty:
                         if self.process.poll() is not None: raise JavaBridgeError(f"{self.connector_name} worker exited")
                         continue
                     if response.get("requestId") == request_id: break
-            except (OSError, queue.Empty) as exc:
-                raise JavaBridgeError(f"{self.connector_name} worker request failed or timed out: {exc}") from exc
-        if not response.get("ok", False): raise JavaBridgeError(str(response.get("message") or f"{self.connector_name} worker call failed"))
+            except (OSError, ValueError) as exc:
+                # ValueError: the worker was closed (evicted) and its stdin is a
+                # closed file. BrokenPipeError is an OSError.
+                raise JavaBridgeError(f"{self.connector_name} worker request failed: {exc}") from exc
+        if not response.get("ok", False):
+            # The worker answered, so it is healthy; keep its reply (for example a tRFC TID).
+            error = JavaBridgeError(str(response.get("message") or f"{self.connector_name} worker call failed"))
+            error.response = response
+            raise error
         response["loadedJars"] = self.loaded_jars
         return response
 
@@ -411,9 +447,31 @@ def _classpath(config: dict[str, Any], family: str) -> tuple[str, list[Path]]:
     return os.pathsep.join([str(classes), *(str(jar) for jar in jars)]), jars
 
 
+_PROPERTY_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\f": "\\f",
+                     "=": "\\=", ":": "\\:", "#": "\\#", "!": "\\!", " ": "\\ "}
+
+
 def _escape_property(value: Any) -> str:
+    """Escape a key or value for java.util.Properties.load.
+
+    Separators (=, :, whitespace) and comment markers are escaped everywhere,
+    which is valid for both keys and values and preserves leading whitespace
+    that Properties.load would otherwise strip from values.
+    """
     text = "" if value is None else str(value)
-    return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+    return "".join(_PROPERTY_ESCAPES.get(character, character) for character in text)
+
+
+def _protocol_message(line: str) -> dict[str, Any] | None:
+    """Parse one JSON-lines protocol message; vendor log noise returns None."""
+    text = line.strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def invoke(command: str, config: dict[str, Any], values: dict[str, Any] | None = None, *, family: str, timeout: float | None = None) -> dict[str, Any]:
@@ -454,12 +512,14 @@ def invoke(command: str, config: dict[str, Any], values: dict[str, Any] | None =
     if not lines:
         detail = stderr.strip() or f"Java bridge exited with code {process.returncode}"
         raise JavaBridgeError(detail)
-    try:
-        output = json.loads(lines[-1])
-    except json.JSONDecodeError as exc:
-        raise JavaBridgeError(f"Java bridge returned invalid output: {lines[-1]}") from exc
+    # The result is the last protocol line; earlier vendor log lines are ignored.
+    output = next((message for message in map(_protocol_message, reversed(lines)) if message is not None), None)
+    if output is None:
+        raise JavaBridgeError(f"Java bridge returned invalid output: {lines[-1]}")
     if process.returncode or not output.get("ok", False):
-        raise JavaBridgeError(str(output.get("message") or stderr.strip() or "Java connector failed"))
+        error = JavaBridgeError(str(output.get("message") or stderr.strip() or "Java connector failed"))
+        error.response = output
+        raise error
     output["loadedJars"] = [jar.name for jar in jars]
     return output
 
@@ -513,7 +573,15 @@ def start_jdbc_worker(config: dict[str, Any], values: dict[str, Any], family: st
             text=True, encoding="utf-8", errors="replace", env=os.environ.copy(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), bufsize=1,
         )
         worker = SapJcoWorker(process, Path(descriptor.name), [jar.name for jar in jars], float(config.get("timeoutSeconds") or 30) + 5, "JDBC")
-        worker.request("begin", timeout=float(config.get("timeoutSeconds") or 30) + 5)
+        try:
+            worker.request("begin", timeout=float(config.get("timeoutSeconds") or 30) + 5)
+        except BaseException:
+            # Do not leak the JVM and its open database connection.
+            worker.close()
+            if worker.process.poll() is None:
+                try: worker.process.kill()
+                except OSError: pass
+            raise
         return worker
     except Exception:
         Path(descriptor.name).unlink(missing_ok=True)
@@ -657,11 +725,28 @@ def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: fl
             if worker: _untrack_process(entry['scope'], worker.process)
 
 
+def _jms_text_body(payload: Any) -> Any:
+    """The bridge creates TextMessages: binary bodies must be UTF-8 text.
+
+    dumps_exact(bytes) raised a bare TypeError (send) or published the Python
+    repr "b'...'" (reply).
+    """
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        return payload
+    try:
+        return bytes(payload).decode('utf-8')
+    except UnicodeDecodeError as exc:
+        from .faults import MinaFault
+        raise MinaFault('JMS binary message body is not UTF-8 text; the bridge sends TextMessage bodies. '
+                        'Map base64 text instead.', fault_type='JMSMessageCreateException') from exc
+
+
 def execute_jms(config: dict[str, Any], operation: str, destination: str, payload: Any = None, options: dict[str, Any] | None = None) -> dict[str, Any]:
     options = options or {}
+    payload = _jms_text_body(payload)
     values = {
         **jms_values(config), "destination": destination, "topic": str(flag(options.get("topic"))).lower(),
-        "jndiDestination": str(flag(options.get("jndiDestination"))).lower(), "body": payload if isinstance(payload, str) else json.dumps(payload),
+        "jndiDestination": str(flag(options.get("jndiDestination"))).lower(), "body": payload if isinstance(payload, str) else dumps_exact(payload),
         "selector": options.get("messageSelector"), "timeoutMs": options.get("receiveTimeout", 30000),
         "maxMessages": max(1, min(10000, int(options.get("maxMessages") or 1))),
         "sessionCount": options.get("maxSessions", options.get("sessionCount", 1)), "flowLimit": options.get("flowLimit", 0),

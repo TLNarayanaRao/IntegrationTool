@@ -1,10 +1,30 @@
 """Compile recognized workbook rule text into the native mapping function catalog."""
 import ast
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
 
 
+MAX_LOOKUP_SHEET_ROWS = 100_000
+
+
+def number_literal(value, written=None):
+    """Render a numeric expression literal without rounding the written digits.
+
+    Python parses 1.123456789012345678901 as a float, whose repr drops digits.
+    Keep the float spelling when it is exact (1.50 -> 1.5) so existing rules
+    are unchanged, and the written decimal otherwise.
+    """
+    text = repr(value)
+    if type(value) is float and written:
+        try:
+            exact = Decimal(written.replace('_', ''))
+        except InvalidOperation:
+            return text
+        if exact.is_finite() and exact != Decimal(text):
+            return str(exact)
+    return text
 FORMULA_FUNCTIONS = {
     'if': ('ifThenElse', 3, 3), 'concat': ('concat', 2, 32), 'coalesce': ('coalesce', 2, 16),
     'upper': ('upperCase', 1, 1), 'lower': ('lowerCase', 1, 1), 'trim': ('trim', 1, 1),
@@ -72,18 +92,23 @@ def read_lookup_sheet(sheet, tables):
     name = lookup_sheet_name(sheet.title)
     if name in tables:
         raise ValueError(f'Duplicate lookup table {name}. Use distinct names across workbooks.')
-    if (sheet.max_row or 0) > 5001 or (sheet.max_column or 0) > 3:
+    # Formatted blank rows below the table are skipped; only entries count.
+    if (sheet.max_row or 0) > MAX_LOOKUP_SHEET_ROWS or (sheet.max_column or 0) > 3:
         raise ValueError(f'{sheet.title}: use Key, Value and optional Environment columns and up to 5,000 entries.')
-    rows = sheet.iter_rows(max_row=5002, max_col=3)
+    rows = sheet.iter_rows(max_row=MAX_LOOKUP_SHEET_ROWS + 1, max_col=3)
     headers = [str(c.value or '').strip().lower() for c in next(rows, ())]
     if headers not in (['key', 'value', ''], ['key', 'value', 'environment']):
         raise ValueError(f'{sheet.title} row 1 needs Key and Value headers and optionally Environment.')
     layers, kind = {'*': {}}, None
+    entries = 0
     for index, (key, value, profile) in enumerate(rows, 2):
+        if index > MAX_LOOKUP_SHEET_ROWS:
+            raise ValueError(f'{sheet.title}: use Key, Value and optional Environment columns and up to 5,000 entries.')
         if key.value is None and value.value is None and profile.value is None:
             continue
+        entries += 1
         label = f'{sheet.title} row {index}'
-        if index > 5001 or key.data_type in ('f', 'e') or value.data_type in ('f', 'e'):
+        if entries > 5000 or key.data_type in ('f', 'e') or value.data_type in ('f', 'e'):
             raise ValueError(f'{label}: use literal cells within 5,000 rows.')
         if not isinstance(key.value, str) or not key.value.strip():
             raise ValueError(f'{label}: format the key as text to preserve leading zeros.')
@@ -143,8 +168,10 @@ def workbook_expression(text, resolve, primary, target_type, *, tables=None, use
 
     if re.search(r'\b_ref\d+\b', text) or '#' in token.sub('', text):
         raise ValueError('Use field references in braces.')
+    source = None
     try:
-        tree = ast.parse(token.sub(replace, text), mode='eval')
+        source = token.sub(replace, text)
+        tree = ast.parse(source, mode='eval')
     except (SyntaxError, RecursionError):
         raise ValueError('Invalid expression syntax. Check field references, quotes and parentheses.') from None
     if len(list(ast.walk(tree))) > 180:
@@ -164,7 +191,7 @@ def workbook_expression(text, resolve, primary, target_type, *, tables=None, use
         if isinstance(node, ast.Constant):
             value = node.value
             if (type(value) is int and value.bit_length() <= 128) or (type(value) is float and math.isfinite(value)):
-                return repr(value), 'number'
+                return number_literal(value, ast.get_source_segment(source, node)), 'number'
             if value is None or isinstance(value, (bool, str)):
                 return json.dumps(value, ensure_ascii=False), 'null' if value is None else 'boolean' if isinstance(value, bool) else 'string'
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
@@ -287,6 +314,18 @@ def repeating_rule(rule):
     return None
 
 
+def _literal_value(text):
+    """Read a mapping constant: integers and decimals stay numeric, everything else is text."""
+    text = text.strip()
+    if re.fullmatch(r'-?\d{1,15}', text):
+        return int(text)
+    if re.fullmatch(r'-?\d{1,15}\.\d{1,9}', text):
+        return float(text)
+    if text.lower() in ('true', 'false'):
+        return text.lower() == 'true'
+    return text
+
+
 def transformation_pipeline(rule):
     """Return mapping options for a recognized single-field rule."""
     text = ' '.join(rule.strip().rstrip('.').split())
@@ -323,6 +362,16 @@ def transformation_pipeline(rule):
                  'trim whitespace and preserve display casing', 'trim and preserve as text so leading zeros are retained',
                  'trim whitespace and preserve the processor reference exactly'):
         return {'functions': ['trim']}
+    # Plain-English mapping phrases produced by AI Build's language understanding.
+    if match := re.fullmatch(r'(?:format(?:ted)?(?: the)?(?: dates?)? (?:as|to|using|with)|date(?: format)?:?)\s+["\']?([yMdHhmsSaEZXT:./ \'-]+?)["\']?', text, re.I):
+        if re.search(r'[yMd]', match[1]):
+            return {'functions': [{'name': 'formatDate', 'args': [match[1].strip()]}]}
+    if match := re.fullmatch(r'default(?: value)?(?: to| of|:)?\s+["\']?(.+?)["\']?', text, re.I):
+        value = _literal_value(match[1])
+        return {'functions': [{'name': 'default', 'args': [value]}], 'nullPolicy': 'default', 'defaultValue': value}
+    if match := re.fullmatch(r'(?:the )?(?:constant|fixed value|literal)(?: value)?:?\s+["\']?(.+?)["\']?', text, re.I):
+        value = _literal_value(match[1])
+        return {'functions': [{'name': 'ifThenElse', 'args': [value, value]}], 'nullPolicy': 'default', 'defaultValue': value}
     if lower == 'parse the iso 8601 timestamp and convert its offset to utc':
         return {'functions': ['toUtc']}
     if lower == 'parse the iso date and emit yyyy-mm-dd':

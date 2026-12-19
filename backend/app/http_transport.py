@@ -1,5 +1,6 @@
 """Shared Python HTTP transport and authentication for Studio and both exports."""
 from __future__ import annotations
+from .json_exact import dumps_exact
 import atexit, base64, hashlib, hmac, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
 from pathlib import Path
 import httpx
@@ -546,9 +547,10 @@ def request(cfg,connection=None):
     headers={str(k).lower():([str(item) for item in v] if isinstance(v,list) else str(v)) for k,v in cfg['headers'].items()}
     if boolean(cfg.get('propagateTraceContext')) and 'traceparent' not in headers:
         outbound_trace(headers)
-    if any('\r' in k+str(v) or '\n' in k+str(v) for k,v in headers.items()):raise HTTPFault('HTTP headers cannot contain newlines','HTTP_CONFIGURATION',400)
     if cfg.get('accept'):headers.setdefault('accept',str(cfg['accept']))
     if cfg.get('contentType'):headers.setdefault('content-type',str(cfg['contentType']))
+    # Check every item of a repeated header; str() of a list escapes CR/LF.
+    if any(any(c in k+item for c in '\r\n\x00') for k,v in headers.items() for item in (v if isinstance(v,list) else [v])) or any(c in str(cfg.get('lastEventId') or '') for c in '\r\n\x00'):raise HTTPFault('HTTP headers cannot contain newlines','HTTP_CONFIGURATION',400)
     if operation == 'websocket_exchange':
         from .http_streams import websocket_exchange
         query = httpx.QueryParams(parts.query).merge(mapped_query)
@@ -611,7 +613,7 @@ def request(cfg,connection=None):
         raw=b''
     elif isinstance(body,(bytes,bytearray,memoryview)):raw=bytes(body)
     elif body_type=='json':
-        try:raw=json.dumps(body,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+        try:raw=dumps_exact(body,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
         except (ValueError,TypeError):raise HTTPFault('Request body is not valid JSON','HTTP_CONFIGURATION',400) from None
         headers.setdefault('content-type','application/json')
     else:

@@ -8,7 +8,8 @@ from . import ai_automation, ai_control_totals
 from .ai_activity_catalog import activity_review
 from .ai_build_assets import MAPPING_TASK_ID, attach_mapping, inline_field_mappings, prepare_assets, references, test_mapping_samples
 from .ai_build_stages import STAGE_INSTRUCTIONS, apply_stages, inline_rules, test_policy_samples
-from .ai_builder import QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery, confirmed_delivery_requested, generate
+from .ai_builder import (QUEUE_RECEIVERS, NoBuildActivities, _review_proposal, apply_confirmed_delivery,
+                         confirmed_delivery_requested, generate, reject_inline_credentials)
 from .ai_rule_inference import generate_policy_samples
 from .ai_workbook_rules import inline_lookups
 from .ai_build_tests import add_routing_suite
@@ -115,13 +116,22 @@ def _bind_schema_roots(project, assets):
                         bindings.update(_replace(bindings, prefix + '.value.document', prefix))
 
 
-async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True):
+async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool = True, isolated_checks: bool = True):
+    """Generate a reviewed design.
+
+    ``isolated_checks=False`` skips the final bounded MYPYUnit pass. Only callers
+    that run the generated suites themselves (the AI developer loop) use it.
+    """
     staged = request.scope == 'project' or request.router_framework
     prompt, reference_tables = inline_lookups(request.requirement)
     prompt, totals = ai_control_totals.extract(prompt)
     if totals and not staged:
         raise ValueError('Batch reconciliation needs Add Tasks or Replace Project.')
     prompt, automation = ai_automation.extract(prompt, request.database_tables) if staged else (prompt, None)
+    # Before generation or any model call (after the Router step parser's own
+    # endpoint diagnostics): the requirement becomes the design description and
+    # model input, so it must never carry credentials in any scope.
+    reject_inline_credentials(request.requirement)
     prompt, recovery = extract_recovery(prompt)
     prompt, delivery, automatic = extract_delivery(prompt)
     handler = None
@@ -374,5 +384,6 @@ async def build_design(request: AIBuildRequest, *, allow_workspace_assets: bool 
             configure_retry_options(checked, use_properties, deadline)
         add_routing_suite(checked, stage_rules, route[1] if route else None)
         ai_automation.branch_tests(checked['project'], automation)
-        await ai_automation.verify(checked, automation)
+        if isolated_checks:
+            await ai_automation.verify(checked, automation)
     return checked

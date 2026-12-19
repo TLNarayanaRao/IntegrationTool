@@ -1,8 +1,49 @@
 import {useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import ModalLayer from './ModalLayer';
 import samples from './mapper-function-examples.json';
+import { functionBindingSupport } from './mapper-functions';
+import { builtInTrialRequest, trialResult } from './mapperEditorTools';
 
 type Sample = {args:unknown[]; result:unknown; variable?:boolean; lookupTables?:unknown};
+
+function TryBuiltIn({name, example}: {name:string; example:Sample}) {
+  const [input, setInput] = useState(() => JSON.stringify(example.args)), [output, setOutput] = useState(''), [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const run = async () => {
+    setError(''); setOutput('');
+    const prepared = builtInTrialRequest(name, input, example.lookupTables);
+    if ('error' in prepared) { setError(prepared.error); return; }
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      const response = await fetch('/api/mapper/test', {method: 'POST', signal: controller.signal,
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(prepared.body)});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'Function evaluation failed.');
+      if (!controller.signal.aborted) setOutput(trialResult(result));
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Function evaluation failed.');
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  return <>
+    <h3>Try it</h3>
+    <p>Edit the argument values (a JSON array in signature order) and evaluate them with the mapping engine.</p>
+    <label className="function-help-input">JSON argument array
+      <textarea rows={3} value={input} disabled={busy} spellCheck={false} onChange={event => {
+        setInput(event.target.value); setOutput(''); setError('');
+      }}/>
+    </label>
+    <button type="button" disabled={busy} onClick={() => void run()}>{busy ? 'Evaluating…' : 'Evaluate'}</button>
+    {error && <p role="alert">{error}</p>}
+    {output && <div role="status"><h3>Result</h3><pre>{output}</pre></div>}
+  </>;
+}
 
 function BuiltInExample({name, signature}: {name:string; signature:string}) {
   const example = (samples as Record<string, Sample>)[name];
@@ -22,6 +63,9 @@ function BuiltInExample({name, signature}: {name:string; signature:string}) {
     <h3>{example.variable ? 'Example result' : 'Expected result'} ({type(example.result)})</h3>
     <pre>{JSON.stringify(example.result,null,2)}</pre>
     {example.variable && <p>The result varies each time the function runs.</p>}
+    <h3>XSLT bindings</h3>
+    <p>{functionBindingSupport(name)}</p>
+    <TryBuiltIn name={name} example={example}/>
   </>;
 }
 

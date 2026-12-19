@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import csv
+import logging
+import re
 import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 from .sql_bindings import replace_positional
+
+logger = logging.getLogger(__name__)
 
 
 class SnowflakeAdapterError(RuntimeError):
@@ -35,6 +39,59 @@ def _identifier(value: str) -> str:
     if not parts:
         raise SnowflakeAdapterError("A Snowflake table/entity is required")
     return ".".join(f'"{part.strip(chr(34)).replace(chr(34), chr(34) * 2)}"' for part in parts)
+
+
+_UNQUOTED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
+_FILE_FORMAT_TYPES = {"CSV", "JSON", "AVRO", "ORC", "PARQUET", "XML"}
+_ON_ERROR = re.compile(r"^(CONTINUE|ABORT_STATEMENT|SKIP_FILE|SKIP_FILE_[0-9]+|SKIP_FILE_[0-9]+(\.[0-9]+)?%)$")
+
+
+def _object_name(value: Any, label: str) -> str:
+    """Return a safe Snowflake object name; unquoted-style parts keep Snowflake's case folding."""
+    parts = [part.strip() for part in str(value or "").split(".")]
+    if not parts or any(not part for part in parts):
+        raise SnowflakeAdapterError(f"A valid Snowflake {label} is required")
+    safe = []
+    for part in parts:
+        if _UNQUOTED_IDENTIFIER.match(part):
+            safe.append(part)
+        else:
+            inner = part[1:-1] if len(part) > 1 and part.startswith('"') and part.endswith('"') else part
+            safe.append('"' + inner.replace('"', '""') + '"')
+    return ".".join(safe)
+
+
+def _stage_reference(value: Any) -> str:
+    """Quote a named stage as name[/path] without allowing SQL to be appended."""
+    text = str(value or "").strip().lstrip("@")
+    name, _, path = text.partition("/")
+    if path and not re.fullmatch(r"[A-Za-z0-9_\-./=]*", path):
+        raise SnowflakeAdapterError("Named stage path may contain only letters, digits, '_', '-', '.', '=' and '/'")
+    return "@" + _object_name(name, "named stage") + (f"/{path}" if path else "")
+
+
+def _file_format_sql(value: Any) -> str:
+    name = str(value or "DelimitedFiles").strip()
+    if name == "DelimitedFiles":
+        return "TYPE=CSV SKIP_HEADER=1"
+    if name.upper() not in _FILE_FORMAT_TYPES:
+        raise SnowflakeAdapterError(f"Unsupported Snowflake file format {name!r}")
+    return f"TYPE={name.upper()}"
+
+
+def _on_error_value(cfg: dict) -> str:
+    value = str(cfg.get("onError") or "ABORT_STATEMENT").strip()
+    try:
+        if value == "SKIP_FILE_<num>":
+            value = f"SKIP_FILE_{int(cfg.get('skipFileErrorCount') or 1)}"
+        elif value == "SKIP_FILE_<num>%":
+            value = f"SKIP_FILE_{float(cfg.get('skipFileErrorPercentage') or 1)}%"
+    except (TypeError, ValueError) as exc:
+        raise SnowflakeAdapterError("Skip file error count/percentage must be numeric") from exc
+    value = value.upper()
+    if not _ON_ERROR.match(value):
+        raise SnowflakeAdapterError(f"Unsupported Snowflake ON_ERROR value {value!r}")
+    return value
 
 
 def _columns(value: Any) -> list[str]:
@@ -217,6 +274,49 @@ def _query_limit(cfg: dict) -> int:
     return maximum
 
 
+def _prepared_names(value: Any) -> list[str]:
+    """Names from the editor's "name:type, ..." text or a list of {name, type}."""
+    if isinstance(value, list):
+        items = [item.get("name") if isinstance(item, dict) else item for item in value]
+    else:
+        items = str(value or "").split(",")
+    return [str(item).split(":", 1)[0].strip() for item in items if item is not None and str(item).split(":", 1)[0].strip()]
+
+
+def _query_bindings(statement: str, parameters: Any, prepared: Any = None) -> tuple[str, list]:
+    """Bind ?, :name or %s markers for the connector's pyformat paramstyle.
+
+    The Input tab maps parameters as an object. Passed unchanged, the
+    connector would %-format the whole dict into the first marker.
+    """
+    from .sql_bindings import SQL_BIND_TOKENS
+    if parameters in (None, "", [], {}):
+        return replace_positional(statement, lambda: "%s"), []
+    if isinstance(parameters, dict) and re.search(r"(?<!%)%\([A-Za-z_][A-Za-z0-9_]*\)s", statement):
+        return statement, parameters  # already pyformat-named
+    legacy_markers = bool(re.search(r"(?<!%)%s", statement))
+    text = statement if legacy_markers else statement.replace("%", "%%")
+    values: list = []
+    if isinstance(parameters, dict):
+        def named(match):
+            name = match.group("name")
+            prefix = text[match.start() - 1] if match.start() else ""
+            # col:field is a Snowflake semi-structured path, not a bind marker.
+            return name is not None and name in parameters and not (prefix.isalnum() or prefix in '_"$]')
+        markers = [match for match in SQL_BIND_TOKENS.finditer(text) if named(match)]
+        if markers:
+            values = [parameters[match.group("name")] for match in markers]
+            marked = {match.start() for match in markers}
+            text = SQL_BIND_TOKENS.sub(lambda match: "%s" if match.start() in marked else match.group(), text)
+        else:
+            order = [name for name in _prepared_names(prepared) if name in parameters]
+            order += [name for name in parameters if name not in order]
+            values = [parameters[name] for name in order]
+    else:
+        values = list(parameters) if isinstance(parameters, (list, tuple)) else [parameters]
+    return replace_positional(text, lambda: "%s"), values
+
+
 def _mock_execute(operation: str, cfg: dict, records: list[dict]) -> dict:
     if operation == "query":
         rows = list(cfg.get("mockRows") or [])
@@ -253,6 +353,7 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
     connection = connect(connection_config)
     cursor = None
     temporary = None
+    cleanup_stage = ""
     atomic_insert = False
     try:
         cursor = connection.cursor()
@@ -265,8 +366,8 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
         if operation == "query":
             maximum = _query_limit(cfg)
             statement = str(cfg.get("statement") or cfg.get("sql") or (f"SELECT * FROM {table}" if table else ""))
-            parameters = cfg.get("parameters") or []
-            cursor.execute(replace_positional(statement, lambda: "%s"), parameters)
+            statement, parameters = _query_bindings(statement, cfg.get("parameters"), cfg.get("preparedParameters"))
+            cursor.execute(statement, parameters)
             names = [item[0] for item in cursor.description or []]
             if len(names) != len(set(names)):
                 raise SnowflakeAdapterError("Duplicate Snowflake result column name. Give each selected column a unique alias.")
@@ -308,6 +409,11 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
         if operation in ("update", "delete"):
             value_columns = _columns(cfg.get("valueColumns"))
             parameter_columns = _columns(cfg.get("parameterColumns"))
+            if not parameter_columns and not _bool(cfg.get("merge")) and not _bool(cfg.get("allowAllRows")):
+                # An empty WHERE clause would rewrite or delete the whole table once per record.
+                raise SnowflakeAdapterError(
+                    f"Snowflake {operation.title()} requires Parameter Columns for its WHERE clause; "
+                    "set allowAllRows to true to intentionally affect every row")
             inputs = records or [{}]
             affected = 0
             for record in inputs:
@@ -353,13 +459,17 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
             elif stage_type == "UserStage":
                 stage = "@~"
             else:
-                stage = f'@{cfg.get("namedStage")}'
+                stage = _stage_reference(cfg.get("namedStage"))
+            format_sql = _file_format_sql(cfg.get("fileFormat"))
+            on_error = _on_error_value(cfg)
             file_path = cfg.get("filePath")
             temporary = None
             files_clause = ""
             if stage_type != "AmazonS3":
                 # Never COPY or PURGE a sibling job's files from a shared stage.
                 stage = f"{stage.rstrip('/')}/mina_{uuid.uuid4().hex}/"
+                if not _bool(cfg.get("keepStageFiles")):
+                    cleanup_stage = stage
                 if not file_path:
                     temporary = tempfile.NamedTemporaryFile("w", suffix=".csv", newline="", delete=False, encoding="utf-8")
                     columns = _columns(cfg.get("valueColumns")) or list(records[0] if records else {})
@@ -374,11 +484,6 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
                     if len(uploads) == 1 and uploads[0].get("target"):
                         target = str(uploads[0]["target"]).replace("'", "''")
                         files_clause = f" FILES=('{target}')"
-            format_name = str(cfg.get("fileFormat") or "DelimitedFiles")
-            format_sql = "TYPE=CSV SKIP_HEADER=1" if format_name == "DelimitedFiles" else f"TYPE={format_name}"
-            on_error = str(cfg.get("onError") or "ABORT_STATEMENT")
-            if on_error == "SKIP_FILE_<num>": on_error = f"SKIP_FILE_{int(cfg.get('skipFileErrorCount') or 1)}"
-            if on_error == "SKIP_FILE_<num>%": on_error = f"SKIP_FILE_{float(cfg.get('skipFileErrorPercentage') or 1)}%"
             validation = " VALIDATION_MODE=RETURN_ERRORS" if _bool(cfg.get("validationMode")) else ""
             copy_target = table
             temporary_table = ""
@@ -416,6 +521,12 @@ def execute(connection_config: dict, cfg: dict, payload: Any) -> dict:
             raise
         raise SnowflakeAdapterError(f"Snowflake {operation} failed: {exc}") from exc
     finally:
+        if cleanup_stage and cursor is not None:
+            # Remove this load's private stage folder whether the COPY succeeded or not.
+            try:
+                cursor.execute(f"REMOVE {cleanup_stage}")
+            except Exception as cleanup_error:  # pragma: no cover - best effort
+                logger.warning("Could not remove Snowflake stage folder %s: %s", cleanup_stage, cleanup_error)
         try:
             try:
                 if cursor is not None:cursor.close()

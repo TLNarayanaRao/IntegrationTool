@@ -1,4 +1,5 @@
 """Explicit HDT framing and end-of-file validation for bounded Data streams."""
+from .json_exact import dumps_exact
 from contextlib import ExitStack
 from decimal import Decimal, localcontext, InvalidOperation, ROUND_HALF_EVEN
 import json
@@ -135,7 +136,7 @@ class FileValidator:
                     if '.' in value:value=value.rstrip('0').rstrip('.')
                     if value=='-0':value='0'
                 values.append([kind,value])
-            text=json.dumps(values,ensure_ascii=False,separators=(',',':'))
+            text=dumps_exact(values,ensure_ascii=False,separators=(',',':'))
             if len(text.encode())>65536: raise ValueError('Whole-file unique key exceeds 64 KiB')
             try:self.db.execute('INSERT INTO keys VALUES (?,?)',(index,text))
             except sqlite3.IntegrityError: raise ValueError('Whole-file duplicate key for rule '+str(index+1)) from None
@@ -267,7 +268,7 @@ class GroupLayout:
             if derive:put(trailer,path,int(value) if kind=='count' else format(value,'f'))
             elif number(select(trailer,path))!=value:raise ValueError('Trailer '+kind+' control mismatch')
         group={**group,'trailer':trailer}
-        if len(json.dumps(group,ensure_ascii=False,separators=(',',':')).encode())>self.maximum:raise ValueError('Group exceeds byte limit')
+        if len(dumps_exact(group,ensure_ascii=False,separators=(',',':')).encode())>self.maximum:raise ValueError('Group exceeds byte limit')
         return group
 
 
@@ -301,15 +302,15 @@ def execute_grouped(formats,cfg,ctx):
                 raw=token.raw.encode('utf-8');snippet=raw[:maximum//8].decode('utf-8',errors='ignore')
                 text=str(message).encode('utf-8')[:min(256,maximum//8)].decode('utf-8',errors='ignore')
                 value={'recordNumber':validator.records+errors,'message':text,'raw':snippet,'rawTruncated':len(snippet.encode('utf-8'))<len(raw)}
-                encoded=json.dumps(value,ensure_ascii=False,separators=(',',':'))
+                encoded=dumps_exact(value,ensure_ascii=False,separators=(',',':'))
                 while len(encoded.encode('utf-8'))>maximum:
                     value['raw']=value['raw'][:len(value['raw'])//2];value['message']=value['message'][:len(value['message'])//2];value['rawTruncated']=True
-                    encoded=json.dumps(value,ensure_ascii=False,separators=(',',':'))
+                    encoded=dumps_exact(value,ensure_ascii=False,separators=(',',':'))
                 rejects.handle.write(encoded+'\n')
         def emit(group):
             nonlocal groups,wrote
             validator.logical(group,group=True);groups+=1
-            if parsing:output.handle.write(json.dumps(group,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
+            if parsing:output.handle.write(dumps_exact(group,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n')
             else:
                 from itertools import chain
                 for role,record in chain([('header',group['header'])],(('detail',row) for row in group['details']),[('trailer',group['trailer'])]):
@@ -342,10 +343,10 @@ def execute_grouped(formats,cfg,ctx):
                         raise
                     validator.physical(record,detail=role=='detail')
                     if role=='header':
-                        current={'header':record,'details':[]};size=len(json.dumps(record).encode())
+                        current={'header':record,'details':[]};size=len(dumps_exact(record).encode())
                     elif current is None:raise ValueError(role+' record without an open header')
                     elif role=='detail':
-                        size+=len(json.dumps(record).encode())
+                        size+=len(dumps_exact(record).encode())
                         if len(current['details'])>=layout.max_details or size>layout.maximum:raise ValueError('Group size/detail limit exceeded')
                         current['details'].append(record)
                     else:

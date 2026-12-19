@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import ast
+from decimal import Decimal
 from itertools import chain, islice, product
 import json
 import math
 import re
+
+from .json_exact import dumps_exact, exact_float, loads_exact
 
 
 QUOTED = r'''"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*' '''.strip()
@@ -57,11 +60,22 @@ def _value(raw):
         return words[raw.lower()]
     if re.fullmatch(QUOTED, raw):
         return ast.literal_eval(raw)
+    if re.fullmatch(r'[+-]?0\d+', raw):
+        # Codes such as 007 or a ZIP of 02134 are text. A number would drop
+        # the zeros and also match 7 or 2134.
+        return raw
     if re.fullmatch(r'[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', raw):
-        value = float(raw) if any(mark in raw for mark in '.eE') else int(raw)
-        if isinstance(value, float) and not math.isfinite(value):
+        if not any(mark in raw for mark in '.eE'):
+            return int(raw)
+        value = float(raw)
+        if not math.isfinite(value):
             raise ValueError('Use a finite numeric comparison value.')
-        return value
+        # Keep every written digit when a float would round the value.
+        return exact_float(raw, value)
+    return _value_word(raw)
+
+
+def _value_word(raw):
     if re.fullmatch(r'[A-Za-z_][\w-]*', raw):
         return raw
     raise ValueError('Quote text values with spaces and use explicit field comparisons.')
@@ -85,7 +99,7 @@ def _clause(text):
         noun = re.split(r'[._ -]|(?<=[a-z])(?=[A-Z])', match['field'].strip('`'))[-1]
         if len(words) == 2 and words[1].casefold() == noun.casefold() and not re.fullmatch(QUOTED, raw):
             raw = words[0]
-        return f"{_path(match['field'])} {COMPARISONS[match['op'].lower()]} {json.dumps(_value(raw), ensure_ascii=False)}"
+        return f"{_path(match['field'])} {COMPARISONS[match['op'].lower()]} {dumps_exact(_value(raw), ensure_ascii=False)}"
     raise ValueError('Use a field comparison such as “status is CANCELLED” or “amount is at most zero”.')
 
 
@@ -213,14 +227,14 @@ def _candidate_values(stage_rules):
                     if not (0 <= other < len(tokens) and 0 <= op < len(tokens) and tokens[op]['op'] and tokens[other]['literal']):
                         continue
                     literal = _value(tokens[other]['literal'])
-                    if type(literal) in (int, float):
-                        step = 1 if type(literal) is int else 0.5
-                        candidates.extend((literal, literal-step, literal+step, literal/2 if type(literal) is float else literal//2))
+                    if type(literal) in (int, float, Decimal):
+                        step = 1 if type(literal) is int else Decimal('0.5') if type(literal) is Decimal else 0.5
+                        candidates.extend((literal, literal-step, literal+step, literal//2 if type(literal) is int else literal/2))
                     elif isinstance(literal, str):
                         candidates.extend((literal, 'OPEN', 'OTHER', ''))
                     else:
                         candidates.extend((literal, 'sample', True, False, ''))
-    return {path: list(dict.fromkeys(json.dumps(v) for v in values))[:8] or ['true', 'false'] for path, values in values.items()}
+    return {path: list(dict.fromkeys(dumps_exact(v) for v in values))[:8] or ['true', 'false'] for path, values in values.items()}
 
 
 def generate_policy_samples(stage_rules, source_shape=None):
@@ -248,7 +262,7 @@ def generate_policy_samples(stage_rules, source_shape=None):
         for assignment in chain(assignments, islice(product(*(candidates[path] for path in paths)), 256)):
             fixture = {'request': {}}
             for path, value in zip(paths, assignment):
-                set_path(fixture, path, json.loads(value))
+                set_path(fixture, path, loads_exact(value))
             def shape_arrays(value, schema):
                 if isinstance(schema, dict) and schema.get('type') == 'array':
                     return [shape_arrays(value, schema.get('items'))]
@@ -261,7 +275,7 @@ def generate_policy_samples(stage_rules, source_shape=None):
                             if any(evaluate_condition(f'any-item({condition})' if stage == 'Filters' else condition, resolve)
                                    for condition, _ in stage_rules.get(stage, []))), 'accepted')
             if outcome not in cases:
-                cases[outcome] = AIBuildSample(name=f'Generated {outcome}', content=json.dumps(fixture, indent=2), expected_outcome=outcome)
+                cases[outcome] = AIBuildSample(name=f'Generated {outcome}', content=dumps_exact(fixture, indent=2), expected_outcome=outcome)
             if len(cases) == len(desired):
                 break
     return ([cases[outcome] for outcome in desired if outcome in cases],

@@ -1,4 +1,5 @@
 """Nested tabular records, bounded logical-row recovery and atomic file streams."""
+from .json_exact import dumps_exact, exact_float
 from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ def json_value(text):
     def bad(value): raise ValueError('Non-finite JSON value')
     def number(value):
         parsed = float(value)
-        return parsed if math.isfinite(parsed) else bad(value)
+        return exact_float(value, parsed) if math.isfinite(parsed) else bad(value)
     def pairs(items):
         result = {}
         for key, value in items:
@@ -235,7 +236,7 @@ def execute_stream(formats, cfg, ctx):
         rejects = stack.enter_context(AtomicText(paths[2],'utf-8')) if reject else None
         validator=stack.enter_context(FileValidator(formats,cfg,ctx,target))
         def write_record(value, destination):
-            text = json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
+            text = dumps_exact(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
             if len(text.encode('utf-8')) > maximum: raise ValueError('Stream output record exceeds byte limit')
             destination.handle.write(text+'\n')
         if parsing:

@@ -28,7 +28,9 @@ function VisualScript({config, setConfig}: any) {
   const [view,setView]=useState<any>(null), [error,setError]=useState('');
   const revision=useRef(0);
   useEffect(()=>{
-    const current=++revision.current;
+    // A request counter, not a DOM node: cleanup must invalidate the latest value.
+    const counter=revision;
+    const current=++counter.current;
     const controller=new AbortController();
     const timer=setTimeout(async()=>{
       try {
@@ -39,7 +41,7 @@ function VisualScript({config, setConfig}: any) {
         setView(result);setError('');
       } catch(error:any) {if(current===revision.current && error.name!=='AbortError'){setError(error.message);setView(null);}}
     },250);
-    return ()=>{revision.current++;clearTimeout(timer);controller.abort();};
+    return ()=>{counter.current++;clearTimeout(timer);controller.abort();};
   },[config.script,setConfig]);
   const save=async(mappings:any[])=>{
     const current=++revision.current;

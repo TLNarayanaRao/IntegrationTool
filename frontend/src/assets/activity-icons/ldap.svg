@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>LDAP directory</title>
+  <rect x="2" y="3" width="44" height="42" rx="10" fill="#142c49" stroke="#73c9ef" stroke-width="2"/>
+  <path d="M24 15v7m0 0H13v6m11-6h11v6m-22 0v0" fill="none" stroke="#7be8ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="18" y="8" width="12" height="8" rx="2" fill="#7be8ff"/>
+  <rect x="7" y="28" width="12" height="8" rx="2" fill="#72edb6"/>
+  <rect x="29" y="28" width="12" height="8" rx="2" fill="#72edb6"/>
+</svg>

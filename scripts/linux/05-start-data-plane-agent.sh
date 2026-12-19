@@ -5,9 +5,17 @@
 # the Control Plane. Run one agent per data plane. It does not use systemd.
 #
 # Usage:
-#   CONTROL_PLANE_URL=http://pho-tibwapp-d03:19080 \
-#   ADMIN_KEY='technology-team-key' \
+#   CONTROL_PLANE_URL=https://pho-tibwapp-d03:19443 \
+#   MINA_AGENT_KEY='mina-agent_...' \
 #   ./05-start-data-plane-agent.sh customer-data-delivery-plane BDDcustomer
+#
+# MINA_AGENT_KEY is this data plane's own key (issued by mina-setup.py or
+# POST /api/data-planes/<id>/agent-key). The agent refuses plain http:// unless
+# MINA_ALLOW_INSECURE_HTTP=1 (isolated test networks only).
+#
+# Upgrading: planes registered before agent keys keep working with
+# ADMIN_KEY until a key is issued for them; once issued, only MINA_AGENT_KEY
+# is accepted. ADMIN_KEY is used only with MINA_AGENT_ALLOW_ADMIN_KEY=1.
 #
 # Optional variables:
 #   AGENT_VERSION=1.0.0 HEARTBEAT_SECONDS=30 AVAILABLE_CAPACITY=50
@@ -29,5 +37,11 @@ export MINA_DRIVER_HOME="${MINA_DRIVER_HOME:-$MINA_INSTALL_ROOT/drivers}"
 if [[ -z "${MINA_JAVA:-}" && -x "$MINA_INSTALL_ROOT/java/openjdk17/bin/java" ]]; then
   export MINA_JAVA="$MINA_INSTALL_ROOT/java/openjdk17/bin/java"
 fi
+
+if [[ -z "${MINA_AGENT_KEY:-}" && -n "${ADMIN_KEY:-}" && "${MINA_AGENT_ALLOW_ADMIN_KEY:-}" != "1" ]]; then
+  echo "WARNING: ADMIN_KEY is set but MINA_AGENT_KEY is not. Set MINA_AGENT_KEY to this plane's agent key" >&2
+  echo "         (or MINA_AGENT_ALLOW_ADMIN_KEY=1 for a plane registered before agent keys)." >&2
+fi
+# The agent itself refuses plain http:// (see remote-data-plane-agent.py).
 
 exec "${MINA_PYTHON:-python3}" "$SCRIPT_DIR/remote-data-plane-agent.py" "$@"

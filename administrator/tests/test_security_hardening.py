@@ -131,6 +131,7 @@ class SecurityHardeningTests(unittest.TestCase):
               patch.object(main, 'data_plane_inventory', return_value=[plane]),
               patch.object(main, 'team_can_use_namespace', return_value=True),
               patch.object(main, 'package_inventory', return_value=[package]),
+              patch.object(main, 'deployment_secret_values', return_value={}),
               patch.object(main, 'write_json') as write,
               patch.object(main, 'record_revision'), patch.object(main, 'audit')):
             restored = main.apply_deployment_restore('example', request(),
@@ -142,18 +143,28 @@ class SecurityHardeningTests(unittest.TestCase):
         write.assert_called_once_with(main.DEPLOYMENTS_FILE, [restored])
 
     def test_reverting_to_an_earlier_package_requests_a_rolling_redeploy(self):
-        deployment = {'id': 'example', 'packageId': 'current'}
+        deployment = {'id': 'example', 'packageId': 'current', 'state': 'RUNNING', 'dataPlaneId': 'localhost'}
         revision = {'assetType': 'deployment', 'assetId': 'example', 'revision': 1,
                     'snapshot': {'packageId': 'previous', 'environment': 'qa', 'instances': 2}}
         with (patch.object(main, 'read_json', side_effect=[[deployment], [revision]]),
               patch.object(main, 'require_application_manager'),
-              patch.object(main, 'require_application_write'),
-              patch.object(main, 'apply_deployment_configuration') as apply):
-            main.apply_deployment_revert('example', {'revision': 1}, request())
-        config = apply.call_args.args[1]
+              patch.object(main, 'rolling_revert_applicable', return_value=True),
+              patch.object(main, 'require_application_write')):
+            config = main.apply_deployment_revert('example', {'revision': 1}, request())
+        # A healthy running local deployment is handed to
+        # rolling_deployment_configuration (worker swap outside STATE_LOCK).
+        self.assertIsInstance(config, main.DeploymentConfigurationRequest)
         self.assertEqual(config.packageId, 'previous')
         self.assertTrue(config.rolling)
         self.assertTrue(config.redeploy)
+        stopped = {'id': 'example', 'packageId': 'current', 'state': 'STOPPED', 'dataPlaneId': 'remote'}
+        with (patch.object(main, 'read_json', side_effect=[[stopped], [revision]]),
+              patch.object(main, 'require_application_manager'),
+              patch.object(main, 'require_application_write')):
+            config = main.apply_deployment_revert('example', {'revision': 1}, request())
+        # Otherwise the version is replaced without a rolling swap.
+        self.assertFalse(config.rolling)
+        self.assertFalse(config.redeploy)
 
     def test_recovery_cannot_start_a_worker_after_namespace_access_is_revoked(self):
         worker = {'id': 'worker', 'deploymentId': 'example', 'state': 'RUNNING', 'ordinal': 1}

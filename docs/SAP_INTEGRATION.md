@@ -83,6 +83,31 @@ Java 8, 11, 17, 21, and 25; re-check SAP's support page when qualifying a build.
   each worker. Changing any connection setting, including credentials, creates
   a distinct pool identity without storing plaintext credentials in its key.
 
+## SAP faults
+
+SAP activities raise typed faults (a `RuntimeFault`, so `RuntimeError`
+handling still applies). Catch and retry policies match the type or code; the
+original Java or Python class is kept as `cause`.
+
+| Type | Raised when | Code |
+| --- | --- | --- |
+| `SAP_CONFIGURATION` | Invalid activity or connection settings, bgRFC, missing JCo library | e.g. `BGRFC_UNSUPPORTED`, `QUEUE_NAME`, `JCO_LIBRARY` |
+| `SAP_CONNECTION` | The JCo worker or destination could not start or be reached | `WORKER_STARTUP`, JCo group |
+| `SAP_LOGON` | `JCO_ERROR_LOGON_FAILURE` and other logon errors | JCo group |
+| `SAP_COMMUNICATION` | `JCO_ERROR_COMMUNICATION`, protocol, network or cancelled calls | JCo group |
+| `SAP_TIMEOUT` | No answer within the activity `timeout` (ms); a late RFC reply | `CALL_TIMEOUT`, `REPLY_TIMEOUT` |
+| `SAP_ABAP_EXCEPTION` | The function raised an ABAP exception | the exception name, e.g. `NOT_FOUND` |
+| `SAP_RFC_ERROR` | Other JCo or SAP system errors | JCo group |
+| `SAP_BAPI_RETURN` | `failOnBapiReturnError` and RETURN type E or A | `ID/NUMBER` |
+| `SAP_SESSION` | Dynamic Connection session missing, duplicated or over the limit | `SESSION_NOT_FOUND`, `SESSION_EXISTS`, `SESSION_LIMIT` |
+| `SAP_LISTENER` | Reply without a listener request, a second reply, or a failed reply | `NO_LISTENER_REQUEST`, `ALREADY_REPLIED`, `REPLY_FAILED` |
+| `SAP_IDOC_PARSE` | Malformed or mismatched IDoc in Parser/Converter | e.g. `MALFORMED_XML`, `IDOC_TYPE_MISMATCH` |
+| `SAP_IDOC_RENDER` | The IDoc cannot be rendered or posted as EDI_DC40/EDI_DD40 | e.g. `SDATA_LENGTH`, `MULTIPLE_IDOCS` |
+
+Fault details carry `jcoGroup`, `jcoKey`, the SAP message class, number and
+type, and the tRFC TID when present. Listener start-up faults occur before a
+job exists, so no Catch sees them.
+
 ## Flat IDoc and messaging modes
 
 In JSON mode, the IDoc Parser and Converter expose one schema-shaped document
@@ -97,6 +122,10 @@ Set `idocEncoding` to the actual sender code page. Keep
 are an accepted business rule. When SDATA may contain CR/LF, configure a unique
 `idocRecordDelimiter`; that delimiter is authoritative and embedded line breaks
 remain data. With no delimiter, canonical 1063-byte records are split by width.
+With a UTF encoding (a Unicode SAP system) SDATA field offsets and lengths
+count characters; with a single- or double-byte code page they count bytes.
+EDI_DS40 status records in a flat file are returned under `status` and are
+never treated as data segments.
 
 Flat input must contain one document per call. The parser rejects a second
 control record, mixed `DOCNUM` values, or a control document number that differs
@@ -107,7 +136,11 @@ When rendering XML for Post IDoc, MINA emits data rows for segments and maps
 simple field elements into their segment's SDATA using the selected metadata.
 Existing SDATA is retained when field metadata is unavailable. Nested segments
 carry their parent number and hierarchy level, and the renderer copies `MANDT`
-and `DOCNUM` from the control record when present. Multiple `IDOC` elements in a
+and `DOCNUM` from the control record when present. Hierarchy levels follow the
+EDI_DD40 convention: the control record is level 01, so top-level data segments
+are `HLEVEL` 02 and their children 03; the saved metadata `HLEVEL` is used when
+it is known, so a parsed IDoc renders back with its original levels. The parser
+accepts documents whose top level is 01 or 02. Multiple `IDOC` elements in a
 single rendering or posting call are rejected before submission.
 
 When parsing flat or structured segment records, MINA uses `PSGNUM` to restore

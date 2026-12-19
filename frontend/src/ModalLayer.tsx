@@ -16,6 +16,8 @@ export default function ModalLayer({ className = "modal-backdrop", ...props }: H
   useLayoutEffect(() => {
     const root = layer.current;
     if (!root) return;
+    // The element that opened the dialog is captured once, on first render.
+    const opener = returnTo.current;
     const stops = () => [...root.querySelectorAll<HTMLElement>(focusSelector)].filter(control =>
       control.tabIndex >= 0 && !control.matches(":disabled") && !control.closest("[inert]") && visible(control));
     const focus = (control?: HTMLElement, preventScroll = true) => (control ?? root).focus({preventScroll});
@@ -39,7 +41,7 @@ export default function ModalLayer({ className = "modal-backdrop", ...props }: H
       document.removeEventListener("keydown", keepTabInside, true);
       if (!root.contains(document.activeElement) && document.activeElement !== document.body) return;
       requestAnimationFrame(() => {
-        const trigger = returnTo.current, top = topLayer();
+        const trigger = opener, top = topLayer();
         if (trigger && trigger.isConnected && visible(trigger) && (!top || top.contains(trigger)) &&
           (document.activeElement === document.body || root.contains(document.activeElement))) focus(trigger);
       });

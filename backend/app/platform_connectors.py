@@ -1,4 +1,5 @@
 """Cloud object/queue operations and leased PostgreSQL change events."""
+from .json_exact import dumps_exact
 import base64
 import json
 import os
@@ -18,7 +19,10 @@ def _bounded(config, key, default, minimum, maximum):
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) or (
             isinstance(raw, float) and not raw.is_integer()):
         raise ValueError(f'{key} must be an integer')
-    value = int(raw)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f'{key} must be an integer') from None
     if not minimum <= value <= maximum:
         raise ValueError(f'{key} must be between {minimum} and {maximum}')
     return value
@@ -78,7 +82,7 @@ def _s3(operation, config, payload):
         elif isinstance(payload, str):
             content = payload.encode()
         else:
-            content = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            content = dumps_exact(payload, ensure_ascii=False, allow_nan=False).encode()
         if len(content) > limit:
             raise ValueError('S3 upload exceeds the configured byte limit')
         if config.get('contentType'):
@@ -96,7 +100,15 @@ def _sqs(operation, config, payload):
     args = {'QueueUrl': _required(config, 'queueUrl')}
     with closing(_aws('sqs', config)) as client:
         if operation == 'sqs_send':
-            body = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            if isinstance(payload, (bytes, bytearray, memoryview)):
+                # SQS message bodies are text. Send UTF-8 bytes as text; other
+                # binary content must be Base64-encoded by the flow first.
+                try:
+                    body = bytes(payload).decode('utf-8')
+                except UnicodeDecodeError:
+                    raise ValueError('SQS message body must be UTF-8 text; Base64-encode binary payloads first') from None
+            else:
+                body = payload if isinstance(payload, str) else dumps_exact(payload, ensure_ascii=False, allow_nan=False)
             if config.get('messageGroupId'):
                 args['MessageGroupId'] = config['messageGroupId']
             if config.get('deduplicationId'):
@@ -141,14 +153,19 @@ def _cdc(operation, config):
     dsn = os.environ.get('MINA_POSTGRES_CDC_DSN')
     if not dsn:
         raise ValueError('Set MINA_POSTGRES_CDC_DSN to use PostgreSQL change capture')
-    import psycopg
     channel = _required(config, 'channel')
+    if operation == 'cdc_ack':
+        if config.get('changeId') in (None, ''):
+            raise ValueError('changeId is required')
+        change_id = _bounded(config, 'changeId', None, 1, 2 ** 63 - 1)
+        lease_token = _required(config, 'leaseToken')
+    import psycopg
     try:
         with psycopg.connect(dsn, connect_timeout=5, options='-c statement_timeout=10000') as db:
             if operation == 'cdc_ack':
                 changed = db.execute(
                     "DELETE FROM mina_cdc.changes WHERE channel=%s AND id=%s AND lease_token=%s AND lease_until>clock_timestamp()",
-                    (channel, int(config['changeId']), _required(config, 'leaseToken'))).rowcount
+                    (channel, change_id, lease_token)).rowcount
                 if not changed:
                     raise ValueError('Change receipt expired or was already acknowledged')
                 return {'acknowledged': True}
@@ -174,8 +191,18 @@ def _cdc(operation, config):
 
 
 def execute(operation, config, payload):
-    if operation == 's3_event' or operation.startswith('sqs_'):
-        return _sqs(operation, config, payload)
-    if operation.startswith('s3_'):
-        return _s3(operation, config, payload)
-    return _cdc(operation, config)
+    try:
+        if operation == 's3_event' or operation.startswith('sqs_'):
+            return _sqs(operation, config, payload)
+        if operation.startswith('s3_'):
+            return _s3(operation, config, payload)
+        return _cdc(operation, config)
+    except Exception as error:
+        # The activity contract declares ActivityError. Keep the original
+        # exception (and its AWS response metadata) for retry fault matching.
+        if not getattr(error, 'fault_type', None):
+            try:
+                error.fault_type = 'ActivityError'
+            except AttributeError:
+                pass
+        raise

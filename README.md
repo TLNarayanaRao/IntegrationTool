@@ -36,6 +36,20 @@ Open `http://127.0.0.1:8787`. The checkout runtime serves the compiled Studio fi
 
 For development, run `npm run dev` in `frontend`. It proxies API calls to the backend.
 
+## Tests
+
+The Python suites use `unittest`. Run them from the repository root so both `backend` and the root are importable:
+
+```powershell
+backend\.venv\Scripts\pip install -r backend\requirements-test.txt
+$env:PYTHONPATH = "$PWD\backend;$PWD"
+backend\.venv\Scripts\python -m unittest discover -s backend\tests
+administrator\.venv\Scripts\python -m unittest discover -s administrator\tests
+backend\.venv\Scripts\python -m unittest discover -s scripts\tests
+```
+
+Frontend checks run from `frontend`: `npx tsc -b`, `npx eslint .`, `node --test "tests/*.test.mjs" "scripts/*.test.mjs"` and `npm run build`.
+
 SFTP uses Paramiko. FTP and FTPS use the Python standard library. Listener, REST, and SOAP HTTP transports share the FastAPI/httpx runtime.
 
 ## Windows installer

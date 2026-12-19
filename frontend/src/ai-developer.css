@@ -1,0 +1,97 @@
+/* AI Build autonomous developer. The panel lives inside the AI Build dialog's scrolling preview pane. */
+.ai-developer { display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.ai-developer > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.ai-developer > header > span:first-child { display: flex; align-items: center; gap: 7px; color: var(--accent); }
+.ai-developer > header svg { width: 18px; height: 18px; flex: none; }
+.ai-developer-intro { margin: 0; color: var(--muted); }
+.ai-developer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-developer-actions > button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 6px 12px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.ai-developer-actions > button.primary { color: #fff; border-color: transparent; background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+.ai-developer-actions > button:disabled { opacity: .45; cursor: default; }
+.ai-developer-actions > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai-developer-actions > small { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ai-developer-outcome { padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: .85em; }
+.ai-developer-outcome.verified { color: #7fe0b0; border-color: color-mix(in srgb, #2fbf71 60%, var(--line)); }
+.ai-developer-outcome.partially-verified { color: #f3c96b; border-color: color-mix(in srgb, #d9a21b 60%, var(--line)); }
+.ai-developer-outcome.needs-input { color: #ff9aa6; border-color: color-mix(in srgb, #d9485b 60%, var(--line)); }
+.ai-developer-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ai-developer-timeline > li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.ai-developer-timeline > li > svg { width: 16px; height: 16px; margin-top: 2px; color: var(--muted); }
+.ai-developer-timeline > li.is-done > svg { color: #2fbf71; }
+.ai-developer-timeline > li.is-failed > svg { color: #ff6b7d; }
+.ai-developer-timeline > li.is-running > svg { color: var(--accent); }
+.ai-developer-timeline > li.is-pending, .ai-developer-timeline > li.is-skipped { opacity: .65; }
+.ai-developer-timeline p { margin: 3px 0 0; color: var(--muted); }
+.ai-developer-timeline ul, .ai-developer-report ul { margin: 6px 0 0; padding-left: 18px; }
+.ai-developer-timeline li li, .ai-developer-report li { margin-bottom: 4px; }
+.ai-developer-timeline code { margin: 0 4px; font-size: .9em; }
+.ai-developer-state { margin-left: 6px; color: var(--muted); font-size: .85em; text-transform: capitalize; }
+.ai-developer-report { display: grid; gap: 4px; }
+.ai-developer-report details { margin-top: 4px; }
+.ai-developer-safety { color: var(--muted); }
+.ai-developer .spin { animation: ai-developer-spin 1s linear infinite; }
+@keyframes ai-developer-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ai-developer .spin { animation: none; } }
+.ai-scope > .ai-developer-toggle { grid-column: 1 / -1; }
+
+/* Explain my understanding (AIUnderstandingPanel.tsx). Lives in the AI Build preview pane, which scrolls. */
+.ai-understanding-summary { margin: 0; }
+.ai-understanding-muted { margin: 0; color: var(--muted); font-size: .9em; }
+.ai-understanding-block { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 10px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.ai-understanding-block > :not(legend) { grid-column: 1 / -1; }
+.ai-understanding-block > legend { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; font-weight: 600; }
+.ai-understanding-row, .ai-understanding-endpoint { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; min-width: 0; }
+.ai-understanding-row > label, .ai-understanding-endpoint > label, .ai-understanding-add, .ai-understanding-question > label {
+  display: grid; gap: 3px; flex: 1 1 120px; min-width: 0; font-size: .85em; color: var(--muted); }
+.ai-understanding input:not([type="checkbox"]), .ai-understanding select { width: 100%; min-width: 0; box-sizing: border-box; }
+.ai-understanding input[aria-invalid="true"] { border-color: #ff6b7d; }
+.ai-understanding-endpoint { padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
+.ai-understanding-icon, .ai-understanding-link, .ai-understanding-suggestions > button, .ai-understanding-refine > button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 4px 10px;
+  color: var(--text); background: var(--panel, var(--surface)); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.ai-understanding-icon { flex: none; width: 32px; padding: 0; }
+.ai-understanding-icon svg { width: 15px; height: 15px; }
+.ai-understanding-link { justify-self: start; }
+.ai-understanding button:disabled { opacity: .45; cursor: default; }
+.ai-understanding button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai-understanding-questions { border-color: color-mix(in srgb, #d9a21b 60%, var(--line)); }
+.ai-understanding-question { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.ai-understanding-question > * { grid-column: 1 / -1; }
+.ai-understanding-question > p { margin: 0; }
+.ai-understanding-suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-understanding-suggestions > button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.ai-understanding-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.ai-understanding-checks > label { display: inline-flex; align-items: center; gap: 5px; }
+.ai-understanding-refine { display: flex; gap: 8px; min-width: 0; }
+.ai-understanding-refine > input { flex: 1 1 auto; min-width: 0; }
+.ai-understanding-refine > button { flex: none; white-space: nowrap; }
+.ai-understanding .ai-developer-actions > button, .ai-understanding-link { white-space: nowrap; }
+.ai-understanding-compiled, .ai-understanding pre { max-height: 240px; overflow: auto; margin: 6px 0; padding: 8px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; border: 1px solid var(--line); border-radius: 6px; }
+.ai-understanding-problems { margin: 0; padding-left: 18px; color: #ff9aa6; }
+.ai-assist-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-assist-actions > button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 6px 12px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.ai-assist-actions > button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.ai-assist-actions > button:disabled { opacity: .45; cursor: default; }
+.ai-assist-actions > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Requirement examples dialog: ModalLayer and .runtime-modal keep it inside the viewport; the list scrolls. */
+.ai-gallery { width: min(860px, calc(100vw - 24px)); }
+.ai-gallery > header, .ai-gallery > footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; }
+.ai-gallery > header > span { display: inline-flex; align-items: center; gap: 7px; }
+.ai-gallery > footer { justify-content: flex-end; }
+.ai-gallery > main { display: grid; gap: 10px; padding: 10px 14px; }
+.ai-gallery h3 { margin: 4px 0; font-size: 1em; }
+.ai-gallery-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+.ai-gallery-list > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+.ai-gallery-list > li > b, .ai-gallery-list > li > small { display: block; }
+.ai-gallery-list > li > small { color: var(--muted); }
+.ai-gallery-list > li > * { grid-column: 1 / -1; }
+.ai-gallery-list > li > p { margin: 0; font-size: .9em; }
+.ai-gallery-list > li > button, .ai-gallery > footer > button { justify-self: start; min-height: 30px; padding: 6px 12px; color: var(--text);
+  background: var(--panel, var(--surface)); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.ai-gallery button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

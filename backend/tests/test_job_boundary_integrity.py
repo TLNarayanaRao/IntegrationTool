@@ -53,7 +53,8 @@ class JobBoundaries(unittest.IsolatedAsyncioTestCase):
                 capture['httpStatus'] = 502
                 second = await runtime.run(next_job.tasks[0], {'marker': 'new'}, execution_state=state,
                                            execution_capture=capture, project=next_job)
-                self.assertEqual(second.output, {'marker': 'new', 'old': ''})
+                # A reference to a value the job never produced is absent (null), never the previous job's value.
+                self.assertEqual(second.output, {'marker': 'new', 'old': None})
                 self.assertNotIn('previous', second.task_outputs)
                 self.assertNotIn('probe', second.activity_outputs)
                 self.assertEqual(first.activity_outputs['probe']['output']['marker'], 'old')
@@ -185,7 +186,7 @@ class JobBoundaries(unittest.IsolatedAsyncioTestCase):
         async def check_job(index):
             marker = str(index)
             payload = dict(marker=marker, include=index % 2 == 0)
-            expected = {'id': marker, 'selected': marker if payload['include'] else ''}
+            expected = {'id': marker, 'selected': marker if payload['include'] else None}
             result = await runtime.run(model.tasks[0], payload, project=model, execution_state=shared)
             self.assertEqual(result.output, expected, result.logs)
             session = manager.start(model, 'main', payload, {}, {}, [])['sessionId']
@@ -208,7 +209,7 @@ async def verify():
         marker = str(index)
         include = index % 2 == 0
         result = await run_task('main', dict(marker=marker, include=include))
-        assert result == {'id':marker, 'selected':marker if include else ''}, result
+        assert result == {'id':marker, 'selected':marker if include else None}, result
     await asyncio.gather(*(check_job(i) for i in range(24)))
 asyncio.run(verify())
 '''

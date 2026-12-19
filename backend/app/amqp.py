@@ -165,7 +165,7 @@ def _rabbit_receive(config, activity, client_ack):
         finally:
             lane.release()
 
-    def settle(dead=False):
+    def settle(dead=False, reason=None, description=None):
         complete(not dead, False)
     settle.release = lambda: complete(False, True)
     settle.workflow_managed = True
@@ -298,11 +298,85 @@ def test_connection(config: dict) -> dict:
         from proton.utils import BlockingConnection
     except ImportError as exc:
         raise AmqpAdapterError("AMQP 1.0 brokers require python-qpid-proton", "AMQPConnectionException") from exc
-    host, port = _host_port(config)
-    scheme = "amqps" if _as_bool(config.get("sslEnabled")) else "amqp"
-    connection = BlockingConnection(f"{scheme}://{host}:{port}", user=config.get("username") or None, password=config.get("password") or None, timeout=float(config.get("connectionTimeoutMsec") or 30000) / 1000)
+    connection = _proton_connection(config)
     connection.close()
     return {"ok": True, "message": f"{broker} AMQP 1.0 connection succeeded"}
+
+
+def _rabbit_ensure_queue(pika, connection, channel, queue: str, activity: dict):
+    """Use an existing queue as-is; only create it when it is missing.
+
+    Redeclaring an existing queue with different arguments (for example a
+    ``durable`` flag derived from the message delivery mode) makes RabbitMQ
+    close the channel with 406 PRECONDITION_FAILED, so check passively first.
+    """
+    closed = getattr(getattr(pika, "exceptions", None), "ChannelClosedByBroker", ())
+    try:
+        channel.queue_declare(queue=queue, passive=True)
+        return channel
+    except closed as exc:
+        if getattr(exc, "reply_code", None) != 404:
+            raise AmqpAdapterError(f"RabbitMQ queue {queue!r} could not be checked: {exc}") from exc
+    # A failed passive declare closes the channel; continue on a fresh one.
+    channel = connection.channel()
+    durable = activity.get("queueDurable")
+    if durable in (None, ""):
+        durable = activity.get("deliveryMode", "Persistent") == "Persistent"
+    channel.queue_declare(queue=queue, durable=_as_bool(durable))
+    return channel
+
+
+def _proton_ssl_domain(config: dict):
+    """Build an SSLDomain honouring the CA and client-certificate settings, or None for defaults."""
+    if not _as_bool(config.get("sslEnabled")):
+        return None
+    ca_file = config.get("caFile") or None
+    certificate = config.get("clientCertificateFile") or None
+    key = config.get("clientKeyFile") or None
+    if not (ca_file or (certificate and key)):
+        return None
+    from proton import SSLDomain
+    domain = SSLDomain(SSLDomain.MODE_CLIENT)
+    if ca_file:
+        domain.set_trusted_ca_db(str(ca_file))
+        domain.set_peer_authentication(SSLDomain.VERIFY_PEER_NAME, str(ca_file))
+    else:
+        domain.set_peer_authentication(SSLDomain.VERIFY_PEER_NAME)
+    if certificate and key:
+        domain.set_credentials(str(certificate), str(key), config.get("clientKeyPassword") or None)
+    return domain
+
+
+def _proton_connection(config: dict):
+    from proton.utils import BlockingConnection
+    host, port = _host_port(config)
+    scheme = "amqps" if _as_bool(config.get("sslEnabled")) else "amqp"
+    options = {}
+    domain = _proton_ssl_domain(config)
+    if domain is not None:
+        options["ssl_domain"] = domain
+    return BlockingConnection(f"{scheme}://{host}:{port}", user=config.get("username") or None,
+                              password=config.get("password") or None,
+                              timeout=float(config.get("connectionTimeoutMsec") or 30000) / 1000, **options)
+
+
+def _wire_body(body: Any) -> Any:
+    """Text/bytes for brokers whose message body is a byte string.
+
+    ``str()`` of a mapped object publishes a Python repr ("{'id': 1}", "True",
+    "Decimal('1.10')"), which no consumer can parse; send JSON instead.
+    """
+    if isinstance(body, (bytes, str)):
+        return body
+    if isinstance(body, (bytearray, memoryview)):
+        return bytes(body)
+    if body is None:
+        return ""
+    from decimal import Decimal
+    if isinstance(body, (dict, list, tuple, bool, Decimal)):
+        from .json_exact import dumps_exact
+        return dumps_exact(body)
+    return str(body)
 
 
 def send(config: dict, activity: dict) -> dict:
@@ -318,7 +392,7 @@ def send(config: dict, activity: dict) -> dict:
         try:
             from azure.servicebus import ServiceBusMessage
             client = _azure_client(config)
-            message = ServiceBusMessage(body, application_properties=properties, message_id=message_id, correlation_id=activity.get("correlationID"), content_type=activity.get("contentType"), subject=activity.get("type"), session_id=activity.get("sessionId") or None)
+            message = ServiceBusMessage(_wire_body(body), application_properties=properties, message_id=message_id, correlation_id=activity.get("correlationID"), content_type=activity.get("contentType"), subject=activity.get("type"), session_id=activity.get("sessionId") or None)
             with client as client:
                 entity = _address(config, activity)
                 entity_type = str(activity.get("entityType") or config.get("entityType") or "Queue")
@@ -340,14 +414,16 @@ def send(config: dict, activity: dict) -> dict:
             destination_type = activity.get("destinationType") or "Queue"
             exchange = str(activity.get("exchangeName") or "") if destination_type == "Exchange" else ""
             routing_key = str(activity.get("routingKey") or activity.get("queueName") or config.get("entityName") or "")
-            if destination_type == "Queue" and routing_key: channel.queue_declare(queue=routing_key, durable=activity.get("deliveryMode", "Persistent") == "Persistent")
+            if destination_type == "Queue" and routing_key and activity.get("declareQueue") not in (False, "false", "False"):
+                channel = _rabbit_ensure_queue(pika, connection, channel, routing_key, activity)
             channel.confirm_delivery()
+            wire = _wire_body(body)
             properties = pika.BasicProperties(message_id=message_id, content_type=activity.get("contentType"),
                 correlation_id=activity.get("correlationID"), type=activity.get("type"),
                 priority=int(activity["priority"]) if activity.get("priority") not in (None, "") else 4, expiration=str(ttl_ms) if ttl_ms else None,
                 delivery_mode=2 if activity.get("deliveryMode", "Persistent") == "Persistent" else 1, headers=properties)
             channel.basic_publish(exchange=exchange, routing_key=routing_key, mandatory=True,
-                                  body=body if isinstance(body, bytes) else str(body).encode(), properties=properties)
+                                  body=wire if isinstance(wire, bytes) else wire.encode(), properties=properties)
         except pika.exceptions.UnroutableError as exc:
             raise AmqpAdapterError("RabbitMQ message could not be routed to a queue") from exc
         except pika.exceptions.NackError as exc:
@@ -359,8 +435,7 @@ def send(config: dict, activity: dict) -> dict:
         from proton.utils import BlockingConnection
     except ImportError as exc:
         raise AmqpAdapterError("AMQP 1.0 sending requires python-qpid-proton") from exc
-    host, port = _host_port(config); scheme = "amqps" if _as_bool(config.get("sslEnabled")) else "amqp"
-    connection = BlockingConnection(f"{scheme}://{host}:{port}", user=config.get("username") or None, password=config.get("password") or None, timeout=float(config.get("connectionTimeoutMsec") or 30000) / 1000)
+    connection = _proton_connection(config)
     try:
         sender = connection.create_sender(_address(config, activity))
         # Proton expects seconds; omit TTL for no expiration (None is invalid
@@ -377,7 +452,7 @@ def send(config: dict, activity: dict) -> dict:
 
 def _settlement(resources, acknowledge):
     owned = resources.pop_all()
-    def settle(dead=False):
+    def settle(dead=False, reason=None, description=None):
         try:
             return acknowledge(dead)
         finally:
@@ -400,10 +475,11 @@ def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
                 if not messages:
                     return None, None
                 message = messages[0]
-                def settle(dead: bool = False):
+                def settle(dead: bool = False, reason=None, description=None):
+                    # The Dead Letter activity supplies the reason and description.
                     try:
                         if dead:
-                            receiver.dead_letter_message(message, reason=str(activity.get("deadLetterReason") or "Rejected by process"), error_description=str(activity.get("deadLetterDescription") or ""))
+                            receiver.dead_letter_message(message, reason=str(reason or activity.get("deadLetterReason") or "Rejected by process"), error_description=str(description or activity.get("deadLetterErrorDescription") or activity.get("deadLetterDescription") or ""))
                         else: receiver.complete_message(message)
                     finally:
                         owned.close()
@@ -430,8 +506,7 @@ def get(config: dict, activity: dict) -> tuple[dict | None, Any]:
             from proton.utils import BlockingConnection
             from proton import Timeout
         except ImportError as exc: raise AmqpAdapterError("AMQP 1.0 receiving requires python-qpid-proton") from exc
-        host, port = _host_port(config); scheme = "amqps" if _as_bool(config.get("sslEnabled")) else "amqp"
-        connection = BlockingConnection(f"{scheme}://{host}:{port}", user=config.get("username") or None, password=config.get("password") or None, timeout=float(config.get("connectionTimeoutMsec") or 30000) / 1000)
+        connection = _proton_connection(config)
         resources.callback(connection.close)
         receiver = connection.create_receiver(_address(config, activity), credit=int(activity.get("prefetchCount") or 20))
         try: message = receiver.receive(timeout=float(activity.get("receiveTimeoutSeconds") or 1))

@@ -10,6 +10,7 @@ const ast = ts.createSourceFile('main.tsx', source, ts.ScriptTarget.Latest, true
 const setupSource = await readFile(new URL('../src/executionSetup.ts', import.meta.url), 'utf8');
 const namingSource = await readFile(new URL('../src/studioObjectName.ts', import.meta.url), 'utf8');
 const sharedVariableSource = await readFile(new URL('../src/sharedVariableResources.ts', import.meta.url), 'utf8');
+const securitySource = await readFile(new URL('../src/securityActivities.ts', import.meta.url), 'utf8');
 const packageSource = await readFile(new URL('../src/ProjectPackages.tsx', import.meta.url), 'utf8');
 const packageAst = ts.createSourceFile('packages.tsx', packageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const packageNames = new Set(['DEFAULT_PACKAGE','packagePattern','packagePath']);
@@ -19,7 +20,7 @@ const names = new Set(['isTaskTerminal', 'propertyBindingKey', 'validateTaskDefi
 const declarations = ast.statements.filter(statement => ts.isVariableStatement(statement)
   && statement.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))));
 assert.equal(declarations.length, names.size);
-const compiled = ts.transpileModule([entrySource, setupSource.replace(/^import[^\n]+\n/, ''), namingSource, sharedVariableSource,
+const compiled = ts.transpileModule([entrySource, setupSource.replace(/^import[^\n]+\n/, ''), namingSource, sharedVariableSource, securitySource,
   ...packageHelpers.map(statement => statement.getText(packageAst)),
   'const activityMappingIssues = () => [];', ...declarations.map(statement => statement.getText(ast))].join('\n')
   + '\nexport { validateTaskDefinition, validateProjectDefinition };',

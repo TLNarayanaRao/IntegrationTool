@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .deployment_values import deployment_overrides, typed_override
+from .deployment_values import deployment_overrides, environment_overrides, typed_override
 from .requirements import CHECKS, EXTERNAL_FILES, PATH_PROPERTIES, PATH_PROPERTY_KEYS, TYPED_OVERRIDES
 
 PATH_REFERENCE = re.compile(r'\$\{([^}]+)\}')
@@ -36,9 +36,10 @@ def _bridge_java() -> str | None:
 
 def _path_values(environment: str, overrides: dict[str, Any]) -> dict[str, Any]:
     values = {**PATH_PROPERTIES[environment]}
+    env = environment_overrides()
     for key in PATH_PROPERTY_KEYS[environment]:
-        if key in overrides or key in os.environ:
-            values[key] = overrides.get(key, os.environ.get(key))
+        if key in overrides or key in env:
+            values[key] = overrides.get(key, env.get(key))
     return values
 
 
@@ -71,11 +72,12 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
         overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
         values = _path_values(environment, overrides)
         # Preflight runs without importing the engine or optional packages.
+        env = environment_overrides()
         for key, kind in TYPED_OVERRIDES[environment].items():
-            if key not in overrides and key not in os.environ:
+            if key not in overrides and key not in env:
                 continue
             try:
-                typed_override(kind, overrides.get(key, os.environ.get(key)))
+                typed_override(kind, overrides.get(key, env.get(key)))
             except (TypeError, ValueError, RecursionError):
                 checks.append({'name': key, 'kind': 'environment', 'ok': False,
                                'required': [kind], 'found': None,
@@ -119,7 +121,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='Check exported Python runtime requirements')
     parser.add_argument('--check', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--environment', help='Check dependencies for a packaged environment')
-    report = check_runtime(parser.parse_args().environment)
+    # The same command line also runs the application (`run.py --task t
+    # --input ...`); a preflight check ignores the run-only options.
+    report = check_runtime(parser.parse_known_args()[0].environment)
     print(json.dumps(report, indent=2))
     return 0 if report['ready'] else 2
 

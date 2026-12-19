@@ -18,10 +18,11 @@ async function renderRuntimeWorkers() {
   const serial = ++fleet.serial;
   q('#content').innerHTML = '<p class="notice">Loading managed workers…</p>';
   try {
-    const report = await api('/api/operator/runtime-workers');
+    const report = (await api('/api/operator/runtime-workers')) || {};
     const deploymentId = fleet.workerDeployment;
     const details = deploymentId ? await api(`/api/operator/runtime-workers?deploymentId=${encodeURIComponent(deploymentId)}`) : null;
     if (state.view !== 'workers' || serial !== fleet.serial) return;
+    report.workers = report?.workers || [];
     const liveWorkers = report.workers.filter(worker=>worker.state==='RUNNING');
     setStats([metric(liveWorkers.length,'RUNNING WORKERS'),
       metric(liveWorkers.filter(worker=>worker.pid!=null).length,'REPORTED PIDS'),
@@ -33,7 +34,8 @@ async function renderRuntimeWorkers() {
     matching.sort((left,right)=>fleet.sort==='application'
       ? String(left.application).localeCompare(String(right.application))
       : (right[usageField] ?? -1) - (left[usageField] ?? -1));
-    const workerCards = matching.map(summary=>{
+    const page = limitedRows('workers', matching);
+    const workerCards = page.rows.map(summary=>{
       const worker = selected.get(summary.instanceId) || summary;
       return `<article class="card fleet-worker"><div class="card-head"><div><b>${esc(worker.application)}</b><small>${esc(planeName(worker.machine))} · ${esc(worker.instanceId)}</small></div>${status(worker.state)}</div>
        ${workerStats(worker)}${workerThreads(worker)}
@@ -45,7 +47,7 @@ async function renderRuntimeWorkers() {
       `<div class="fleet-content fleet-filters"><label>Deployment <select id="fleetWorkerDeployment"><option value="">All deployments</option>${[...deployments].map(([id,name])=>`<option value="${esc(id)}" ${id===deploymentId?'selected':''}>${esc(name)}</option>`).join('')}</select></label>
       <label>Sort workers <select id="fleetWorkerSort"><option value="application">Application</option><option value="cpu">CPU usage</option><option value="memory">Memory usage</option></select></label>
       ${deploymentId && matching.some(worker=>worker.canKillDeployment)?`<button class="danger" data-fleet-kill-deployment="${esc(deploymentId)}">Kill deployment workers</button>`:''}</div>
-      <div class="cards">${workerCards || '<p class="notice">No worker processes reported.</p>'}</div>`);
+      <div class="cards">${workerCards || '<p class="notice">No worker processes reported.</p>'}</div>${page.more}`);
     q('#fleetWorkerDeployment').onchange = event=>{fleet.workerDeployment=event.target.value; void renderRuntimeWorkers();};
     q('#fleetWorkerSort').value=fleet.sort;
     q('#fleetWorkerSort').onchange=event=>{fleet.sort=event.target.value; void renderRuntimeWorkers();};
@@ -130,7 +132,7 @@ function renderFleetMachines() {
       <dt>New deployments and starts</dt><dd>${machine.acceptDeployments===false?'Paused':'Allowed'}</dd></dl>
       <div class="actions"><button data-fleet-configure="${esc(machine.id)}">Configure</button>${machine.id==='localhost'?'':`<button data-fleet-key="${esc(machine.id)}">Rotate agent key</button>`}</div></article>`;
   }).join('');
-  q('#content').innerHTML=panel('Machine network','Register machines and assign runtime namespaces without restarting Control Plane.',`<div class="cards">${cards}</div>`);
+  q('#content').innerHTML=panel('Machine network','Register machines and assign runtime namespaces without restarting Control Plane.',`<div class="cards">${cards||'<div class="empty">No machines are registered. Add a machine, then start its remote agent.</div>'}</div>`);
 }
 
 async function rotateFleetAgentKey(id) {
@@ -163,14 +165,14 @@ function renderFleetTeams() {
     setStats([metric(state.applications.length,'PACKAGES'),metric(state.deployments.filter(item=>item.state==='RUNNING').length,'RUNNING DEPLOYMENTS')]);
     action('Team applications',()=>openTeamApplications(state.session.teamId));
   } else {
-    setStats([metric(teams.length,'DELIVERY TEAMS'),metric(teams.reduce((total,team)=>total+team.namespaceScopes.length,0),'NAMESPACE ASSIGNMENTS')]);
+    setStats([metric(teams.length,'DELIVERY TEAMS'),metric(teams.reduce((total,team)=>total+(team.namespaceScopes||[]).length,0),'NAMESPACE ASSIGNMENTS')]);
     action('Provision delivery team',()=>openTeam());
   }
   const cards=teams.map(team=>`<article class="card"><h3>${esc(team.name)}</h3><p>${esc(team.description||team.id)}</p>
     ${tags((team.namespaceScopes||[]).map(scope=>`${planeName(scope.dataPlaneId)} / ${scope.namespace}`))}
     <div class="actions"><button data-fleet-team="${esc(team.id)}">Team applications</button>
     ${delivery?'':`<button data-fleet-team-edit="${esc(team.id)}">Edit machine assignments</button><button data-fleet-team-key="${esc(team.id)}">Access keys</button>`}</div></article>`).join('');
-  q('#content').innerHTML=panel(delivery?'Your delivery team':'Delivery teams','Deploy and operate applications in assigned machine namespaces.',`<div class="cards">${cards}</div>`);
+  q('#content').innerHTML=panel(delivery?'Your delivery team':'Delivery teams','Deploy and operate applications in assigned machine namespaces.',`<div class="cards">${cards||'<div class="empty">No active delivery teams.</div>'}</div>`);
 }
 
 q('#dataPlaneForm').onsubmit=saveFleetMachine;

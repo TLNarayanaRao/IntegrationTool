@@ -13,6 +13,7 @@ import TcpPortCheck from "./TcpPortCheck";
 import TimestampConverter from "./TimestampConverter";
 import JsonLinesValidator from "./JsonLinesValidator";
 import PasswordTool from "./PasswordTool";
+import DeveloperToolsDialog from "./DeveloperToolsDialog";
 import type { DeveloperTool, ToolSample } from "./toolSamples";
 
 export default function DeveloperToolDialogs({ tool, example, onClose, onDownload }: {
@@ -70,6 +71,8 @@ export default function DeveloperToolDialogs({ tool, example, onClose, onDownloa
       return <RetryPlanner onClose={onClose} initial={example?.tool === tool ? example.retry : undefined}/>;
     case "timestamp":
       return <TimestampConverter onClose={onClose} initialInput={input}/>;
+    case "toolkit":
+      return <DeveloperToolsDialog onClose={onClose} initialInput={input}/>;
     case "json-lines":
       return <JsonLinesValidator onClose={onClose} onDownload={onDownload} initialInput={input}/>;
     case "password":

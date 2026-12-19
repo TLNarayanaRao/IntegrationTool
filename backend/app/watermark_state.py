@@ -2,11 +2,15 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 import os
 from pathlib import Path
 import sqlite3
+import uuid
+
+from .json_exact import exact_float
 
 
 MAX_VALUE_BYTES = 16 * 1024
@@ -66,22 +70,39 @@ def _encode(value):
             pending.append(iter(item.values()))
         elif type(item) is str and len(item) > MAX_VALUE_BYTES:
             raise WatermarkStateError('Watermark values are limited to 16 KiB of JSON')
+        elif type(item) is Decimal:
+            # Exact decimals (for example a JDBC NUMERIC key) keep every digit.
+            if not item.is_finite() or len(str(item)) > MAX_VALUE_BYTES:
+                raise WatermarkStateError('The watermark must be a valid JSON value')
         elif item is not None and type(item) not in (str, int, float, bool):
             raise WatermarkStateError('The watermark must be a valid JSON value')
+    decimals = {}
+    nonce = uuid.uuid4().hex
     try:
         chunks = []
         size = 0
-        encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        def decimal_token(item):
+            if type(item) is Decimal:
+                token = f'@@mina-watermark-decimal-{nonce}-{len(decimals)}@@'
+                decimals[token] = str(item)
+                return token
+            raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'), allow_nan=False, default=decimal_token)
         for chunk in encoder.iterencode(value):
             size += len(chunk.encode('utf-8'))
-            if size > MAX_VALUE_BYTES:
+            if size > MAX_VALUE_BYTES + 80 * len(decimals):  # Tokens are rechecked after replacement.
                 raise WatermarkStateError('Watermark values are limited to 16 KiB of JSON')
             chunks.append(chunk)
+        content = ''.join(chunks)
+        for token, text in decimals.items():
+            content = content.replace(f'"{token}"', text, 1)
+        if len(content.encode('utf-8')) > MAX_VALUE_BYTES:
+            raise WatermarkStateError('Watermark values are limited to 16 KiB of JSON')
     except WatermarkStateError:
         raise
     except (ValueError, TypeError, RecursionError) as error:
         raise WatermarkStateError('The watermark must be a valid JSON value') from error
-    return ''.join(chunks)
+    return content
 
 
 def _expected_version(value):
@@ -114,7 +135,7 @@ def _invalid_number(_value):
 
 def _finite_number(raw):
     number = float(raw)
-    return number if math.isfinite(number) else _invalid_number(raw)
+    return exact_float(raw, number) if math.isfinite(number) else _invalid_number(raw)
 
 
 def _unique_object(pairs):

@@ -33,6 +33,10 @@ container image.
 | `MINA_DRIVER_HOME` | platform search locations | SAP JCo/native driver directory override. Must contain matching `sapjco3.jar` and native library. |
 | `MINA_JAVA` | automatic Java lookup | Java executable override for the SAP/JMS Java bridge. |
 | `MINA_JAVA_BRIDGE_HOME` | repository/bundled bridge location | Java bridge installation directory override. |
+| `MINA_ALLOWED_HOSTS` | loopback names only | Comma-separated extra `Host` values the Studio API accepts: `name`, `name:port`, `.suffix` or `*`. `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` are always allowed. Required when Studio is reached through any other hostname, for example the container image published on `0.0.0.0`. Inbound listener routes (`/api/listeners/…`) are not affected. |
+| `MINA_ALLOWED_ORIGINS` | unset | Comma-separated extra `Origin` values allowed to send state-changing Studio API requests, for reverse proxies that rewrite the origin. Same-origin requests are always allowed. |
+| `MINA_PROP_<key>` | unset | Deployed worker and Engine Python archives: overrides project property or config path `<key>` and wins over an unprefixed variable of the same name. Unprefixed names that match a property still override it, except reserved OS, Python and Kubernetes variables (`PATH`, `HOME`, `USERNAME`, `HOSTNAME`, `TEMP`, `LC_*`, `PYTHON*`, `*_SERVICE_HOST` …), which never replace a same-named property. |
+| `MINA_ENV_PROPERTY_OVERRIDES` | unset | `1` also lets reserved names override properties (legacy). `0` honours only `MINA_PROP_*` and dotted names such as `runtime.logDirectory`. |
 | `MINA_AI_MODEL` | `gpt-5` | AI Builder model name when `OPENAI_API_KEY` is configured. |
 | `OPENAI_API_KEY` | unset | Enables the OpenAI AI Builder provider. Store as a secret. |
 
@@ -53,6 +57,10 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_PORT` | `9080` | Control Plane HTTP port. |
 | `MINA_ADMIN_DATA_DIR` | `administrator/data` | Control Plane state root: packages, deployments, machines, secrets, audit, and logs. Mount this directory persistently. |
 | `MINA_ADMIN_API_KEY` | unset | Set an owner key before starting the Control Plane. Protected APIs require an owner key or scoped team token, including on localhost. Use `X-Admin-Key` or `X-Control-Plane-Key`. Store credentials in a secret manager. |
+| `MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST` | disabled | Set to `1` to let delivery teams deploy to the localhost Data Plane. Workers there run as the Control Plane OS user and can read its data directory, so enable only when every team is trusted. |
+| `MINA_ADMIN_ALLOW_ADMIN_KEY_FOR_AGENTS` | disabled | Set to `1` to let Data Plane agents authenticate with the Technology owner key (legacy installs). New installs use the per-plane agent key issued at registration. |
+| `MINA_ADMIN_TEAM_TOKEN_DAYS` | `90` | Default lifetime of newly issued team tokens. Existing tokens without an expiry keep working. |
+| `MINA_ALLOW_INSECURE_HTTP` | disabled | Linux Data Plane agent only: set to `1` (or `--allow-insecure-http`, or `allow_insecure_http` in the INI) to allow an `http://` Control Plane URL. The default requires HTTPS. |
 | `MINA_ADMIN_ALLOW_LOCAL_OWNER` | disabled | Set to `1` only for isolated single-user development without an owner key. Direct same-origin loopback checks still apply. Never enable on shared hosts. |
 | `MINA_ADMIN_SECRET_KEY` | generated local key | Stable encryption key for stored deployment secrets. Required from a durable secret store for production and clustered deployments. |
 | `MINA_ADMIN_RUNTIME_COMMAND` | unset | Trusted command template used to start an on-premises runtime. Supports `{application}`, `{package}`, `{environment}`, `{deployment_id}`, and `{instance_id}`. |
@@ -61,6 +69,8 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_MAX_PACKAGE_FILES` | `10000` | Maximum archive member count. |
 | `MINA_ADMIN_VERSION` | packaged value or `development` | Control Plane version override. |
 | `MINA_ADMIN_WEB` | bundled `web` directory | Override location of Control Plane frontend files. |
+| `MINA_ADMIN_FAILED_JOB_RETENTION_DAYS` | `30` | Days that Runtime operations keeps failed jobs. There are also at most 2,000 per deployment. |
+| `MINA_ADMIN_RUNTIME_OPS_INTERVAL_SECONDS` | `5` | Interval of the Runtime operations sweep. The sweep expires commands, runs host-worker commands, collects host failed jobs and status, and fires automatic runbooks. |
 
 The Linux service wrapper also recognizes:
 
@@ -88,6 +98,16 @@ When the Control Plane starts an on-premises deployment, it injects
 `MINA_INSTANCE_ID`. It also injects the deployment's decrypted secret values
 using their configured names. These values should not be manually duplicated
 in a package or checked into source control.
+
+For Python archive deployments, the Control Plane (for host workers) and the
+Python Data Plane agent also inject the Runtime operations hooks:
+- `MINA_CONTROL_FILE` holds the intake controls. The engine re-reads it within
+  seconds.
+- `MINA_FAILED_JOBS_DIR` is where failed jobs are captured for replay.
+- `MINA_RUNTIME_STATUS_FILE` is where the engine reports live starter state and
+  the control revision it has applied.
+
+When these are unset, the engine behaves as before.
 
 ## Windows
 

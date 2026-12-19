@@ -1,4 +1,5 @@
 import { savedArchiveFormat, archiveName } from "./archiveFormats";
+import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
 import ExecutionDock from "./ExecutionDock";
 import "./execution-history.css";
 import { debugShortcut, debugShortcuts } from "./debugShortcuts";
@@ -113,6 +114,9 @@ import { prepareSampleContractRefresh, relinkRenamedSchema } from "./sampleContr
 import { sampleMappingImpact } from "./sampleMappingImpact";
 import ActivityEditor, { activityContract, activityReferenceName, activityMappingIssues, activityInputMappingTypes, activityGroupVariables, boundaryFields, possibleTaskExceptions, DataSourcePane, upstreamActivitySources } from "./ActivityEditor";
 import TransitionConditionEditor, { renameTransitionReference } from "./TransitionConditionEditor";
+import { GENERAL_FAULT, handledExceptionTypes, planExceptionHandlers } from "./catchAIHandlers";
+import { aiRequestError, readJsonBody } from "./aiRequestErrors";
+import AIDeveloperPanel from "./AIDeveloperPanel";
 import { activityCircuitDefaults, supportsActivityCircuit, supportsOutboundRetry } from "./activityResilience";
 import HttpEndpointSetup, { HttpEndpointFields, endpointConfig, isHttpEndpoint, newEndpointDraft, type EndpointConfig } from "./HttpEndpointSetup";
 import type { ConnectionKind, CreateConnection, SharedConnection } from "./SharedConnectionSelect";
@@ -169,6 +173,50 @@ const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
 const DebugTraceDialog = deferredDialog(() => import("./DebugTraceDialog"));
 const EventContracts = deferredDialog(() => import("./EventContracts"));
 const ApiBlueprint = deferredDialog(() => import("./ApiBlueprint"));
+const AIRequirementGallery = deferredDialog(() => import("./AIRequirementGallery"));
+const AIUnderstandingPanel = React.lazy(() => import("./AIUnderstandingPanel"));
+
+// Optimistic concurrency: the runtime returns the stored project revision on
+// every project read and write; writes send it back as If-Match so a project
+// changed elsewhere is never overwritten silently.
+const projectRevisions = new Map<string, string>();
+function rememberProjectRevision(id: unknown, response: Response) {
+  const tag = response.headers.get("X-MINA-Project-Revision") || response.headers.get("ETag")?.replace(/^W\//, "").replace(/^"|"$/g, "");
+  if (typeof id === "string" && id && tag) projectRevisions.set(id.toLowerCase(), tag);
+}
+function putProjectRequest(id: string, body: string, options: { autosave?: boolean; revision?: string } = {}) {
+  const revision = options.revision ?? projectRevisions.get(id.toLowerCase());
+  return fetch(`/api/projects/${id}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", ...(options.autosave ? { "x-mina-autosave": "true" } : {}),
+      ...(revision ? { "If-Match": `"${revision}"` } : {}) },
+    body,
+  }).then(response => { if (response.ok) rememberProjectRevision(id, response); return response; });
+}
+/** The stored revision when a write was rejected because the project changed elsewhere. */
+async function projectRevisionConflict(response: Response): Promise<string | null> {
+  if (response.status !== 409) return null;
+  const detail = (await response.clone().json().catch(() => null))?.detail;
+  return detail?.code === "project_revision_conflict" ? String(detail.currentRevision ?? "") : null;
+}
+const cancelledOperation = (message: string) => Object.assign(new Error(message), { name: "AbortError" });
+type StudioChoice = { title: string; message: string; actions: Array<{ id: string; label: string; primary?: boolean }>; resolve: (choice: string) => void };
+function StudioChoiceDialog({ choice, onChoose }: { choice: StudioChoice; onChoose: (id: string) => void }) {
+  return <ModalLayer><section className="runtime-modal studio-choice-dialog" role="alertdialog" aria-modal="true" aria-labelledby="studio-choice-title"
+    onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onChoose("cancel"); } }}>
+    <header><b id="studio-choice-title">{choice.title}</b><button type="button" aria-label="Cancel" onClick={() => onChoose("cancel")}>×</button></header>
+    <main><p style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{choice.message}</p></main>
+    <footer><button type="button" onClick={() => onChoose("cancel")}>Cancel</button>
+      {choice.actions.map(action => <button type="button" key={action.id} className={action.primary ? "primary" : undefined} onClick={() => onChoose(action.id)}>{action.label}</button>)}</footer>
+  </section></ModalLayer>;
+}
+
+/** Stable function that always calls the latest render's callback (for window listeners). */
+function useLatestCallback<Args extends unknown[], Result>(callback: (...args: Args) => Result) {
+  const latest = useRef(callback);
+  useLayoutEffect(() => { latest.current = callback; });
+  return React.useCallback((...args: Args) => latest.current(...args), []);
+}
 const ExecutionAnalytics = deferredDialog(() => import("./ExecutionAnalytics"));
 const DeveloperToolDialogs = deferredDialog(() => import("./DeveloperToolDialogs"));
 const ProjectSearch = deferredDialog(() => import("./ProjectSearchDialog"));
@@ -555,6 +603,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "http", operation: "sse_read", label: "Read Server-Sent Events", asset: "http-request.svg" },
       { type: "http", operation: "websocket_exchange", label: "WebSocket Exchange", asset: "http-request.svg" },
       { type: "http", operation: "write_precondition", label: "HTTP Write Preconditions", asset: "http-response.svg" },
+      { type: "basic", operation: "graphql_invoke", label: "GraphQL Invoke", asset: "graphql.svg" },
       {
         type: "http_response",
         operation: "response",
@@ -721,6 +770,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
         asset: "data-render.svg",
       },
       { type: "excel", operation: "read", label: "Read Excel Workbook", asset: "excel-read.svg" },
+      { type: "excel", operation: "write", label: "Write Excel Workbook", asset: "excel-write.svg" },
       { type: "basic", operation: "compress_payload", label: "Compress Payload", asset: "data-render.svg" },
       { type: "basic", operation: "decompress_payload", label: "Decompress Payload", asset: "data-parse.svg" },
       { type: "basic", operation: "pack_zip_payload", label: "Pack ZIP Archive", asset: "data-render.svg" },
@@ -766,6 +816,20 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
     ],
   },
   {
+    name: "Integration Patterns",
+    icon: Workflow,
+    items: [
+      { type: "basic", operation: "cache_get", label: "Cache Get", asset: "pattern-cache.svg" },
+      { type: "basic", operation: "cache_put", label: "Cache Put", asset: "pattern-cache.svg" },
+      { type: "basic", operation: "cache_delete", label: "Cache Delete", asset: "pattern-cache.svg" },
+      { type: "basic", operation: "rate_limit", label: "Rate Limit", asset: "pattern-rate-limit.svg" },
+      { type: "basic", operation: "claim_check_store", label: "Claim Check Store", asset: "pattern-claim-check.svg" },
+      { type: "basic", operation: "claim_check_retrieve", label: "Claim Check Retrieve", asset: "pattern-claim-check.svg" },
+      { type: "basic", operation: "claim_check_delete", label: "Claim Check Delete", asset: "pattern-claim-check.svg" },
+      { type: "basic", operation: "resequence", label: "Resequence Messages", asset: "pattern-resequence.svg" },
+    ],
+  },
+  {
     name: "Trading Partners",
     icon: Cable,
     items: [
@@ -797,6 +861,31 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "sqs_ack", label: "SQS Acknowledge Message", asset: "general-confirm.svg" },
       { type: "basic", operation: "cdc_receive", label: "PostgreSQL Change Receiver", asset: "JDBC-Query.png" },
       { type: "basic", operation: "cdc_ack", label: "PostgreSQL Change Receipt", asset: "general-confirm.svg" },
+    ],
+  },
+  {
+    name: "Security and Data Quality",
+    icon: ShieldCheck,
+    items: [
+      { type: "basic", operation: "jwt_sign", label: "Sign JWT", asset: "security-jwt.svg" },
+      { type: "basic", operation: "jwt_verify", label: "Verify JWT", asset: "security-jwt.svg" },
+      { type: "basic", operation: "encrypt_payload", label: "Encrypt Payload", asset: "security-encrypt.svg" },
+      { type: "basic", operation: "decrypt_payload", label: "Decrypt Payload", asset: "security-encrypt.svg" },
+      { type: "basic", operation: "sign_payload", label: "Sign Payload", asset: "security-sign.svg" },
+      { type: "basic", operation: "verify_signature", label: "Verify Payload Signature", asset: "security-sign.svg" },
+      { type: "basic", operation: "data_mask", label: "Mask Sensitive Data", asset: "data-mask.svg" },
+      { type: "basic", operation: "validate_document", label: "Validate Document", asset: "data-validate.svg" },
+    ],
+  },
+  {
+    name: "Email and Directory",
+    icon: MessageSquare,
+    items: [
+      { type: "basic", operation: "email_send", label: "Send Email", asset: "email-send.svg" },
+      { type: "basic", operation: "email_receive", label: "Receive Email", asset: "email-receive.svg" },
+      { type: "basic", operation: "email_parse", label: "Parse Email", asset: "email-parse.svg" },
+      { type: "basic", operation: "ldap_search", label: "LDAP Search", asset: "ldap.svg" },
+      { type: "basic", operation: "ldap_modify", label: "LDAP Modify", asset: "ldap.svg" },
     ],
   },
 ];
@@ -1521,6 +1610,14 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   activityNames.forEach((activityIds) => {
     if (activityIds.length > 1) add("error", "Activity", `${task.name} contains duplicate activity names.`, "Give each activity a unique display name within this Task.", activityIds[1]);
   });
+  const enabled = (value: unknown) => value === true || value === "true";
+  task.activities.forEach((item) => {
+    const operation = String(item.config?.operation || "").toLowerCase();
+    if (item.type !== "snowflake" || !["update", "delete"].includes(operation)) return;
+    if (String(item.config?.parameterColumns ?? "").trim() || enabled(item.config?.merge) || enabled(item.config?.allowAllRows)) return;
+    add("error", "Activity", `${item.name || "Snowflake activity"} would ${operation} every row: no WHERE parameter columns are set.`,
+      "Enter WHERE / Parameter columns, or select Allow all rows if every row must be affected.", item.id);
+  });
   if (events.length !== 1) add("error", "Flow", `${task.name} has ${events.length} event activities.`, "Each task must contain exactly one starter/event activity.");
   if (!task.activities.some(isTaskTerminal)) add("error", "Flow", `${task.name} has no terminal activity.`, "Connect successful paths to End or HTTP Send Response.");
   task.transitions.forEach((transition) => {
@@ -1642,8 +1739,12 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (operation === "insert" && item.config.merge && Number(item.config.batchSize || 100) !== 1) add("error", "Snowflake", `${item.name} Merge requires Batch Size 1.`, "Set Batch Size to 1 as required by the Snowflake plug-in.", item.id);
     }
     if (item.type === "amqp" && !item.config.resourceId) add("error", "AMQP", `${item.name} has no AMQP connection.`, "Select an AMQP shared connection.", item.id);
-    if (item.type === "excel" && !String(item.config.filePath || item.config.inputMappings?.filePath || "").trim()) add("error", "Excel", `${item.name} has no workbook path.`, "Enter a workbook path or map filePath in Input.", item.id);
+    if (item.type === "basic" && ["email_send", "email_receive", "ldap_search", "ldap_modify"].includes(operation) && !item.config.resourceId) add("error", "Connections", `${item.name} has no ${operation.startsWith("email_send") ? "SMTP" : operation.startsWith("email_") ? "IMAP" : "LDAP"} connection.`, "Select or create the shared connection in Configuration.", item.id);
+    if (item.type === "basic" && operation === "graphql_invoke" && !String(item.config.query || "").trim()) add("error", "GraphQL", `${item.name} has no GraphQL query.`, "Enter the query or mutation document.", item.id);
+    if (item.type === "excel" && item.config.operation === "write" && item.config.outputMode === "file" && !String(item.config.filePath || "").trim()) add("error", "Excel", `${item.name} has no output workbook path.`, "Enter an .xlsx output path or choose Base64 output.", item.id);
+    if (item.type === "excel" && item.config.operation !== "write" && !String(item.config.filePath || item.config.inputMappings?.filePath || "").trim()) add("error", "Excel", `${item.name} has no workbook path.`, "Enter a workbook path or map filePath in Input.", item.id);
     if (item.type === "basic" && operation === "external_command" && !String(item.config.command || item.config.inputMappings?.command || "").trim()) add("error", "External Command", `${item.name} has no executable command.`, "Enter a command or map it in Input.", item.id);
+    if (item.type === "basic") securityActivityIssues(operation, item.config).forEach(issue => add("error", "Security", `${item.name}: ${issue.message}`, issue.remedy, item.id));
     if (item.type === "file" && operation === "poll" && !String(item.config.path || item.config.filePath || "").trim()) add("warning", "Configuration", `${item.name} has no file path.`, "Configure the directory to watch.", item.id);
     if (item.type === "sap" && operation.includes("idoc")) {
       // Match the runtime's shared-connection inheritance. A fetched IDoc is
@@ -1661,9 +1762,10 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
       if (!String(item.config.messagingDestination || "").trim()) add("error", "SAP IDoc messaging", `${item.name} has no queue or topic.`, "Configure the bridge queue/topic carrying the flat or XML IDoc.", item.id);
     }
     if (item.type === "sap" && ["post_idoc", "idoc_reader", "invoke_rfc_bapi"].includes(operation)) {
-      const protocol = String(item.config.transactionProtocol || item.config.idocInputMode || item.config.invocationProtocol || "").toLowerCase().replace(/[-/]/g, "");
+      const protocol = String(item.config.transactionProtocol || (operation === "invoke_rfc_bapi" ? item.config.invocationProtocol : item.config.idocInputMode) || "").toLowerCase().replace(/[-/]/g, "");
       if (protocol === "qrfc" && !String(item.config.queueName || "").trim()) add("error", "SAP qRFC", `${item.name} uses qRFC without a queue name.`, "Configure the SAP outbound queue name so exactly-once-in-order delivery can be established.", item.id);
     }
+    if (item.type === "sap" && ["invoke_rfc_bapi", "rfc_bapi_listener"].includes(operation) && String(item.config.invocationProtocol || "").toLowerCase().replace(/[-/]/g, "") === "bgrfc") add("error", "SAP bgRFC", `${item.name} uses bgRFC, which the MINA SAP bridge does not support.`, "Select Request/Reply (sRFC), tRFC, or qRFC. The runtime rejects bgRFC instead of running it as synchronous RFC.", item.id);
     if (item.type === "sap" && operation === "rfc_bapi_listener") {
       if (!String(item.config.functionName || "").trim()) add("error", "SAP RFC/BAPI", `${item.name} has no fetched RFC/BAPI function.`, "Select the released SAP RFC/BAPI function handled by this listener.", item.id);
       const protocol = String(item.config.invocationProtocol || "Request/Reply").toLowerCase().replace(/[-/]/g, "");
@@ -1878,7 +1980,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [closedTaskIds, setClosedTaskIds] = useState<string[]>([]);
   const propertySearchKey = useRef<string | undefined>(undefined);
   const [monitorMode, setMonitorMode] = useState<"normal" | "expanded" | "fullscreen">("normal");
-  const [historyVersion, setHistoryVersion] = useState(0);
+  // Bumped to re-render after undo/redo history changes (the value itself is unused).
+  const [, setHistoryVersion] = useState(0);
   const history = useRef<{
     past: Project[];
     future: Project[];
@@ -1891,19 +1994,56 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const latestProject = useRef(project);
   latestProject.current = project;
   const autosaveTimer = useRef<number | null>(null);
+  // Autosave failures stay visible in the status bar until a write succeeds.
+  const [autosaveError, setAutosaveError] = useState("");
   const projectWrites = useRef<Promise<unknown>>(Promise.resolve());
   const lastRuntimeWrite = useRef<{id:string;body:string}|null>(entry?.saved
     ? {id:initialProject.id,body:JSON.stringify(initialProject)} : null);
-  const writeProject = (id: string, body: string, autosave = false) => {
-    const write = projectWrites.current.then(() => fetch(`/api/projects/${id}`, {
-      method: "PUT",
-      headers: { "content-type": "application/json", ...(autosave ? {"x-mina-autosave": "true"} : {}) },
-      body,
-    })).then(response=>{if(response.ok)lastRuntimeWrite.current={id,body};return response;});
+  // Writes are serialized so each one sends the revision returned by the previous write.
+  const writeProject = (id: string, body: string, autosave = false, revision?: string) => {
+    const write = projectWrites.current.then(() => putProjectRequest(id, body, { autosave, revision }))
+      .then(response=>{if(response.ok)lastRuntimeWrite.current={id,body};return response;});
     projectWrites.current = write.catch(() => {});
     return write;
   };
   const savedProjectSnapshot = useRef(entry && !entry.saved ? "" : JSON.stringify(initialProject));
+  const [studioChoice, setStudioChoice] = useState<StudioChoice | null>(null);
+  const askChoice = (title: string, message: string, actions: StudioChoice["actions"]) =>
+    new Promise<string>(resolve => setStudioChoice({ title, message, actions, resolve }));
+  const studioChoiceDialog = studioChoice && <StudioChoiceDialog choice={studioChoice}
+    onChoose={id => { setStudioChoice(null); studioChoice.resolve(id); }}/>;
+  /** Replaces the local project with the stored revision (unsaved local changes are discarded). */
+  const reloadStoredProject = async (id: string) => {
+    const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { cache: "no-store" });
+    const stored = await response.json().catch(() => null);
+    if (!response.ok || !stored) throw new Error(typeof stored?.detail === "string" ? stored.detail : `Could not reload project ${id}.`);
+    rememberProjectRevision(id, response);
+    const normalized = normalizeProject(stored), snapshot = JSON.stringify(normalized);
+    savedProjectSnapshot.current = snapshot;
+    lastRuntimeWrite.current = { id: normalized.id, body: snapshot };
+    setAutosaveError("");
+    setProject(normalized);
+    setLogs([{ level: "INFO", message: `Reloaded ${normalized.name} from the stored revision. Local unsaved changes were discarded.` }]);
+  };
+  /**
+   * Explicit (user-requested) project write. When the stored project changed
+   * elsewhere, the user chooses to reload it or overwrite it.
+   */
+  const putProjectExplicit = async (id: string, body: string, options: { serialized?: boolean; allowReload?: boolean } = {}) => {
+    const { serialized = true, allowReload = true } = options;
+    const send = (revision?: string) => serialized ? writeProject(id, body, false, revision) : putProjectRequest(id, body, { revision });
+    const response = await send();
+    const currentRevision = await projectRevisionConflict(response);
+    if (currentRevision === null) return response;
+    const choice = await askChoice("Project changed elsewhere",
+      `Project ${id} was saved by another window, user or process after Studio loaded it (stored revision ${currentRevision || "unknown"}).\n\n` +
+      (allowReload ? "Reload discards your local changes and opens the stored version. " : "") +
+      "Overwrite replaces the stored version with this one.",
+      [...(allowReload ? [{ id: "reload", label: "Reload" }] : []), { id: "overwrite", label: "Overwrite", primary: true }]);
+    if (choice === "overwrite") return send(currentRevision || undefined);
+    if (choice === "reload") { await reloadStoredProject(id); throw cancelledOperation("Project reloaded from storage."); }
+    throw cancelledOperation("Project save cancelled.");
+  };
   const canvas = useRef<HTMLDivElement>(null),
     fileInput = useRef<HTMLInputElement>(null),
     bwDataFormatInput = useRef<HTMLInputElement>(null),
@@ -2093,7 +2233,19 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const snapshot = project;
     autosaveTimer.current = window.setTimeout(() => {
       autosaveTimer.current = null;
-      void writeProject(snapshot.id, projectSnapshot, true).catch(error => console.warn("MINA autosave failed", error));
+      void writeProject(snapshot.id, projectSnapshot, true).then(async response => {
+        if (response.ok) { setAutosaveError(""); return; }
+        // Never overwrite a revision saved elsewhere in the background.
+        if (await projectRevisionConflict(response) !== null) {
+          setAutosaveError("The project was changed elsewhere. Retry to reload or overwrite it");
+          return;
+        }
+        const detail = await response.json().catch(() => ({}));
+        setAutosaveError(typeof detail?.detail === "string" ? detail.detail : `The runtime returned HTTP ${response.status}.`);
+      }).catch(error => {
+        console.warn("MINA autosave failed", error);
+        setAutosaveError(error?.message || String(error));
+      });
     }, 700);
     return () => { if (autosaveTimer.current !== null) { window.clearTimeout(autosaveTimer.current); autosaveTimer.current = null; } };
   }, [project, projectSnapshot, closed]);
@@ -2210,27 +2362,31 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     state.timer = window.setTimeout(commitPendingHistory, 220);
   }, [project]);
   useEffect(() => () => { if (history.current.timer !== null) window.clearTimeout(history.current.timer); }, []);
+  // Listeners stay registered once and always call the latest undo/redo.
+  const keyboardHistory = useLatestCallback((event: KeyboardEvent) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
+    const key = event.key.toLowerCase();
+    if (key === "z" && !event.shiftKey) { event.preventDefault(); undoStudio(); }
+    else if (key === "y" || (key === "z" && event.shiftKey)) { event.preventDefault(); redoStudio(); }
+  });
   useEffect(() => {
-    const keyboardHistory = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey)) return;
-      if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
-      const key = event.key.toLowerCase();
-      if (key === "z" && !event.shiftKey) { event.preventDefault(); undoStudio(); }
-      else if (key === "y" || (key === "z" && event.shiftKey)) { event.preventDefault(); redoStudio(); }
-    };
     window.addEventListener("keydown", keyboardHistory);
     return () => window.removeEventListener("keydown", keyboardHistory);
-  }, [project, historyVersion]);
+  }, [keyboardHistory]);
   useEffect(() => localStorage.setItem("mina-explorer-width", String(explorerWidth)), [explorerWidth]);
+  // Re-run only when a task gains or loses its terminal activity, not on every edit.
+  const terminalTaskKey = project.tasks.map((item) => `${item.id}:${item.activities.some(isTaskTerminal)}`).join("|");
   useEffect(() => {
-    const missingEnd = project.tasks.some((item) => !item.activities.some(isTaskTerminal));
+    const missingEnd = latestProject.current.tasks.some((item) => !item.activities.some(isTaskTerminal));
     if (missingEnd) setProject((current) => ({ ...current, tasks: current.tasks.map(ensureTaskEnd), process: undefined }));
-  }, [project.id, project.tasks.map((item) => `${item.id}:${item.activities.some(isTaskTerminal)}`).join("|")]);
+  }, [project.id, terminalTaskKey, setProject]);
+  const taskIdsKey = project.tasks.map((item) => item.id).join("|");
   useEffect(() => {
-    const available = new Set(project.tasks.map((item) => item.id));
+    const available = new Set(latestProject.current.tasks.map((item) => item.id));
     setOpenTaskIds(current => current.filter(id => available.has(id)));
     setClosedTaskIds(current => current.filter(id => available.has(id)));
-  }, [project.id, project.active_task_id, project.tasks.map((item) => item.id).join("|")]);
+  }, [project.id, project.active_task_id, taskIdsKey]);
   const finishedDebug = ["completed", "failed", "stopped"].includes(debugState?.status);
   const batchId = executionBatch?.id;
   const batchActive = executionBatch?.active;
@@ -2558,7 +2714,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const navigationLabel = React.useCallback((location: StudioLocation) => {
     if (location.kind === "project") return `Project · ${project.name}`;
     if (location.kind === "package") {
-      const exists = packagePaths(project.object_packages?.[location.category], project[location.category].filter(item => !item.library_origin))
+      const objects = location.category === "tasks" ? project.tasks
+        : location.category === "resources" ? project.resources : project.schemas;
+      const exists = packagePaths(project.object_packages?.[location.category], (objects as Array<{ id: string; package_path?: string; library_origin?: unknown }>).filter(item => !item.library_origin))
         .includes(location.path);
       const categories = { tasks: "Tasks", resources: "Connections", schemas: "Schemas" };
       return exists ? `Folder · ${categories[location.category]} / ${location.path}` : undefined;
@@ -2745,11 +2903,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         resourceId: project.resources.find((r) => r.type === "snowflake")?.id || "",
         entity: "", tableName: "", timeout: d.operation === "query" || d.operation === "delete" ? 100 : 0,
         maximumRows: 100, batchSize: 100, createTableFromXsd: false,
-        valueColumns: "", parameterColumns: "", preparedParameters: "",
+        valueColumns: "", parameterColumns: "", allowAllRows: false, preparedParameters: "",
         overrideDatabaseName: "", overrideSchemaName: "", interpretEmptyStringAsNull: false,
         merge: false, mergeOnColumns: "", faultOnBatchFailure: false, createTableIfNoneExists: false,
         stageType: "UserStage", namedStage: "", fileFormat: "DelimitedFiles", validationMode: false,
-        purgeStageFiles: false, compressData: true, onError: "ABORT_STATEMENT",
+        purgeStageFiles: false, keepStageFiles: false, compressData: true, onError: "ABORT_STATEMENT",
         skipFileErrorCount: 1, skipFileErrorPercentage: 1,
       });
     if (d.type === "amqp")
@@ -2757,13 +2915,35 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         resourceId: project.resources.find((r) => r.type === "amqp")?.id || "",
         queueName: "", entityType: "Queue", entityName: "", subscriptionName: "",
         destinationType: "Queue", exchangeType: "direct", exchangeName: "", routingKey: "",
+        ...(d.operation === "send" ? { declareQueue: true, queueDurable: "" } : {}),
         messageType: "TextMessage", acknowledgeMode: d.operation === "receive" ? "Auto" : "Auto",
         deliveryMode: "Persistent", expiration: 0, priority: 4, getMessageID: true,
         maxMessages: 1, receiverMode: "PeekLock", durableSubscription: false, sharedSubscription: false,
         useRetry: false, totalTimeoutSeconds: 12, maxAttempts: 10, backoffTimeMsec: 1000,
       });
-    if (d.type === "excel") Object.assign(config, { filePath: "", sheetName: "", headerRow: 1, startRow: 2, maximumRows: 0, dataOnly: true, nestedHeaders: true, skipBlankRows: true });
+    if (d.type === "excel" && d.operation === "write") Object.assign(config, { outputMode: "base64", filePath: "", overwrite: false, sheetName: "Sheet1", columns: "", includeHeader: true, flattenNested: true, typedDates: true });
+    else if (d.type === "excel") Object.assign(config, { filePath: "", sheetName: "", headerRow: 1, startRow: 2, maximumRows: 0, dataOnly: true, nestedHeaders: true, skipBlankRows: true });
+    // Email, GraphQL and LDAP defaults; the shared connection is preselected when one exists.
+    const connectivityResource = ({ email_send: "smtp", email_receive: "imap", ldap_search: "ldap", ldap_modify: "ldap" } as Record<string, string>)[d.type === "basic" ? d.operation || "" : ""];
+    if (connectivityResource) config.resourceId = project.resources.find((r) => r.type === connectivityResource)?.id || "";
+    if (d.type === "basic") Object.assign(config, ({
+      email_receive: { mailbox: "INBOX", unseenOnly: true, maxMessages: 10, postAction: "mark_seen", includeAttachmentContent: true },
+      email_parse: { includeAttachmentContent: true },
+      graphql_invoke: { query: "", allowPartialData: false },
+      ldap_search: { filter: "(objectClass=*)", scope: "subtree", attributes: "", sizeLimit: 1000, pageSize: 0 },
+      ldap_modify: { changeType: "modify" },
+    } as Record<string, object>)[d.operation || ""] || {});
     if (d.type === "basic" && d.operation === "external_command") Object.assign(config, { command: "", provideCommandOutput: true, removeParameterQuotes: false, outputFile: "", outputLineSplitting: "None", splitToken: "", workingDirectory: "", environment: "", timeoutSeconds: 300, encoding: "utf-8" });
+    if (d.type === "basic") Object.assign(config, ({
+      cache_get: { cacheNamespace: "default", cacheStore: "memory" },
+      cache_put: { cacheNamespace: "default", cacheStore: "memory", ttlSeconds: 300, onlyIfAbsent: false },
+      cache_delete: { cacheNamespace: "default", cacheStore: "memory" },
+      rate_limit: { rateLimitKey: "default", ratePerSecond: 10, burst: 10, cost: 1, rateLimitMode: "wait", maxWaitSeconds: 30, rateLimitStore: "memory" },
+      claim_check_store: { claimStore: "directory", ttlSeconds: 86400 },
+      claim_check_retrieve: { claimStore: "", deleteOnRetrieve: false },
+      claim_check_delete: { claimStore: "" },
+      resequence: { namespace: "default", action: "submit", firstSequence: 1, maxBuffered: 1000, gapTimeoutSeconds: 300 },
+    } as Record<string, object>)[d.operation || ""] || {});
     if (["mapper", "transform", "ai_transform"].includes(d.type))
       Object.assign(config, {
         language: "JSONPath / functions",
@@ -2784,6 +2964,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       });
     if (d.type === "log") Object.assign(config, { level: "INFO", message: "", includePayload: true, inputMappings: { payload: "${last}" } });
     if (d.type === "confirm") Object.assign(config, { ackId: "${last.ackId}", failIfMissing: true });
+    // Match the runtime defaults so the checkboxes show what will actually run.
+    if (d.type === "catch") Object.assign(config, { catchAll: true });
+    if (d.type === "basic" && d.operation === "checkpoint") Object.assign(config, { includeProcessState: true });
+    if (d.type === "basic" && d.operation) Object.assign(config, securityActivityDefaults(d.operation));
     if (d.type === "file") Object.assign(config, {
       path: "", pattern: "*", encoding: "UTF-8", readAs: "Text", writeAs: "Text",
       includeTimestamp: true, excludeFileContent: false, append: false, overwrite: false,
@@ -2899,48 +3083,34 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setNewGroup({ draft, children });
     setGroupEditor("new");
   };
-  const handledExceptions = () => new Set(nodes.filter(item => item.type === 'catch' && item.config.catchAll === false &&
-    !item.config.errorCode && edges.some(edge => edge.source === item.id)).map(item => item.config.errorType));
+  // Build Catch can only change the task open in the editor, and never a library task.
+  const catchAIUnavailable = !editorOpen ? "Open the task in the editor before running Build Catch."
+    : task.library_origin ? "Library tasks are read-only. Build Catch can change only tasks in this project." : "";
   const createExceptionHandlers = (catchActivityId: string, exceptionTypes: string[]) => {
+    if (catchAIUnavailable) { setLogs([{level: 'WARN', message: catchAIUnavailable}]); return; }
     const relevant = new Set(possibleTaskExceptions(task, project.tasks, project.schemas || []));
-    const handled = handledExceptions();
-    const selectedTypes = [...new Set(exceptionTypes.filter(type => relevant.has(type)))].filter(type => !handled.has(type));
-    if (!selectedTypes.length) return;
-    const existing = nodes.find(item => item.id === catchActivityId && item.type === 'catch');
-    const reuse = existing && !edges.some(edge => edge.source === existing.id || edge.target === existing.id) &&
-      !task.groups?.some(group => group.member_activity_ids.includes(existing.id));
-    const used = new Set(nodes.map(item => item.id.toLowerCase()));
-    const generated: Node[] = [];
-    const links: Edge[] = [];
-    const bottom = nodes.reduce((y, item) => Math.max(y, item.position.y), 120) + 145;
-    selectedTypes.forEach((errorType, index) => {
-      const origin = index === 0 && reuse ? existing : undefined;
-      const catchId = origin?.id ?? uniqueActivityName(activityReferenceName(`Catch ${errorType}`), used);
-      const throwId = uniqueActivityName(activityReferenceName(`Throw ${errorType}`), used);
-      const position = origin?.position ?? {x: 80, y: bottom + index * 145};
-      const generatedByCatchAI = `${catchId}:${errorType}`;
-      generated.push({id: catchId, name: origin?.name ?? catchId, type: 'catch', position,
-        config: {advanced: advancedDefaults(), ...origin?.config, operation: 'catch', catchAll: false, errorType, errorCode: '', generatedByCatchAI}});
-      const inputMappings = Object.fromEntries(['type', 'code', 'message', 'details', 'stackTrace'].map(field =>
-        [field, '${' + catchId + '.' + field + '}']));
-      generated.push({id: throwId, name: throwId, type: 'throw', position: {x: position.x + 235, y: position.y},
-        config: {operation: 'throw', advanced: advancedDefaults(), errorType, generatedByCatchAI, inputMappings}});
-      links.push({id: `${catchId}-to-${throwId}`, source: catchId, target: throwId, type: 'success'});
+    const plan = planExceptionHandlers({...task, activities: nodes, transitions: edges}, catchActivityId, exceptionTypes, relevant, {
+      referenceName: activityReferenceName, uniqueName: (requested, used) => uniqueActivityName(requested, used), advanced: () => advancedDefaults(),
     });
-    mutateTask(current => {
-      const activities = current.activities.filter(item => !reuse || item.id !== catchActivityId);
-      const fallback = activities.findIndex(item => item.type === 'catch' && item.config.catchAll !== false);
-      activities.splice(fallback < 0 ? activities.length : fallback, 0, ...generated);
-      return {...current, activities, transitions: [...current.transitions, ...links]};
-    });
-    setSelected(generated[0].id); setSelectedIds([generated[0].id]); setSelectedEdge(null);
-    setLogs([{level: 'INFO', message: `Build Catch added ${selectedTypes.length} handler(s) with mapped fault details.`}]);
+    if (!plan) { setLogs([{level: 'INFO', message: 'Build Catch found no unhandled exception types to add.'}]); return; }
+    // Apply the plan computed from the task shown on the canvas as one undoable change.
+    mutateTask(current => ({...current, activities: plan.activities.map(item => {
+      const saved = current.activities.find(activity => activity.id === item.id);
+      return saved && !plan.added.some(type => item.config.generatedByCatchAI === `${item.id}:${type}`) ? saved : item;
+    }), transitions: plan.transitions}));
+    setSelected(plan.first); setSelectedIds([plan.first]); setSelectedEdge(null);
+    setLogs([{level: 'INFO', message: `Build Catch added ${plan.added.length} handler(s) with mapped fault details.`}]);
   };
   useEffect(() => { setCatchAIOpen(null); }, [project.id, task.id]);
   const openCatchAI = () => {
-    setCatchAIOpen(node?.type === 'catch' ? node.id : 'new-handler');
     setMenu(null);
+    if (catchAIUnavailable) { setLogs([{level: 'WARN', message: catchAIUnavailable}]); return; }
+    setCatchAIOpen(node?.type === 'catch' ? node.id : 'new-handler');
   };
+  const catchAIOptions = useMemo(() => catchAIOpen ? possibleTaskExceptions(task, project.tasks, project.schemas || []) : [],
+    [catchAIOpen, task, project.tasks, project.schemas]);
+  const catchAIHandled = useMemo(() => catchAIOpen ? handledExceptionTypes({...task, activities: nodes, transitions: edges}) : new Set<string>(),
+    [catchAIOpen, task, nodes, edges]);
   const deleteSelectedActivity = () => {
     const targets = selectedIds.length ? nodes.filter((item) => selectedIds.includes(item.id)) : node ? [node] : [];
     if (!targets.length) return;
@@ -3073,47 +3243,47 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     next.id = id; next.name = name; next.description = ""; next.resources = []; next.schemas = []; next.custom_functions = []; next.properties = structuredClone(envs); next.packaging = { ...next.packaging, artifact_name: base }; next.tasks = [newSubtask()]; next.active_task_id = "main";
     workspace.open({ project: next, saved: false, message: `Created new project ${name}.` });
   };
+  const removeSelection = useLatestCallback((event: KeyboardEvent) => {
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
+    if (!node && !edge) return;
+    event.preventDefault();
+    if (edge) deleteSelectedTransition();
+    else deleteSelectedActivity();
+  });
   useEffect(() => {
-    const removeSelection = (event: KeyboardEvent) => {
-      if (event.key !== "Delete" && event.key !== "Backspace") return;
-      if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
-      if (!node && !edge) return;
-      event.preventDefault();
-      if (edge) deleteSelectedTransition();
-      else deleteSelectedActivity();
-    };
     window.addEventListener("keydown", removeSelection);
     return () => window.removeEventListener("keydown", removeSelection);
-  }, [node, edge, nodes, byId]);
+  }, [removeSelection]);
+  const shortcuts = useLatestCallback((event: KeyboardEvent) => {
+    if (!closed && !event.repeat && (event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey &&
+        event.key.toLowerCase() === "p" && !visibleStudioElement(".viewport-modal-layer")) {
+      event.preventDefault();
+      setMenu(null);
+      setCommandsOpen(true);
+      return;
+    }
+    if (!closed && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f" &&
+        !visibleStudioElement(".viewport-modal-layer")) {
+      event.preventDefault();
+      setMenu(null);
+      setProjectSearch({});
+      return;
+    }
+    if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
+    if (event.ctrlKey || event.metaKey) {
+      const key = event.key.toLowerCase();
+      if (key === "a") { event.preventDefault(); setSelectedIds(nodes.map((item) => item.id)); if (nodes[0]) setSelected(nodes[0].id); }
+      else if (key === "c") { event.preventDefault(); copySelection(); }
+      else if (key === "x") { event.preventDefault(); cutSelection(); }
+      else if (key === "v") { event.preventDefault(); pasteSelection(); }
+    } else if (event.key === "ArrowUp" && selectedIds.length > 1) { event.preventDefault(); moveSelection(-12); }
+    else if (event.key === "ArrowDown" && selectedIds.length > 1) { event.preventDefault(); moveSelection(12); }
+  });
   useEffect(() => {
-    const shortcuts = (event: KeyboardEvent) => {
-      if (!closed && !event.repeat && (event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey &&
-          event.key.toLowerCase() === "p" && !visibleStudioElement(".viewport-modal-layer")) {
-        event.preventDefault();
-        setMenu(null);
-        setCommandsOpen(true);
-        return;
-      }
-      if (!closed && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f" &&
-          !visibleStudioElement(".viewport-modal-layer")) {
-        event.preventDefault();
-        setMenu(null);
-        setProjectSearch({});
-        return;
-      }
-      if (eventBelongsToEditableControl(event) || visibleStudioElement(".viewport-modal-layer")) return;
-      if (event.ctrlKey || event.metaKey) {
-        const key = event.key.toLowerCase();
-        if (key === "a") { event.preventDefault(); setSelectedIds(nodes.map((item) => item.id)); if (nodes[0]) setSelected(nodes[0].id); }
-        else if (key === "c") { event.preventDefault(); copySelection(); }
-        else if (key === "x") { event.preventDefault(); cutSelection(); }
-        else if (key === "v") { event.preventDefault(); pasteSelection(); }
-      } else if (event.key === "ArrowUp" && selectedIds.length > 1) { event.preventDefault(); moveSelection(-12); }
-      else if (event.key === "ArrowDown" && selectedIds.length > 1) { event.preventDefault(); moveSelection(12); }
-    };
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [project, selectedIds, closed]);
+  }, [shortcuts]);
   const projectFilename = (extension: string) => `${project.name.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-|-$/g, "") || project.id}.${extension}`;
   const applyApiBlueprint = async (plan: any) => {
     const folder=packagePath(plan.packagePath);
@@ -3121,7 +3291,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       tasks:[...new Set([...(project.object_packages?.tasks||[]),folder])],
       resources:[...new Set([...(project.object_packages?.resources||[]),folder])]};
     const next=seedAddedProtocols(project, normalizeProject({...project,object_packages,resources:[...project.resources,plan.resource],tasks:[...project.tasks,...plan.tasks],active_task_id:plan.tasks[0].id}));
-    const response=await fetch(`/api/projects/${project.id}`,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(next)});
+    const response=await putProjectExplicit(project.id,JSON.stringify(next));
     const output=await response.json();
     if(!response.ok)throw new Error(typeof output.detail==="string"?output.detail:JSON.stringify(output.detail||"Unable to save API tasks"));
     const saved=normalizeProject(output);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);
@@ -3157,11 +3327,12 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       autosaveTimer.current = null;
     }
     const saving = latestProject.current;
-    const response = await writeProject(saving.id, JSON.stringify(normalizeProject(saving)));
+    const response = await putProjectExplicit(saving.id, JSON.stringify(normalizeProject(saving)));
     const contentType = response.headers.get("content-type") || "";
-    if (!contentType.includes("application/json")) throw new Error("The project API returned HTML instead of project JSON. Verify the local runtime is running on port 8787.");
+    if (!contentType.includes("application/json")) throw new Error(`The project API returned ${contentType || "a non-JSON response"} instead of project JSON (HTTP ${response.status}). Verify the MINA runtime serving ${window.location.origin}/api is running.`);
     const output = await response.json();
-    if (!response.ok) throw new Error(output.detail || "Project save failed");
+    if (!response.ok) throw new Error(typeof output.detail === "string" ? output.detail : String(output.detail?.message || `Project save failed (HTTP ${response.status}).`));
+    setAutosaveError("");
     const normalized = normalizeProject(output);
     const snapshot = JSON.stringify(normalized);
     if (markSaved) savedProjectSnapshot.current = snapshot;
@@ -3285,8 +3456,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       let label = "the Studio workspace";
       if (useFolder) {
         const folder = await writeProjectFolder(saved, location?.format === "folder" ? location.destination : undefined);
-        if (!folder) return false;
+        if (!folder) { setLogs([{ level: "INFO", message: "Project save cancelled." }]); return false; }
         label = folder;
+        // Desktop confirms a remembered folder from an earlier session with a
+        // folder dialog; keep whichever folder the user chose.
+        if (location && typeof location.destination === "string" && location.destination !== folder) {
+          projectSaveLocation.current = { ...location, destination: folder };
+          rememberProjectLocation(saved.id, projectSaveLocation.current);
+        }
         if (!location) {
           projectSaveLocation.current = { format: "folder", destination: folder };
           rememberProjectLocation(saved.id, projectSaveLocation.current);
@@ -3295,8 +3472,14 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         const blob = await fetchProjectFile(location.format);
         const destination = location.destination;
         if (typeof destination === "string") {
+          // Desktop writes directly only to a file chosen through a native
+          // dialog in this session; otherwise it asks to confirm the location.
           const path = await window.minaDesktop?.saveFile({ path: destination, filename: location.filename, bytes: new Uint8Array(await blob.arrayBuffer()) });
-          if (!path) throw new Error("Could not save to the original project file.");
+          if (!path) { setLogs([{ level: "INFO", message: "Project save cancelled." }]); return false; }
+          if (path !== destination) {
+            projectSaveLocation.current = { ...location, destination: path };
+            rememberProjectLocation(saved.id, projectSaveLocation.current);
+          }
           label = path;
         } else {
           const writable = await destination.createWritable();
@@ -3379,7 +3562,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const { outputPath, format: requestedFormat } = settings;
       const selectedFormat = savedArchiveFormat(requestedFormat).id;
       const next = deploymentProject(settings, selectedFormat);
-      const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
+      const saved = await putProjectExplicit(project.id, JSON.stringify(next));
       if (!saved.ok) { const detail = await saved.json().catch(() => ({})); throw new Error(detail.detail || `Unable to save packaging configuration (HTTP ${saved.status}).`); }
       setProject(normalizeProject(await saved.json()));
       const selectedEnvironments = settings.environments?.length ? settings.environments : [settings.environment || project.active_environment];
@@ -3410,7 +3593,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const { credential, controlPlaneUrl, caCertificatePath, format: requestedFormat } = settings;
       const selectedFormat = savedArchiveFormat(requestedFormat).id;
       const next = deploymentProject(settings, selectedFormat);
-      const saved = await fetch(`/api/projects/${project.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(next) });
+      const saved = await putProjectExplicit(project.id, JSON.stringify(next));
       if (!saved.ok) throw new Error("Unable to save packaging configuration.");
       setProject(normalizeProject(await saved.json()));
       const response = await fetch(`/api/projects/${project.id}/package/deploy`, {
@@ -3757,16 +3940,33 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       const data = new FormData();
       data.append("file", file);
       workspace.ids().forEach(id => data.append("open_project_ids", id));
-      const r = await fetch("/api/projects/import", {
+      let r = await fetch("/api/projects/import", {
           method: "POST",
           body: data,
         });
       const contentType = r.headers.get("content-type") || "";
       if (!contentType.includes("application/json")) { setLogs([{ level: "ERROR", message: "Import failed because the runtime returned HTML instead of project JSON." }]); return; }
-      const out = await r.json();
+      let out = await r.json();
       if (r.status === 409 && out.detail?.code === "project_open" && workspace.focusOpen(out.detail.projectId))
         return { id: out.detail.projectId };
+      if (r.status === 409 && out.detail?.code === "project_id_conflict") {
+        setLogs([{ level: "ERROR", message: String(out.detail.message || "The imported project ID conflicts with an existing project.") }]);
+        return null;
+      }
+      if (r.status === 409 && out.detail?.code === "project_exists") {
+        const existing = String(out.detail.projectId || out.detail.importedProjectId || "");
+        const choice = await askChoice("Replace existing project?",
+          `${out.detail.message || `A project with ID ${existing} already exists in the Studio workspace.`}\n\n` +
+          `Replacing it overwrites the stored project "${existing}" with ${file.name}. Studio first saves a backup of the existing project.`,
+          [{ id: "overwrite", label: "Replace project", primary: true }]);
+        if (choice !== "overwrite") { setLogs([{ level: "INFO", message: `Import of ${file.name} cancelled; project ${existing} was not changed.` }]); return null; }
+        data.set("overwrite", "true");
+        r = await fetch("/api/projects/import", { method: "POST", body: data });
+        out = await r.json().catch(() => ({ detail: `Project import failed (HTTP ${r.status}).` }));
+      }
       if (r.ok) {
+        rememberProjectRevision(out.id, r);
+        const backup = r.headers.get("X-MINA-Project-Backup");
         const normalized = seedAddedProtocols(undefined, normalizeProject(out));
         const format = r.headers.get("X-MINA-Project-Source");
         const location = destination && (format === "package" || format === "json") ? { format, destination, filename: file.name } as const : undefined;
@@ -3776,9 +3976,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           localStorage.removeItem(`mina-project-path:${normalized.id}`);
         }
         workspace.open({ project: normalized, saved: true, location, mypyUnitSuite,
-          message: String(out.id).startsWith("bw-") ? String(out.description || "") : `Imported complete project ${out.name}.` });
+          message: (String(out.id).startsWith("bw-") ? String(out.description || "") : `Imported complete project ${out.name}.`) +
+            (backup ? ` The previous version was backed up as ${backup}.` : "") });
         return out;
-      } else setLogs([{ level: "ERROR", message: out.detail }]);
+      } else setLogs([{ level: "ERROR", message: typeof out.detail === "string" ? out.detail : String(out.detail?.message || `Project import failed (HTTP ${r.status}).`) }]);
       return null;
     } catch (error: any) {
       setLogs([{ level: "ERROR", message: error?.message || "Project import failed" }]);
@@ -3794,7 +3995,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         if (selectedFile.kind === "folder" && selectedFile.project) {
           const projectValue = selectedFile.project as any;
           if (workspace.focusOpen(projectValue.id)) return;
-          const response = await fetch(`/api/projects/${projectValue.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(projectValue) });
+          const response = await putProjectExplicit(projectValue.id, JSON.stringify(projectValue), { serialized: false, allowReload: false });
           const imported = await response.json();
           if (!response.ok) { setLogs([{ level: "ERROR", message: imported.detail || "Unable to open project folder" }]); return; }
           const location = { format: "folder", destination: selectedFile.path } as const;
@@ -3804,7 +4005,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           return;
         }
         if (!selectedFile.bytes) return;
-        await importProject(new File([new Uint8Array(selectedFile.bytes)], selectedFile.name), selectedFile.path);
+        // Electron sends a Uint8Array view; older builds sent a number array.
+        const bytes = selectedFile.bytes instanceof Uint8Array ? selectedFile.bytes : new Uint8Array(selectedFile.bytes);
+        await importProject(new File([bytes as BlobPart], selectedFile.name), selectedFile.path);
         return;
       }
       const picker = (window as any).showOpenFilePicker;
@@ -3832,7 +4035,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       if (!selected?.project) return;
       const projectValue = selected.project as any;
       if (workspace.focusOpen(projectValue.id)) return;
-      const response = await fetch(`/api/projects/${projectValue.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(projectValue) });
+      const response = await putProjectExplicit(projectValue.id, JSON.stringify(projectValue), { serialized: false, allowReload: false });
       const imported = await response.json();
       if (!response.ok) throw new Error(imported.detail || "Unable to open project folder");
       const location = { format: "folder", destination: selected.path } as const;
@@ -3866,6 +4069,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         method: "DELETE",
       });
       if (r.ok) {
+        projectRevisions.delete(project.id.toLowerCase());
         workspace.close(project.id);
       }
     };
@@ -3896,10 +4100,13 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
     lastRuntimeWrite.current = baseline ? {id:project.id,body:baseline} : null;
   };
+  // The workspace keeps these callbacks; they must act on the latest project state.
+  const saveLatest = useLatestCallback(save);
+  const discardLatest = useLatestCallback(discardProject);
   useEffect(() => {
     if (!closed) workspace.update(project.id, { name: project.name, dirty: projectDirty, active: executionActive,
-      isDirty: () => JSON.stringify(latestProject.current) !== savedProjectSnapshot.current, save, discard: discardProject });
-  }, [workspace, closed, project, projectDirty, executionActive]);
+      isDirty: () => JSON.stringify(latestProject.current) !== savedProjectSnapshot.current, save: saveLatest, discard: discardLatest });
+  }, [workspace, closed, project, projectDirty, executionActive, saveLatest, discardLatest]);
   const explorerCopy = (type: string, id?: string) => {
     const value = type === "task" ? project.tasks.find((item) => item.id === id)
       : type === "resource" ? project.resources.find((item) => item.id === id)
@@ -3996,7 +4203,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     if (type === "schema") setProject((current) => ({ ...current, schemas: current.schemas.filter((item) => item.id !== id) }));
     if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties).find(studioEnvironmentEnabled) || "local" : current.active_environment }; });
   };
-  const explorerRefresh = async () => { setWorkStatus("Refreshing project workspace…"); try { const response = await fetch(`/api/projects/${project.id}`); if (response.ok) { setProject(normalizeProject(await response.json())); setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]); } } finally { setWorkStatus(""); } };
+  const explorerRefresh = async () => { setWorkStatus("Refreshing project workspace…"); try { const response = await fetch(`/api/projects/${project.id}`); if (response.ok) { rememberProjectRevision(project.id, response); setProject(normalizeProject(await response.json())); setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]); } } finally { setWorkStatus(""); } };
   const explorerPackagePaths = (category: PackageCategory) => packagePaths(project.object_packages?.[category], project[category]);
   const visiblePackagePaths = (category: PackageCategory) => {
     const paths = packagePaths(project.object_packages?.[category], project[category], false);
@@ -4061,8 +4268,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     setOpen(current => ({...current, ...(category === "tasks" ? {Tasks:true} : category === "schemas" ? {Schemas:true} : {Resources:true, Connections:true})}));
     setObjectPackageDialog(null);
   };
-  useEffect(() => {
-    const projectFileShortcuts = (event: KeyboardEvent) => {
+  const projectFileShortcuts = useLatestCallback((event: KeyboardEvent) => {
       if (closed || visibleStudioElement(".viewport-modal-layer")) return;
       const step = debugState?.status === "paused" && debugShortcut(event);
       if (step && !eventBelongsToEditableControl(event)) {
@@ -4085,11 +4291,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       event.preventDefault();
       if (event.shiftKey) void exportProject();
       else void save();
-    };
+  });
+  useEffect(() => {
     window.addEventListener("keydown", projectFileShortcuts);
     return () => window.removeEventListener("keydown", projectFileShortcuts);
-  }, [project, closed, editorOpen, executionActive, breakpointRules, debugWatches, pauseOnDebugError,
-    debugState?.status, debugState?.sessionId, debugState?.callStack?.length, openTaskIds]);
+  }, [projectFileShortcuts]);
   const openExecutionMonitor = () => { setExecutionPanelOpen(true); setMonitorMode("normal"); };
   const executionConsole = executionPanelOpen ? <ExecutionDock mode={monitorMode}>
         <div className="pane-title"><span>EXECUTION / DEBUG</span><span className="monitor-actions">
@@ -4223,6 +4429,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       { label: "Timestamp Converter", detail: "Convert offset timestamps and Unix seconds or milliseconds", icon: Clock, action: () => setDeveloperTool("timestamp") },
       { label: "JSON Lines Validator", detail: "Validate JSONL and NDJSON by line and export valid records", icon: ShieldCheck, action: () => setDeveloperTool("json-lines") },
       { label: "Password Encryption", detail: "Encrypt passwords or decrypt values saved by this Studio runtime", icon: Shield, action: () => setDeveloperTool("password") },
+      { label: "Developer Toolkit", detail: "Decode JWTs, encode text, hash, convert times, explain cron, convert JSON/XML/YAML, infer schemas, test regex, and diff payloads locally", icon: Wrench, action: () => setDeveloperTool("toolkit") },
   ].sort((left, right) => left.label.localeCompare(right.label, "en"));
   const menuToolCommands: StudioCommand[] = [
       { label: "TCP Port Check", detail: "Check whether a hostname or IP address accepts a TCP connection on a port", icon: Cable, action: () => setDeveloperTool("tcp-port") },
@@ -4363,6 +4570,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onTryTool={openToolExample}
       />
       {developerTool && <DeveloperToolDialogs key={developerTool.tool} {...developerTool} onClose={closeDeveloperTool} onDownload={browserDownload}/>}
+      {studioChoiceDialog}
       {homeBuildOpen && <HomeProjectBuildDialog onClose={() => setHomeBuildOpen(false)} onDownload={browserDownload}
         onJiraApply={change => { applyJiraStory(change); setHomeBuildOpen(false); }}
         onCreate={(draft, source) => {
@@ -5203,6 +5411,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         close={draft => {setMypyUnitDraft(draft); setMypyUnitOpen(false);}} run={async (suite, options) => {
         const current = latestProject.current;
         const saved = await writeProject(current.id, JSON.stringify(current), true);
+        if (await projectRevisionConflict(saved) !== null) throw new Error('The project was changed elsewhere. Save it to reload or overwrite the stored version, then run the suite again.');
         if (!saved.ok) throw new Error('Unable to synchronize the project with the runtime');
         const response = await fetch(`/api/projects/${encodeURIComponent(current.id)}/mypyunit`, {
           method: 'POST', headers: {'content-type': 'application/json'},
@@ -5249,10 +5458,15 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         live={debugState?.sessionId === traceSessionId && !["completed", "failed", "stopped"].includes(debugState.status)}
         tasks={project.tasks} initialTab={debugTraceTab} onClose={() => setDebugTraceTab(null)} onInspect={inspectDebugActivity}/>}
       {developerTool && <DeveloperToolDialogs key={developerTool.tool} {...developerTool} onClose={closeDeveloperTool} onDownload={browserDownload}/>}
+      {studioChoiceDialog}
       <footer className="studio-status-bar">
         <span className="status-product"><Workflow/> MINA Studio</span>
         <span className="status-context">{project.name}{editorOpen ? ` · ${task.name}` : ""}</span>
         <span className="status-spacer"/>
+        {autosaveError && <button type="button" className="sample-mapping-warning-button" role="alert"
+          title={`Autosave failed: ${autosaveError}. Click to retry.`}
+          onClick={() => { void persistProject(false).catch((error: any) => { if (error?.name !== "AbortError") setAutosaveError(error?.message || "Project save failed"); }); }}>
+          <AlertTriangle aria-hidden="true"/> Autosave failed · Retry</button>}
         {currentSampleWarnings && <button type="button" className="sample-mapping-warning-button" onClick={() => setSampleWarnings({ ...currentSampleWarnings, open: true })}><AlertTriangle aria-hidden="true"/> Sample mapping warnings</button>}
         <span className="status-environment">{project.active_environment.toUpperCase()}</span>
         <RuntimeStatus work={designerWork} projectId={project.id} watching={executionActive} debugStatus={debugState?.status} debugActivities={debugActivityNames}/>
@@ -5556,7 +5770,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         onImport={importProject}
         onTryTool={openToolExample}
       />}
-      {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={(updated,warnings)=>{const saved=normalizeProject(updated);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);setLogs([{level:"INFO",message:"API contract updated. Start an API task to host the updated routes."},...(warnings||[]).map(message=>({level:"WARN",message}))]);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
+      {apiBlueprintOpen && <ApiBlueprint resources={project.resources} tasks={project.tasks} packages={explorerPackagePaths("tasks")} projectId={project.id} onPrepareUpdate={persistProject} onUpdated={(updated,warnings,revision)=>{const saved=normalizeProject(updated);if(revision)projectRevisions.set(String(saved.id).toLowerCase(),revision);savedProjectSnapshot.current=JSON.stringify(saved);lastRuntimeWrite.current={id:saved.id,body:JSON.stringify(saved)};setProject(saved);setLogs([{level:"INFO",message:"API contract updated. Start an API task to host the updated routes."},...(warnings||[]).map(message=>({level:"WARN",message}))]);}} onClose={() => setApiBlueprintOpen(false)} onApply={applyApiBlueprint} onHost={hostApiBlueprint}/>}
       {jiraStoryOpen && <JiraStoryDialog project={project} preferredTransition={selectedEdge || undefined} onClose={() => setJiraStoryOpen(false)} onApply={applyJiraStory} onDownload={browserDownload}
         renderProjectBuilder={(seed, back) => <ModalLayer>
           <div className="runtime-modal home-project-build" role="dialog" aria-modal="true" aria-label="Build Jira project"
@@ -5599,7 +5813,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setSampleWarnings({ ...currentSampleWarnings, open: false });
           if (issue.taskId && issue.target?.kind === "input") openInputMapping(issue.taskId, issue.activityId, issue.target.field);
         }}/>}
-      {catchAIOpen && <CatchAIDialog key={`${project.id}:${task.id}:${catchAIOpen}:${possibleTaskExceptions(task,project.tasks,project.schemas || []).join("|")}`} logs={executionLogEntries} tasks={project.tasks} task={task} schemas={project.schemas} handled={handledExceptions()} options={possibleTaskExceptions(task,project.tasks,project.schemas || [])} onClose={() => setCatchAIOpen(null)} onApply={(types: string[]) => { createExceptionHandlers(catchAIOpen, types); setCatchAIOpen(null); }}/>}
+      {catchAIOpen && <CatchAIDialog key={`${project.id}:${task.id}:${catchAIOpen}:${catchAIOptions.join("|")}`} logs={executionLogEntries} tasks={project.tasks} task={task} schemas={project.schemas || []} handled={catchAIHandled} options={catchAIOptions} onClose={() => setCatchAIOpen(null)} onApply={(types: string[]) => { createExceptionHandlers(catchAIOpen, types); setCatchAIOpen(null); }}/>}
       {openSourceOpen && <OpenProjectSourceDialog onClose={() => setOpenSourceOpen(false)} onFile={(type: any) => { setOpenSourceOpen(false); void importFromFileSystem(type); }} onFolder={() => { setOpenSourceOpen(false); void importProjectFolder(); }}/>}
       {exportSourceOpen && <OpenProjectSourceDialog title="Export MINA project" actionLabel="Export" onClose={() => setExportSourceOpen(false)} onFile={(type: any) => { setExportSourceOpen(false); exportGenericProject(type); }} onFolder={() => { setExportSourceOpen(false); exportGenericProject("folder"); }} exportMode/>}
       {createName === "project" && <RenameApplication creating name="New-Integration-Application"
@@ -5939,7 +6153,8 @@ function CatchAIDialog({ options, tasks, task, schemas, handled, logs, onClose, 
   const available = visible.filter(type => !handled.has(type));
   const toggle = (value: string) => setSelected(current => current.includes(value) ? current.filter(item => item !== value) : [...current, value]);
   return <ModalLayer className="modal-backdrop">
-    <div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title">
+    <div className="runtime-modal catch-ai-dialog" role="dialog" aria-modal="true" aria-labelledby="build-catch-title"
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
       <header><span><ShieldAlert/><b id="build-catch-title">Build Catch · Select exceptions</b></span><button aria-label="Close Build Catch" onClick={onClose}>×</button></header>
       <main>
         <p>Current task fault logs rank first, followed by activity type, retry settings and affected activities. Select types to add Catch → Throw routes.</p>
@@ -5949,6 +6164,7 @@ function CatchAIDialog({ options, tasks, task, schemas, handled, logs, onClose, 
           return <label key={value} className={selected.includes(value) ? 'selected' : ''} title={sites.join('\n')}>
             <input type="checkbox" disabled={handled.has(value)} checked={handled.has(value) || selected.includes(value)} onChange={() => toggle(value)}/>
             <ShieldAlert/><span><b>{value}</b>{observed.has(value) && <small>{observed.get(value)} matching log entries</small>}<small>{handled.has(value) ? 'Already handled' :
+              value === GENERAL_FAULT ? 'Any other fault · adds a Catch All that rethrows it' :
               sites.length ? sites.slice(0, 2).join(', ') + (sites.length > 2 ? ` +${sites.length - 2} more` : '') : 'General runtime fault'}</small></span>
           </label>;
         })}</div>
@@ -5963,6 +6179,17 @@ function CatchAIDialog({ options, tasks, task, schemas, handled, logs, onClose, 
       </footer>
     </div>
   </ModalLayer>;
+}
+/**
+ * Generated designs can be several megabytes of JSON (test suites, schemas). Serialize
+ * only while the section is open, once per value, instead of on every dialog render.
+ */
+function LazyJsonDetails({ summary, value }: { summary: string; value: unknown }) {
+  const [open, setOpen] = useState(false);
+  const text = useMemo(() => open ? JSON.stringify(value, null, 2) : "", [open, value]);
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{summary}</summary>{open && <pre>{text}</pre>}
+  </details>;
 }
 type AISampleOutput = { format: string; output: string; truncated: boolean };
 const aiRuleOutcomeLabels = { accepted: "Accepted", filtered: "Filtered", "validation-failed": "Validation failed" } as const;
@@ -6308,6 +6535,11 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   const [status, setStatus] = useState<{ provider: string; model?: string;
     activities?: {label: string; kind: string; eligibility: string}[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [developer, setDeveloper] = useState(false);
+  const [developerBusy, setDeveloperBusy] = useState(false);
+  // Understanding-first build ("Explain my understanding") and the examples gallery, loaded on demand.
+  const [explain, setExplain] = useState(false);
+  const [gallery, setGallery] = useState(false);
   const [error, setError] = useState("");
   const [designFiles, setDesignFiles] = useState<File[]>([]);
   const [sourceSchema, setSourceSchema] = useState("");
@@ -6349,8 +6581,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
           method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
           body: JSON.stringify({ project_id: contextProjectId, design_assets: designAssets }),
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Could not inspect design files.");
+        const result = await readJsonBody(response);
+        if (!response.ok || !result) throw new Error(aiRequestError(response.status, result, "Could not inspect design files."));
         if (!controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: result });
       } catch (failure) {
         if (!controller.signal.aborted) setInspection({ files: designFiles, projectId: project.id, assets: {},
@@ -6382,6 +6614,14 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       if (!controller.signal.aborted) setBusy(false);
     }
   };
+  const designFileRoles = (fromWorkbook: boolean) => sourceSchema || hasWorkbooks ? {
+    infer_workbook_contracts: fromWorkbook,
+    source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
+    source_root: sourceRoot || undefined, target_root: targetRoot || undefined,
+    mapping_workbooks: hasWorkbooks ? designFiles.filter(file => mappingWorkbooks.includes(file.name)).map(file => file.name) : undefined,
+    mapping_worksheets: Object.fromEntries(Object.entries(mappingWorksheets)
+      .filter(([name, sheet]) => sheet && mappingWorkbooks.includes(name))),
+  } : undefined;
   const generate = async (fromWorkbook = false) => {
     if (newProject && !name) return;
     if (!sourceSchema && targetSchema) {
@@ -6427,21 +6667,14 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
       const inputs = { database_tables, scope: scope === "task" ? "task" : "project", project_id: contextProjectId, design_assets: designAssets,
           ...(!jiraSeed && {router_framework: true}),
           current_task: scope === "task" ? currentTask : undefined, samples,
-          design_file_roles: sourceSchema || hasWorkbooks ? {
-            infer_workbook_contracts: fromWorkbook,
-            source_schema: sourceSchema || undefined, target_schema: targetSchema || undefined,
-            source_root: sourceRoot || undefined, target_root: targetRoot || undefined,
-            mapping_workbooks: hasWorkbooks ? designFiles.filter(file => mappingWorkbooks.includes(file.name)).map(file => file.name) : undefined,
-            mapping_worksheets: Object.fromEntries(Object.entries(mappingWorksheets)
-              .filter(([name, sheet]) => sheet && mappingWorkbooks.includes(name))),
-          } : undefined };
+          design_file_roles: designFileRoles(fromWorkbook) };
       const response = await fetch(jiraSeed ? "/api/ai/jira/design" : "/api/ai/generate", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
         body: JSON.stringify(jiraSeed ? { ...inputs, story: requirement.trim(), name, issue_key: jiraSeed.issueKey }
           : { ...inputs, requirement: requirement.trim() || (fromWorkbook ? "Transform the source document into the target document." : "") }),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "AI Build could not generate a design.");
+      const result = await readJsonBody(response);
+      if (!response.ok || !result) throw new Error(aiRequestError(response.status, result, "AI Build could not generate a design."));
       if (!result.project?.tasks?.length) throw new Error(result.summary || "The requirements did not produce a design.");
       const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
       if (database_tables) output.selectedDatabase = database;
@@ -6453,6 +6686,13 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
+  };
+  // Cancel an in-flight generation without closing the dialog or losing the inputs.
+  const stopGenerating = () => {
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setError("Generation stopped. Your requirement and files are unchanged.");
   };
   const changeScope = (value: AIProjectDraft["scope"]) => {
     setScope(value);
@@ -6569,6 +6809,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <button type="button" disabled={busy || !!designFiles.length || !!sampleFiles.length} aria-pressed={scope === "task"} onClick={() => changeScope("task")}><Activity/> Replace Task</button>
             <button type="button" disabled={busy} aria-pressed={scope === "project"} onClick={() => changeScope("project")}><Package/> Replace Project</button></>}
             {onReviewFlow && <button type="button" disabled={busy} onClick={() => onReviewFlow(requirement)}>Review or Extend Flow</button>}
+            {!jiraSeed && <button type="button" className="ai-developer-toggle" disabled={busy || developerBusy} aria-pressed={developer}
+              onClick={() => { setDeveloper(!developer); setPreview(null); setError(""); }}>
+              <WandSparkles/> {newProject ? "Autonomous developer" : "Improve this project"}</button>}
             <small>{provider === "openai" ? ("Model-assisted" + (status?.model ? ` · ${status.model}` : "")) :
               provider === "local-blueprint" ? "Local blueprint · recognizes named activities and common flow patterns" :
               provider === "unavailable" ? "Builder status unavailable" : "Checking builder status…"}</small>
@@ -6579,10 +6822,18 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             </select>
           </label>}
           <label>Describe the integration requirement
-            <textarea autoFocus={!newProject} disabled={busy} maxLength={20000} value={requirement}
+            <textarea autoFocus={!newProject} disabled={busy || developerBusy} maxLength={20000} value={requirement}
               onChange={event => { setRequirement(event.target.value); setPreview(null); setError(""); }}
               placeholder="Host POST /orders using a REST receiver, parse JSON, log, and send an HTTP response."/>
           </label>
+          {!jiraSeed && scope !== "task" && <div className="ai-assist-actions">
+            <button type="button" disabled={busy || developerBusy} aria-pressed={explain}
+              onClick={() => { setExplain(!explain); setDeveloper(false); setPreview(null); setError(""); }}>Explain my understanding</button>
+            <button type="button" disabled={busy || developerBusy} onClick={() => setGallery(true)}>Requirement examples</button>
+          </div>}
+          {gallery && <AIRequirementGallery onClose={() => setGallery(false)} onUse={(text: string) => {
+            setRequirement(text); setPreview(null); setError(""); setGallery(false);
+          }}/>}
           <details>
             <summary>Plan variables, lookups and authenticated HTTPS calls</summary>
             <p>Describe each step on its own line. Use Main for task variables, job scope for values shared between tasks and application scope only for values shared across jobs.</p>
@@ -6832,14 +7083,36 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <p>Generate JSON schemas from Source, Target and Transformation Rule. Use <code>items[].qty</code> for repeats. Add Source Type, Target Type, Sample Input and Sample Output for automatic checks.</p>
             <small>Describe the transports above or leave the prompt empty for a reusable transformation. Review the generated design before applying.</small>
           </div>}
-          <button className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={() => generate()}>
+          {!developer && <button className="generate-ai-design" disabled={busy || (newProject && !name) || requirement.trim().length < 10} onClick={() => generate()}>
             <WandSparkles/> {busy ? "Generating…" : "Generate design preview"}
-          </button>
+          </button>}
+          {busy && <button type="button" className="stop-ai-design" onClick={stopGenerating}>Stop generating</button>}
           {(error || generated && !preview) && <p className="ai-builder-error" role="alert">
             {error || "The project changed after generation. Generate a new preview before applying."}
           </p>}</>}
         </section>
-        {!templateMode && <section className="ai-preview" aria-live="polite">
+        {!templateMode && developer && <section className="ai-preview" aria-live="polite">
+          <AIDeveloperPanel mode={newProject ? "new" : scope} requirement={requirement} project={project}
+            projectId={contextProjectId} taskId={currentTask.id} disabled={newProject && !name} onBusyChange={setDeveloperBusy}
+            collectInputs={async () => ({ design_assets: await readAIDesignFiles(designFiles), design_file_roles: designFileRoles(false) })}
+            onApply={(proposal, mode) => {
+              const output = proposal as AIProposal;
+              const draft = prepare(newProject ? { ...output, project: { ...output.project, name } } : output,
+                mode === "new" ? "project" : mode, destination);
+              if (newProject) draft.project.name = name;
+              onApply(draft);
+            }}/>
+        </section>}
+        {!templateMode && !developer && <section className="ai-preview" aria-live="polite">
+          {explain && !jiraSeed && scope !== "task" && <React.Suspense fallback={<p role="status">Opening the interpretation…</p>}>
+            <AIUnderstandingPanel requirement={requirement} projectId={contextProjectId} disabled={busy || (newProject && !name)}
+              onBusyChange={setDeveloperBusy} onBuilt={(result: AIProposal) => {
+                const output: AIProposal = newProject ? { ...result, project: { ...result.project, name } } : result;
+                const draft = prepare(output, scope, destination);
+                if (newProject) draft.project.name = name;
+                setPreview({ proposal: output, draft, base: project });
+              }}/>
+          </React.Suspense>}
           {preview ? <>
             <header><span><b>Design preview</b><small>{preview.proposal.summary}</small></span></header>
             {preview.proposal.verification && <details open>
@@ -6926,9 +7199,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               <ul>{issues.slice(0, 15).map(issue => <li key={issue.id}>{issue.message} {issue.remedy}</li>)}</ul>
               {issues.length > 15 && <p>Use Studio validation to see the remaining findings after applying the draft.</p>}
             </details>}
-            <details><summary>Review generated task JSON</summary><pre>{JSON.stringify(preview.draft.tasks, null, 2)}</pre></details>
-            <details><summary>Review generated project JSON</summary><pre>{JSON.stringify(preview.proposal.project, null, 2)}</pre></details>
-          </> : <div className="ai-preview-empty"><WandSparkles/><b>{busy ? "Generating the design…" : "Your design preview appears here"}</b></div>}
+            <LazyJsonDetails summary="Review generated task JSON" value={preview.draft.tasks}/>
+            <LazyJsonDetails summary="Review generated project JSON" value={preview.proposal.project}/>
+          </> : !explain && <div className="ai-preview-empty"><WandSparkles/><b>{busy ? "Generating the design…" : "Your design preview appears here"}</b></div>}
         </section>}
       </main>
       <footer>
@@ -6937,7 +7210,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
         <button onClick={onClose}>Cancel</button>
         {templateMode
           ? <button className="primary" disabled={!name || !templateStarter || busy} onClick={() => void loadTemplate()}>{busy ? "Loading template…" : "Create project"}</button>
-          : <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures}
+          : !developer && <button className="primary" disabled={!preview || busy || sampleFailures > 0 || generatedFailures}
               onClick={() => preview && onApply(preview.draft)}>{newProject ? "Create project" : "Apply draft"}</button>}
       </footer>
     </div>;
@@ -7705,6 +7978,9 @@ function Context({
     sap: { label: "SAP ECC Connection", description: "RFC, BAPI and IDoc metadata" },
     sap_tid: { label: "SAP TID Manager", description: "Transactional RFC state" },
     trading_partner: { label: "Trading Partner", description: "AS2 identity, certificates, and EDI rules" },
+    smtp: { label: "SMTP Connection", description: "Outgoing email over SMTPS or STARTTLS" },
+    imap: { label: "IMAP Connection", description: "Mailbox reading over IMAP with TLS" },
+    ldap: { label: "LDAP Connection", description: "LDAP or Active Directory over LDAPS or StartTLS" },
   };
     if (menu.type === "canvas")
     return (
@@ -7813,6 +8089,9 @@ function Context({
               "sap",
               "sap_tid",
               "trading_partner",
+              "smtp",
+              "imap",
+              "ldap",
             ] as const
           ).map((t) => (
             <button
@@ -7945,13 +8224,45 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "rejectInvalidEdiWithMdn", label: "Return signed MDN for invalid inbound EDI", options: ["false", "true"], help: "After the partner signature has been verified, returns status rejected and a receipt instead of a validation fault. Route rejected deliveries directly to the HTTP response and async callback path." },
     { key: "encryptOutbound", label: "Encrypt outbound EDI", options: ["true", "false"], help: "Encrypt signed messages with the pinned partner certificate." },
     { key: "requireEncryption", label: "Require inbound encryption", options: ["true", "false"], help: "Reject signed-only inbound AS2 unless the trading agreement permits it." },
-    { key: "ediFormat", label: "EDI interchange format", options: ["x12", "edifact"], help: "Leave empty to accept either supported interchange syntax." },
+    { key: "ediFormat", label: "EDI interchange format", options: ["", "x12", "edifact"], help: "Leave empty to accept either supported interchange syntax." },
     { key: "as2PayloadMediaType", label: "Non-EDI payload media type", help: "Set the agreed type, for example application/xml, application/json or application/octet-stream. Leave blank for validated X12 and EDIFACT." },
     { key: "localEdiId", label: "Local EDI interchange ID", help: "Optional. Validate the local sender or recipient ID on the interchange envelope." },
     { key: "partnerEdiId", label: "Partner EDI interchange ID", help: "Optional. Validate the corresponding partner ID on the interchange envelope." },
     { key: "allowedTransactionTypes", label: "Allowed EDI transaction types", help: "Comma-separated transaction codes such as 850 or ORDERS." },
     { key: "transactionRules", label: "Partner EDI rules (JSON)", help: "Optional transaction rules keyed by transaction type. Each can declare requiredSegments and requiredElements." },
     { key: "timeoutSeconds", label: "AS2 HTTP timeout (seconds)", help: "The phase timeout for AS2 Send, from 1 to 120 seconds." },
+  ],
+  smtp: [
+    { key: "host", label: "SMTP host", help: "Mail server host name, for example smtp.example.com." },
+    { key: "security", label: "Security", options: ["starttls", "ssl", "none"], help: "starttls upgrades port 587, ssl is implicit TLS on port 465. none is only for local relays and refuses credentials." },
+    { key: "port", label: "Port", help: "Blank uses 587 for starttls, 465 for ssl and 25 for none." },
+    { key: "username", label: "Username", help: "Optional SMTP AUTH user name." },
+    { key: "password", label: "Password", password: true, help: "Bind a protected environment property. Never shown in outputs or logs." },
+    { key: "fromAddress", label: "Default sender address", help: "Used when Send Email has no From address." },
+    { key: "verifyTls", label: "Verify server certificate", options: ["true", "false"], help: "Keep true in production. false accepts any certificate and host name." },
+    { key: "caFile", label: "CA bundle (PEM)", help: "Optional extra trust roots for a private mail server certificate." },
+    { key: "timeoutSeconds", label: "Timeout (seconds)", help: "Connection and command timeout. Defaults to 30." },
+    { key: "localHostname", label: "EHLO host name", help: "Optional name announced in EHLO. Defaults to this machine's host name." },
+  ],
+  imap: [
+    { key: "host", label: "IMAP host", help: "Mail server host name, for example imap.example.com." },
+    { key: "security", label: "Security", options: ["ssl", "starttls"], help: "ssl is implicit TLS on port 993. starttls upgrades port 143." },
+    { key: "port", label: "Port", help: "Blank uses 993 for ssl and 143 for starttls." },
+    { key: "username", label: "Username", help: "Mailbox user name." },
+    { key: "password", label: "Password", password: true, help: "Bind a protected environment property. Never shown in outputs or logs." },
+    { key: "verifyTls", label: "Verify server certificate", options: ["true", "false"], help: "Keep true in production. false accepts any certificate and host name." },
+    { key: "caFile", label: "CA bundle (PEM)", help: "Optional extra trust roots for a private mail server certificate." },
+    { key: "timeoutSeconds", label: "Timeout (seconds)", help: "Connection and command timeout. Defaults to 30." },
+  ],
+  ldap: [
+    { key: "url", label: "Directory URL", help: "ldaps://dc1.example.com:636, or ldap://dc1.example.com:389 with StartTLS." },
+    { key: "startTls", label: "Use StartTLS for ldap://", options: ["true", "false"], help: "Required for ldap:// URLs. Plaintext binds are refused." },
+    { key: "bindDn", label: "Bind DN or user", help: "Service account DN, or user@domain for Active Directory. Blank binds anonymously." },
+    { key: "bindPassword", label: "Bind password", password: true, help: "Bind a protected environment property. Never shown in outputs or logs." },
+    { key: "baseDn", label: "Default base DN", help: "Used when LDAP Search has no base DN, for example dc=example,dc=com." },
+    { key: "verifyTls", label: "Verify server certificate", options: ["true", "false"], help: "Keep true in production. false accepts any certificate." },
+    { key: "caFile", label: "CA bundle (PEM)", help: "Optional trust roots for an internal directory CA." },
+    { key: "timeoutSeconds", label: "Timeout (seconds)", help: "Connection and operation timeout. Defaults to 10." },
   ],
   jdbc: [
     { key: "driver", label: "Database", options: ["sqlite", "postgresql", "mysql", "mariadb", "sqlserver", "oracle", "db2", "snowflake", "databricks"] },
@@ -7969,6 +8280,7 @@ const connectionFieldSets: Record<string, any[]> = {
     { key: "trustServerCertificate", label: "Trust SQL Server certificate", options: ["false", "true"], when: (config: any) => ["sqlserver", "mssql"].includes(config.driver) },
     { key: "serviceName", label: "Oracle service name", when: (config: any) => config.driver === "oracle" },
     { key: "sid", label: "Oracle SID (when service name is not used)", when: (config: any) => config.driver === "oracle" },
+    { key: "sslMode", label: "MySQL/MariaDB TLS mode (blank = PREFERRED, or VERIFY_IDENTITY with a CA file)", options: ["", "DISABLED", "PREFERRED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"], when: (config: any) => ["mysql", "mariadb"].includes(config.driver) },
     { key: "sslCaFile", label: "MySQL/MariaDB CA certificate file", when: (config: any) => ["mysql", "mariadb"].includes(config.driver) },
     { key: "readTimeoutSeconds", label: "MySQL/MariaDB read timeout (seconds)", when: (config: any) => ["mysql", "mariadb"].includes(config.driver) },
     { key: "writeTimeoutSeconds", label: "MySQL/MariaDB write timeout (seconds)", when: (config: any) => ["mysql", "mariadb"].includes(config.driver) },
@@ -8297,6 +8609,9 @@ function connectionDefaults(type: string) {
   if (type === "sap") Object.assign(values, { mode: "external", release: "current", connectionType: "dedicated", maximumConnections: 8, outboundWorkerCount: 2, poolCapacity: 1, peakLimit: 1, connectionExpirationMilliseconds: 600000, outboundPoolIdleSeconds: 1800, maximumOutboundPools: 16, maxPendingEvents: 16, jvmInitialHeapMb: 64, jvmMaximumHeapMb: 512, ackTimeoutSeconds: 300 });
   if (type === "sap_tid") Object.assign(values, { mode: "active", storageFile: "data/sap-tids.properties" });
   if (type === "trading_partner") Object.assign(values, { encryptOutbound: "true", requireEncryption: "true", timeoutSeconds: 30, receiptMode: "synchronous", reconciliationBackend: "sqlite", reconciliationLeaseSeconds: 300 });
+  if (type === "smtp") Object.assign(values, { security: "starttls", verifyTls: "true", timeoutSeconds: 30 });
+  if (type === "imap") Object.assign(values, { security: "ssl", verifyTls: "true", timeoutSeconds: 30 });
+  if (type === "ldap") Object.assign(values, { startTls: "true", verifyTls: "true", timeoutSeconds: 10 });
   if (type === "jdbc") Object.assign(values, { driver: "postgresql", connectionMode: "python", authentication: "SQL Server Authentication", encrypt: "true", trustServerCertificate: "false" });
   if (type === "ems") Object.assign(values, { connectionFactoryType: "Direct", connectionTimeoutSeconds: 30 });
   if (type === "jms") Object.assign(values, { connectionFactoryType: "Direct", connectionTimeoutSeconds: 30 });
@@ -8880,6 +9195,7 @@ function SavedProjects({ open, focusOpen, onClose }: {
       const response = await fetch(`/api/projects/${encodeURIComponent(id)}`, { signal: requests.signal });
       if (!response.ok) throw new Error("Could not open the saved project.");
       const project = normalizeProject(await response.json());
+      rememberProjectRevision(project.id, response);
       open({ project, saved: true, location: rememberedProjectLocation(project.id) ?? undefined });
     } catch (failure) { if (!requests.signal.aborted) setError(String(failure)); }
     finally { if (!requests.signal.aborted) setBusy(false); }

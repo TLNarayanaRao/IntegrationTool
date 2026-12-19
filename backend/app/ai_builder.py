@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json, os, re
 from typing import Any, get_args
+from urllib.parse import urlsplit
 import httpx
 from .ai_activity_catalog import (
     ALIASES, HTTP_ENTRIES, PALETTE, SOURCE_OUTPUTS, definition, eligibility,
@@ -96,7 +97,35 @@ def _http_config(requirement, kind):
 
 def _declared_setting(text, name):
     match = re.search(r'\b' + name + r'\s*[:=]\s*(?:"([^"\r\n]+)"|`([^`\r\n]+)`|([^\s,;]+))', text, re.I)
-    return next((value for value in match.groups() if value), '') if match else ''
+    if not match:
+        return ''
+    quoted, ticked, bare = match.groups()
+    # A bare value at the end of a sentence must not keep the full stop
+    # ("path: /in/orders.csv." names /in/orders.csv). Keep "." and "..".
+    return quoted or ticked or re.sub(r'(?<=[^.])\.$', '', bare or '')
+
+
+_INLINE_SECRET = re.compile(r'\b(?:client[_ ]?secret|password|bearer token|api[- ]?key)\s*[:=]\s*\S', re.I)
+_URL = re.compile(r'\b[a-z][a-z0-9+.-]*://[^\s"\'<>`]+', re.I)
+
+
+def reject_inline_credentials(requirement):
+    """Keep secrets out of generated designs, previews and model requests.
+
+    Fenced examples (SQL, sample documents) are design data and are not scanned
+    for keywords, but every URL is checked for an embedded password.
+    """
+    prose = re.sub(r'```.*?(?:```|\Z)', ' ', requirement, flags=re.S)
+    if _INLINE_SECRET.search(prose):
+        raise ValueError('Leave credentials out of the prompt. Supply password properties after generation.')
+    for match in _URL.finditer(requirement):
+        try:
+            password = urlsplit(match[0]).password
+        except ValueError:
+            continue
+        if password is not None:
+            raise ValueError('Leave credentials out of the prompt. Remove the user name and password from the URL '
+                             'and supply them as connection properties after generation.')
 
 
 def confirmed_delivery_requested(requirement):
@@ -439,7 +468,10 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
     if enrichment_url:
         start = next((i for i, item in enumerate(selected) if item[0] in ('mapper', 'transform', 'native_map')
                       or item[:2] in {('http', 'request'), ('rest', 'invoke'), ('kafka', 'publish'), ('pubsub', 'publish'),
-                                       ('ems', 'queue_sender'), ('jms', 'send_message'), ('file', 'write'), ('ftp', 'put'), ('sftp', 'put')}), len(selected))
+                                       ('ems', 'queue_sender'), ('jms', 'send_message'), ('file', 'write'), ('ftp', 'put'), ('sftp', 'put'),
+                                       ('excel', 'write'), ('basic', 'graphql_invoke')}
+                      # Any other publication (database insert, object store, SOAP, ...) also follows the lookup.
+                      or publication_operation(item[:2])), len(selected))
         selected.insert(start, enrichment)
     if not source_is_story and not selected and not unresolved:
         raise NoBuildActivities('The local builder could not identify any supported activities. Name the trigger and steps, or use a model-assisted runtime.')
@@ -454,7 +486,11 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
         raise ValueError('The local builder supports one trigger per design. Generate each triggered task separately.')
     existing_event = None
     if not source_is_story and scope == 'task' and current_task and not events and 'source' not in unresolved:
-        existing = TaskDefinition.model_validate(current_task)
+        try:
+            existing = TaskDefinition.model_validate(current_task)
+        except ValueError:
+            # The request's task, not the generated design, is malformed.
+            raise ValueError('The current task is not a valid MINA task. Reload the task in Studio and try again.') from None
         existing_event = next((item for item in effective_event_activities(existing.activities, existing.transitions)
                                if item.type != 'start'), None)
         if existing_event:
@@ -482,6 +518,7 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
     sql = re.findall(r'```sql[ \t]*\r?\n(.*?)```', requirement, re.DOTALL | re.IGNORECASE) if not source_is_story else []
     status = re.search(r'\b(?:status(?:\s+code)?|return|respond\s+with|reply\s+with)\s+(?:HTTP\s+)?([2-5]\d\d)\b', plan_text, re.IGNORECASE)
     idoc = re.search(r'\b[A-Z]{3,}[0-9]{2}\b', plan_text)
+    file_path_claimed = False
     for index, (kind, operation, label) in enumerate(selected):
         activity_id = _reference_name(label)
         if any(activity['id'].lower() == activity_id.lower() for activity in activities):
@@ -535,6 +572,17 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
             activity_fields = {
                 'file': ('path', 'destination'), 'excel': ('filePath',), 'amqp': ('queueName',),
             }.get(kind, ())
+            if kind == 'file' and operation not in ('rename', 'copy'):
+                # Destination is only a Rename/Copy setting. A generic "path:"
+                # names one file: never copy the source file onto a writer.
+                activity_fields = ()
+                if 'path' not in config:
+                    value = _declared_setting(plan_text, settings['destination']) if direction == 'target' else ''
+                    if not value and not file_path_claimed:
+                        value = _declared_setting(plan_text, settings['path'])
+                        file_path_claimed = bool(value)
+                    if value:
+                        config['path'] = value
             if kind == 'basic' and operation.startswith('s3_'):
                 activity_fields = ('bucket', 'objectKey', 'queueUrl') if operation == 's3_event' else ('bucket', 'objectKey')
             if kind == 'basic' and operation.startswith('sqs_'):
@@ -652,6 +700,47 @@ def _schema() -> dict[str, Any]:
     resource = {'type':'object','additionalProperties':False,'required':['id','type','name','config'],'properties':{'id':{'type':'string'},'type':{'type':'string','enum':list(get_args(SharedResource.model_fields['type'].annotation))},'name':{'type':'string'},'config':{'type':'object','additionalProperties':True}}}
     return {'type':'object','additionalProperties':False,'required':['summary','project'],'properties':{'summary':{'type':'string'},'project':{'type':'object','additionalProperties':False,'required':['name','description','tasks','resources','schemas','packaging'],'properties':{'name':{'type':'string'},'description':{'type':'string'},'tasks':{'type':'array','items':task},'resources':{'type':'array','items':resource},'schemas':{'type':'array','items':{'type':'object','additionalProperties':False,'required':['id','name','content'],'properties':{'id':{'type':'string'},'name':{'type':'string'},'content':{'type':'string'}}}},'packaging':{'type':'object','additionalProperties':True}}}}}
 
+PROVIDER_URL = 'https://api.openai.com/v1/responses'
+MAX_PROVIDER_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+class ProviderResponseError(httpx.HTTPError):
+    """The model provider answered with a body that is not a Responses API document."""
+
+
+async def _provider_response(client, headers, payload):
+    """Read one bounded Responses API document; provider faults stay provider faults."""
+    async with client.stream('POST', PROVIDER_URL, headers=headers, json=payload) as response:
+        response.raise_for_status()
+        raw = bytearray()
+        async for chunk in response.aiter_bytes():
+            raw += chunk
+            if len(raw) > MAX_PROVIDER_RESPONSE_BYTES:
+                raise ProviderResponseError('The AI provider response exceeded the design size limit.')
+    try:
+        body = json.loads(bytes(raw))
+    except (ValueError, RecursionError):
+        raise ProviderResponseError('The AI provider returned an unreadable response.') from None
+    if not isinstance(body, dict):
+        raise ProviderResponseError('The AI provider returned an unreadable response.')
+    return body
+
+
+def _output_text(body):
+    outputs = body.get('output') or []
+    if not isinstance(outputs, list) or not all(isinstance(item, dict) for item in outputs):
+        raise ProviderResponseError('The AI provider returned an unreadable response.')
+    parts = []
+    for output in outputs:
+        content = output.get('content') or []
+        if not isinstance(content, list):
+            raise ProviderResponseError('The AI provider returned an unreadable response.')
+        for item in content:
+            if isinstance(item, dict) and item.get('type') == 'output_text' and isinstance(item.get('text'), str):
+                parts.append(item['text'])
+    return ''.join(parts)
+
+
 async def generate(
     requirement: str, scope='task', current_task: dict | None = None, *,
     design_context: str = '', source_is_story: bool = False, flow_metadata: dict | None = None,
@@ -704,18 +793,22 @@ async def generate(
     headers = {'authorization': f'Bearer {key}', 'content-type': 'application/json'}
     async with httpx.AsyncClient(timeout=90) as client:
         for attempt in range(2):
-            response = await client.post('https://api.openai.com/v1/responses', headers=headers, json=payload)
-            response.raise_for_status()
-            body = response.json()
-            text = ''.join(item.get('text', '') for output in body.get('output', [])
-                           for item in output.get('content', []) if item.get('type') == 'output_text')
+            body = await _provider_response(client, headers, payload)
+            text = _output_text(body)
             if body.get('status') in ('failed', 'incomplete', 'cancelled') or not text.strip():
                 raise ValueError('The model did not return a complete design. Narrow the requirement and try again.')
             try:
-                proposal = json.loads(text)
+                try:
+                    proposal = json.loads(text)
+                except RecursionError:
+                    raise ValueError('The model returned an invalid design') from None
                 if not isinstance(proposal, dict):
                     raise ValueError('The model returned an invalid design')
-                proposal.update({'provider': 'openai', 'scope': scope})
+                # Only the summary and project come from the model. Review,
+                # verification and planning fields are computed by MINA.
+                summary = proposal.get('summary')
+                proposal = {'summary': summary if isinstance(summary, str) else '', 'project': proposal.get('project'),
+                            'provider': 'openai', 'scope': scope}
                 if source_is_story:
                     for data in proposal['project']['tasks']:
                         TaskDefinition.model_validate(data)

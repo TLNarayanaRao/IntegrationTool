@@ -1,5 +1,7 @@
 """Shared XML, JSON and delimited/fixed data activities for every runtime."""
 import base64, codecs, csv, io, json, re, math, asyncio
+from decimal import Decimal, InvalidOperation
+from .json_exact import dumps_exact, exact_float
 from itertools import islice, takewhile
 import threading
 from functools import lru_cache
@@ -206,7 +208,8 @@ def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, names
         element.set(JSON_KIND, 'array')
         for item in value: element.append(xml_from_value('item', item, badger=badger, namespaces=namespaces, generic=True, nil_for_null=nil_for_null))
     else:
-        element.text = str(value).lower() if isinstance(value, bool) else str(value)
+        element.text = (str(value).lower() if isinstance(value, bool)
+                        else format(value, 'f') if isinstance(value, Decimal) and value.is_finite() else str(value))
     return element
 
 
@@ -219,6 +222,30 @@ def render_xsd_value(shape, value, *, pretty=False, default_namespace=False, nil
     return etree.tostring(element, encoding='unicode', pretty_print=pretty).rstrip('\n')
 
 
+_INTEGER_TEXT = re.compile(r'\s*[+-]?\d+\s*')
+
+
+def exact_number(text, value=None):
+    """Convert numeric text (xs:decimal, xs:double, ...) without losing precision.
+
+    Integers stay ``int``. Other values are ``float`` when the float holds the
+    written decimal exactly (12.34, 0.5, 1e3), and ``Decimal`` otherwise
+    (e.g. 12345678901234567.89), so financial amounts are never rounded.
+    """
+    text = str(text).strip()
+    if _INTEGER_TEXT.fullmatch(text):
+        return int(text)
+    value = float(text) if value is None else value
+    try:
+        exact = Decimal(text)
+    except InvalidOperation:
+        return value
+    if not math.isfinite(value) or Decimal(repr(value)) == exact:
+        return value
+    return exact
+
+
+
 def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None, inherited=None, tree_input=False):
     from lxml import etree
     def cast(text, field=None):
@@ -226,7 +253,9 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
         if kind == 'integer': return int(text)
         if kind == 'number':
             value = float(text)
-            return text if tree_input and not math.isfinite(value) else value
+            if not math.isfinite(value):
+                return text if tree_input else value
+            return exact_number(text, value)
         if kind == 'boolean':
             text = text.strip()
             if text not in ('true','false','1','0'): raise ValueError('Invalid XML boolean: ' + text)
@@ -670,7 +699,9 @@ class DataFormats:
                 def invalid_number(value):raise ValueError('Non-finite JSON numbers are not permitted')
                 def finite_float(value):
                     number = float(value)
-                    return number if math.isfinite(number) else invalid_number(value)
+                    # Keep decimals a float would round (12345678901234567.89).
+                    return exact_float(value, number) if math.isfinite(number) else invalid_number(value)
+                if isinstance(source, str): source = source.removeprefix('\ufeff')
                 value = json.loads(source, object_pairs_hook=pairs,parse_constant=invalid_number,parse_float=finite_float)
             if mode != 'native json': return self.parse_bw_json(value, cfg, ctx, mode)
             self.validate_json_if_requested(value, cfg, ctx, 'validateOutput')
@@ -702,7 +733,7 @@ class DataFormats:
     def serialize_json(self, source, cfg, pretty_default=True):
         indent = int(cfg.get('indent', 2)) if self.as_bool(cfg.get('prettyPrint'), pretty_default) else None
         if indent is not None and not 0<=indent<=16:raise ValueError('JSON indent must be between 0 and 16')
-        content = json.dumps(source, indent=indent, allow_nan=False,ensure_ascii=self.as_bool(cfg.get('asciiOnly', False)), separators=None if indent is not None else (',', ':'))
+        content = dumps_exact(source, indent=indent, allow_nan=False,ensure_ascii=self.as_bool(cfg.get('asciiOnly', False)), separators=None if indent is not None else (',', ':'))
         result = {'content': content, 'jsonString': content}
         if cfg.get('bwOutputEnvelope'): result['bwXml'] = self.render_xml({'jsonString': content}, 'Output')
         return result
@@ -874,7 +905,8 @@ class DataFormats:
             if kind in ('decimal','number','float','double'):
                 number=float(value)
                 if not math.isfinite(number):raise ValueError('Non-finite numeric field')
-                return number
+                # Decimal fields keep their exact value (no binary rounding).
+                return exact_number(value, number) if kind in ('decimal','number') else number
             if kind in ('boolean','bool'):
                 if value.lower() not in ('true','1','yes','y','false','0','no','n'):raise ValueError('Invalid boolean field: '+value)
                 return value.lower() in ('true','1','yes','y')
@@ -979,6 +1011,8 @@ class DataFormats:
                     identity = (str(path), file_encoding, info.st_size, info.st_mtime_ns)
                     handle = path.open(encoding=file_encoding, newline='')
                 else:
+                    # File input decodes with utf-8-sig; strip the same BOM from text.
+                    content = content.removeprefix('\ufeff')
                     identity, handle = content, io.StringIO(content, newline='')
             except FileNotFoundError as error: raise MinaFault(str(error), fault_type='FileNotFoundException') from error
             header = not fixed and self.as_bool(cfg.get('header'), True)
@@ -1054,7 +1088,7 @@ class DataFormats:
                             if strict and len(row) != len(names): raise ValueError(f'Column count {len(row)} does not match schema field count {len(names)}')
                             record = {name: typed(row[index] if index < len(row) else '', index, name) for index, name in enumerate(names)}
                         record = nest_record(record,paths) if nested else record
-                        record_size = len(json.dumps(record,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))
+                        record_size = len(dumps_exact(record,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))
                         if record_size>maximum: raise ValueError('Parsed record exceeds byte limit')
                         used_bytes+=max(0,record_size-size)
                         if consumed>1 and cfg.get('_maxBatchBytes') and used_bytes>cfg['_maxBatchBytes']:
@@ -1092,7 +1126,7 @@ class DataFormats:
             for name,value in record.items():
                 index = field_type_indexes.get(name,-1)
                 if index >= 0 and index < len(types) and types[index] == 'json':
-                    rendered[name] = json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
+                    rendered[name] = dumps_exact(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
             serialized_records.append(rendered)
         records = serialized_records
         if self.as_bool(cfg.get('strictColumns')) and any(set(record) != set(names) for record in records):
@@ -1116,7 +1150,9 @@ class DataFormats:
             if self.as_bool(cfg.get('includeFinalLineSeparator', False)): content += line_ending
             return {'content': content, 'text':content, 'Text':content, 'recordCount': len(records)}
         if len(delimiter) == 1:
-            output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=names, delimiter=delimiter, lineterminator=line_ending)
+            # Extra record fields are rejected only by strictColumns (checked above),
+            # matching multi-character and fixed-width rendering.
+            output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=names, delimiter=delimiter, lineterminator=line_ending, extrasaction='ignore')
             if self.as_bool(cfg.get('header', True)): writer.writeheader()
             writer.writerows(records); content = output.getvalue()
             if not self.as_bool(cfg.get('includeFinalLineSeparator', True)): content = content.removesuffix(line_ending)

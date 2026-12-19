@@ -235,6 +235,11 @@ class DebugTraceTests(unittest.IsolatedAsyncioTestCase):
             return await execute(activity, ctx)
 
         with patch.object(self.runtime, 'execute_with_policy', side_effect=fault):
+            # Like Run, the failed branch's sibling still runs before the
+            # fork fault leaves the child task.
+            branch = await self.manager.action(session, 'continue')
+            self.assertEqual((branch['currentTaskId'], branch['currentActivityId'], branch['pauseReason']),
+                             ('child', 'sibling', 'exception'))
             paused = await self.manager.action(session, 'continue')
         self.assertEqual((paused['currentTaskId'], paused['currentActivityId'], paused['pauseReason']),
                          ('main', 'end', 'exception'))
@@ -245,7 +250,8 @@ class DebugTraceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report['metrics']['activities']['failed'], 2)
         self.assertEqual((await self.manager.action(session, 'continue'))['status'], 'completed')
         threads = self.report(session)['threads']
-        self.assertEqual(next(row for row in threads if row['entryActivityId'] == 'sibling')['status'], 'skipped')
+        self.assertEqual(next(row for row in threads if row['entryActivityId'] == 'sibling')['status'], 'completed')
+        self.assertEqual(next(row for row in threads if row['entryActivityId'] == 'shared')['status'], 'failed')
 
     async def test_metrics_are_available_when_capture_is_disabled(self):
         session = self.start(*self.call_tasks(), capture=False)

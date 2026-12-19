@@ -31,6 +31,7 @@ const connectionIcons: Record<string, string> = {
   http: "http.png", http_client: "http-request.svg", http_server: "http-listener.svg",
   ftp: "ftp.png", sftp: "sftp.png", ems: "ems-queue-receiver.svg",
   trading_partner: "trading-partner.svg",
+  smtp: "email-send.svg", imap: "email-receive.svg", ldap: "ldap.svg",
   jms: "jms-connection.svg", jdbc: "JDBC-Query.png", snowflake: "snowflake.svg",
 };
 const vendorIcons: Record<string, string> = {

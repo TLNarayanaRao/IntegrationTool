@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -6,7 +6,7 @@ import ts from 'typescript';
 const source=await readFile(new URL('../src/ActivityEditor.tsx',import.meta.url),'utf8');
 const main=await readFile(new URL('../src/main.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=['f','d','commonErrors','HTTP_METHODS','isMapperActivity','activityContract','httpRequestFields','possibleTaskExceptions'];
+const names=['f','d','commonErrors','HTTP_METHODS','isMapperActivity','activityContract','httpRequestFields','possibleTaskExceptions','runtimeFaultCatalog','unraisedFaultNames','runtimeActivityFaults','calledSubtaskFor','taskExceptionCache','emptyCacheKey','analyseTaskExceptions'];
 const statements=ast.statements.filter(statement=>names.includes(statement.name?.text)||statement.declarationList?.declarations.some(item=>names.includes(item.name.text)));
 const context=vm.createContext({});
 vm.runInContext(ts.transpileModule(statements.map(statement=>statement.getText(ast).replace('export ','')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
@@ -18,8 +18,10 @@ test('Build Catch ranks explicit faults and network failures and excludes the op
  const evidence=new Map();
  const options=context.possibleTaskExceptions(current,[current],[],evidence);
  assert.equal(options[0],'RejectedOrder');
- assert(options.indexOf('ConnectionError')<options.indexOf('RUNTIME'));
- assert(evidence.get('TimeoutError').has('router / kafka'));
+ // Kafka wraps socket failures in its documented fault types (runtime.py), so no raw TimeoutError/ConnectionError is offered.
+ assert(options.indexOf('KafkaConnectionException')<options.indexOf('RUNTIME'));
+ assert(evidence.get('KafkaConnectionException').has('router / kafka'));
+ assert(!options.includes('TimeoutError') && !options.includes('ConnectionError'));
  assert(!options.includes('JSON_RENDER'));
 });
 test('Catch AI suggests exceptions only from the active process and called tasks',()=>{
@@ -42,10 +44,11 @@ test('generated exception handlers do not contaminate later process suggestions'
 });
 test('AI dialog options and selection lifecycle are scoped to process analysis',()=>{
  assert(!main.includes('const options = ["RUNTIME", "VALIDATION", "CONNECTION"'));
- assert(main.includes('options={possibleTaskExceptions(task,project.tasks,project.schemas || [])}'));
+ assert(main.includes('options={catchAIOptions}'));
+ assert(main.includes('catchAIOpen ? possibleTaskExceptions(task, project.tasks, project.schemas || [])'));
  assert(main.includes('setCatchAIOpen(null); }, [project.id, task.id]'));
  assert(source.includes('[nodeId, exceptionKey]'));
- assert(main.includes('exceptionTypes.filter(type => relevant.has(type))'));
+ assert(main.includes('planExceptionHandlers({...task, activities: nodes, transitions: edges}, catchActivityId, exceptionTypes, relevant'));
 });
 test('DataCompose assistance and visual mapper entry point belong to Input',()=>{
  const editor=ast.statements.find(statement=>statement.name?.text==='ActivityEditor').getText(ast);

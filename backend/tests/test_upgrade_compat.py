@@ -14,7 +14,7 @@ from app.main import app
 
 class UpgradeCompatibilityTests(unittest.TestCase):
     def test_editable_projects_still_import_but_legacy_deployments_are_retired(self):
-        with tempfile.TemporaryDirectory() as folder, patch('app.store.PROJECTS_DIR', Path(folder)):
+        with tempfile.TemporaryDirectory() as folder, patch('app.store.PROJECTS_DIR', Path(folder) / 'projects'):
             for format_name, location, filename, expected in [
                 ('integration-fabric-project', 'project.json', 'legacy.ifpackage', 200),
                 ('integration-fabric-deployment', 'application/project.json', 'old.zip', 400),
@@ -26,7 +26,9 @@ class UpgradeCompatibilityTests(unittest.TestCase):
                     archive.writestr('manifest.json', json.dumps({'format':format_name}))
                     archive.writestr(location, json.dumps({'id':'compat-test', 'name':'Compatibility', 'tasks':[]}))
                 with TestClient(app) as client:
-                    response = client.post('/api/projects/import', files={'file':(filename, body.getvalue(), 'application/zip')})
+                    # Each format re-imports the same project id, so replacement is confirmed.
+                    response = client.post('/api/projects/import', data={'overwrite': 'true'},
+                                           files={'file':(filename, body.getvalue(), 'application/zip')})
                 self.assertEqual(response.status_code, expected, response.text)
 
     def test_driver_override_old_and_new_precedence(self):

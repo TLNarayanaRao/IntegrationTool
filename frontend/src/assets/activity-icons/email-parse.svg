@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>Parse email</title>
+  <rect x="2" y="3" width="44" height="42" rx="10" fill="#142c49" stroke="#73c9ef" stroke-width="2"/>
+  <rect x="6" y="10" width="22" height="16" rx="3" fill="none" stroke="#7be8ff" stroke-width="2.5"/>
+  <path d="m7 12 10 7 10-7" fill="none" stroke="#7be8ff" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M30 18h11M30 26h11M30 34h11M16 30v6h8" fill="none" stroke="#72edb6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

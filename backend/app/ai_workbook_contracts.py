@@ -1,7 +1,10 @@
 """Build reviewable JSON contracts and a local comparison fixture from mapping rows."""
+from datetime import datetime, time
 import json
 import math
 import re
+
+from .json_exact import dumps_exact, exact_float
 
 TYPES = {
     'str': 'string', 'string': 'string', 'text': 'string', 'date': 'string', 'datetime': 'string',
@@ -11,10 +14,13 @@ TYPES = {
 }
 
 
-def scalar(kind, value):
+def scalar(kind, value, declared=None):
     if value is None:
         return None
     if kind == 'string':
+        if declared == 'date' and isinstance(value, datetime) and value.time() == time() and value.tzinfo is None:
+            # Excel stores dates as midnight datetimes. A date column means YYYY-MM-DD.
+            return value.date().isoformat()
         return value.isoformat() if hasattr(value, 'isoformat') else str(value)
     if kind == 'boolean':
         if str(value).lower() in ('true', 'false', '1', '0'):
@@ -26,7 +32,8 @@ def scalar(kind, value):
             try:
                 number = float(value)
                 if math.isfinite(number):
-                    return number
+                    # Text such as 12345678901234567.89 keeps every digit.
+                    return exact_float(value.strip(), number) if isinstance(value, str) else number
             except (TypeError, ValueError, OverflowError):
                 pass
     raise ValueError(f'Expected a {kind} sample.')
@@ -86,8 +93,10 @@ class WorkbookContracts:
             raise ValueError(f'Provide a child field under {path}, or attach schemas for scalar arrays.')
         key = role, '.'.join(parts)
         previous = self.fields.get(key)
+        declared_name = None
         if declared is not None:
-            kind = TYPES.get(str(declared).strip().casefold().removeprefix('xs:').removeprefix('xsd:'))
+            declared_name = str(declared).strip().casefold().removeprefix('xs:').removeprefix('xsd:')
+            kind = TYPES.get(declared_name)
             if not kind:
                 raise ValueError(f'Unsupported {role} type for {path}. Use string, integer, number or boolean.')
         elif previous:
@@ -97,7 +106,7 @@ class WorkbookContracts:
             if not kind:
                 self.defaults.add(key)
                 kind = 'string'
-        value = scalar(kind, sample)
+        value = scalar(kind, sample, declared_name)
         if previous:
             if previous[0] != kind or (value is not None and previous[1] is not None and previous[1] != value):
                 raise ValueError(f'Conflicting type or example for {role} {path}.')
@@ -127,7 +136,7 @@ class WorkbookContracts:
                 self.notes.append('Complete Sample Input to test the mapping.' if role == 'source' else
                                   'Complete Sample Output for exact output comparison.')
                 break
-            content = json.dumps(data, ensure_ascii=False, allow_nan=False)
+            content = dumps_exact(data, ensure_ascii=False, allow_nan=False)
             if len(content.encode()) > 262144:
                 self.notes.append(f'Workbook {role} sample exceeds 256 KiB. Supply a smaller test fixture.')
                 break

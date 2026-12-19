@@ -4,7 +4,7 @@
 Polls the Control Plane, downloads assigned packages, reconciles desired
 instances, starts/stops local runtime workers, and reports health/log tails.
 """
-import configparser, json, os, shlex, shutil, signal, ssl, subprocess, sys, time, urllib.error, urllib.request, zipfile
+import configparser, errno, hashlib, hmac, json, os, shlex, shutil, signal, ssl, subprocess, sys, time, urllib.error, urllib.request, zipfile
 from pathlib import Path
 
 try:
@@ -23,8 +23,21 @@ cfg = configparser.ConfigParser(interpolation=None); cfg.read(CONFIG, encoding='
 TEAM_MAPPING = dict(cfg["data-teams"]) if "data-teams" in cfg else {}
 cp = cfg["control-plane"]; dp = cfg["data-plane"]; runtime_cfg = cfg["runtime"] if "runtime" in cfg else {}
 setup_cfg = cfg["setup"] if "setup" in cfg else {}
-BASE = os.environ.get("CONTROL_PLANE_URL", cp.get("control_plane_url", f"http://{cp.get('host','127.0.0.1')}:{cp.get('port','19080')}" )).rstrip("/")
-KEY = os.environ.get("MINA_AGENT_KEY") or dp.get("agent_key") or os.environ.get("ADMIN_KEY", cp.get("admin_key", ""))
+def _enabled(value):
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+BASE = os.environ.get("CONTROL_PLANE_URL", cp.get("control_plane_url", f"https://{cp.get('host','127.0.0.1')}:{cp.get('port','19080')}" )).rstrip("/")
+# Plain HTTP exposes the agent key and package secrets on the network. It is
+# refused unless explicitly allowed (--allow-insecure-http, the
+# MINA_ALLOW_INSECURE_HTTP=1 variable, or allow_insecure_http=true in the INI).
+ALLOW_INSECURE_HTTP = _enabled(os.environ.get("MINA_ALLOW_INSECURE_HTTP")) or _enabled(cp.get("allow_insecure_http"))
+# The data-plane agent authenticates with its own agent key. Falling back to
+# the Technology Team admin key is a legacy migration path only; it must be
+# enabled explicitly here and on the Control Plane
+# (MINA_ADMIN_ALLOW_ADMIN_KEY_FOR_AGENTS=1).
+ALLOW_ADMIN_KEY = _enabled(os.environ.get("MINA_AGENT_ALLOW_ADMIN_KEY")) or _enabled(dp.get("allow_admin_key"))
+AGENT_KEY = os.environ.get("MINA_AGENT_KEY") or dp.get("agent_key") or ""
+KEY = AGENT_KEY or (os.environ.get("ADMIN_KEY", cp.get("admin_key", "")) if ALLOW_ADMIN_KEY else "")
 SSL_CONTEXT = ssl.create_default_context(cafile=cp.get('ca_bundle') or None)
 PLANE = os.environ.get("DATA_PLANE_ID", dp.get("id", "")); NAMESPACE = os.environ.get("DATA_PLANE_NAMESPACE", dp.get("namespace", "default"))
 INTERVAL = int(os.environ.get("HEARTBEAT_SECONDS", dp.get("heartbeat_seconds", "30")))
@@ -78,11 +91,41 @@ def acquire_agent_lock():
     handle.seek(0); handle.truncate(); handle.write(str(os.getpid())); handle.flush()
     return handle
 
-def call(method, path, body=None):
+def call_response(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(BASE + path, data=data, method=method, headers={"X-Admin-Key": KEY, "Content-Type": "application/json"})
+    request = urllib.request.Request(BASE + path, data=data, method=method, headers={"X-Control-Plane-Key": KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30, context=SSL_CONTEXT) as response:
-        return response.read()
+        return response.read(), response.headers
+
+def call(method, path, body=None):
+    return call_response(method, path, body)[0]
+
+def download_package(deployment_id):
+    """Download a deployment package and verify the digest the Control Plane sent."""
+    blob, headers = call_response("GET", f"/api/data-planes/{PLANE}/agent/deployments/{deployment_id}/package")
+    digest = (headers.get("x-mina-package-sha256") or "").strip().lower()
+    if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+        raise RuntimeError("The Control Plane did not send a valid package digest")
+    if not hmac.compare_digest(hashlib.sha256(blob).hexdigest(), digest):
+        raise RuntimeError("Deployment package digest mismatch")
+    return blob
+
+def check_transport(argv=None):
+    """Refuse plain HTTP and admin-key fallback unless explicitly allowed."""
+    arguments = sys.argv[1:] if argv is None else argv
+    insecure_allowed = ALLOW_INSECURE_HTTP or "--allow-insecure-http" in arguments
+    admin_key_allowed = ALLOW_ADMIN_KEY or "--allow-admin-key" in arguments
+    scheme = BASE.split("://", 1)[0].lower() if "://" in BASE else ""
+    if scheme not in {"http", "https"}:
+        raise SystemExit(f"control_plane_url must start with https:// (got {BASE!r})")
+    if scheme == "http" and not insecure_allowed:
+        raise SystemExit("Refusing to send the agent key over plain HTTP. Use an https:// control_plane_url, "
+                         "or pass --allow-insecure-http (MINA_ALLOW_INSECURE_HTTP=1) for an isolated test network.")
+    key = AGENT_KEY or (os.environ.get("ADMIN_KEY", cp.get("admin_key", "")) if admin_key_allowed else "")
+    if not AGENT_KEY and key:
+        print("WARNING: authenticating with the Technology admin key (legacy). Issue a data-plane agent key and set [data-plane] agent_key.",
+              file=sys.stderr, flush=True)
+    return key
 
 def json_call(method, path, body=None): return json.loads(call(method, path, body).decode())
 
@@ -146,29 +189,50 @@ def safe_zip_extract(blob, destination):
             if destination.resolve() not in target.parents and target != destination.resolve(): raise RuntimeError("Unsafe package path")
         archive.extractall(destination)
 
+STOP_GRACE_SECONDS = 8.0
+
+def signal_worker(worker, force=False):
+    # The runtime starts Java/JCo bridge children. Terminating only
+    # the Python parent leaves those children orphaned and the SAP
+    # Program ID remains owned after an application stop. Every
+    # worker is started in its own process group so the full runtime
+    # tree can be cleaned up safely.
+    try:
+        if os.name == "posix":
+            os.killpg(worker.pid, signal.SIGKILL if force else signal.SIGTERM)
+        else:
+            worker.kill() if force else worker.terminate()
+    except (ProcessLookupError, OSError):
+        pass
+
+def stop_processes(processes, force=False):
+    """Signal every worker first, then wait once for all of them.
+
+    Stopping one worker at a time took up to 13 s each, so the setup script's
+    30 s stop wait failed with a few workers; a worker that ignored SIGKILL
+    also raised and left the remaining workers running."""
+    running = [worker for worker in processes if worker.poll() is None]
+    for worker in running:
+        signal_worker(worker, force)
+    deadline = time.monotonic() + STOP_GRACE_SECONDS
+    for worker in running:
+        try: worker.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            signal_worker(worker, True)
+    deadline = time.monotonic() + 5
+    for worker in running:
+        try: worker.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            print(f"Runtime worker {worker.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
+
 def stop(deployment_id, force=False):
     state = workers.pop(deployment_id, None)
     if not state: return
-    for worker in state["processes"]:
-        if worker.poll() is None:
-            # The runtime starts Java/JCo bridge children. Terminating only
-            # the Python parent leaves those children orphaned and the SAP
-            # Program ID remains owned after an application stop. Every
-            # worker is started in its own process group so the full runtime
-            # tree can be cleaned up safely.
-            if os.name == "posix":
-                try: os.killpg(worker.pid, signal.SIGKILL if force else signal.SIGTERM)
-                except ProcessLookupError: pass
-            else:
-                worker.kill() if force else worker.terminate()
-            try: worker.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                if os.name == "posix":
-                    try: os.killpg(worker.pid, signal.SIGKILL)
-                    except ProcessLookupError: pass
-                else:
-                    worker.kill()
-                worker.wait(timeout=5)
+    stop_processes(state["processes"], force)
+
+def stop_all():
+    processes = [worker for deployment_id in list(workers) for worker in workers.pop(deployment_id)["processes"]]
+    stop_processes(processes)
 
 def is_raw_python_package(package_dir):
     """Return true for an Engine Python archive exported by Studio.
@@ -194,24 +258,64 @@ def raw_python_command(package_dir, environment):
 
 def start(deployment):
     deployment_id = deployment["id"]
+    # Download (the only Control Plane call) before stopping anything: a
+    # network or Control Plane failure must leave the current workers running.
+    blob = package_update(deployment)
     stop(deployment_id)
     try:
+        if blob is not None:
+            install_package(deployment, blob)
         _start_instances(deployment)
     except Exception:
         stop(deployment_id)
         raise
 
-def _start_instances(deployment):
+def package_update(deployment):
+    """Return the package to install, or None when the staged copy is current."""
     deployment_id = deployment["id"]
     package_dir = APP_ROOT / deployment_id
     has_legacy_descriptor = (package_dir / "application" / "project.json").is_file() or (package_dir / "application" / "python" / "project.py").is_file()
-    if not has_legacy_descriptor and not is_raw_python_package(package_dir):
-        blob = call("GET", f"/api/data-planes/{PLANE}/agent/deployments/{deployment_id}/package")
-        if package_dir.exists(): __import__("shutil").rmtree(package_dir)
-        safe_zip_extract(blob, package_dir)
+    expected_revision = deployment.get("packageRevision")
+    marker = APP_ROOT / f".{deployment_id}.package-revision"
+    try:
+        installed_revision = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        installed_revision = None
+    # Download again when the Control Plane reports a different package
+    # revision (re-uploaded package or edited environment profile). Older
+    # Control Planes send no revision; then keep an already staged package.
+    stale = bool(expected_revision) and installed_revision != expected_revision
+    if stale or (not has_legacy_descriptor and not is_raw_python_package(package_dir)):
+        return download_package(deployment_id)
+    return None
+
+def install_package(deployment, blob):
+    """Extract into a staging directory and swap it in only when complete, so
+    an interrupted extraction (full disk, crash) is never started later."""
+    deployment_id = deployment["id"]
+    package_dir = APP_ROOT / deployment_id
+    staging = APP_ROOT / f".{deployment_id}.staging"
+    marker = APP_ROOT / f".{deployment_id}.package-revision"
+    if staging.exists(): shutil.rmtree(staging)
+    marker.unlink(missing_ok=True)
+    try:
+        safe_zip_extract(blob, staging)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if package_dir.exists(): shutil.rmtree(package_dir)
+    staging.rename(package_dir)
+    if deployment.get("packageRevision"):
+        marker.write_text(str(deployment["packageRevision"]), encoding="utf-8")
+
+def _start_instances(deployment):
+    deployment_id = deployment["id"]
+    package_dir = APP_ROOT / deployment_id
+    expected_revision = deployment.get("packageRevision")
     processes = []
     enabled = json.dumps([key for key, value in (deployment.get("starterStates") or {}).items() if value != "STOPPED"])
-    workers[deployment_id] = {"processes": processes, "package": package_dir, "generation": deployment.get("runtimeGeneration")}
+    workers[deployment_id] = {"processes": processes, "package": package_dir, "generation": deployment.get("runtimeGeneration"),
+                              "packageRevision": expected_revision}
     for ordinal in range(int(deployment.get("desiredInstances", 1))):
         instance_id = f"{deployment_id[:8]}-{ordinal + 1}"; log = LOG_ROOT / f"{instance_id}.log"
         environment = deployment.get("environment", "local")
@@ -282,7 +386,31 @@ def ship_activity_metrics(deployment):
                 break
             cursors[batch['source']] = json_call('POST', endpoint, batch)['offset']
 
+def is_transient(exc):
+    """Control Plane, network or full-disk problems are not application failures.
+
+    Reporting them as FAILED turned a Control Plane restart during a package
+    download into a permanently FAILED deployment that was never retried."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 429)
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
+        return True
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+def report_transient(deployment, exc):
+    """Note the problem in health without changing the deployment state."""
+    message = f"Agent reconciliation error (will retry): {type(exc).__name__}: {exc}"[:2000]
+    json_call("POST", f"/api/data-planes/{PLANE}/agent/deployments/{deployment['id']}/report",
+              {"message": message, "runtimeGeneration": deployment.get("runtimeGeneration"),
+               "health": {"status": "DEGRADED", "message": message, "source": "agent-reconcile"}})
+
 def reconcile(deployments):
+    # The listing decides which workers live. A body that is not a list of
+    # identified deployments (proxy page, error object) must never be read as
+    # "nothing is assigned" and stop every workload.
+    if not isinstance(deployments, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] for item in deployments):
+        raise ValueError("The Control Plane returned an invalid desired-state listing; keeping current workloads")
     wanted={item["id"]:item for item in deployments}
     for deployment_id in list(workers):
         desired = wanted.get(deployment_id, {})
@@ -293,19 +421,25 @@ def reconcile(deployments):
             state = workers.get(deployment["id"])
             if deployment.get("state") == "RUNNING" and (
                 not state or state["generation"] != deployment.get("runtimeGeneration")
+                or state.get("packageRevision") != deployment.get("packageRevision")
             ):
                 start(deployment)
             if deployment.get("state") in {"STOPPED","UNDEPLOYED"}: stop(deployment["id"], bool(deployment.get("forceStop")))
             report(deployment)
         except Exception as exc:
-            report(deployment, str(exc))
+            if is_transient(exc):
+                report_transient(deployment, exc)
+            else:
+                report(deployment, str(exc))
         try:
             ship_activity_metrics(deployment)
         except (OSError, ValueError, KeyError) as exc:
             print(f"Activity metrics upload failed for {deployment['id']}: {exc}", file=sys.stderr, flush=True)
 
 def main():
-    if not PLANE or not KEY: raise SystemExit("Set [data-plane] id and [control-plane] admin_key in the INI")
+    global KEY
+    KEY = check_transport()
+    if not PLANE or not KEY: raise SystemExit("Set [data-plane] id and [data-plane] agent_key (issued when the data plane is registered) in the INI")
     agent_lock = acquire_agent_lock()
     stopping = False
 
@@ -318,8 +452,7 @@ def main():
             return
         stopping = True
         print("Remote data-plane agent stopping; terminating managed runtime workers.", flush=True)
-        for deployment_id in list(workers):
-            stop(deployment_id)
+        stop_all()
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, shutdown)
@@ -342,4 +475,4 @@ def main():
 
 if __name__ == "__main__":
     try: main()
-    except KeyboardInterrupt: [stop(key) for key in list(workers)]
+    except KeyboardInterrupt: stop_all()

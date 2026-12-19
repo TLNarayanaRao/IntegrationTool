@@ -7,6 +7,10 @@ class MinaFault(Exception):
         super().__init__(message);self.fault_type=fault_type;self.code=code;self.details=details or {};self.cause=cause
 
 
+class RuntimeFault(MinaFault, RuntimeError):
+    """A typed fault that callers written for RuntimeError still catch."""
+
+
 def configured_fault(config):
     details = config.get('details', {})
     if isinstance(details, str) and details.strip():

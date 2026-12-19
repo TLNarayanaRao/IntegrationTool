@@ -84,7 +84,7 @@ class NestedIsolation(unittest.IsolatedAsyncioTestCase):
             include = i % 8 < 4
             rows = [{'marker': marker, 'qty': 0, 'flag': False}, {'nested': [marker]}]
             cases.append((f'r{i % 4}d0', dict(marker=marker, include=include, rows=rows),
-                          dict(id=marker, selected=marker if include else '', rows=json.loads(json.dumps(rows)))))
+                          dict(id=marker, selected=marker if include else None, rows=json.loads(json.dumps(rows)))))
 
         async def check(task_id, payload, expected):
             task = next(t for t in model.tasks if t.id == task_id)

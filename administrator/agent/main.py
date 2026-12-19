@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
+import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -10,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,12 +21,50 @@ from typing import Any
 import httpx
 
 from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
+from .runtime_ops import AgentRuntimeOps
 from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 from ..app.worker_process import process_usage, psutil
 
 LOG = logging.getLogger('mina.agent')
+
+# A worker that exits is restarted with exponential backoff (2, 4, 8 ... s, at
+# most MAX_RESTART_DELAY_SECONDS). After MAX_CRASH_RESTARTS consecutive crashes
+# the deployment is reported FAILED. A worker that ran STABLE_WORKER_SECONDS
+# resets the count.
+MAX_CRASH_RESTARTS = max(1, int(env_value('MINA_AGENT_MAX_RESTARTS', '5')))
+MAX_RESTART_DELAY_SECONDS = 300
+STABLE_WORKER_SECONDS = 300
+MAX_LOG_BYTES = max(1, int(env_value('MINA_AGENT_MAX_LOG_MB', '50'))) * 1024 * 1024
+SHUTDOWN_GRACE_SECONDS = max(1.0, float(env_value('MINA_AGENT_SHUTDOWN_SECONDS', '30')))
+MAX_RECONNECT_SECONDS = 60.0
+
+
+class DeploymentFailure(RuntimeError):
+    """The application itself cannot run (bad package, worker crash, policy).
+
+    Only these are reported as FAILED. Any other reconciliation exception is
+    treated as transient (Control Plane, network or Kubernetes API hiccup):
+    the agent reports a degraded health note but keeps the deployment state,
+    so an outage never tears down a healthy workload."""
+
+
+def check_control_plane_url(url: str) -> None:
+    """The agent key and deployment secrets travel on this connection: refuse
+    plain HTTP to another host unless explicitly allowed (same rule as the
+    Linux agent; MINA_AGENT_ALLOW_INSECURE_HTTP=1 for an isolated test network)."""
+    parts = httpx.URL(url)
+    if parts.scheme not in {'http', 'https'} or not parts.host:
+        raise ValueError(f'MINA_CONTROL_PLANE_URL must be an HTTPS base URL (got {url!r})')
+    if parts.scheme == 'https' or env_value('MINA_AGENT_ALLOW_INSECURE_HTTP', '').strip().lower() in {'1', 'true', 'yes', 'on'}:
+        return
+    host = parts.host.strip('[]')
+    try: loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError: loopback = host.lower() == 'localhost'
+    if not loopback:
+        raise ValueError('Refusing to send the agent key over plain HTTP: use an HTTPS MINA_CONTROL_PLANE_URL '
+                         '(or MINA_AGENT_ALLOW_INSECURE_HTTP=1 on an isolated test network)')
 
 
 @dataclass(frozen=True)
@@ -38,8 +80,10 @@ class Settings:
 
     @classmethod
     def from_environment(cls) -> 'Settings':
+        url = required_env('MINA_CONTROL_PLANE_URL').rstrip('/')
+        check_control_plane_url(url)
         return cls(
-            control_plane_url=required_env('MINA_CONTROL_PLANE_URL').rstrip('/'),
+            control_plane_url=url,
             key=required_env('MINA_AGENT_KEY'),
             plane_id=required_env('MINA_DATA_PLANE_ID'),
             mode=env_value('MINA_AGENT_MODE', 'local').lower(),
@@ -55,15 +99,46 @@ class PythonAgent:
         if settings.mode not in {'local', 'kubernetes'}: raise ValueError('Agent mode must be local or kubernetes')
         self.settings = settings
         self.settings.state_dir.mkdir(parents=True, exist_ok=True)
+        # A private CA (MINA_AGENT_CA_BUNDLE) is verified, never disabled.
         self.client = httpx.AsyncClient(base_url=settings.control_plane_url, timeout=httpx.Timeout(120.0, connect=15.0),
-                                        headers={'x-control-plane-key': settings.key})
+                                        headers={'x-control-plane-key': settings.key},
+                                        verify=env_value('MINA_AGENT_CA_BUNDLE', '').strip() or True)
+        # Last desired state received from the Control Plane. While it is
+        # unreachable the agent keeps supervising (restarting crashed workers
+        # from the installed package) without changing anything else.
+        self.desired: dict[str, dict] = {}
+        self._offline = False
         self.processes: dict[str, list[subprocess.Popen]] = {}
         self.local_revisions: dict[str, str] = {}
+        self.crashes: dict[str, int] = {}
+        self.restart_at: dict[str, float] = {}
+        self.started_at: dict[str, float] = {}
+        self._clock = time.monotonic
         self._k8s = None
+        self.ops = AgentRuntimeOps(self)
 
     async def close(self):
         await self.client.aclose()
-        for deployment_id in list(self.processes): self._stop_local(deployment_id)
+        self._stop_all()
+
+    def _stop_all(self):
+        """Graceful shutdown: ask every worker to stop, then wait once for all of
+        them (in-flight jobs drain) and kill what is left after the deadline."""
+        processes = [(deployment_id, process) for deployment_id, values in self.processes.items() for process in values]
+        for _, process in processes:
+            if process.poll() is None:
+                try: process.terminate()
+                except OSError: pass
+        deadline = time.monotonic() + SHUTDOWN_GRACE_SECONDS
+        for _, process in processes:
+            try: process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                try: process.kill(); process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired): LOG.warning('Worker %s did not exit', process.pid)
+        for deployment_id in list(self.processes):
+            self.processes.pop(deployment_id, None)
+            self.local_revisions.pop(deployment_id, None)
+            self._forget_workers(deployment_id)
 
     def _endpoint(self, suffix: str) -> str:
         return f'/api/data-planes/{self.settings.plane_id}{suffix}'
@@ -76,6 +151,8 @@ class PythonAgent:
     async def _report(self, item: dict, *, state: str, message: str, health: str, instances: list[dict] | None = None,
                       logs: list[dict] | None = None, ready_instances: int | None = None,
                       health_details: dict | None = None):
+        if self._offline:
+            return  # The Control Plane is unreachable; the next online cycle reports.
         payload = {'state': state, 'message': message, 'instances': instances or [],
                    'runtimeGeneration': item.get('runtimeGeneration'),
                    'lastError': message if state == 'FAILED' else None,
@@ -83,6 +160,13 @@ class PythonAgent:
         if logs is not None: payload['logs'] = logs
         if ready_instances is not None: payload['health']['readyInstances'] = ready_instances
         await self._request('POST', self._endpoint(f'/agent/deployments/{item["id"]}/report'), json=payload)
+
+    async def _report_transient(self, item: dict, error: Exception):
+        """Record a reconciliation problem without changing state or workers."""
+        message = f'Agent reconciliation error (will retry): {error}'[:2000]
+        await self._request('POST', self._endpoint(f'/agent/deployments/{item["id"]}/report'), json={
+            'message': message, 'runtimeGeneration': item.get('runtimeGeneration'),
+            'health': {'status': 'DEGRADED', 'message': message, 'source': 'agent-reconcile'}})
 
     async def _heartbeat(self):
         system: dict[str, Any] = {}
@@ -119,9 +203,21 @@ class PythonAgent:
         response = await self._request('GET', self._endpoint(f'/agent/deployments/{item["id"]}/package'))
         body = response.content
         if len(body) > MAX_ARCHIVE_BYTES: raise ValueError('Deployment package exceeds agent size limit')
-        digest = response.headers.get('x-mina-package-sha256', '')
-        if digest and hashlib.sha256(body).hexdigest() != digest: raise ValueError('Deployment package digest mismatch')
+        digest = response.headers.get('x-mina-package-sha256', '').strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError('The Control Plane did not send a valid package digest')
+        if not hmac.compare_digest(hashlib.sha256(body).hexdigest(), digest):
+            raise ValueError('Deployment package digest mismatch')
         return body, digest
+
+    def _revision(self, values: dict) -> str:
+        """Keyed fingerprint of a desired configuration.
+
+        The value lands in a pod annotation readable by anyone who can list
+        pods; a plain hash of the secrets would let them test guesses offline.
+        The key is derived from this plane's agent key (per installation)."""
+        key = hashlib.sha256(b'mina-revision\0' + self.settings.key.encode()).digest()
+        return hmac.new(key, json.dumps(values, sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
     def _deployment_dir(self, deployment_id: str) -> Path:
         if not re.fullmatch(r'[A-Za-z0-9-]{8,80}', deployment_id): raise ValueError('Unsafe deployment identifier')
@@ -137,6 +233,108 @@ class PythonAgent:
                 try: process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill(); process.wait(timeout=5)
+        self._stop_recorded_workers(deployment_id, force)
+
+    def _workers_file(self, deployment_id: str) -> Path:
+        return self._deployment_dir(deployment_id) / 'workers.json'
+
+    def _record_workers(self, deployment_id: str, processes: list) -> None:
+        """Persist worker pids so a restarted agent can stop workers it no longer tracks."""
+        rows = []
+        for process in processes:
+            try: rows.append({'pid': process.pid, 'created': psutil.Process(process.pid).create_time()})
+            except (psutil.Error, OSError, TypeError, ValueError): continue
+        path = self._workers_file(deployment_id)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(rows), encoding='utf-8')
+        temporary.replace(path)
+
+    def _forget_workers(self, deployment_id: str) -> None:
+        try: self._workers_file(deployment_id).unlink(missing_ok=True)
+        except (OSError, ValueError): pass
+
+    def _stop_recorded_workers(self, deployment_id: str, force=False) -> None:
+        """Stop workers started by a previous agent process (they outlive it on POSIX
+        and Windows), matching pid *and* creation time so a reused pid is never hit."""
+        try: path = self._workers_file(deployment_id)
+        except ValueError: return
+        try: rows = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError): rows = []
+        tracked = {process.pid for process in self.processes.get(deployment_id, [])}
+        victims = []
+        for row in rows if isinstance(rows, list) else []:
+            try:
+                if row.get('pid') in tracked: continue
+                process = psutil.Process(int(row['pid']))
+                if abs(process.create_time() - float(row['created'])) > 0.01: continue
+                victims.extend([*reversed(process.children(recursive=True)), process])
+            except (psutil.Error, OSError, KeyError, TypeError, ValueError, AttributeError):
+                continue
+        for process in victims:
+            try: process.kill() if force else process.terminate()
+            except psutil.Error: pass
+        if victims:
+            LOG.warning('Stopping %s orphaned worker process(es) of deployment %s', len(victims), deployment_id)
+            _, remaining = psutil.wait_procs(victims, timeout=10)
+            for process in remaining:
+                try: process.kill()
+                except psutil.Error: pass
+        if not tracked:
+            path.unlink(missing_ok=True)
+
+    def _stop_orphans(self, keep: set[str]) -> None:
+        """Stop recorded workers of deployments that are no longer listed for this agent."""
+        for path in self.settings.state_dir.glob('*/workers.json'):
+            deployment_id = path.parent.name
+            if deployment_id in keep or deployment_id in self.processes: continue
+            try: self._stop_recorded_workers(deployment_id)
+            except ValueError: continue
+
+    def _rotate_log(self, path: Path) -> None:
+        """Keep one previous log; called before a worker opens the file."""
+        try:
+            if path.stat().st_size > MAX_LOG_BYTES:
+                path.replace(path.with_name(path.name + '.1'))
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            LOG.warning('Could not rotate %s: %s', path, error)
+
+    def _local_revision(self, item: dict) -> str:
+        return self._revision({
+            'packageId': item.get('packageId'), 'packageRevision': item.get('packageRevision'),
+            'environment': item.get('environment'),
+            'secrets': item.get('secrets') or {}, 'starterStates': item.get('starterStates') or {},
+            'instances': item.get('desiredInstances') or 1,
+            'runtimeGeneration': item.get('runtimeGeneration'),
+        })
+
+    def _package_key(self, item: dict) -> str | None:
+        """Identity of the package content; None when the Control Plane sends no revision."""
+        if not item.get('packageRevision'):
+            return None
+        return self._revision({'packageId': item.get('packageId'), 'packageRevision': item.get('packageRevision'),
+                               'applicationId': item.get('applicationId')})
+
+    @staticmethod
+    def _package_marker(work: Path) -> Path:
+        return work.parent / '.package-revision'
+
+    def _installed_manifest(self, item: dict, work: Path) -> dict | None:
+        """Manifest of a completely installed copy of this exact package, if any.
+
+        The marker is written only after a verified extraction succeeded, so a
+        partial extraction is never reused."""
+        key = self._package_key(item)
+        try:
+            if not key or self._package_marker(work).read_text(encoding='utf-8').strip() != key:
+                return None
+            if not (work / 'application' / 'main.py').is_file():
+                return None
+            manifest = json.loads((work / 'manifest.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        return manifest if isinstance(manifest, dict) else None
 
     def _local_logs(self, deployment_id: str, count: int) -> list[dict]:
         directory = self._deployment_dir(deployment_id)
@@ -169,26 +367,67 @@ class PythonAgent:
                     temporary.chmod(0o600)
                 temporary.replace(lookup_path)
         current = self.processes.get(deployment_id) or []
-        revision = hashlib.sha256(json.dumps({
-            'packageId': item.get('packageId'), 'environment': item.get('environment'),
-            'secrets': item.get('secrets') or {}, 'starterStates': item.get('starterStates') or {},
-            'instances': item.get('desiredInstances') or 1,
-            'runtimeGeneration': item.get('runtimeGeneration'),
-        }, sort_keys=True).encode()).hexdigest()
-        if (current and self.local_revisions.get(deployment_id) == revision
-                and all(process.poll() is None for process in current)
-                and len(current) == int(item.get('desiredInstances') or 1)):
+        revision = self._local_revision(item)
+        unchanged = (current and self.local_revisions.get(deployment_id) == revision
+                     and len(current) == int(item.get('desiredInstances') or 1))
+        if unchanged and all(process.poll() is None for process in current):
             await self._report_local(item, current)
             return
-        self._stop_local(deployment_id)
+        if unchanged:
+            # A worker exited. Restarting on every poll was a hot crash loop
+            # (re-downloading the package each time) that also hid the crash
+            # from the Control Plane. Back off, then give up and report FAILED.
+            clock = self._clock()
+            if deployment_id not in self.restart_at:
+                stable = clock - self.started_at.get(deployment_id, clock) >= STABLE_WORKER_SECONDS
+                crashes = 1 if stable else self.crashes.get(deployment_id, 0) + 1
+                self.crashes[deployment_id] = crashes
+                codes = [process.returncode for process in current if process.poll() is not None]
+                if crashes > MAX_CRASH_RESTARTS:
+                    self._stop_local(deployment_id)
+                    self.crashes.pop(deployment_id, None)
+                    raise DeploymentFailure(f'Workers crashed {crashes} times in a row (exit codes {codes}); '
+                                            'automatic restarts stopped. Fix the application and start it again.')
+                self.restart_at[deployment_id] = clock + min(MAX_RESTART_DELAY_SECONDS, 2 ** crashes)
+            if clock < self.restart_at[deployment_id]:
+                wait = int(self.restart_at[deployment_id] - clock + 0.999)
+                await self._report(item, state='RUNNING', health='DEGRADED', instances=self._worker_rows(deployment_id, current),
+                                   message=f'Worker exited; restart {self.crashes[deployment_id]} of {MAX_CRASH_RESTARTS} in {wait} s',
+                                   logs=self._local_logs(deployment_id, len(current)))
+                return
+            self.restart_at.pop(deployment_id, None)
+        else:
+            self.crashes.pop(deployment_id, None)  # new configuration: new crash budget
+            self.restart_at.pop(deployment_id, None)
         directory = self._deployment_dir(deployment_id)
-        package, digest = await self._package(item)
         work = directory / 'package'
-        if work.exists():
-            shutil.rmtree(work)
-        manifest = extract_python_package(package, work, digest)
+        installed = self._installed_manifest(item, work)
+        if installed is None:
+            # Download before stopping anything: a Control Plane or network
+            # failure here must leave the current workers running.
+            package, digest = await self._package(item)
+        self._stop_local(deployment_id)
+        try:
+            if installed is not None:
+                manifest = installed  # crash restart: same package, no download needed
+            else:
+                self._package_marker(work).unlink(missing_ok=True)
+                if work.exists():
+                    shutil.rmtree(work)
+                manifest = extract_python_package(package, work, digest)
+                key = self._package_key(item)
+                if key:
+                    self._package_marker(work).write_text(key, encoding='utf-8')
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                # A full disk is a host condition, not a broken package: keep
+                # the desired state and retry once space is freed.
+                raise RuntimeError(f'Data-plane disk is full; cannot install the package in {directory}') from error
+            raise DeploymentFailure(f'Deployment package cannot be installed: {error}') from error
+        except ValueError as error:
+            raise DeploymentFailure(f'Deployment package cannot be installed: {error}') from error
         if manifest.get('applicationId') != item.get('applicationId'):
-            raise ValueError('Deployment application identity does not match package')
+            raise DeploymentFailure('Deployment application identity does not match package')
         secret_file = directory / '.deployment-secrets.json'
         secret_file.write_text(json.dumps(item.get('secrets') or {}), encoding='utf-8')
         if os.name != 'nt': secret_file.chmod(0o600)
@@ -206,39 +445,49 @@ class PythonAgent:
         try:
             for index in range(max(1, int(item.get('desiredInstances') or 1))):
                 log_file = directory / f'instance-{index+1}.log'
-                worker_env = {**environment, **prepare_worker_heartbeat(log_file)}
+                self._rotate_log(log_file)  # worker logs were appended to forever
+                worker_env = {**environment, **prepare_worker_heartbeat(log_file),
+                              **self.ops.worker_environment(directory, index + 1)}
                 with log_file.open('ab') as handle:
                     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
                     instances.append(subprocess.Popen([python, '-m', 'application.main', '--environment', item['environment']],
                                                       cwd=work, env=worker_env, stdout=handle, stderr=subprocess.STDOUT,
                                                       creationflags=flags))
-        except OSError:
+        except OSError as error:
             self._stop_local(deployment_id)
-            raise
+            raise DeploymentFailure(f'Python runtime could not be started: {error}') from error
+        try:
+            self._record_workers(deployment_id, instances)
+        except OSError as error:
+            LOG.warning('Could not record worker pids for %s: %s', deployment_id, error)
+        self.started_at[deployment_id] = self._clock()
         self.local_revisions[deployment_id] = revision
         await asyncio.sleep(.25)
         failed = [process.returncode for process in instances if process.poll() is not None]
         if failed:
             self._stop_local(deployment_id)
-            raise RuntimeError(f'Python runtime exited during startup: {failed}')
+            raise DeploymentFailure(f'Python runtime exited during startup: {failed}')
         await self._report_local(item, instances)
 
-    async def _report_local(self, item, instances):
-        deployment_id = item['id']
-        directory = self._deployment_dir(deployment_id)
-        checks = []
+    def _worker_rows(self, deployment_id, instances):
         rows = []
         for index, process in enumerate(instances, 1):
-            instance_id = f'{deployment_id[:8]}-{index}'
             alive = process.poll() is None
-            checks.append((instance_id, alive, directory / f'instance-{index}.log'))
             usage = {}
             if alive:
                 try:
                     usage = process_usage(psutil.Process(process.pid), threads=True, thread_limit=16)
-                except psutil.Error:
+                except (psutil.Error, OSError, TypeError, ValueError):
                     pass
-            rows.append({'id': instance_id, 'pid': process.pid, 'state': 'RUNNING' if alive else 'FAILED', **usage})
+            rows.append({'id': f'{deployment_id[:8]}-{index}', 'pid': process.pid, 'state': 'RUNNING' if alive else 'FAILED', **usage})
+        return rows
+
+    async def _report_local(self, item, instances):
+        deployment_id = item['id']
+        directory = self._deployment_dir(deployment_id)
+        checks = [(f'{deployment_id[:8]}-{index}', process.poll() is None, directory / f'instance-{index}.log')
+                  for index, process in enumerate(instances, 1)]
+        rows = self._worker_rows(deployment_id, instances)
         health = check_workers(checks)
         await self._report(item, state='FAILED' if health['status'] == 'UNHEALTHY' else 'RUNNING',
                            message=health['message'], health=health['status'], instances=rows, health_details=health,
@@ -274,27 +523,66 @@ class PythonAgent:
     def _k8s_name(deployment_id: str) -> str:
         return 'mina-' + re.sub(r'[^a-z0-9-]', '-', deployment_id.lower())[:50].strip('-')
 
+    def _plane_label(self) -> str:
+        """Kubernetes label value (<=63 chars) unique per plane id.
+
+        Long ids get a hash suffix so two planes sharing a 63-char prefix never
+        select (and clean up) each other's workloads."""
+        value = re.sub(r'[^A-Za-z0-9_.-]', '-', self.settings.plane_id)
+        if len(value) > 63 or value != self.settings.plane_id:
+            suffix = hashlib.sha256(self.settings.plane_id.encode()).hexdigest()[:10]
+            value = value[:52].rstrip('-_.') + '-' + suffix
+        return re.sub(r'^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', '', value) or 'plane'
+
+    async def _delete_kubernetes_workload(self, deployment_id: str, namespace: str):
+        """Remove a deployment's Deployment, Service and both Secrets (idempotent)."""
+        from kubernetes.client.exceptions import ApiException
+        core, apps = self._kubernetes()
+        name = self._k8s_name(deployment_id)
+        for method in (lambda: apps.delete_namespaced_deployment(name, namespace),
+                       lambda: core.delete_namespaced_service(name, namespace),
+                       lambda: core.delete_namespaced_secret(f'{name}-agent', namespace),
+                       lambda: core.delete_namespaced_secret(f'{name}-runtime', namespace)):
+            try: await asyncio.to_thread(method)
+            except ApiException as error:
+                if error.status != 404: raise
+
+    async def _cleanup_kubernetes(self, keep: set[str]):
+        """Delete workloads this agent created for deployments that are no longer listed.
+
+        Covers deleted application records and deployments moved to another
+        data plane. Only objects labelled for this plane are touched."""
+        core, apps = self._kubernetes()
+        selector = f'app.kubernetes.io/managed-by=mina-python-agent,mina-data-plane={self._plane_label()}'
+        for namespace in self.settings.namespaces:
+            owned = set()
+            for listing in (lambda: apps.list_namespaced_deployment(namespace, label_selector=selector),
+                            lambda: core.list_namespaced_secret(namespace, label_selector=selector),
+                            lambda: core.list_namespaced_service(namespace, label_selector=selector)):
+                result = await asyncio.to_thread(listing)
+                owned.update((getattr(entry.metadata, 'labels', None) or {}).get('mina-deployment') for entry in result.items)
+            for deployment_id in sorted(value for value in owned if value and value not in keep):
+                LOG.info('Removing Kubernetes workload for unlisted deployment %s in %s', deployment_id, namespace)
+                await self._delete_kubernetes_workload(deployment_id, namespace)
+
     async def _reconcile_kubernetes(self, item: dict):
         from kubernetes.client.exceptions import ApiException
         core, apps = self._kubernetes()
         namespace = str(item.get('namespace') or '')
         if namespace not in self.settings.namespaces:
-            raise ValueError(f'Namespace {namespace!r} is not permitted for this agent')
+            raise DeploymentFailure(f'Namespace {namespace!r} is not permitted for this agent')
         name = self._k8s_name(item['id'])
         agent_secret_name, runtime_secret_name = f'{name}-agent', f'{name}-runtime'
         if item.get('state') in {'STOPPED', 'UNDEPLOYED'}:
-            for method in (lambda: apps.delete_namespaced_deployment(name, namespace),
-                           lambda: core.delete_namespaced_service(name, namespace),
-                           lambda: core.delete_namespaced_secret(agent_secret_name, namespace),
-                           lambda: core.delete_namespaced_secret(runtime_secret_name, namespace)):
-                try: await asyncio.to_thread(method)
-                except ApiException as error:
-                    if error.status != 404: raise
+            # Only an explicit desired state removes the workload. FAILED is a
+            # *reported* state (possibly from a transient error) and must not
+            # tear down pods that Kubernetes may still be serving.
+            await self._delete_kubernetes_workload(item['id'], namespace)
             return
         if item.get('state') != 'RUNNING': return
         if (item.get('pythonSource') or {}).get('entrypoint') != 'application/main.py': return
         labels = {'app.kubernetes.io/name': name, 'app.kubernetes.io/managed-by': 'mina-python-agent',
-                  'mina-deployment': item['id']}
+                  'mina-deployment': item['id'], 'mina-data-plane': self._plane_label()}
         secret_values = item.get('secrets') or {}
         def apply_secret(secret_name: str, values: dict):
             body = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': secret_name, 'namespace': namespace, 'labels': labels},
@@ -359,9 +647,9 @@ class PythonAgent:
                             'ports': [{'name': 'http', 'containerPort': 8787}],
                             'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'},
                                           'limits': {'cpu': '1', 'memory': '1Gi'}}}]}}
-        revision = hashlib.sha256(json.dumps({'packageId': item['packageId'], 'secrets': secret_values,
-                                              'starters': enabled, 'environment': item['environment'],
-                                              'runtimeGeneration': item.get('runtimeGeneration')}, sort_keys=True).encode()).hexdigest()
+        revision = self._revision({'packageId': item['packageId'], 'packageRevision': item.get('packageRevision'),
+                                   'secrets': secret_values, 'starters': enabled, 'environment': item['environment'],
+                                   'runtimeGeneration': item.get('runtimeGeneration')})
         pod['metadata']['annotations'] = {'mina/revision': revision}
         body = {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': {'name': name, 'namespace': namespace, 'labels': labels},
                 'spec': {'replicas': max(1, int(item.get('desiredInstances') or 1)),
@@ -393,6 +681,14 @@ class PythonAgent:
         await self._heartbeat()
         response = await self._request('GET', self._endpoint('/agent/deployments'))
         deployments = response.json()
+        # The listing decides which workers live. A body that is not a list of
+        # identified deployments (proxy page, error object, truncated reply)
+        # must never be read as "nothing is assigned" and stop every workload.
+        if not isinstance(deployments, list) or not all(
+                isinstance(item, dict) and isinstance(item.get('id'), str) and item['id'] for item in deployments):
+            raise ValueError('The Control Plane returned an invalid desired-state listing; keeping current workloads')
+        self.desired = {item['id']: item for item in deployments
+                        if (item.get('pythonSource') or {}).get('entrypoint') == 'application/main.py'}
         seen = set()
         for item in deployments:
             if (item.get('pythonSource') or {}).get('entrypoint') != 'application/main.py': continue
@@ -400,9 +696,16 @@ class PythonAgent:
             try:
                 if self.settings.mode == 'kubernetes': await self._reconcile_kubernetes(item)
                 else: await self._reconcile_local(item)
-            except Exception as error:
-                LOG.exception('Deployment reconciliation failed: %s', item.get('id'))
+            except DeploymentFailure as error:
+                LOG.error('Deployment %s failed: %s', item.get('id'), error)
                 await self._report(item, state='FAILED', message=str(error), health='UNHEALTHY')
+            except Exception as error:
+                # Transient: keep the current state and workload, note it in health.
+                LOG.exception('Deployment reconciliation error (transient): %s', item.get('id'))
+                try:
+                    await self._report_transient(item, error)
+                except Exception:
+                    LOG.warning('Could not report reconciliation error for %s', item.get('id'))
             if self.settings.mode == 'local':
                 try:
                     await self._ship_local_timings(item)
@@ -410,19 +713,79 @@ class PythonAgent:
                     LOG.exception('Activity metrics upload failed for %s', item.get('id'))
         if self.settings.mode == 'local':
             for deployment_id in set(self.processes) - seen: self._stop_local(deployment_id)
+            try:
+                self._stop_orphans(keep=seen)  # workers left by an earlier agent process
+            except OSError:
+                LOG.exception('Orphaned worker cleanup failed')
+        else:
+            # Keep every listed deployment that was not explicitly stopped or
+            # undeployed (RUNNING, DEPLOYED, FAILED...): only removal from the
+            # list or an explicit stop deletes a workload.
+            keep = {item['id'] for item in deployments
+                    if item.get('id') in seen and item.get('state') not in {'STOPPED', 'UNDEPLOYED'}}
+            try:
+                await self._cleanup_kubernetes(keep)
+            except Exception:
+                LOG.exception('Kubernetes workload cleanup failed')
+        try:
+            await self.ops.sync(deployments)  # runtime operations: commands, intake controls, failed jobs, status
+        except Exception:
+            LOG.exception('Runtime operations sync failed')
+
+    async def _supervise_offline(self):
+        """Keep the Data Plane running while the Control Plane is unreachable.
+
+        Uses the last desired state: crashed local workers are restarted (with
+        the usual backoff) from the installed package. Nothing is stopped
+        because of the outage and nothing is reported until it is over."""
+        if self.settings.mode != 'local':
+            return  # Kubernetes restarts its own pods.
+        self._offline = True
+        try:
+            for deployment_id, item in list(self.desired.items()):
+                if item.get('state') != 'RUNNING' or deployment_id not in self.processes:
+                    continue
+                try:
+                    await self._reconcile_local(item)
+                except DeploymentFailure as error:
+                    LOG.error('Deployment %s failed while the Control Plane is unreachable: %s', deployment_id, error)
+                except Exception as error:
+                    LOG.warning('Deployment %s cannot be supervised offline: %s', deployment_id, error)
+        finally:
+            self._offline = False
 
     async def run(self):
+        failures = 0
         while True:
-            try: await self.once()
+            try:
+                await self.once()
+                failures = 0
             except asyncio.CancelledError: raise
-            except Exception: LOG.exception('Data-plane reconciliation failed')
-            await asyncio.sleep(self.settings.poll_seconds)
+            except Exception:
+                failures += 1
+                LOG.exception('Data-plane reconciliation failed (attempt %s)', failures)
+                try:
+                    await self._supervise_offline()
+                except asyncio.CancelledError: raise
+                except Exception:
+                    LOG.exception('Offline worker supervision failed')
+            # While the Control Plane is down (restart, upgrade) back off instead
+            # of retrying at the poll rate; workers keep running meanwhile.
+            delay = self.settings.poll_seconds if not failures else min(MAX_RECONNECT_SECONDS, self.settings.poll_seconds * 2 ** min(failures, 6))
+            await asyncio.sleep(delay)
 
 
 async def _main():
     settings = Settings.from_environment()
     agent = PythonAgent(settings)
+    task = asyncio.current_task()
+    if os.name != 'nt' and task is not None:
+        import signal
+        # systemd/Kubernetes stop with SIGTERM; without a handler Python exits
+        # at once and skips close(), orphaning every worker mid-job.
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     try: await agent.run()
+    except asyncio.CancelledError: LOG.info('Stopping the data-plane agent; draining workers')
     finally: await agent.close()
 
 

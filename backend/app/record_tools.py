@@ -1,6 +1,7 @@
 """Stateless keyed batch operations shared by Studio previews and Engine Python."""
 import json
 import math
+from decimal import Decimal
 
 from .faults import MinaFault
 
@@ -19,11 +20,22 @@ def keyed(rows, path, label):
         value = row
         for part in parts:
             value = value.get(part) if isinstance(value, dict) else None
-        if (type(value) not in (str, int, float) or
+        if (type(value) not in (str, int, float, Decimal) or
                 isinstance(value, str) and not value.strip() or
-                isinstance(value, float) and not math.isfinite(value)):
+                isinstance(value, float) and not math.isfinite(value) or
+                isinstance(value, Decimal) and not value.is_finite()):
             invalid(f'{label} row {number} needs a nonblank string or numeric key at {path}')
-        yield number, value, row
+        yield number, _number_key(value), row
+
+
+def _number_key(value):
+    # Exact decimals (JDBC NUMERIC, xs:decimal, Data decimal fields) match the
+    # same number written as an int or float: 10, 10.0 and Decimal('10.00').
+    if isinstance(value, float):
+        value = Decimal(repr(value))
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else value.normalize()
+    return value
 
 
 def index(rows, path, label):
@@ -38,7 +50,12 @@ def index(rows, path, label):
 def same(a, b):
     # JSON booleans must not compare equal to the numbers 0 and 1.
     if type(a) is not type(b):
-        return type(a) in (int, float) and type(b) in (int, float) and a == b
+        numbers = (int, float, Decimal)
+        if type(a) in numbers and type(b) in numbers:
+            # Compare a float by its written value: Decimal('10.50') equals 10.5.
+            exact = [Decimal(repr(x)) if isinstance(x, float) and math.isfinite(x) else x for x in (a, b)]
+            return exact[0] == exact[1]
+        return False
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
     if isinstance(a, list):

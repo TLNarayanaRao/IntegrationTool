@@ -100,6 +100,14 @@ def record(profile, message_id, direction, action, *, backend='sqlite', entry=No
             execute('UPDATE exchange SET status=?,updated=?,details=?,receipt=? ' + where,
                     (status, now, json.dumps(details), json.dumps(receipt), *key))
             return {'messageId': message_id, 'status': status, 'duplicate': False}
+        if action == 'delivery_failed':
+            # An asynchronous send records awaiting_mdn before its HTTP POST so an
+            # early MDN can reconcile. Settle it as failed if the POST failed and no
+            # receipt arrived meanwhile.
+            if row and direction == 'outbound' and row[0] == 'awaiting_mdn':
+                execute('UPDATE exchange SET status=?,updated=? ' + where, ('failed', now, *key))
+                return {'messageId': message_id, 'status': 'failed'}
+            return {'messageId': message_id, 'status': row[0] if row else None}
         if action in ('callback_claim', 'callback_sent', 'callback_pending'):
             if not row or direction != 'inbound' or details.get('receiptMode') != 'asynchronous' or not stored_receipt:
                 raise ValueError('No signed asynchronous MDN is ready for delivery')

@@ -1,10 +1,16 @@
 from __future__ import annotations
+from .json_exact import dumps_exact
 
 import base64
 import json
 import re
 import sqlite3
 import time
+from decimal import Decimal
+
+# SQLite cannot bind Decimal: store its exact text (numeric affinity columns
+# convert it; TEXT columns keep every digit) instead of failing the statement.
+sqlite3.register_adapter(Decimal, lambda value: format(value, 'f') if value.is_finite() else str(value))
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -94,11 +100,52 @@ def _connect_postgresql(config: dict):
         raise
 
 
+_MYSQL_SSL_MODES = {"DISABLED", "PREFERRED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"}
+_MYSQL_PLAINTEXT_WARNED: set[tuple[str, str, str]] = set()  # warn once per connection target
+
+
+def _mysql_ssl_options(config: dict, query: dict) -> tuple[str, dict[str, Any]]:
+    """Map a MySQL Connector/J style sslMode onto PyMySQL TLS options."""
+    ca_file = config.get('sslCaFile') or None
+    requested = config.get('mysqlSslMode') or config.get('sslMode') or (query.get('sslMode') or [''])[0]
+    mode = str(requested or ('VERIFY_IDENTITY' if ca_file else 'PREFERRED')).strip().upper()
+    if mode not in _MYSQL_SSL_MODES:
+        raise JdbcAdapterError(f"Unsupported MySQL sslMode {requested!r}; use one of {', '.join(sorted(_MYSQL_SSL_MODES))}", 'JDBCConnectionException')
+    if mode == 'DISABLED':
+        return mode, {'ssl_disabled': True}
+    if mode == 'PREFERRED':
+        # PyMySQL only attempts TLS when TLS options are given; it then upgrades
+        # when the server offers TLS and stays plaintext otherwise. Without a CA
+        # the session is encrypted but the certificate is not verified.
+        if ca_file:
+            return mode, {'ssl_ca': ca_file, 'ssl_verify_cert': True}
+        import ssl as ssl_module
+        context = ssl_module.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl_module.CERT_NONE
+        return mode, {'ssl': context}
+    if mode == 'REQUIRED':
+        import ssl as ssl_module
+        context = ssl_module.create_default_context(cafile=ca_file)
+        if not ca_file:
+            context.check_hostname = False
+            context.verify_mode = ssl_module.CERT_NONE
+        return mode, {'ssl': context}
+    return mode, {'ssl_ca': ca_file, 'ssl_verify_cert': True, 'ssl_verify_identity': mode == 'VERIFY_IDENTITY'}
+
+
+def _mysql_is_encrypted(connection) -> bool:
+    import ssl as ssl_module
+    return isinstance(getattr(connection, '_sock', None), ssl_module.SSLSocket)
+
+
 def _connect_mysql(config: dict):
+    import logging
     import pymysql
     parsed = _parsed_url(config, "jdbc:")
     query = parse_qs(parsed.query)
-    return pymysql.connect(
+    mode, ssl_options = _mysql_ssl_options(config, query)
+    connection = pymysql.connect(
         host=config.get("host") or parsed.hostname or "localhost",
         port=int(config.get("port") or parsed.port or 3306),
         user=config.get("username") or (unquote(parsed.username) if parsed.username else ""),
@@ -108,10 +155,23 @@ def _connect_mysql(config: dict):
         connect_timeout=int(config.get("timeoutSeconds") or 30),
         read_timeout=_seconds(config.get('readTimeoutSeconds'),int(config.get('timeoutSeconds') or 30)),
         write_timeout=_seconds(config.get('writeTimeoutSeconds'),int(config.get('timeoutSeconds') or 30)),
-        ssl_ca=config.get('sslCaFile') or None,
-        ssl_verify_cert=True if config.get('sslCaFile') else None,
-        ssl_verify_identity=True if config.get('sslCaFile') else None,
+        **ssl_options,
     )
+    if mode != 'DISABLED' and not _mysql_is_encrypted(connection):
+        host = getattr(connection, 'host', None) or config.get('host') or parsed.hostname or 'server'
+        if mode != 'PREFERRED':
+            # PyMySQL silently stays plaintext when the server does not offer TLS.
+            try: connection.close()
+            except Exception: pass
+            raise JdbcAdapterError(f"MySQL sslMode {mode} requires TLS, but the connection to {host} is not encrypted "
+                                   "(the server did not offer TLS)", 'JDBCConnectionException')
+        key = (str(host), str(config.get('port') or parsed.port or 3306), str(config.get('username') or parsed.username or ''))
+        if key not in _MYSQL_PLAINTEXT_WARNED:
+            _MYSQL_PLAINTEXT_WARNED.add(key)
+            logging.getLogger(__name__).warning(
+                "MySQL connection to %s is not encrypted: sslMode PREFERRED tried TLS but the server did not offer it. "
+                "Set sslMode to REQUIRED, VERIFY_CA or VERIFY_IDENTITY to refuse plaintext connections", host)
+    return connection
 
 
 def _oracle_dsn(config: dict, oracle_module) -> str:
@@ -130,22 +190,37 @@ def _oracle_dsn(config: dict, oracle_module) -> str:
     return oracle_module.makedsn(host, port, service_name=config.get("serviceName") or config.get("database"))
 
 
+def _db2_value(value: Any) -> str:
+    """Quote a DB2 CLI keyword value so ';' or braces cannot add or end keywords."""
+    text = "" if value is None else str(value)
+    if any(character in text for character in ";{}=") or text != text.strip():
+        return "{" + text.replace("}", "}}") + "}"
+    return text
+
+
+def _db2_connect_timeout(config: dict) -> int:
+    return _seconds(config.get("connectTimeoutSeconds"), int(config.get("timeoutSeconds") or 30))
+
+
 def _db2_connection_string(config: dict) -> str:
     raw = _connection_url(config).strip()
+    timeout = f"ConnectTimeout={_db2_connect_timeout(config)}"
     if raw.lower().startswith("jdbc:db2://"):
         parsed = urlparse(raw[len("jdbc:"):])
-        return ";".join((
-            f"DATABASE={config.get('database') or parsed.path.lstrip('/')}",
-            f"HOSTNAME={config.get('host') or parsed.hostname or 'localhost'}",
-            f"PORT={int(config.get('port') or parsed.port or 50000)}", "PROTOCOL=TCPIP",
-            f"UID={config.get('username') or ''}", f"PWD={config.get('password') or ''}",
-        )) + ";"
-    if "=" in raw:
-        return raw
+        database = config.get('database') or parsed.path.lstrip('/').split(':', 1)[0]
+        host, port = config.get('host') or parsed.hostname or 'localhost', int(config.get('port') or parsed.port or 50000)
+    elif "=" in raw:
+        # A native CLI connection string is used verbatim; add a connect timeout when it has none.
+        if re.search(r"(^|;)\s*ConnectTimeout\s*=", raw, re.IGNORECASE):
+            return raw
+        return raw.rstrip(";") + ";" + timeout + ";"
+    else:
+        database, host, port = config.get('database') or raw, config.get('host') or 'localhost', int(config.get('port') or 50000)
     return ";".join((
-        f"DATABASE={config.get('database') or raw}", f"HOSTNAME={config.get('host') or 'localhost'}",
-        f"PORT={int(config.get('port') or 50000)}", "PROTOCOL=TCPIP",
-        f"UID={config.get('username') or ''}", f"PWD={config.get('password') or ''}",
+        f"DATABASE={_db2_value(database)}", f"HOSTNAME={_db2_value(host)}",
+        f"PORT={port}", "PROTOCOL=TCPIP",
+        f"UID={_db2_value(config.get('username') or '')}", f"PWD={_db2_value(config.get('password') or '')}",
+        timeout,
     )) + ";"
 
 
@@ -341,13 +416,15 @@ def _java_parameter_type(value: Any, declared_type: str = "") -> str:
     if isinstance(value, bool): return "boolean"
     if isinstance(value, int): return "integer"
     if isinstance(value, float): return "number"
+    if isinstance(value, Decimal): return "decimal"  # bound as BigDecimal, no rounding
     return "string"
 
 
 def _java_parameter_value(value: Any, data_type: str) -> Any:
     if value is None: return ""
+    if isinstance(value, Decimal): return format(value, "f") if value.is_finite() else str(value)
     if data_type == "binary" and isinstance(value, bytes): return base64.b64encode(value).decode("ascii")
-    if data_type == "json" and isinstance(value, (dict, list)): return json.dumps(value, separators=(",", ":"))
+    if data_type == "json" and isinstance(value, (dict, list)): return dumps_exact(value, separators=(",", ":"))
     return value
 
 

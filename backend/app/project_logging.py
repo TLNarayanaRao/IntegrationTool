@@ -1,5 +1,6 @@
 """Persistent, per-project runtime logging with bounded automatic rollover."""
 from __future__ import annotations
+from .json_exact import dumps_exact
 
 import hashlib
 import json
@@ -156,7 +157,7 @@ def append_project_logs(project_id: str, project_name: str, entries: list[dict],
         record = {"projectId": project_id, "project": project_name, **entry}
         if "projectId" in entry or "project" in entry:
             record.update(projectId=project_id, project=project_name)
-        lines.append(json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":")))
+        lines.append(dumps_exact(record, ensure_ascii=False, default=str, separators=(",", ":")))
     with _lock:
         handler = _handler(project_id, project_name, configured_directory)
         try:

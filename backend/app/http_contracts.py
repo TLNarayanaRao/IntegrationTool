@@ -9,7 +9,10 @@ LIMIT = 8 * 1024**2
 
 def parse_json(value):
     def invalid_constant(name):raise ValueError('Non-finite JSON number: '+name)
-    return json.loads(value,parse_constant=invalid_constant)
+    # HTTP request and response bodies keep every written decimal digit
+    # (amounts such as 98765432109876543.21 must not be rounded to a float).
+    from .json_exact import loads_exact
+    return loads_exact(value,parse_constant=invalid_constant)
 
 def load_document(value):
     if not isinstance(value, str): return copy.deepcopy(value)

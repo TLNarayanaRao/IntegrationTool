@@ -1,4 +1,5 @@
 """Kafka key and value conversions shared by Studio and Engine Python."""
+from .json_exact import dumps_exact, loads_exact
 
 import base64
 import re
@@ -63,11 +64,20 @@ class KafkaBatch:
         self.remaining = len(messages)
         self.queues = {}
         self.confirmed = set()
+        self.settled = set()
         for message in messages:
             self.queues.setdefault((message.topic(), message.partition()), deque()).append(message)
 
     def settle(self, message, confirm):
+        """Settle one record exactly once; later calls for it are no-ops.
+
+        A release after a failed confirm must not count the record twice (that
+        closed the consumer early and drove ``remaining`` negative).
+        """
         with self.lock:
+            if id(message) in self.settled:
+                return
+            self.settled.add(id(message))
             try:
                 if not confirm:
                     return  # Leave a gap so this and every later offset can be redelivered.
@@ -97,20 +107,32 @@ def encode_kafka_value(value, serializer='String'):
         return None
     kind = str(serializer or 'String').lower()
     if kind == 'json':
-        return json.dumps(value, separators=(',', ':')).encode()
+        return dumps_exact(value, separators=(',', ':')).encode()
     if kind == 'byte array':
         if isinstance(value, bytes):
             return value
+        if isinstance(value, (bytearray, memoryview)):
+            return bytes(value)
         try:
-            return base64.b64decode(value, validate=True) if isinstance(value, str) else bytes(value)
-        except (ValueError, TypeError):
-            return str(value).encode()
+            if isinstance(value, str):
+                return base64.b64decode(''.join(value.split()), validate=True)
+            if isinstance(value, (list, tuple)) and all(isinstance(item, int) and not isinstance(item, bool) for item in value):
+                return bytes(value)
+        except (ValueError, TypeError) as exc:
+            raise MinaFault('Kafka "Byte Array" values must be base64 text or a list of byte values (0-255)',
+                            fault_type='KafkaSerializationException') from exc
+        # Never guess: UTF-8 text or bytes(int) would publish different bytes than intended.
+        raise MinaFault(f'Kafka "Byte Array" values must be base64 text or bytes, not {type(value).__name__}',
+                        fault_type='KafkaSerializationException')
     if kind == 'avro schema':
         raise MinaFault('Avro Schema serialization requires the configured Schema Registry runtime',
                         fault_type='KafkaSchemaRegistryException')
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, separators=(',', ':')).encode()
-    return value if isinstance(value, bytes) else str(value).encode()
+    if isinstance(value, (dict, list, bool)):
+        # bool: publish JSON true/false, never Python's "True"/"False".
+        return dumps_exact(value, separators=(',', ':')).encode()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)  # str() would publish the Python repr "bytearray(b'...')"
+    return str(value).encode()
 
 
 def decode_kafka_value(raw, deserializer='String'):
@@ -120,7 +142,11 @@ def decode_kafka_value(raw, deserializer='String'):
     if kind == 'byte array':
         return base64.b64encode(raw).decode()
     if kind == 'json':
-        return json.loads(raw.decode())
+        try:
+            # Keep every decimal digit (amounts), like the JSON serializer above.
+            return loads_exact(raw.decode())
+        except ValueError as exc:  # includes UnicodeDecodeError
+            raise MinaFault(f'Kafka record is not valid UTF-8 JSON: {exc}', fault_type='KafkaSerializationException') from exc
     if kind == 'avro schema':
         raise MinaFault('Avro Schema deserialization requires the configured Schema Registry runtime',
                         fault_type='KafkaSchemaRegistryException')

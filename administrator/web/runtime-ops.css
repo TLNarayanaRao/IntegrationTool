@@ -1,0 +1,31 @@
+/* Runtime operations console (runtime-ops.js). Builds on production.css. */
+/* The fixed sidebar grows with the PRODUCTION entries; let it scroll on short windows and large fonts. */
+.shell>aside{overflow-y:auto;overscroll-behavior:contain}
+.rops-filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:14px 19px}
+.rops-filter .prod-field{min-width:160px;flex:1 1 160px;margin:0}
+.rops-filter .prod-check{margin-bottom:8px}
+.rops-filter button[type=submit]{width:auto;padding:8px 14px}
+.rops-bulk,.rops-pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 19px}
+.rops-bulk button,.rops-pager button{width:auto;padding:6px 10px;border:1px solid var(--line);font-size:12px}
+.rops-pager{justify-content:flex-end;color:var(--muted);font-size:12px}
+.rops-pager button:disabled{opacity:.45;cursor:default}
+.rops-table td:first-child{width:28px}
+.rops-applied{padding:6px 19px 0;margin:0;font-size:12.5px}
+.rops-subtitle{font-size:13px;margin:14px 19px 6px;color:#b5cedd}
+dialog.prod-dialog .rops-subtitle{margin:14px 0 6px}
+.rops-pre{max-height:40vh;overflow:auto;margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:#06111b;
+  font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.rops-fieldset{border:1px solid var(--line2);border-radius:8px;margin:8px 0;padding:4px 12px}
+.rops-fieldset legend{color:var(--muted);font-size:12px;padding:0 4px}
+.rops-steps{margin:0 0 8px;padding-left:22px;line-height:1.6}
+.rops-description{white-space:pre-wrap;color:#b5cedd}
+.rops-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,460px),1fr));gap:12px;margin:12px 0}
+.rops-card{margin:0}
+.rops-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;padding:10px 19px}
+.rops-kpis article{display:flex;flex-direction:column;gap:2px;border:1px solid var(--line2);border-radius:8px;padding:8px 10px;background:var(--raised,#0c2131)}
+.rops-kpis b{font-size:17px}.rops-kpis small{color:var(--muted);font-size:10.5px;letter-spacing:.04em}.rops-kpis em{color:var(--muted);font-size:11px;font-style:normal}
+.rops-trend{display:flex;align-items:flex-end;gap:2px;height:56px;margin:4px 19px 12px;padding:4px;border-bottom:1px solid var(--line)}
+.rops-bar{flex:1 1 0;min-width:2px;height:var(--h,0%);min-height:1px;background:linear-gradient(180deg,#31d1eb,#1b6f86);border-radius:2px 2px 0 0}
+.rops-bar.failed{background:linear-gradient(180deg,#ff8796,#8a2b3a)}
+.rops-card .prod-detail{padding:0 19px 12px}
+@media (max-width:700px){.rops-filter .prod-field{min-width:100%}.rops-kpis{grid-template-columns:repeat(2,1fr)}}

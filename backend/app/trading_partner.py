@@ -722,7 +722,11 @@ def _exchange(operation, profile_id, profile, config, payload):
     token = claim['claimToken']
     if mode == 'asynchronous':
         exchange(message_id, 'outbound', 'awaiting_mdn', token=token)
-        _post(profile, headers, body)
+        try:
+            _post(profile, headers, body)
+        except Exception:
+            exchange(message_id, 'outbound', 'delivery_failed')
+            raise
         current = exchange(message_id, 'outbound', 'read')
         return {'messageId': message_id, 'status': current['status'], 'receiptMode': mode,
                 'mic': mic, 'controlNumber': control_number,

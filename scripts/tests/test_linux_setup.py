@@ -141,7 +141,7 @@ class LinuxSetupTests(unittest.TestCase):
             state = root/'agent/shared'; state.mkdir(parents=True)
             (state/'data-plane.ini').write_text('[data-plane]\nid=first\n')
             config = configparser.ConfigParser(interpolation=None)
-            config.read_string(f'[setup]\ninstall_root={root}\nsource_root={software}\npython={sys.executable}\n[control-plane]\nadmin_key=test\ncontrol_plane_url=http://localhost:19080\n[data-plane]\nid=second\nname=Second\nhost=host\nnamespace=orders\nstate_dir={state}\n')
+            config.read_string(f'[setup]\ninstall_root={root}\nsource_root={software}\npython={sys.executable}\n[control-plane]\nadmin_key=test\ncontrol_plane_url=http://localhost:19080\nallow_insecure_http=true\n[data-plane]\nid=second\nname=Second\nhost=host\nnamespace=orders\nstate_dir={state}\n')
             with patch.object(setup.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '3.12\n')), \
                     self.assertRaisesRegex(ValueError, 'another Data Plane'):
                 setup.settings(config, 'data-plane', root/'second.ini')
@@ -153,13 +153,20 @@ class LinuxSetupTests(unittest.TestCase):
             config.read_string('[setup]\nstart=false\n[control-plane]\ncontrol_plane_url=http://localhost:19080\nadmin_key=test\n[data-plane]\nid=plane\nname=Plane\nhost=host\nnamespace=orders\n')
             with config_file.open('w') as handle: config.write(handle)
             env = {'MINA_AGENT_ROOT': str(root/'agent/plane'), 'ADMIN_KEY': 'test'}
-            with patch.object(setup, 'Api') as api, patch.object(setup, 'bash') as bash, patch.object(setup, 'register_plane') as register:
+            with patch.object(setup, 'Api') as api, patch.object(setup, 'bash') as bash, \
+                    patch.object(setup, 'register_plane', return_value='mina-agent_issued') as register:
                 setup.data_plane(config, config_file, 'setup', root, source, env)
             api.assert_called_once_with('http://localhost:19080', 'test', '')
             api.return_value.request.assert_called_once_with('GET', '/api/health')
             self.assertEqual(bash.call_args.args[0], source/'scripts/linux/install-runtime.sh')
             register.assert_called_once()
-            self.assertTrue((root/'agent/plane/data-plane.ini').exists())
+            installed = root/'agent/plane/data-plane.ini'
+            self.assertTrue(installed.exists())
+            stored = configparser.ConfigParser(interpolation=None); stored.read(installed)
+            self.assertEqual(stored.get('data-plane', 'agent_key'), 'mina-agent_issued')
+            self.assertFalse(stored.has_option('control-plane', 'admin_key'))
+            self.assertEqual(env['MINA_AGENT_KEY'], 'mina-agent_issued')
+            self.assertNotIn('ADMIN_KEY', env)
             self.assertFalse((root/'control-plane').exists())
 
     def test_control_plane_install_preserves_data_and_does_not_install_data_plane(self):
@@ -227,10 +234,83 @@ class LinuxSetupTests(unittest.TestCase):
         config = configparser.ConfigParser(); config.read_string('[control-plane]\n[data-plane]\nid=second\nnamespace=orders\nname=Second\nhost=host\n[delivery-team]\nid=team\nname=Team\n')
         old = {'dataPlaneId': 'first', 'namespace': 'orders'}
         api = setup.Api('http://localhost', 'test')
-        with patch.object(api, 'request', return_value=[{'id': 'team', 'namespaceScopes': [old]}]), patch.object(api, 'upsert') as upsert:
-            setup.register_plane(config, api)
+        def respond(method, path, body=None):
+            if method == 'POST' and path == '/api/data-planes/second/agent-key':
+                return {'id': 'second', 'agentKey': 'mina-agent_second'}
+            return [{'id': 'team', 'namespaceScopes': [old]}]
+        with patch.object(api, 'request', side_effect=respond), patch.object(api, 'upsert') as upsert:
+            key = setup.register_plane(config, api)
             scopes = upsert.call_args.args[2]['namespaceScopes']
         self.assertEqual(scopes, [old, {'dataPlaneId': 'second', 'namespace': 'orders'}])
+        self.assertEqual(key, 'mina-agent_second')
+
+    def _data_plane_settings(self, root, control_plane, state=None):
+        software = root/'software'; launcher = software/'scripts/linux/start-control-plane.sh'
+        launcher.parent.mkdir(parents=True, exist_ok=True); launcher.write_text('#!/bin/bash\n')
+        config = configparser.ConfigParser(interpolation=None)
+        config.read_string(f'[setup]\ninstall_root={root}\nsource_root={software}\npython={sys.executable}\n'
+                           f'[control-plane]\nadmin_key=test\n{control_plane}\n'
+                           f'[data-plane]\nid=plane\nname=Plane\nhost=host\nnamespace=orders\nstate_dir={state or root/"agent/plane"}\n')
+        with patch.object(setup.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '3.12\n')), \
+                patch.dict(setup.os.environ, {'MINA_ALLOW_INSECURE_HTTP': ''}):
+            return setup.settings(config, 'data-plane', root/'plane.ini')
+
+    def test_data_plane_settings_require_https_before_any_key_is_used(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaisesRegex(ValueError, 'https'):
+                self._data_plane_settings(root, 'control_plane_url=http://cp.example:19080')
+            _, _, env = self._data_plane_settings(root, 'control_plane_url=http://cp.example:19080\nallow_insecure_http=true')
+            self.assertEqual(env['MINA_ALLOW_INSECURE_HTTP'], '1')
+            _, _, env = self._data_plane_settings(root, 'control_plane_url=https://cp.example')
+            self.assertEqual(env['ADMIN_KEY'], 'test')
+
+    def test_data_plane_settings_use_the_agent_key_stored_by_setup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); state = root/'agent/plane'; state.mkdir(parents=True)
+            (state/'data-plane.ini').write_text('[data-plane]\nid=plane\nagent_key=mina-agent_stored\n')
+            _, _, env = self._data_plane_settings(root, 'control_plane_url=https://cp.example', state)
+            self.assertEqual(env['MINA_AGENT_KEY'], 'mina-agent_stored')
+
+    def test_start_and_restart_keep_the_installed_agent_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); state = root/'agent/plane'; state.mkdir(parents=True)
+            installed = state/'data-plane.ini'
+            installed.write_text('[control-plane]\ncontrol_plane_url=https://cp.example\n[data-plane]\nid=plane\nagent_key=mina-agent_stored\n')
+            source_ini = root/'operator.ini'
+            source_ini.write_text('[setup]\nstart=true\n[control-plane]\ncontrol_plane_url=https://cp.example\nadmin_key=owner\n[data-plane]\nid=plane\nname=Plane\nhost=host\nnamespace=orders\n')
+            config = read_config(source_ini)
+            python = root/'python'; python.write_text('')
+            env = {'MINA_AGENT_ROOT': str(state), 'MINA_PYTHON_EXECUTABLE': str(python), 'MINA_AGENT_KEY': 'mina-agent_stored'}
+            process = type('Process', (), {'pid': 42, 'poll': lambda self: None})()
+            for action in ('start', 'restart'):
+                with patch.object(setup, 'plane_alive', return_value=None), patch.object(setup.time, 'sleep'), \
+                        patch.object(setup.subprocess, 'Popen', return_value=process):
+                    setup.data_plane(config, source_ini, action, root, root/'software', env)
+                stored = configparser.ConfigParser(interpolation=None); stored.read(installed)
+                self.assertEqual(stored.get('data-plane', 'agent_key'), 'mina-agent_stored', action)
+                self.assertFalse(stored.has_option('control-plane', 'admin_key'), action)
+
+    def test_agent_key_is_issued_before_optional_team_setup_and_team_errors_do_not_lose_it(self):
+        config = configparser.ConfigParser()
+        config.read_string('[data-plane]\nid=plane\nnamespace=orders\nname=Plane\nhost=host\n[delivery-team]\nid=team\nname=Team\n')
+        api = setup.Api('https://cp.example', 'test')
+        calls = []
+        def respond(method, path, body=None):
+            calls.append((method, path))
+            if path.endswith('/agent-key'):
+                return {'agentKey': 'mina-agent_plane'}
+            return []
+        def upsert(collection, identifier, body):
+            calls.append(('UPSERT', collection))
+            if collection == '/api/teams':
+                raise urllib.error.HTTPError(collection, 400, 'Delivery teams cannot use the local data plane', {}, None)
+            return {}
+        with patch.object(api, 'request', side_effect=respond), patch.object(api, 'upsert', side_effect=upsert), \
+                patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            self.assertEqual(setup.register_plane(config, api), 'mina-agent_plane')
+        self.assertLess(calls.index(('POST', '/api/data-planes/plane/agent-key')), calls.index(('UPSERT', '/api/teams')))
+        self.assertIn('WARNING', stderr.getvalue())
 
     def test_all_shipped_shell_scripts_are_lf_without_bom(self):
         root = LINUX.parent

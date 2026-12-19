@@ -115,6 +115,7 @@ class PubsubThroughputTests(unittest.TestCase):
             self.assertEqual(result['messages'][0]['data'],'body')
             self.assertEqual(result['Attributes'], {})
             self.assertIsNone(result['PublishTime'])
+            # A receive inside the job body (not the job's trigger) acks on receive.
             client.acknowledge.assert_called_once_with(request={'subscription':'projects/qa/subscriptions/test','ack_ids':['ack']})
             client.acknowledge.reset_mock()
             await adapter.call('pubsub', 'pull',{'projectId':'qa'},{'subscription':'test','acknowledgeMode':'Client'},None)

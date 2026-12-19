@@ -12,8 +12,10 @@ import io
 import json
 import operator as comparison_ops
 import re
+import math
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, localcontext
 from functools import lru_cache
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -47,6 +49,83 @@ def _tokens(text: str) -> tuple[tuple[str, str], ...]:
         result.append((kind, value)); position = match.end()
     result.append(('eof', ''))
     return tuple(result)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def _exact(value: Decimal, prefer_float: bool = False) -> Any:
+    """Return a Decimal result as int/float when that loses nothing."""
+    if value == value.to_integral_value() and abs(value) < 10 ** 18:
+        return int(value)
+    number = float(value)
+    if math.isfinite(number) and (prefer_float or Decimal(repr(number)) == value):
+        return number
+    return value
+
+
+def _to_number(value: Any) -> Any:
+    """Coerce to a number without binary rounding of decimal text.
+
+    Integers stay int; decimals become float when the float is exact (12.34)
+    and Decimal otherwise, so large financial amounts keep every digit.
+    """
+    if value is None or value == '': return None
+    if isinstance(value, bool): return int(value)
+    if isinstance(value, (int, Decimal)): return value
+    if isinstance(value, float): return value
+    text = str(value).strip()
+    if re.fullmatch(r'[+-]?\d+', text): return int(text)
+    number = float(text)
+    try: exact = Decimal(text)
+    except InvalidOperation: return number
+    if not math.isfinite(number) or Decimal(repr(number)) == exact: return number
+    return exact
+
+
+def _decimal(value: Any) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+
+
+def _arithmetic(operator: str, left: Any, right: Any) -> Any:
+    """Exact decimal arithmetic for non-integer numbers (0.1 + 0.2 == 0.3)."""
+    if (_is_number(left) and _is_number(right) and (type(left) is not int or type(right) is not int)
+            and all(not isinstance(item, float) or math.isfinite(item) for item in (left, right))):
+        a, b = _decimal(left), _decimal(right)
+        with localcontext() as context:
+            context.prec = 34
+            if operator == '+': result = a + b
+            elif operator == '-': result = a - b
+            elif operator == '*': result = a * b
+            elif operator == '/': result = a / b
+            else: result = a % b if (a >= 0) == (b > 0) or a % b == 0 else a % b + b  # Python modulo sign
+        # Division of non-terminating values (1/3) is reported as a float.
+        return _exact(result, prefer_float=operator == '/')
+    if operator == '+': return left + right
+    if operator == '-': return left - right
+    if operator == '*': return left * right
+    if operator == '/': return left / right
+    return left % right
+
+
+def _dumps_exact(value: Any, **kwargs) -> str:
+    """json.dumps that writes Decimal values as exact JSON numbers."""
+    tokens: dict[str, str] = {}
+    nonce = uuid.uuid4().hex
+
+    def default(item: Any) -> Any:
+        if isinstance(item, Decimal):
+            if not item.is_finite(): raise ValueError('Out of range decimal values are not JSON compliant')
+            token = f'@@mina-decimal-{nonce}-{len(tokens)}@@'
+            tokens[token] = str(item)
+            return token
+        raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
+
+    content = json.dumps(value, default=default, **kwargs)
+    for token, text in tokens.items():
+        content = content.replace(f'"{token}"', text)
+    return content
 
 
 def _equal(left: Any, right: Any) -> bool:
@@ -128,7 +207,7 @@ class Parser:
             if not self.evaluating: value = None
             elif operator == 'is':
                 expected = str(right or '').lower()
-                value = {'string': isinstance(value, str), 'number': isinstance(value, (int, float)) and not isinstance(value, bool), 'boolean': isinstance(value, bool), 'object': isinstance(value, dict), 'array': isinstance(value, list), 'null': value is None}.get(expected, False)
+                value = {'string': isinstance(value, str), 'number': _is_number(value), 'boolean': isinstance(value, bool), 'object': isinstance(value, dict), 'array': isinstance(value, list), 'null': value is None}.get(expected, False)
             elif operator in ('==', '!='):
                 value = _equal(value, right) if operator == '==' else not _equal(value, right)
             else: value = {'>': comparison_ops.gt, '<': comparison_ops.lt,
@@ -144,15 +223,14 @@ class Parser:
                 if isinstance(value, dict) and isinstance(right, dict): value = {**value, **right}
                 elif isinstance(value, list) and isinstance(right, list): value = value + right
                 else: value = f'{"" if value is None else value}{"" if right is None else right}'
-            elif operator == '+': value = value + right
-            else: value = value - right
+            else: value = _arithmetic(operator, value, right)
         return value
 
     def term(self):
         value = self.unary()
         while self.peek()[1] in ('*', '/', '%', 'mod'):
             operator = self.take()[1]; right = self.unary()
-            value = None if not self.evaluating else value * right if operator == '*' else value / right if operator == '/' else value % right
+            value = None if not self.evaluating else _arithmetic('%' if operator == 'mod' else operator, value, right)
         return value
 
     def unary(self):
@@ -172,7 +250,7 @@ class Parser:
                 self.take(); target = self.take()[1].lower()
                 if not self.evaluating: continue
                 if target == 'string': value = '' if value is None else str(value).lower() if isinstance(value, bool) else str(value)
-                elif target in ('number', 'decimal'): value = None if value in (None, '') else float(value)
+                elif target in ('number', 'decimal'): value = _to_number(value)
                 elif target in ('integer', 'int'): value = None if value in (None, '') else int(value)
                 elif target in ('boolean', 'bool'): value = value if isinstance(value, bool) else str(value).lower() in ('true', '1', 'yes', 'on')
                 elif target == 'array': value = value if isinstance(value, list) else ([] if value is None else [value])
@@ -259,7 +337,7 @@ class Parser:
         if kind == 'string':
             self.take()
             return ast.literal_eval(value)
-        if kind == 'number': self.take(); return float(value) if any(c in value.lower() for c in ('.', 'e')) else int(value)
+        if kind == 'number': self.take(); return _to_number(value)
         if kind == 'identifier':
             self.take()
             if value in ('true', 'false', 'null'): return {'true': True, 'false': False, 'null': None}[value]
@@ -304,12 +382,12 @@ class Parser:
             'zip': lambda: [list(pair) for pair in zip(value, args[1])],
             'unzip': lambda: [list(column) for column in zip(*(value or []))],
             'uuid': lambda: str(uuid.uuid4()), 'now': lambda: datetime.now(timezone.utc).isoformat(),
-            'typeOf': lambda: 'Null' if value is None else 'Object' if isinstance(value, dict) else 'Array' if isinstance(value, list) else 'Boolean' if isinstance(value, bool) else 'Number' if isinstance(value, (int, float)) else 'String',
+            'typeOf': lambda: 'Null' if value is None else 'Object' if isinstance(value, dict) else 'Array' if isinstance(value, list) else 'Boolean' if isinstance(value, bool) else 'Number' if isinstance(value, (int, float, Decimal)) else 'String',
             'read': lambda: _decode_payload(value, str(args[1] if len(args) > 1 else 'application/json')),
-            'write': lambda: _xml(value) if len(args) > 1 and str(args[1]).lower() in ('application/xml', 'text/xml') else _csv(value) if len(args) > 1 and str(args[1]).lower() in ('text/csv', 'application/csv') else json.dumps(value, separators=(',', ':')),
+            'write': lambda: _xml(value) if len(args) > 1 and str(args[1]).lower() in ('application/xml', 'text/xml') else _csv(value) if len(args) > 1 and str(args[1]).lower() in ('text/csv', 'application/csv') else _dumps_exact(value, separators=(',', ':')),
         }
         if name in ('asString', 'string'): return '' if value is None else str(value)
-        if name in ('asNumber', 'number'): return float(value) if value not in (None, '') else None
+        if name in ('asNumber', 'number'): return _to_number(value)
         if name in ('asBoolean', 'boolean'): return value if isinstance(value, bool) else str(value).lower() in ('true', '1', 'yes')
         if name not in functions: raise ScriptTransformError(f'Unsupported transform function {name!r}')
         return functions[name]()
@@ -428,7 +506,8 @@ def _decode_payload(value: Any, mime_type: str) -> Any:
     charset = next((p.split('=', 1)[1].strip().strip('"') for p in parts[1:] if p.strip().lower().startswith('charset=')), 'utf-8')
     text = value.decode(charset) if isinstance(value, bytes) else value
     mime = parts[0].strip().lower()
-    if mime == 'application/json': return json.loads(text)
+    # Decimal input stays exact (like script arithmetic); a leading BOM is not data.
+    if mime == 'application/json': return json.loads(text.removeprefix('\ufeff'), parse_float=_to_number)
     if mime in ('application/xml', 'text/xml'):
         def convert(element):
             children = list(element)
@@ -467,11 +546,17 @@ def _execute_details(script: str, *, payload: Any = None, attributes: Any = None
         environment[name] = Parser(expression, environment).parse()
     result = Parser(body, environment).parse()
     mime = metadata['outputMimeType'].lower()
-    if mime not in ('application/json', 'application/java', 'application/xml', 'text/xml', 'text/plain', 'text/csv', 'application/csv'):
-        raise ScriptTransformError(f'Unsupported transform output MIME type {mime!r}')
-    if mime in ('application/xml', 'text/xml'): result = _xml(result)
-    elif mime in ('application/csv', 'text/csv'): result = _csv(result)
-    elif mime.startswith('text/'): result = '' if result is None else str(result)
+    try:
+        if mime not in ('application/json', 'application/java', 'application/xml', 'text/xml', 'text/plain', 'text/csv', 'application/csv'):
+            raise ScriptTransformError(f'Unsupported transform output MIME type {mime!r}')
+        if mime in ('application/xml', 'text/xml'): result = _xml(result)
+        elif mime in ('application/csv', 'text/csv'): result = _csv(result)
+        elif mime.startswith('text/'): result = '' if result is None else str(result)
+    except (ScriptTransformError, ArithmeticError, TypeError, ValueError, LookupError, RecursionError) as exc:
+        # Rendering the result in the output MIME type is the documented OUTPUT fault.
+        error = exc if isinstance(exc, ScriptTransformError) else ScriptTransformError(f'Transform output failed: {exc}')
+        if not getattr(error, 'fault_type', None): error.fault_type = 'SCRIPT_TRANSFORM_OUTPUT'
+        raise error from (None if error is exc else exc)
     return {'output': result, 'mimeType': metadata['outputMimeType'], 'version': metadata['version']}
 
 
@@ -481,7 +566,9 @@ def execute_details(script: str, **kwargs) -> dict[str, Any]:
     except ScriptTransformError:
         raise
     except (ArithmeticError, TypeError, ValueError, LookupError, RecursionError, SyntaxError, ET.ParseError) as exc:
-        raise ScriptTransformError(f'Transform evaluation failed: {exc}') from exc
+        error = ScriptTransformError(f'Transform evaluation failed: {exc}')
+        error.fault_type = 'SCRIPT_TRANSFORM_EXECUTION'  # Evaluation, not script syntax.
+        raise error from exc
 
 
 def execute(script: str, *, payload: Any = None, attributes: Any = None, variables: dict[str, Any] | None = None, input_mime_type: str = '', libraries=None) -> Any:

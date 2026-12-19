@@ -51,4 +51,57 @@ function protectStudioRequests(contents, origin, token) {
   });
 }
 
-module.exports = { header, waitForPort, protectStudioRequests };
+// Only web pages may leave Studio, and only through the system browser.
+function isExternalWebUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function originOf(value) {
+  try { return new URL(String(value)).origin; } catch { return null; }
+}
+
+// Applied to every webContents the app creates. New windows never inherit
+// the preload bridge: Studio links open in the user's default browser.
+function guardWebContents(contents, openExternal) {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isExternalWebUrl(url)) Promise.resolve(openExternal(url)).catch(() => {});
+    return { action: 'deny' };
+  });
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+}
+
+// Keeps the Studio window on its own origin in development and packaged
+// builds. Other web links are handed to the system browser.
+function guardNavigation(contents, allowedOrigins, openExternal) {
+  const check = (event, url) => {
+    const target = event?.url || url;
+    const origin = originOf(target);
+    if (origin && origin !== 'null' && allowedOrigins().has(origin)) return;
+    event.preventDefault();
+    if (isExternalWebUrl(target)) Promise.resolve(openExternal(target)).catch(() => {});
+  };
+  contents.on('will-navigate', check);
+  contents.on('will-redirect', (event, url, _inPlace, isMainFrame) => {
+    if (isMainFrame === false) return;
+    const origin = originOf(event?.url || url);
+    if (!origin || !allowedOrigins().has(origin)) event.preventDefault();
+  });
+}
+
+// IPC is accepted only from the Studio window's main frame on an app origin.
+function isTrustedSender(event, window, allowedOrigins, allowedUrls = []) {
+  if (!window || window.isDestroyed() || !event || event.sender !== window.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame !== window.webContents.mainFrame) return false;
+  const url = String(frame.url || '');
+  if (allowedUrls.includes(url)) return true;
+  const origin = originOf(url);
+  return !!origin && origin !== 'null' && allowedOrigins().has(origin);
+}
+
+module.exports = { header, waitForPort, protectStudioRequests, isExternalWebUrl, guardWebContents, guardNavigation, isTrustedSender };

@@ -2,8 +2,15 @@
 import ast
 import copy
 import json
+import math
 import re
+from decimal import Decimal
 from typing import Any
+
+# Unquoted numbers become numbers only when that loses nothing: identifiers
+# with leading zeros (00012345), an explicit "+", or formatted decimals such as
+# 1.10 or 5. stay text, exactly as written.
+_NUMBER = re.compile(r'-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?(?:[eE][+-]?\d+)?')
 
 
 def parse_literal(value):
@@ -12,8 +19,14 @@ def parse_literal(value):
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
         return ast.literal_eval(text), True
     if text in ('true', 'false', 'null'): return json.loads(text), True
-    if re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', text):
-        return float(text) if any(char in text for char in '.eE') else int(text), True
+    if _NUMBER.fullmatch(text):
+        if not any(char in text for char in '.eE'):
+            return int(text), True
+        number = float(text)
+        # Keep values a float cannot hold exactly (too many digits) as text.
+        if math.isfinite(number) and Decimal(repr(number)) == Decimal(text):
+            return number, True
+        return value, False
     if text.startswith(('{', '[')):
         try: return json.loads(text), True
         except (ValueError, TypeError): pass

@@ -18,7 +18,7 @@ PackageCategory = Literal['tasks', 'resources', 'schemas']
 class SharedResource(BaseModel):
     _memory_owner: tuple[str, str] | None = PrivateAttr(default=None)
     id: str
-    type: Literal['jdbc', 'snowflake', 'amqp', 'ftp', 'sftp', 'http', 'ems', 'jms', 'kafka', 'pubsub', 'sap', 'sap_tid', 'trading_partner'] = 'jdbc'
+    type: Literal['jdbc', 'snowflake', 'amqp', 'ftp', 'sftp', 'http', 'ems', 'jms', 'kafka', 'pubsub', 'sap', 'sap_tid', 'trading_partner', 'smtp', 'imap', 'ldap'] = 'jdbc'
     name: str
     package_path: PackagePath = 'Default'
     config: dict[str, Any] = Field(default_factory=dict)

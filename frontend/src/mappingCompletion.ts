@@ -9,7 +9,7 @@ export function loopFocusSuggestions(paths: string[], prefix: string, requested 
 }
 
 export function mappingPathSuggestions(paths: string[], prefix: string): string[] {
-  const token = prefix.match(/[\w.@\[\]-]+$/)?.[0] || "";
+  const token = prefix.match(/[\p{L}\p{N}_.@#%~\[\]-]+$/u)?.[0] || "";
   if (!token) return [];
   const candidates = new Set<string>();
   for (const path of paths) {
@@ -22,7 +22,8 @@ export function mappingPathSuggestions(paths: string[], prefix: string): string[
 }
 
 export function completeMapping(prefix: string, suffix: string, insertion: string): string {
-  const token = /\$\{?[\w.@\[\]-]+$|[\w:.@\[\]-]+$/;
+  // Field names may contain any letter (Straße, 注文), #text and Q~namespace~ keys.
+  const token = /\$\{?[\p{L}\p{N}_.@#%~\[\]-]+$|[\p{L}\p{N}_:.@#%~\[\]-]+$/u;
   const replacement = token.test(prefix) ? prefix.replace(token, () => insertion) : prefix + insertion;
   return replacement + (suffix.startsWith("}") && insertion.endsWith("}") ? suffix.slice(1) : suffix);
 }

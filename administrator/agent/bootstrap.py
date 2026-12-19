@@ -62,8 +62,10 @@ def main() -> int:
         headers={'x-control-plane-key': key},
     )
     with urllib.request.urlopen(request, timeout=120) as response:
-        digest = response.headers.get('x-mina-package-sha256', '')
+        digest = response.headers.get('x-mina-package-sha256', '').strip().lower()
         body = response.read(MAX_ARCHIVE_BYTES + 1)
+    if len(digest) != 64 or any(character not in '0123456789abcdef' for character in digest):
+        raise ValueError('The Control Plane did not send a valid package digest')
     manifest = extract_python_package(body, Path(os.environ.get('MINA_APPLICATION_WORKDIR', '/work')), digest)
     if manifest.get('applicationId') != os.environ.get('MINA_APPLICATION_ID'):
         raise ValueError('Package application identity does not match the deployment')

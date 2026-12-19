@@ -21,7 +21,8 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
   if (stack.length) return "Close the expression's brackets and parentheses.";
   for (const match of unquoted.matchAll(/\$\{([^}]*)\}/g)) {
     const path = match[1].trim();
-    if (!/^[\w@-]+(?:\.[\w@-]+|\[\d+\])*$/.test(path)) return "Enter a valid source field path inside ${…}.";
+    // Unicode names, #text, @attributes and Q~namespace~name keys are valid backend fields; [-1] is the last item.
+    if (!/^[\p{L}\p{N}_@#%~:-]+(?:\.[\p{L}\p{N}_@#%~:-]+|\[-?\d+\])*$/u.test(path)) return "Enter a valid source field path inside ${…}.";
     const root = path.split(/[.[]/)[0];
     if (["properties", "vars", "context", "tasks"].includes(root)) continue;
     if (root === "activities") {
@@ -30,7 +31,7 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
       if (fields.length && !fields.some(candidate => candidate === path || candidate.startsWith(`${path}.`))) return `Source field not found: ${path}.`;
       continue;
     }
-    const normalized = path.replace(/\[\d+\]/g, "").replace(/\.\d+(?=\.|$)/g, "");
+    const normalized = path.replace(/\[-?\d+\]/g, "").replace(/\.\d+(?=\.|$)/g, "");
     const candidates = paths.filter(candidate => candidate === root || candidate.startsWith(`${root}.`));
     if (!candidates.length) return `Unknown mapping source: ${root}.`;
     if (candidates.length > 1 && !candidates.some(candidate => candidate === normalized || candidate.startsWith(`${normalized}.`))) return `Source field not found: ${path}.`;

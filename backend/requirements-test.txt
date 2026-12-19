@@ -1,0 +1,3 @@
+-r requirements.txt
+# QA harness scripts imported by backend/tests (soak, throughput and sample checks).
+psutil>=5.9

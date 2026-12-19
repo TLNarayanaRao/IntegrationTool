@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio,os
+import asyncio,os,re
 from reprlib import repr as short_repr
 from collections import defaultdict, deque
 from contextvars import ContextVar
@@ -7,11 +7,14 @@ from copy import deepcopy
 from .debug_trace import DebugTrace
 from .execution_analytics import PUBLISH_PHASES, publish_phases
 from .flow_graph import parallel_plan
+from .group_execution import ROUTED_GROUPS
 from time import perf_counter
 from uuid import uuid4
 from .models import CONTINUOUS_EVENT_OPERATIONS, DebugBreakpointRule, Project, find_subtask, is_event_activity
 from .mapping_literals import mapped_boundary
-from .runtime import WorkflowRuntime, correlation_for
+from .faults import MinaFault
+from .retry_policy import CircuitPlan, RetryPlan, resolve_advanced_settings
+from .runtime import ParallelBranchFault, WorkflowRuntime, correlation_for
 from .runtime_lookups import snapshot as lookup_snapshot
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
@@ -84,39 +87,77 @@ class DebugManager:
                 return {'thread': thread, 'join': part['join'],
                         'branches': [traced(child, thread) for child in part['branches']]}
             self._push_parallel(state, frame, {'join': plan['join'],
-                                                'branches': [traced(part, frame.get('threadId')) for part in plan['branches']]})
+                                                'branches': [traced(part, frame.get('threadId')) for part in plan['branches']]},
+                                edges[0].source)
         else:
             trace.edge(frame, edges[0])
             frame['activityId'] = targets[0]
 
-    def _push_parallel(self, state, frame, plan):
+    def _push_parallel(self, state, frame, plan, source):
         base = self._branch_context(frame['context'])
         thread = frame.get('threadId')
         state['trace'].set_thread(thread, 'waiting')
-        frame.setdefault('parallelStack', []).append({'join': plan['join'], 'pending': plan['branches'][1:],
-                                                       'base': base, 'threadId': thread})
+        # Like Run, each branch starts from the fork's variables; writes are
+        # merged back at the join, and a branch fault is routed once at the
+        # fork after every sibling branch has settled.
+        frame.setdefault('parallelStack', []).append({
+            'join': plan['join'], 'pending': plan['branches'][1:], 'base': base, 'threadId': thread,
+            'source': source, 'groupDepth': len(frame['context'].get('groupStack') or ()), 'branchVars': []})
         self._start_parallel_part(state, frame, plan['branches'][0], base)
+
+    @staticmethod
+    def _part_target(part):
+        while 'edge' not in part:
+            part = part['branches'][0]
+        return part['edge'].target
 
     def _start_parallel_part(self, state, frame, part, base):
         frame['context'] = self._branch_context(base)
         frame['context'].pop('_fileBatchCursors', None)
         frame['context'].pop('formatCursors', None)
         frame['threadId'] = part['thread']
+        block = frame['parallelStack'][-1]
+        block['current'] = self._part_target(part)
         trace = state['trace']
         trace.set_thread(part['thread'], 'active')
         if 'edge' in part:
             trace.edge(frame, part['edge'])
             frame['activityId'] = part['edge'].target
         else:
-            self._push_parallel(state, frame, part)
+            self._push_parallel(state, frame, part, block['source'])
 
-    def _advance_parallel(self, state, frame, terminal=False):
+    @staticmethod
+    def _merge_branch_variables(state, frame, block):
+        """Merge branch Task Variable writes in process activity order, as Run does."""
+        variables = block['base']['vars']
+        fork = dict(variables)
+        written = {}
+        for _index, target, values in sorted(block['branchVars'], key=lambda item: (item[0], item[1])):
+            if not isinstance(values, dict):
+                continue
+            for name, value in values.items():
+                if name in fork and fork[name] == value:
+                    continue
+                if name in written and variables.get(name) != value:
+                    state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'parallel',
+                                          'message': f'Parallel branches {written[name]} and {target} both wrote variable '
+                                                     f'{name!r}; keeping the value from {target}',
+                                          'taskId': frame['taskId'], 'variable': name, 'sessionId': state['id']})
+                variables[name] = value
+                written[name] = target
+
+    def _advance_parallel(self, state, frame, terminal=False, failed=False):
         stack = frame.get('parallelStack') or []
-        if not stack or not (terminal or frame['activityId'] == stack[-1]['join']): return False
+        if not stack or not (failed or terminal or frame['activityId'] == stack[-1]['join']): return False
         block = stack[-1]
         output = frame['context']['last']
         trace = state['trace']
-        trace.set_thread(frame.get('threadId'), 'completed')
+        trace.set_thread(frame.get('threadId'), 'failed' if failed else 'completed')
+        if not failed:
+            process = frame['context'].get('_process')
+            order = {node.id: index for index, node in enumerate(getattr(process, 'activities', ()))}
+            block['branchVars'].append((order.get(block['current'], len(order)), block['current'],
+                                        frame['context']['vars']))
         if block['pending']:
             self._start_parallel_part(state, frame, block['pending'].pop(0), block['base'])
             return True
@@ -124,9 +165,21 @@ class DebugManager:
         frame['threadId'] = block['threadId']
         trace.set_thread(frame.get('threadId'), 'active')
         frame['context'] = block['base']
+        if 'fault' in block:
+            if stack:
+                # A failed nested fork fails the enclosing branch.
+                stack[-1].setdefault('fault', block['fault'])
+                return self._advance_parallel(state, frame, failed=True)
+            # Every sibling settled: route the first branch fault at the fork.
+            frame['activityId'] = block['source']
+            frame['pendingForkFault'] = block['fault']
+            return True
+        self._merge_branch_variables(state, frame, block)
         frame['context']['last'] = output
         if block['join'] is not None:
             frame['activityId'] = block['join']
+            if stack:
+                stack[-1]['current'] = block['join']
             trace.event(frame, 'join', activityId=block['join'])
             return True
         # A terminal nested fork may also finish an enclosing branch.
@@ -158,7 +211,7 @@ class DebugManager:
         logs=_DebugLogs(logs,self.log_limit,session_id)
         group_plans = self.runtime.compile_groups(task)
         deliveries = set()
-        context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'correlationId': correlation_for(initial, session_id), 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
+        context = {'input': initial, 'vars': initial_task_variables(task, project.schemas), 'last': initial, 'resources': resources, 'properties': properties, 'project': project, 'runtime': self.runtime, 'logs': logs, 'activities': execution_state['activities'], 'tasks': execution_state['tasks'], 'context': {'taskId': task.id, 'activityId': starters[0].id, 'correlationId': correlation_for(initial, session_id), 'environment': environment, 'debugSessionId': session_id, 'executionId': session_id, 'runId': session_id}, '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': deliveries, '_jobVariables': {}}
         context['_applicationVariables'] = self.runtime.shared_variables.bind_application(project.id, project.shared_variables)
         context['_variableEnvironment'] = environment or 'local'
         operation = starters[0].config.get('operation')
@@ -187,9 +240,15 @@ class DebugManager:
         self._configure_breakpoint_rules(self.sessions[session_id], breakpoint_rules or [])
         return self.view(self.sessions[session_id])
 
+    _PREDICATE = re.compile(r'\s(?:==|!=|<=|>=|<|>|=|and|or)\s', re.I)
+
     def _evaluate(self, expression: str, ctx: dict):
         expression = str(expression or '').strip()
         if not expression: return None
+        # A comparison or boolean watch ("${vars.n} > 1") uses the same
+        # condition language as transitions and conditional breakpoints.
+        if self._PREDICATE.search(re.sub(r'"[^"]*"|\'[^\']*\'', '""', expression)):
+            return bool(self.runtime.condition(expression, ctx))
         if expression.startswith('${') and expression.endswith('}'):
             return self.runtime.resolve(expression, ctx)
         if expression.startswith(('input.', 'last.', 'vars.', 'context.', 'properties.')):
@@ -285,7 +344,7 @@ class DebugManager:
             'resources': state['resources'], 'properties': state['properties'], 'project': state['project'],
             'runtime': self.runtime, 'logs': state['logs'], 'activities': {},
             'tasks': {},
-            'context': {'taskId': task.id, 'activityId': activity_id, 'correlationId': correlation_for(state.get('initial'), state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']},
+            'context': {'taskId': task.id, 'activityId': activity_id, 'correlationId': correlation_for(state.get('initial'), state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id']},
             '_process': task, 'groupStack': [], 'jdbcTransactions': {}, '_deliveryScope': state['deliveryScope'], '_jobVariables': {},
             '_applicationVariables': state['applicationVariables'],
             '_variableEnvironment': state['environment'] or 'local',
@@ -589,6 +648,11 @@ class DebugManager:
                     inspect_current = True
                     continue
                 if inspect_current or action == 'run_to':
+                    # Enter the activity's groups first so a breakpoint, its
+                    # condition and the paused variables see loop/scope values.
+                    if await self._enter_current_groups(state):
+                        inspect_current = True
+                        continue
                     current = self.current_activity(state)
                     if (current and action == 'run_to' and current.id == options['activity_id']
                             and state['frames'][-1]['taskId'] == options['task_id']):
@@ -600,7 +664,10 @@ class DebugManager:
                 await self.step(state, enter_subtask=enter)
                 if state['status'] == 'running' and (enter or (over and len(state['frames']) <= initial_depth)
                                                      or (out and len(state['frames']) < initial_depth)):
-                    state.update(status='paused', pauseReason=action)
+                    while state['status'] == 'running' and state['frames'] and await self._enter_current_groups(state):
+                        pass
+                    if state['status'] == 'running':
+                        state.update(status='paused', pauseReason=action)
                 inspect_current = True
                 if state['status'] == 'running':
                     await asyncio.sleep(0)
@@ -610,7 +677,7 @@ class DebugManager:
             raise
         except Exception as exc:
             current = self.current_activity(state)
-            state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'message': str(exc), 'activityId': current.id if current else None})
+            state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'message': WorkflowRuntime.error_text(exc), 'activityId': current.id if current else None})
             state['status'] = 'failed'
             from .debug_http import finish_request
             finish_request(state,'HTTP debug execution failed')
@@ -699,35 +766,69 @@ class DebugManager:
         finally:
             trace_context.reset(token)
 
+    async def _enter_current_groups(self, state: dict, *, routed=False) -> bool:
+        """Enter the groups that start at the current activity, as Run does
+        before executing it. Return True when execution moved elsewhere (a
+        group was skipped, completed, forked or failed).
+
+        Routed groups (parallel for each, scatter-gather, first successful,
+        background) execute as a whole when entered, so they are entered only
+        when the activity is stepped (``routed=True``), never just to inspect.
+        """
+        self._settle_branches(state)
+        if not state['frames']:
+            return False
+        frame = state['frames'][-1]
+        if frame.get('pendingSuccess'):
+            return False
+        task = self._task_index(state, frame['taskId'])[0]
+        if task.id not in state['groupPlans']:
+            state['groupPlans'][task.id] = self.runtime.compile_groups(task)
+        plans = state['groupPlans'][task.id]
+        ctx = frame['context']; ctx.setdefault('_process', task); ctx.setdefault('groupStack', []); ctx.setdefault('jdbcTransactions', {})
+        pending_fault = frame.pop('pendingForkFault', None)
+        if pending_fault is not None:
+            # A parallel fork failed after all its branches settled.
+            activity = next(item for item in task.activities if item.id == frame['activityId'])
+            error, fault = pending_fault
+            await self._propagate_fault(state, frame, task, activity, error, 0, fork_fault=fault)
+            return True
+        activity_id = frame['activityId']
+        if not routed:
+            active = {item['id'] for item in ctx['groupStack']}
+            if any(plan['group'].type in ROUTED_GROUPS and plan['group'].id not in active
+                   and activity_id in plan.get('entries', {plan.get('entry')}) for plan in plans.values()):
+                return False
+        try:
+            entered = await self.runtime.enter_group_boundaries(activity_id, ctx, plans)
+        except Exception as error:
+            activity = next(item for item in task.activities if item.id == activity_id)
+            await self._propagate_fault(state, frame, task, activity, error, 0)
+            return True
+        if entered is None:
+            await self._complete_frame(state, frame, task)
+            return True
+        if isinstance(entered, list):
+            self._schedule_branches(state, frame, task, entered)
+            return True
+        if entered != activity_id:
+            self._redirect(state, frame, entered, 'group boundary')
+            return True
+        return False
+
     async def _step(self, state: dict, enter_subtask=False):
         if state.get('stopRequested'):
             state['status'] = 'stopped'
             return
         if not state['frames']: state['status'] = 'completed'; return
-        self._settle_branches(state)
-        frame = state['frames'][-1]; project = state['project']; task = next(item for item in project.tasks if item.id == frame['taskId'])
-        if task.id not in state['groupPlans']:
-            state['groupPlans'][task.id] = self.runtime.compile_groups(task)
-        plans = state['groupPlans'][task.id]
-        ctx = frame['context']; ctx.setdefault('_process', task); ctx.setdefault('groupStack', []); ctx.setdefault('jdbcTransactions', {})
-        try:
-            entered = await self.runtime.enter_group_boundaries(frame['activityId'], ctx, plans)
-        except Exception as error:
-            activity = next(item for item in task.activities if item.id == frame['activityId'])
-            if not await self._handle_fault(state, frame, task, activity, error, 0):
-                self._fail_frame_threads(state['trace'], frame)
-                state.update(status='failed', pauseReason='exception')
+        if await self._enter_current_groups(state, routed=True):
+            if '_mockOutput' in state:
+                raise ValueError('Group scheduling changed the current activity; supply mock output at its next pause')
             return
-        if entered is None:
-            await self._complete_frame(state, frame, task)
-            return
-        if isinstance(entered, list):
-            self._schedule_branches(state, frame, task, entered)
-            return
-        if entered != frame['activityId']:
-            self._redirect(state, frame, entered, 'group boundary')
-            return
-        activity = next(item for item in task.activities if item.id == frame['activityId'])
+        frame = state['frames'][-1]; project = state['project']
+        task, activities, _ = self._task_index(state, frame['taskId'])
+        ctx = frame['context']
+        activity = activities[frame['activityId']]
         if '_mockOutput' in state and state.get('_mockActivityId') != activity.id:
             raise ValueError('Group scheduling changed the current activity; supply mock output at its next pause')
         location = self._log_location(state, frame, activity)
@@ -744,7 +845,8 @@ class DebugManager:
                 dynamic_id = config.get('dynamicTaskId', '')
                 target_id = str(dynamic_id or config.get('taskId') or '').strip()
                 target = find_subtask(project.tasks, target_id, caller_id=task.id)
-                if target and not target.library_origin and not self.runtime.as_bool(config.get('spawn')):
+                if (target and target.kind == 'subtask' and not target.library_origin
+                        and not self.runtime.as_bool(config.get('spawn')) and self._steppable_call(activity, ctx)):
                     incoming = {edge.target for edge in target.transitions}
                     starter = next((item for item in target.activities if item.type == 'start'), None)
                     if starter is None:
@@ -752,7 +854,7 @@ class DebugManager:
                     values = ctx.get('_resolvedActivityInputs', {}).get(activity.id, {})
                     fallback = ctx['last'] if isinstance(ctx['last'], dict) else {'value': ctx['last']}
                     mapped = mapped_boundary(values, 'payload', fallback, config.get('inputMappings'))
-                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'correlationId': correlation_for(mapped, ctx['context'].get('correlationId') or state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id']}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': {}, 'formatCursors': {}}
+                    child_context = {**ctx, 'input': mapped, 'last': mapped, 'vars': initial_task_variables(target, project.schemas), 'context': {'taskId': target.id, 'activityId': starter.id, 'correlationId': correlation_for(mapped, ctx['context'].get('correlationId') or state['id']), 'environment': state['environment'], 'debugSessionId': state['id'], 'executionId': state['id'], 'runId': state['id']}, '_process': target, 'groupStack': [], '_shadowedTaskVariables': set(), 'jdbcTransactions': ctx.setdefault('jdbcTransactions', {}), 'formatCursors': {}}
                     child_context['_iterationFocus'] = {}
                     child_context['_fileBatchCursors'] = {}
                     call_state, baseline = self.runtime.fork_call_outputs(ctx)
@@ -787,19 +889,7 @@ class DebugManager:
         except Exception as exc:
             duration = (perf_counter() - activity_started) * 1000
             timing_scope = 'call_setup' if activity.type == 'call_task' else None
-            while not await self._handle_fault(state, frame, task, activity, exc, duration, timing_scope):
-                if len(state['frames']) == 1:
-                    raise
-                failed = state['frames'].pop()
-                self._fail_frame_threads(trace, failed)
-                frame = state['frames'][-1]
-                self.runtime.publish_call_outputs(frame['context'], failed['context'], failed['callBaseline'])
-                trace.set_thread(frame.get('threadId'), 'active')
-                task = next(item for item in project.tasks if item.id == frame['taskId'])
-                activity = next(item for item in task.activities if item.id == frame['activityId'])
-                trace.event(frame, 'return', activityId=activity.id, targetThreadId=failed.get('threadId'), outcome='failed')
-                duration = failed['callSetupMs']
-                timing_scope = 'call_setup'
+            await self._propagate_fault(state, frame, task, activity, exc, duration, timing_scope)
             return
         duration = round((perf_counter() - activity_started) * 1000, 3)
         trace.activity(frame, activity, 'mocked' if mocked else 'completed', duration)
@@ -813,20 +903,114 @@ class DebugManager:
         self.runtime.record_activity_output(activity, ctx['last'], ctx, activity_input)
         await self._after_success(state, frame, task, activity)
 
-    async def _handle_fault(self, state, frame, task, activity, error, duration, timing_scope=None):
+    def _steppable_call(self, activity, ctx) -> bool:
+        """Step into a Call Task only when Run would call it exactly once.
+
+        Retries, a circuit breaker, an error policy (continue / ignore / error
+        variable) and an output variable that names a declared Task Variable
+        are applied by ``execute_with_policy`` around the whole Sub Task. Such
+        calls run as one step so Debug produces the same result as Run.
+        """
+        config = activity.config
+        output_name = config.get('outputName')
+        if output_name and output_name in declared_task_variables(ctx.get('_process')) - shadowed_task_variables(ctx):
+            return False
+        try:
+            policy = self.runtime.resolve(config.get('errorPolicy', {}), ctx)
+            policy = policy if isinstance(policy, dict) else {}
+            if policy.get('action') in ('continue', 'ignore') or policy.get('outputVariable'):
+                return False
+            outbound = self.runtime.is_outbound(activity)
+            advanced = resolve_advanced_settings(config.get('advanced') or {}, ctx.get('properties', {}), outbound, policy,
+                                                 lambda value: self.runtime.resolve(value, ctx),
+                                                 inherit_enabled=activity.type != 'basic')
+            if RetryPlan(outbound, advanced, policy).count or CircuitPlan(activity.type, config.get('operation', ''), advanced).enabled:
+                return False
+            return not self.runtime.as_bool(advanced.get('logPayload', False))
+        except Exception:
+            return False  # execute_with_policy reports the configuration fault
+
+    @staticmethod
+    def _subtask_fault(error, task):
+        """The fault a caller sees when a Sub Task fails, exactly as Run raises it."""
+        fault = getattr(error, 'fault', None) if isinstance(error, ParallelBranchFault) else None
+        if not fault:
+            fault = WorkflowRuntime.fault_payload(error, '')
+        if not isinstance(fault, dict) or not fault.get('message'):
+            return MinaFault(f'Sub Task {task.name} failed', fault_type='SUBTASK_ERROR')
+        details = fault.get('details')
+        return MinaFault(str(fault['message']), fault_type=str(fault.get('type') or 'SUBTASK_ERROR'),
+                         code=str(fault.get('code') or ''), details=details if isinstance(details, dict) else {},
+                         cause=fault.get('cause'))
+
+    async def _propagate_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None):
+        """Route a fault in the current frame, then unwind Sub Task frames until handled."""
         trace = state['trace']
-        trace.activity(frame, activity, 'failed', duration)
-        state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {error}', **self._log_location(state, frame, activity), 'activityType': activity.type, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
+        project = state['project']
+        while not await self._handle_fault(state, frame, task, activity, error, duration, timing_scope, fork_fault=fork_fault):
+            fork_fault = None
+            if len(state['frames']) == 1:
+                raise error
+            failed = state['frames'].pop()
+            self._fail_frame_threads(trace, failed)
+            failed_task = task
+            frame = state['frames'][-1]
+            self.runtime.publish_call_outputs(frame['context'], failed['context'], failed['callBaseline'])
+            trace.set_thread(frame.get('threadId'), 'active')
+            task = next(item for item in project.tasks if item.id == frame['taskId'])
+            activity = next(item for item in task.activities if item.id == frame['activityId'])
+            trace.event(frame, 'return', activityId=activity.id, targetThreadId=failed.get('threadId'), outcome='failed')
+            duration = failed['callSetupMs']
+            timing_scope = 'call_setup'
+            error = self._subtask_fault(error, failed_task)
+
+    async def _recover_branch_fault(self, ctx, plans, fault, depth):
+        """Group recovery limited to the groups entered inside the failed branch."""
+        stack = ctx.get('groupStack') or []
+        inner = stack[depth:]
+        if not inner:
+            return None
+        del stack[depth:]
+        ctx['groupStack'] = inner
+        try:
+            return await self.runtime.recover_group_fault(ctx, plans, fault)
+        finally:
+            ctx['groupStack'] = stack
+            stack.extend(inner)
+
+    async def _handle_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None):
+        trace = state['trace']
         ctx = frame['context']
-        self.runtime.forget_activity_output(activity.id, ctx)
         plans = state['groupPlans'][task.id]
-        fault = self.runtime.fault_payload(error, activity.id)
+        if fork_fault is None:
+            trace.activity(frame, activity, 'failed', duration)
+            state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {WorkflowRuntime.error_text(error)}', **self._log_location(state, frame, activity), 'activityType': activity.type, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
+            self.runtime.forget_activity_output(activity.id, ctx)
+            fault = self.runtime.fault_payload(error, activity.id)
+            edge = next((edge for edge in task.transitions if edge.source == activity.id and edge.type == 'error'), None)
+        else:
+            # Run routes a failed fork once: group recovery, then the process Catch.
+            fault, edge = fork_fault, None
         state['lastException'] = fault
         self.runtime.record_execution_fault(ctx, fault)
-        edge = next((edge for edge in task.transitions if edge.source == activity.id and edge.type == 'error'), None)
         target = await self.runtime.leave_group_boundaries(activity.id, edge.target, ctx, plans, success=False) if edge else None
         if target:
             self._schedule_branches(state, frame, task, [edge], target)
+        elif fork_fault is None and frame.get('parallelStack'):
+            block = frame['parallelStack'][-1]
+            target = await self._recover_branch_fault(ctx, plans, fault, block['groupDepth'])
+            if target:
+                self._redirect(state, frame, target, 'group fault handler')
+            else:
+                # The branch failed. Like Run, its siblings still run to
+                # completion; the first failure is then routed at the fork.
+                source = next((item for item in task.activities if item.id == block['source']), None)
+                detail = f': {fault["message"]}' if fault.get('message') else ''
+                block.setdefault('fault', (ParallelBranchFault(
+                    f'Parallel branch {block["current"]} failed from {source.name if source else block["source"]}{detail}',
+                    fault, error), fault))
+                self._advance_parallel(state, frame, failed=True)
+                target = True
         else:
             target = await self.runtime.recover_group_fault(ctx, plans, fault)
             if target:
@@ -862,7 +1046,7 @@ class DebugManager:
     async def _follow_success(self, state, frame, task, activity):
         ctx = frame['context']
         plans = state['groupPlans'][task.id]
-        outgoing = [edge for edge in task.transitions if edge.source == activity.id]
+        outgoing = self._task_index(state, task.id)[2].get(activity.id, [])
         edges = [] if activity.type in ('end', 'http_response') else self.runtime.select_group_transitions(
             self.runtime.eligible_success_transitions(outgoing, ctx), ctx, plans)
         target = await self.runtime.leave_group_for_transitions(activity.id, edges, ctx, plans)
@@ -881,6 +1065,10 @@ class DebugManager:
         trace.set_thread(frame.get('threadId'), 'completed')
         completed = state['frames'].pop()
         output = completed['context']['last']
+        # Run publishes a non-object task result as {"result": value}; a caller
+        # and the job output must see the same shape in Debug.
+        if not isinstance(output, dict):
+            output = {'result': output}
         completed['context']['tasks'].setdefault(task.id, {'activities': {}})['output'] = output
         project = state['project']
         if not state['frames']:
@@ -890,8 +1078,10 @@ class DebugManager:
         parent = state['frames'][-1]
         self.runtime.publish_call_outputs(parent['context'], completed['context'], completed['callBaseline'])
         parent['context']['last'] = output
-        parent_task = next(item for item in project.tasks if item.id == parent['taskId'])
-        call = next(item for item in parent_task.activities if item.id == parent['activityId'])
+        parent_task, parent_activities, _ = self._task_index(state, parent['taskId'])
+        call = parent_activities[parent['activityId']]
+        if output_name := call.config.get('outputName'):
+            parent['context']['vars'][output_name] = output
         trace.set_thread(parent.get('threadId'), 'active')
         trace.event(parent, 'return', activityId=call.id, targetThreadId=completed.get('threadId'), outcome='completed')
         duration = round(completed['callSetupMs'], 3)
@@ -906,10 +1096,33 @@ class DebugManager:
         self.runtime.record_activity_output(call, output, parent['context'], completed['callInput'])
         await self._after_success(state, parent, parent_task, call)
 
+    @staticmethod
+    def _task_index(state, task_id):
+        """(task, activities by id, outgoing transitions by source) for a session task.
+
+        Stepping looked these up with linear scans on every step, which made
+        large tasks quadratic in Debug. A session's project never changes.
+        """
+        cache = state.setdefault('_taskIndex', {})
+        entry = cache.get(task_id)
+        # Rebuild when the task's activity or transition lists were edited in
+        # place (an O(1) check); a cached index must never hide a new step.
+        if entry is not None and entry[3] != (id(entry[0].activities), len(entry[0].activities),
+                                              id(entry[0].transitions), len(entry[0].transitions)):
+            entry = None
+        if entry is None:
+            task = next(item for item in state['project'].tasks if item.id == task_id)
+            outgoing = {}
+            for edge in task.transitions:
+                outgoing.setdefault(edge.source, []).append(edge)
+            shape = (id(task.activities), len(task.activities), id(task.transitions), len(task.transitions))
+            entry = cache[task_id] = (task, {item.id: item for item in task.activities}, outgoing, shape)
+        return entry[:3]
+
     def current_activity(self, state):
         if not state['frames']: return None
-        frame = state['frames'][-1]; task = next(item for item in state['project'].tasks if item.id == frame['taskId'])
-        return next((item for item in task.activities if item.id == frame['activityId']), None)
+        frame = state['frames'][-1]
+        return self._task_index(state, frame['taskId'])[1].get(frame['activityId'])
 
     @staticmethod
     def pause_token(state):

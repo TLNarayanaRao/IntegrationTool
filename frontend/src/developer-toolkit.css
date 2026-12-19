@@ -1,0 +1,19 @@
+/* Developer Toolkit: a wider tool dialog with wrapping tabs. The shared
+   .developer-tool-dialog rules keep the header and footer fixed while main scrolls. */
+.developer-tool-dialog.developer-toolkit { width: min(60rem, 100%); max-height: min(90vh, 100%); }
+.developer-toolkit form { flex: 1 1 auto; }
+.developer-toolkit-tabs { display: flex; flex-wrap: wrap; flex: none; gap: .3rem; padding: .5rem .9rem; border-bottom: 1px solid var(--line); }
+.developer-toolkit-tabs button { padding: .25rem .6rem; border-radius: 999px; }
+.developer-toolkit-tabs button.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.developer-toolkit-output { max-height: 22rem; overflow: auto; margin: .4rem 0 0; padding: .6rem; border: 1px solid var(--line); border-radius: .3rem; background: var(--surface); font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
+.developer-toolkit-scroll { max-width: 100%; overflow-x: auto; }
+.developer-toolkit h3 { margin: .8rem 0 .2rem; font-size: 1em; }
+.developer-toolkit code { overflow-wrap: anywhere; }
+.developer-toolkit ol { margin: .3rem 0; padding-left: 1.4rem; }
+.developer-toolkit .developer-diff-added th { color: var(--success, #34d399); }
+.developer-toolkit .developer-diff-removed th { color: var(--danger, #fb7185); }
+.developer-toolkit .developer-diff-type th { color: var(--warning, #fbbf24); }
+@media (max-height: 560px) {
+  .developer-toolkit-tabs { max-height: 4.6rem; overflow-y: auto; }
+  .developer-toolkit-output { max-height: 12rem; }
+}

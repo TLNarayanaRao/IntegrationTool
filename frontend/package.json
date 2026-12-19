@@ -27,18 +27,18 @@
     "licenses:build": "node scripts/build-renderer-licenses.mjs"
   },
   "dependencies": {
-    "lucide-react": "latest",
-    "react": "latest",
-    "react-dom": "latest"
+    "lucide-react": "^1.34.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
   },
   "devDependencies": {
     "7zip-bin-full": "26.6.0",
     "@eslint/js": "^10.0.1",
     "@resvg/resvg-js": "^2.6.2",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
     "concurrently": "^10.0.7",
-    "cross-env": "latest",
+    "cross-env": "^10.1.0",
     "electron": "^44.10.2",
     "electron-builder": "^26.18.0",
     "eslint": "^10.9.1",
@@ -47,9 +47,9 @@
     "globals": "^17.11.0",
     "swagger-ui-dist": "5.34.1",
     "typescript-eslint": "^8.68.0",
-    "wait-on": "latest",
-    "@vitejs/plugin-react": "latest",
-    "typescript": "latest",
+    "wait-on": "^9.1.0",
+    "@vitejs/plugin-react": "^6.1.0",
+    "typescript": "^6.0.3",
     "vite": "^8.3.7",
     "picomatch": "file:vendor/picomatch"
   },

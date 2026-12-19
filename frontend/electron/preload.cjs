@@ -25,7 +25,12 @@ contextBridge.exposeInMainWorld('minaDesktop', {
   exit: () => ipcRenderer.invoke('mina:exit'),
   completeWindowClose: () => ipcRenderer.invoke('mina:complete-window-close'),
   onWindowCloseRequested: (listener) => {
-    const callback = () => listener();
+    // Acknowledge only after Studio handled the request. Without the
+    // acknowledgement the main process lets the native close proceed.
+    const callback = () => {
+      listener();
+      ipcRenderer.send('mina:window-close-acknowledged');
+    };
     ipcRenderer.on('mina:request-window-close', callback);
     return () => ipcRenderer.removeListener('mina:request-window-close', callback);
   },

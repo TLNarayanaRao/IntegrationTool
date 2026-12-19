@@ -1,6 +1,7 @@
 """AsyncAPI operation contracts and structured CloudEvents JSON."""
 import base64
 import json
+import math
 import re
 import uuid
 from datetime import datetime
@@ -110,12 +111,15 @@ def _validate_event(value):
             raise ValueError(f'Invalid CloudEvents attribute {name}')
         if name not in {'data', 'data_base64'} and type(value[name]) not in (str, int, bool):
             raise ValueError(f'Invalid CloudEvents attribute value for {name}')
+        # CloudEvents 1.0 Integer attributes are signed 32-bit values.
+        if type(value[name]) is int and name != 'data' and not -2 ** 31 <= value[name] < 2 ** 31:
+            raise ValueError(f'CloudEvents integer attribute {name} is outside the 32-bit range')
     if value.get('specversion') != '1.0':
         raise ValueError('CloudEvents specversion must be 1.0')
     if any(not isinstance(value.get(name), str) or not value[name].strip() for name in ('id', 'type')):
         raise ValueError('CloudEvents id and type are required')
-    if any(name in value and not isinstance(value[name], str) for name in ('subject', 'datacontenttype')):
-        raise ValueError('CloudEvents subject and datacontenttype must be strings')
+    if any(name in value and (not isinstance(value[name], str) or not value[name]) for name in ('subject', 'datacontenttype')):
+        raise ValueError('CloudEvents subject and datacontenttype must be non-empty strings')
     if not _uri(value.get('source')) or ('dataschema' in value and not _uri(value['dataschema'], True)):
         raise ValueError('CloudEvents source or dataschema is invalid')
     if 'time' in value:
@@ -132,7 +136,37 @@ def _validate_event(value):
     return value
 
 
+class EventContractError(ValueError):
+    fault_type = 'VALIDATION'
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, item in pairs:
+        if key in result:
+            raise ValueError(f'Duplicate CloudEvent JSON member {key}')
+        result[key] = item
+    return result
+
+
+def _finite_number(token):
+    number = float(token)
+    if not math.isfinite(number):
+        raise ValueError(f'Invalid JSON number in CloudEvent: {token}')
+    return number
+
+
 def execute(operation, config, payload):
+    try:
+        return _execute(operation, config, payload)
+    except EventContractError:
+        raise
+    except (ValueError, TypeError, KeyError) as error:
+        # The activity contract declares VALIDATION for these failures.
+        raise EventContractError(str(error)) from error
+
+
+def _execute(operation, config, payload):
     if operation == 'asyncapi_validate':
         return _validate_message(config, payload)
     if operation == 'cloudevent_encode':
@@ -155,5 +189,6 @@ def execute(operation, config, payload):
             payload = bytes(payload).decode('utf-8-sig')
         def invalid_constant(token):
             raise ValueError(f'Invalid JSON number in CloudEvent: {token}')
-        payload = json.loads(payload, parse_constant=invalid_constant)
+        payload = json.loads(payload, parse_constant=invalid_constant, parse_float=_finite_number,
+                             object_pairs_hook=_unique_object)
     return _validate_event(payload)

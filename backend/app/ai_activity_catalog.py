@@ -78,6 +78,7 @@ def publication_operation(pair):
         or kind in ('amqp', 'jms', 'ems', 'kafka', 'pubsub') and op in ('send', 'send_message', 'publish', 'reply', 'reply_message', 'dead_letter')
         or kind == 'sap' and op in ('post_idoc', 'reply_rfc_bapi', 'idoc_confirmation', 'idoc_acknowledgment')
         or kind == 'basic' and op in ('as2_send', 'as2_mdn_deliver', 's3_put', 'sqs_send', 'sqs_ack', 'cdc_ack')
+        or kind == 'basic' and op in ('email_send', 'ldap_modify')
     )
 
 
@@ -116,8 +117,83 @@ EXTRA_REQUIREMENTS = {
     ('basic', 'sqs_receive'): {'queueUrl': 'SQS queue URL'},
     ('basic', 's3_event'): {'queueUrl': 'S3 notification queue URL'},
     ('basic', 'cdc_receive'): {'channel': 'PostgreSQL change channel'},
+    ('basic', 'email_send'): {'to': 'Recipient email address'},
+    ('basic', 'graphql_invoke'): {'url': 'GraphQL endpoint URL or shared base URL'},
+    ('basic', 'ldap_search'): {'baseDn': 'LDAP search base DN'},
     ('sap', 'rfc_bapi_listener'): {'functionName': 'RFC / BAPI function name'},
 }
+
+
+CONNECTION_GAP, TRANSPORT_GAP, REPLY_GAP = '@connection', '@transport', '@reply'
+
+# Key material that Security activities need before they can run. AI Build never
+# drafts keys; each must be bound in Studio to a protected environment property.
+SECURITY_KEYS = {
+    'jwt_sign': lambda cfg: ('jwtSecret', 'JWT HMAC secret property') if str(cfg.get('jwtAlgorithm') or 'RS256').startswith('HS')
+    else ('privateKey', 'JWT private key property'),
+    'jwt_verify': lambda cfg: ('jwksUrl', 'JWKS URL') if cfg.get('keySource') == 'jwks'
+    else ('jwtSecret', 'JWT HMAC secret property') if str(cfg.get('allowedAlgorithms') or 'RS256').strip().startswith('HS')
+    else ('publicKey', 'JWT verification public key'),
+    'encrypt_payload': lambda cfg: ('recipientPublicKey', 'Recipient public key') if cfg.get('encryptionMode') == 'RSA-OAEP-256'
+    else ('encryptionSecret', 'AES-256 key property'),
+    'decrypt_payload': lambda cfg: ('', '') if cfg.get('privateKey') else ('encryptionSecret', 'Decryption key property'),
+    'sign_payload': lambda cfg: ('signingSecret', 'HMAC signing secret property') if str(cfg.get('signatureAlgorithm') or 'HMAC').startswith('HMAC')
+    else ('privateKey', 'Signing private key property'),
+    'verify_signature': lambda cfg: ('signingSecret', 'HMAC signing secret property') if str(cfg.get('signatureAlgorithm') or 'HMAC').startswith('HMAC')
+    else ('publicKey', 'Signer public key'),
+}
+
+
+def setup_gaps(task, item, resources):
+    """Return (field key, label) pairs an activity still needs before it can run.
+
+    Field keys are editor config keys. CONNECTION_GAP, TRANSPORT_GAP and
+    REPLY_GAP mark connection settings, an AI Build transport placeholder and a
+    missing companion activity. ``resources`` maps connection IDs to configs.
+    """
+    cfg = item['config']
+    if message := transport_placeholder_message(cfg):
+        return [(TRANSPORT_GAP, message)]
+    row = definition(item['type'], cfg.get('operation', ''))
+    if not row:
+        return []
+    kind, op = row['type'], row['operation']
+    required = {**row['required'], **EXTRA_REQUIREMENTS.get((kind, op), {})}
+    if kind == 'pubsub' and op == 'subscribe' and cfg.get('sourceTopic'):
+        required['subscription'] = f"Subscription ID connected to {cfg['sourceTopic']}"
+    if kind == 'jdbc' and op not in ('metadata', 'health_check', 'truncate'):
+        required['sql'] = 'SQL statement'
+    if kind == 'timer':
+        if cfg.get('scheduleMode') == 'cron':
+            required['cronExpression'] = 'Schedule cron expression'
+        else:
+            required['scheduledDateTime'] = 'First scheduled date/time for deployment'
+    bindings = cfg.get('inputMappings')
+    if not isinstance(bindings, dict):
+        bindings = {}
+    reference = cfg.get('resourceId')
+    shared = resources.get(reference, {}) if isinstance(reference, str) else {}
+    gaps = [(key, label) for key, label in required.items()
+            if all(value is None or value == '' for value in (cfg.get(key), bindings.get(key), shared.get(key)))
+            and not (key == 'url' and shared.get('baseUrl'))]
+    attributes = cfg.get('eventAttributes')
+    if (op == 'cloudevent_encode' and not bindings.get('eventAttributes') and isinstance(attributes, dict)
+            and not (attributes.get('type') and attributes.get('source'))):
+        gaps.append(('eventAttributes', required['eventAttributes']))
+    if kind == 'basic' and op in SECURITY_KEYS:
+        key, label = SECURITY_KEYS[op](cfg)
+        if key and all(value in (None, '') for value in (cfg.get(key), bindings.get(key))):
+            gaps.append((key, label))
+    if row.get('resource') and not any(key not in ('connectorMode', 'operation') and value not in ('', None)
+                                       for key, value in shared.items()):
+        gaps.append((CONNECTION_GAP, f'{row["resource"].upper()} connection settings'))
+    if kind == 'avro' and cfg.get('avroSchemaId'):
+        gaps = [gap for gap in gaps if gap[1] != 'Avro writer schema']
+    if (kind, op) == ('sap', 'rfc_bapi_listener') and not any(
+            step['type'] == 'sap' and step['config'].get('operation') == 'reply_rfc_bapi'
+            for step in task['activities']):
+        gaps.append((REPLY_GAP, 'RFC/BAPI Reply for synchronous requests'))
+    return gaps
 
 
 def activity_review(project):
@@ -126,45 +202,7 @@ def activity_review(project):
     findings = []
     for task in project['tasks']:
         for item in task['activities']:
-            cfg = item['config']
-            if message := transport_placeholder_message(cfg):
-                findings.append({'task': task['name'], 'activity': item['name'], 'fields': [message]})
-                continue
-            row = definition(item['type'], cfg.get('operation', ''))
-            if not row:
-                continue
-            kind, op = row['type'], row['operation']
-            required = {**row['required'], **EXTRA_REQUIREMENTS.get((kind, op), {})}
-            if kind == 'pubsub' and op == 'subscribe' and cfg.get('sourceTopic'):
-                required['subscription'] = f"Subscription ID connected to {cfg['sourceTopic']}"
-            if kind == 'jdbc' and op not in ('metadata', 'health_check', 'truncate'):
-                required['sql'] = 'SQL statement'
-            if kind == 'timer':
-                if cfg.get('scheduleMode') == 'cron':
-                    required['cronExpression'] = 'Schedule cron expression'
-                else:
-                    required['scheduledDateTime'] = 'First scheduled date/time for deployment'
-            bindings = cfg.get('inputMappings')
-            if not isinstance(bindings, dict):
-                bindings = {}
-            reference = cfg.get('resourceId')
-            shared = resources.get(reference, {}) if isinstance(reference, str) else {}
-            todo = [label for key, label in required.items()
-                    if all(value is None or value == '' for value in (cfg.get(key), bindings.get(key), shared.get(key)))
-                    and not (key == 'url' and shared.get('baseUrl'))]
-            attributes = cfg.get('eventAttributes')
-            if (op == 'cloudevent_encode' and not bindings.get('eventAttributes') and isinstance(attributes, dict)
-                    and not (attributes.get('type') and attributes.get('source'))):
-                todo.append(required['eventAttributes'])
-            if row.get('resource') and not any(key not in ('connectorMode', 'operation') and value not in ('', None)
-                                               for key, value in shared.items()):
-                todo.append(f'{row["resource"].upper()} connection settings')
-            if kind == 'avro' and cfg.get('avroSchemaId') and 'Avro writer schema' in todo:
-                todo.remove('Avro writer schema')
-            if (kind, op) == ('sap', 'rfc_bapi_listener') and not any(
-                    step['type'] == 'sap' and step['config'].get('operation') == 'reply_rfc_bapi'
-                    for step in task['activities']):
-                todo.append('RFC/BAPI Reply for synchronous requests')
+            todo = [label for _, label in setup_gaps(task, item, resources)]
             if todo:
                 findings.append({'task': task['name'], 'activity': item['name'], 'fields': list(dict.fromkeys(todo))})
     return {'total': len(PALETTE), **dict(counts), 'setup': findings}

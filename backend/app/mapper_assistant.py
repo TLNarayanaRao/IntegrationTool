@@ -4,6 +4,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from functools import lru_cache
 
 from .mapper import local_schema_target
 
@@ -13,10 +14,22 @@ PROFILES = {
     'finance': [('currencycode', 'currency'), ('transaction', 'payment'), ('acct', 'account'), ('amt', 'amount')],
 }
 LOOPS = {'for-each', 'for-each-group', 'copy-of', 'choose', 'if', 'when-otherwise'}
+_CAMEL = re.compile(r'([a-z0-9])([A-Z])')
+_WORD = re.compile(r'\w+')
+_PLURALS = frozenset({'orders','items','customers','payments','transactions','accounts','products','clients','purchases','buyers'})
+
+
+_NON_WORD = re.compile(r'[^\w]')
+
+
+@lru_cache(maxsize=65536)
+def _normal_text(text):
+    return _NON_WORD.sub('', text.casefold()).replace('_', '')
 
 
 def _normal(text):
-    return re.sub(r'[^\w]', '', str(text).casefold()).replace('_', '')
+    # Field names repeat across every candidate comparison; cache the pure result.
+    return _normal_text(text) if type(text) is str else _normal_text(str(text))
 
 
 def _schema(schema):
@@ -164,11 +177,18 @@ def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='
         parent[representative(a)] = representative(b)
     canonical = {term:representative(term) for term in parent}
     exact_names = exact_names or strategy=='exact'
+    word_cache = {}
     def words(text):
-        parts = re.sub(r'([a-z0-9])([A-Z])',r'\1 \2',text).casefold()
-        tokens = re.findall(r'\w+',parts.replace('_',' '))
-        tokens = [t[:-1] if t in {'orders','items','customers','payments','transactions','accounts','products','clients','purchases','buyers'} else t for t in tokens]
-        return {canonical.get(_normal(v),_normal(v)) for v in tokens}
+        # Ancestor and field names repeat for every candidate pair. Callers
+        # only read the returned set, so one cached value per text is safe.
+        cached = word_cache.get(text)
+        if cached is not None:
+            return cached
+        parts = _CAMEL.sub(r'\1 \2',text).casefold()
+        tokens = _WORD.findall(parts.replace('_',' '))
+        tokens = [t[:-1] if t in _PLURALS else t for t in tokens]
+        cached = word_cache[text] = frozenset(canonical.get(_normal(v),_normal(v)) for v in tokens)
+        return cached
     def scope(rows, path, level):
         if not isinstance(path,str) or type(level) is not int or not 1<=level<=10: raise ValueError('Matching levels must be 1 to 10')
         return [r for r in rows if not path or r['path']==path or (r['path'].startswith(path+'.') and r['path'][len(path)+1:].count('.')<level)]
@@ -195,21 +215,48 @@ def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='
     by_name = defaultdict(list); by_alias = defaultdict(list); by_word = defaultdict(set)
     source_indices = {row['path']: index for index, row in enumerate(source)}
     for i,row in enumerate(source):
-        by_name[_normal(row['name'])].append(i)
-        by_alias[canonical.get(_normal(row['name']),_normal(row['name']))].append(i)
+        row['_normal'] = _normal(row['name'])
+        row['_alias'] = canonical.get(row['_normal'],row['_normal'])
+        by_name[row['_normal']].append(i)
+        by_alias[row['_alias']].append(i)
         row['_words'] = words(row['name'])
         for word in row['_words']: by_word[word].add(i)
     proposals = []; recommendations = []; loop_pairs = dict(reusable); used_reusable=set(); evaluations = 0
-    def blocked(path): return path in protected or any(path.startswith(p+'.') for p in {*structures,*(protected-set(reusable))})
+    blocked_parents = {*structures,*(protected-set(reusable))}
+    # Every proper dotted prefix of a protected target: t in protected_parents
+    # exactly when some protected path starts with t + '.'.
+    protected_parents = set()
+    for item in protected:
+        index = item.find('.')
+        while index != -1:
+            protected_parents.add(item[:index])
+            index = item.find('.', index + 1)
+    active_targets = {r['target'] for r in existing if r.get('enabled') is not False and not r.get('pending')}
+    ancestor_cache = {}
+    def ancestor_words(field_path):
+        cached = ancestor_cache.get(field_path)
+        if cached is None:
+            cached = ancestor_cache[field_path] = words(' '.join(field_path.split('.')[:-1]))
+        return cached
+    def blocked(path):
+        # Equivalent to testing path.startswith(parent + '.') for every blocked
+        # parent, but proportional to the path depth instead of the rule count.
+        if path in protected: return True
+        index = path.find('.')
+        while index != -1:
+            if path[:index] in blocked_parents: return True
+            index = path.find('.', index + 1)
+        return False
     # Resolve distinctive leaves first so their loop context can disambiguate
     # generic id/name fields in the same repeating branch.
     ordered = sorted(target,key=lambda r:len(by_name.get(_normal(r['name']),[])) or 10000)
     for dest in ordered:
         path = dest['path']
         if blocked(path):
-            active = any((r['target']==path or path.startswith(r['target']+'.')) and r.get('enabled') is not False and not r.get('pending') for r in existing)
+            active = path in active_targets or any(path[:index] in active_targets
+                                                   for index, char in enumerate(path) if char == '.')
             recommendations.append({'target':path,'status':'protected','required':dest['required'],'active':active,'alternatives':[]}); continue
-        tokens = words(dest['name']); normalized = _normal(dest['name'])
+        tokens = words(dest['name']); normalized = _normal(dest['name']); dest_alias = canonical.get(normalized,normalized)
         indices = set(by_name.get(normalized,[]))
         if not exact_names and not indices:
             indices.update(by_alias.get(canonical.get(normalized,normalized),[]))
@@ -225,7 +272,7 @@ def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='
             evaluations += 1
             if evaluations>1000000: raise ValueError('Select a source/target branch to narrow mapping analysis')
             src = source[index]; reasons = []
-            same = _normal(src['name'])==normalized
+            same = src['_normal']==normalized
             if exact_names and not same: continue
             compatible = src['type']==dest['type'] or src['type']=='integer' and dest['type']=='number'
             if strategy == 'strict': compatible = src['type']==dest['type']
@@ -235,15 +282,14 @@ def plan(source_schema, target_schema, mappings=None, *, threshold=70, profile='
             if dest['repeats'] and not auto_repeating: continue
             pairs = list(zip(dest['repeats'],src['repeats']))
             if any(path.startswith(t+'.') and (t not in dest['repeats'] or not src['path'].startswith(s+'.')) for t,s in reusable.items()): continue
-            if any(t not in reusable and any(p.startswith(t+'.') for p in protected) for t,_ in pairs): continue
+            if any(t not in reusable and t in protected_parents for t,_ in pairs): continue
             if any(p in loop_pairs and loop_pairs[p]!=s for p,s in pairs): continue
             overlap = len(src['_words'] & tokens)/max(1,len(src['_words'] | tokens))
-            alias_match = canonical.get(_normal(src['name']),_normal(src['name'])) == canonical.get(normalized,normalized)
+            alias_match = src['_alias'] == dest_alias
             linguistic = 1 if same or alias_match else overlap
             if not linguistic and src['path'] not in (explicit,remembered): continue
             # Ancestor tokens disambiguate e.g. billing.id vs shipping.id.
-            sp = src['path'].split('.')[:-1]; tp = path.split('.')[:-1]
-            sw = words(' '.join(sp)); tw = words(' '.join(tp))
+            sw = ancestor_words(src['path']); tw = ancestor_words(path)
             ancestor = len(sw & tw)/max(1,len(sw | tw)) if sw or tw else 1
             score = round((85 if strategy=='semantic' else 75)*linguistic+(5 if strategy=='semantic' else 15)*ancestor+10,1)
             reasons.append('Same field name (case/separator insensitive)' if same else 'Business vocabulary/token match')

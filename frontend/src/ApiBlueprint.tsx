@@ -51,7 +51,7 @@ async function api(path:string,body:any){
   return result;
 }
 
-export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepareUpdate,onUpdated,onClose,onApply,onHost}: {resources:any[];tasks:any[];packages:string[];projectId:string;onPrepareUpdate:()=>Promise<unknown>;onUpdated:(project:any,warnings:string[])=>void;onClose:()=>void;onApply:(plan:any)=>Promise<void>;onHost:(taskId:string,warnings?:string[])=>Promise<any>}){
+export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepareUpdate,onUpdated,onClose,onApply,onHost}: {resources:any[];tasks:any[];packages:string[];projectId:string;onPrepareUpdate:()=>Promise<unknown>;onUpdated:(project:any,warnings:string[],revision?:string)=>void;onClose:()=>void;onApply:(plan:any)=>Promise<void>;onHost:(taskId:string,warnings?:string[])=>Promise<any>}){
   const servers=resources.filter(resource=>resource.type==="http"&&resource.config?.connectorMode!=="client");
   const [document,setDocument]=useState("");const [validated,setValidated]=useState<any>(null);const [selected,setSelected]=useState<string[]>([]);
   const [operationFilter,setOperationFilter]=useState("");
@@ -145,7 +145,7 @@ export default function ApiBlueprint({resources,tasks,packages,projectId,onPrepa
     setWorking('Applying reviewed API update…');setError('');
     try{
       const result=await api(`/api/projects/${encodeURIComponent(projectId)}/api-blueprint/apply`,{...updateRequest(),expectedRevision:preview.revision,previewToken:preview.token,reviewed});
-      onUpdated(result.project,result.changes.warnings);
+      onUpdated(result.project,result.changes.warnings,result.revision);
       onClose();
     }catch(error:any){setError(error.message);}finally{setWorking('');}
   };

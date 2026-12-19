@@ -15,8 +15,9 @@ function flatten(entries: Entry[], parents: string[] = []): Array<Entry & { path
   return entries.flatMap((entry) => entry.children?.length ? flatten(entry.children, [...parents, entry.label]) : [{ ...entry, path: parents.join(" / ") }]);
 }
 
+const groupEntries: Entry[] = groupTypes.map(groupType => ({ label: groupCatalog[groupType].label, groupType, type: "group" }));
+
 export default function ActivityPicker({ menu, packs, addActivity, addGroup, close }: any) {
-  const groupEntries: Entry[] = groupTypes.map(groupType => ({ label: groupCatalog[groupType].label, groupType, type: "group" }));
   const groups: Entry[] = useMemo(() => [{ label: "Groups", children: groupEntries }, ...packs.map((pack: any) => ({ label: pack.name, children: pack.items }))], [packs]);
   const [query, setQuery] = useState(""), [trail, setTrail] = useState<Entry[]>(groups.length ? [groups[0]] : []);
   const current = trail[trail.length - 1], entries = current?.children || groups;

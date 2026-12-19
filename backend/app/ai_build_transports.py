@@ -21,7 +21,7 @@ TARGET_PLACEHOLDER = ('basic', 'empty', 'Configure Target Transport')
 # variants take precedence. There is no default for a role the runtime lacks.
 PROTOCOLS = (
     (r'(?:apache\s+)?kafka', ('kafka', 'receive'), ('kafka', 'publish')),
-    (r'(?:(?:gcp|google\s+cloud|cloud)\s+)?pub\s*[/ -]?\s*sub', ('pubsub', 'subscribe'), ('pubsub', 'publish')),
+    (r'(?:(?:gcp|google(?:\s+cloud)?|cloud)\s+)?pub\s*[/ -]?\s*sub', ('pubsub', 'subscribe'), ('pubsub', 'publish')),
     (r'ems\s+topic', ('ems', 'topic_subscriber'), ('ems', 'publish')),
     (r'ems(?:\s+queue)?', ('ems', 'queue_receiver'), ('ems', 'queue_sender')),
     (r'jms(?:\s+queue|\s+topic)?', ('jms', 'receive_message'), ('jms', 'send_message')),
@@ -93,14 +93,14 @@ def broker_instructions(text):
 
 
 def subscriber_topic(text):
-    return broker_name(text, r'(?:from|on|source|subscribe to)\s+(?:the\s+)?(?:(?:gcp|google cloud)\s+)?pub\s*[/ -]?\s*sub\s+topic')
+    return broker_name(text, r'(?:from|on|source|subscribe to)\s+(?:the\s+)?(?:(?:gcp|google(?: cloud)?)\s+)?pub\s*[/ -]?\s*sub\s+topic')
 
 
 def named_destination(text, kind, direction):
     """Read broker-qualified names without confusing input and output on the same broker."""
     protocol = {
         'kafka': r'(?:apache\s+)?kafka\s+topic',
-        'pubsub': r'(?:(?:gcp|google\s+cloud)\s+)?pub\s*[/ -]?\s*sub\s+' + ('subscription' if direction == 'source' else 'topic'),
+        'pubsub': r'(?:(?:gcp|google(?:\s+cloud)?)\s+)?pub\s*[/ -]?\s*sub\s+' + ('subscription' if direction == 'source' else 'topic'),
         'ems': r'ems\s+(?:queue|topic)', 'jms': r'jms\s+(?:queue|topic)',
         'amqp': r'(?:rabbit\s*mq|amqp)\s+queue',
     }.get(kind)

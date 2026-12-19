@@ -9,6 +9,16 @@ from unittest.mock import patch
 class TaskRuntimeTests(unittest.TestCase):
     def setUp(self): self.client = TestClient(app)
 
+    def replace_import(self, files):
+        # Importing over a saved project needs confirmation and keeps a backup; remove it here.
+        import shutil
+        from app import store
+        response = self.client.post('/api/projects/import', data={'overwrite': 'true'}, files=files)
+        backup = response.headers.get('x-mina-project-backup')
+        if backup:
+            shutil.rmtree(store.PROJECTS_DIR.parent / 'backups' / 'projects' / backup, ignore_errors=True)
+        return response
+
     def test_duplicate_import_leaves_open_workspace_project_intact(self):
         project = self.project()
         self.assertEqual(self.client.post('/api/projects', json=project).status_code, 200)
@@ -168,12 +178,12 @@ class TaskRuntimeTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
             self.assertIn('tasks/child.json', archive.namelist())
             self.assertIn('resources/kafka/k1.json', archive.namelist())
-        imported = self.client.post('/api/projects/import', files={'file':('project.mpackage', exported.content, 'application/zip')})
+        imported = self.replace_import({'file':('project.mpackage', exported.content, 'application/zip')})
         self.assertEqual(imported.status_code, 200)
         self.assertEqual(imported.headers['x-mina-project-source'], 'package')
         self.assertEqual(len(imported.json()['tasks']), 2)
         for legacy_name in ('project.ifproject', 'project.ifpackage'):
-            legacy = self.client.post('/api/projects/import', files={'file':(legacy_name, exported.content, 'application/zip')})
+            legacy = self.replace_import({'file':(legacy_name, exported.content, 'application/zip')})
             self.assertEqual(legacy.status_code, 200, legacy.text)
         debug = self.client.post('/api/projects/task-runtime-test/debug', json={'task_id':'main','input':{'value':42},'breakpoints':['c']})
         self.assertEqual(debug.status_code, 200)
@@ -197,7 +207,7 @@ class TaskRuntimeTests(unittest.TestCase):
         json_file = self.client.get('/api/projects/task-runtime-test/json')
         self.assertEqual(json_file.status_code, 200)
         self.assertEqual(json.loads(json_file.content)['id'], 'task-runtime-test')
-        json_import = self.client.post('/api/projects/import', files={'file': ('project.json', json_file.content, 'application/json')})
+        json_import = self.replace_import({'file': ('project.json', json_file.content, 'application/json')})
         self.assertEqual(json_import.status_code, 200)
         self.assertEqual(json_import.headers['x-mina-project-source'], 'json')
         mina_package = self.client.get('/api/projects/task-runtime-test/package?target=cloud&environment=production')
@@ -239,7 +249,7 @@ class TaskRuntimeTests(unittest.TestCase):
             self.assertIsNotNone(archive.getmember('deployment/on-prem/deploy.ps1'))
             self.assertIsNotNone(archive.getmember('deployment/on-prem/install.ps1'))
             self.assertIsNotNone(archive.getmember('deployment/on-prem/start.ps1'))
-        deployed_import = self.client.post('/api/projects/import', files={'file': ('deployment.zip', mina_package.content, 'application/zip')})
+        deployed_import = self.replace_import({'file': ('deployment.zip', mina_package.content, 'application/zip')})
         self.assertEqual(deployed_import.status_code, 200)
         self.assertEqual(deployed_import.headers['x-mina-project-source'], 'import')
         deleted = self.client.delete('/api/projects/task-runtime-test')

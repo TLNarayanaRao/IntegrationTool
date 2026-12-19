@@ -99,7 +99,8 @@ class GroupOperationsTests(unittest.IsolatedAsyncioTestCase):
                 state = manager.start(project, task.id, {}, resources, {}, [], pause_on_error=False)
                 view = await manager.action(state['sessionId'], 'continue')
                 self.assertEqual(view['status'], 'completed', view.get('logs'))
-                self.assertEqual(view['output'], expected[task.id])
+                # Debug publishes the same job output shape as Run.
+                self.assertEqual(view['output'], result.output)
         if runtime._detached_runs:
             await asyncio.gather(*tuple(runtime._detached_runs))
 
@@ -161,7 +162,7 @@ class GroupOperationsTests(unittest.IsolatedAsyncioTestCase):
             if view['status'] == 'completed':
                 break
         self.assertEqual(view['status'], 'completed', view.get('logs'))
-        self.assertEqual(view['output'], expected)
+        self.assertEqual(view['output'], {'result': expected})
 
     async def test_route_failures_wait_for_the_other_route_and_fallback_is_sequential(self):
         class Observed(WorkflowRuntime):

@@ -1,4 +1,5 @@
 """Generate deterministic, schema-checked debugger inputs without running activities."""
+from .json_exact import dumps_exact
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import islice
@@ -148,7 +149,7 @@ def input_cases(contract):
     cases, seen = [], set()
 
     def add(name, value, expected):
-        fingerprint = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+        fingerprint = dumps_exact(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
         if fingerprint in seen:
             return
         errors = contract.validate(value) if contract.schema is not None else []

@@ -227,6 +227,9 @@ def extract(text, tables=None):
                     continue
                 for pattern, mode in [(r'\b(?:mutual TLS|mTLS)\b','mtls'), (r'\bbasic auth(?:entication)?\b','basic'),
                                       (r'\bAPI[- ]key\b','apikey'), (r'\bJWT\b','jwt'), (r'\bbearer token\b','bearer')]:
+                    # "Verify JWT" / "Sign JWT" are token activities, not outbound HTTP authentication.
+                    if mode == 'jwt' and re.search(r'\b(?:verify|sign|decode|create|generate|validate|issue)\s+(?:the\s+|a\s+)?JWT\b', s, re.I):
+                        continue
                     if re.search(pattern, s, re.I) and not re.match(r'(?:receive|host|listen|do not|never)\b', s, re.I):
                         plan['security'].add(mode)
                         if mode == 'apikey' and (header := re.search(r'\bheader\s+([A-Za-z][\w-]*)', s, re.I)):

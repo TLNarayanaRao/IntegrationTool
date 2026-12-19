@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+import logging
 import base64, calendar, hashlib, json, math, re, urllib.parse, uuid
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
@@ -7,7 +8,7 @@ import ipaddress
 import time as clock
 import asyncio
 import threading
-from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_DOWN, localcontext
+from decimal import Decimal, ROUND_HALF_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_DOWN, localcontext
 from difflib import SequenceMatcher
 from fractions import Fraction
 from functools import lru_cache
@@ -122,7 +123,7 @@ def flatten_schema(schema: Any, path: str = '', repeating: bool = False, repeat_
                 def local(element): return element.tag.rsplit('}', 1)[-1]
                 types = {child.attrib.get('name'): child for child in root if local(child) in ('complexType', 'simpleType')}
                 elements = {child.attrib.get('name'): child for child in root if local(child) == 'element'}
-                def walk(element, current_path='', inherited_repeat=False, inherited_repeat_path='', active=()):
+                def walk(element, current_path='', inherited_repeat=False, inherited_repeat_path='', active=(), optional=False, group_repeat=False):
                     rows = []
                     if local(element) not in ('element', 'attribute'): return rows
                     name = element.attrib.get('name') or element.attrib.get('ref', '').split(':')[-1]
@@ -130,24 +131,30 @@ def flatten_schema(schema: Any, path: str = '', repeating: bool = False, repeat_
                     declaration = elements.get(element.attrib.get('ref', '').split(':')[-1], element)
                     type_name = declaration.attrib.get('type', '').split(':')[-1]
                     current = f'{current_path}.{("@" if local(element) == "attribute" else "")}{name}'.strip('.')
-                    repeated = inherited_repeat or element.attrib.get('maxOccurs', '1') not in ('0', '1')
+                    repeated = inherited_repeat or group_repeat or element.attrib.get('maxOccurs', '1') not in ('0', '1')
                     current_repeat = current if repeated and not inherited_repeat else inherited_repeat_path
                     direct = []
-                    def declarations(container, visited=()):
+                    def declarations(container, visited=(), choice=False, repeat=False):
                         if id(container) in visited: return
                         visited = (*visited, id(container))
                         for child in container:
-                            if local(child) in ('element', 'attribute'): direct.append(child)
+                            if local(child) in ('element', 'attribute'): direct.append((child, choice, repeat))
                             else:
-                                if local(child) == 'extension':
+                                # A choice arm, or anything in an optional group, is not required on its own;
+                                # a repeating sequence/choice repeats its members.
+                                kind = local(child)
+                                nested_choice = choice or kind == 'choice' or kind in ('sequence', 'all', 'group') and child.attrib.get('minOccurs') == '0'
+                                nested_repeat = repeat or kind in ('sequence', 'choice', 'group') and child.attrib.get('maxOccurs', '1') not in ('0', '1')
+                                if kind == 'extension':
                                     base = types.get(child.attrib.get('base', '').split(':')[-1])
-                                    if base is not None: declarations(base, visited)
-                                declarations(child, visited)
+                                    if base is not None: declarations(base, visited, nested_choice, nested_repeat)
+                                declarations(child, visited, nested_choice, nested_repeat)
                     complex_type = next((child for child in declaration if local(child) == 'complexType'), None)
                     if complex_type is None and type_name not in active: complex_type = types.get(type_name)
                     if complex_type is not None: declarations(complex_type)
                     if direct:
-                        for child in direct: rows.extend(walk(child, current, repeated, current_repeat, (*active, type_name)))
+                        for child, child_optional, child_repeat in direct:
+                            rows.extend(walk(child, current, repeated, current_repeat, (*active, type_name), optional or child_optional, child_repeat))
                     else:
                         xsd_type = declaration.attrib.get('type', 'string').split(':')[-1]
                         simple_type = types.get(xsd_type)
@@ -155,7 +162,7 @@ def flatten_schema(schema: Any, path: str = '', repeating: bool = False, repeat_
                             restriction = next((node for node in simple_type.iter() if local(node) == 'restriction'), None)
                             if restriction is not None: xsd_type = restriction.attrib.get('base', 'string').split(':')[-1]
                         normalized = {'decimal':'number','double':'number','float':'number','int':'integer','long':'integer','dateTime':'string'}.get(xsd_type, xsd_type)
-                        rows.append({'path': current, 'name': ('@' if local(element) == 'attribute' else '') + name, 'type': normalized, 'required': element.attrib.get('use') == 'required' if local(element) == 'attribute' else element.attrib.get('minOccurs', '1') != '0', 'nillable': declaration.get('nillable') in ('true', '1'), 'repeating': repeated, 'repeatPath': current_repeat})
+                        rows.append({'path': current, 'name': ('@' if local(element) == 'attribute' else '') + name, 'type': normalized, 'required': element.attrib.get('use') == 'required' if local(element) == 'attribute' else not optional and element.attrib.get('minOccurs', '1') != '0', 'nillable': declaration.get('nillable') in ('true', '1'), 'repeating': repeated, 'repeatPath': current_repeat})
                     return rows
                 selected=root.get('{urn:mina:schema-selection}element')
                 top = next((child for child in root if local(child) == 'element' and (not selected or child.get('name')==selected.rsplit('}',1)[-1])), None)
@@ -246,7 +253,7 @@ def recommend(source_schema: Any, target_schema: Any, threshold: float = 0.7, we
 def _path_tokens(text: str) -> tuple[str, tuple[tuple[str, bool, int | None], ...]]:
     """Prepare path tokens and literal dotted-key candidates."""
     tokens = []
-    for name, index in re.findall(r'([^\.\[\]]+)|\[(\d+)\]', text):
+    for name, index in re.findall(r'([^\.\[\]]+)|\[(-?\d+)\]', text):
         tokens.append((name or index, bool(index)))
     dotted = '.'.join(token for token, _ in tokens)
     offset = len(dotted) + 1
@@ -262,7 +269,10 @@ def _path_tokens(text: str) -> tuple[str, tuple[tuple[str, bool, int | None], ..
 _cached_path_tokens = lru_cache(maxsize=2048)(_path_tokens)
 
 
-def get_path(value: Any, path: str, missing=None, *, single=False):
+def get_path(value: Any, path: str, missing=None, *, single=False, flatten=False):
+    """Read a dotted path. ``flatten`` gives XPath sequence semantics for a path
+    that crosses arrays (orders.lines -> every line of every order), which is
+    what a repeating mapping iterates."""
     text = str(path or '').strip().removeprefix('${').removesuffix('}')
     dotted, tokens = (_cached_path_tokens if len(text) <= 256 else _path_tokens)(text)
     if not tokens: return value
@@ -272,11 +282,22 @@ def get_path(value: Any, path: str, missing=None, *, single=False):
         if index == len(tokens): return current
         part, bracket_index, literal_offset = tokens[index]
         if isinstance(current, list):
+            if bracket_index and part.startswith('-'):
+                # [-1] is the last item, [-2] the one before it.
+                position = len(current) + int(part)
+                if position < 0: return missing
+                return walk(current[position], index + 1)
             if not part.isdigit():
                 if single:
                     raise ValueError(f'{path}: select an array item with a one-based position such as [1]')
                 # XPath-style traversal through a sequence preserves the sequence.
                 values = [walk(item, index) for item in current]
+                if flatten:
+                    sequence = []
+                    for item in values:
+                        if isinstance(item, list): sequence.extend(item)
+                        elif item is not missing and item is not None: sequence.append(item)
+                    return sequence
                 return values if missing is None else [value for value in values if value is not missing]
             # BW/XPath positions are one-based: book[1] is the first book.
             position = int(part) - 1 if bracket_index else int(part)
@@ -452,17 +473,84 @@ def set_path(target: dict, path: str, value: Any, *, owned=False):
         if not isinstance(current, dict):
             parent = '.'.join(parts[:index + 1])
             raise ValueError(f'{path}: cannot map a child of non-object target {parent}')
-    current[parts[-1]] = deepcopy(value) if not owned and isinstance(value, (dict, list, tuple)) else value
+    current[parts[-1]] = _copy_value(value) if not owned and isinstance(value, (dict, list, tuple)) else value
 
 def _arithmetic_operand(value):
+    if value is None or isinstance(value, str) and not value.strip():
+        raise ValueError('Expected a number, but a source value is missing or empty. '
+                         'Use default(value, 0) to supply one.')
     if type(value) is int or isinstance(value, str) and re.fullmatch(r'[+-]?\d+', value.strip()):
         return int(value)
+    if isinstance(value, Decimal):
+        if not value.is_finite(): raise ValueError('Expected a finite decimal number')
+        return value
+    if isinstance(value, str):
+        # Numeric text that a float would round (12345678901234567.89) stays exact.
+        number = float(value)
+        if math.isfinite(number) and _NUMERIC_TEXT.fullmatch(value.strip()):
+            exact = Decimal(value.strip())
+            if Decimal(repr(number)) != exact: return exact
+        return number
     return float(value)
+
+
+def _exact_number(value: Decimal):
+    """Return a float when it holds the Decimal exactly, otherwise the Decimal."""
+    if not value.is_finite(): raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
+    number = float(value)
+    return number if math.isfinite(number) and Decimal(repr(number)) == value else value
+
+
+def _decimal_float(value: Decimal) -> float:
+    """Nearest float to an exact decimal result; JSON needs a finite number."""
+    number = float(value)
+    if not math.isfinite(number): raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
+    return number
+
+
+def _decimal_pair(left, right):
+    """Use exact Decimal arithmetic when either operand is a Decimal."""
+    if isinstance(left, Decimal) or isinstance(right, Decimal):
+        convert = lambda item: item if isinstance(item, Decimal) else Decimal(repr(item)) if isinstance(item, float) else Decimal(item)
+        return convert(left), convert(right), True
+    return left, right, False
+
+
+def _numeric_values(values):
+    """Operands for aggregate functions; any Decimal makes the whole set exact."""
+    numbers = [_arithmetic_operand(item) for item in values]
+    if any(isinstance(item, Decimal) for item in numbers):
+        numbers = [item if isinstance(item, Decimal) else Decimal(repr(item)) if isinstance(item, float) else Decimal(item)
+                   for item in numbers]
+    return numbers
+
+
+def _text(value) -> str:
+    """Text form of a mapped value: JSON spelling for booleans, objects and arrays."""
+    if value is None: return ''
+    if isinstance(value, str): return value
+    if isinstance(value, bool): return 'true' if value else 'false'
+    if isinstance(value, (dict, list, tuple)):
+        try: from .json_exact import dumps_exact as render
+        except ImportError: render = json.dumps
+        return render(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    return str(value)
+
+
+def _copy_value(value):
+    """Fast deep copy for JSON-shaped mapping values; other objects use deepcopy."""
+    kind = type(value)
+    if kind is dict: return {key: _copy_value(item) for key, item in value.items()}
+    if kind is list: return [_copy_value(item) for item in value]
+    if kind in (str, int, float, bool, Decimal) or value is None: return value
+    if kind is tuple: return tuple(_copy_value(item) for item in value)
+    return deepcopy(value)
 
 
 def _rounded_operand(value):
     """Keep the float result of the original rounding functions for safe inputs."""
     operand = _arithmetic_operand(value)
+    if isinstance(operand, Decimal): return operand
     return operand if type(operand) is int and abs(operand) >= 2 ** 53 else float(operand)
 
 
@@ -492,7 +580,12 @@ def _date_value(value: Any) -> datetime:
     if isinstance(value, date): return datetime.combine(value, time(), timezone.utc)
     text = str(value or '').strip().replace('Z', '+00:00')
     try: parsed = datetime.fromisoformat(text)
-    except ValueError: parsed = datetime.strptime(text, '%Y-%m-%d')
+    except ValueError:
+        try: parsed = datetime.strptime(text, '%Y-%m-%d')
+        except ValueError:
+            shown = str(value)[:64]
+            raise ValueError(f'Expected an ISO date or timestamp, received {shown!r}. '
+                             'Use parseDate(value, pattern) for other formats.') from None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
@@ -609,6 +702,14 @@ def _select_records(key, rows, args):
     return selected
 
 
+def _sorted_values(values, descending, name):
+    try:
+        return sorted(values or [], reverse=descending)
+    except TypeError as error:
+        kinds = sorted({_condition_type(item) for item in values or []})
+        raise ValueError(f'{name} needs values of one comparable type; received {", ".join(kinds)}') from error
+
+
 def _partition_required(rows, args):
     if not isinstance(rows, list) or len(args) != 1 or not isinstance(args[0], list) or not args[0]:
         raise ValueError('partitionRequired requires records and a nonempty array of field paths')
@@ -705,11 +806,56 @@ class LookupIndex(dict):
         return self._reverse.get((type(value), value), ())
 
 
+def _argument_kind(value) -> str:
+    if value is None: return 'null'
+    if isinstance(value, bool): return 'boolean'
+    if isinstance(value, (int, float, Decimal)): return 'number'
+    if isinstance(value, str): return 'text'
+    if isinstance(value, dict): return 'object'
+    if isinstance(value, (list, tuple)): return 'array'
+    return type(value).__name__
+
+
 def apply_function(name: str, value: Any = None, args: list[Any] | None = None, *, lookup_tables=None):
-    """Execute the built-in integration-mapper function catalog."""
+    """Execute the built-in integration-mapper function catalog.
+
+    Wrong argument counts or types raise a ValueError that names the function,
+    never a bare Python TypeError/IndexError/KeyError."""
+    try:
+        return _apply_function(name, value, args, lookup_tables=lookup_tables)
+    except ValueError as error:
+        text = str(error)
+        if not text.startswith(('could not convert string to float', 'invalid literal for int()')): raise
+        shown = text.partition(': ')[2][:64]
+        raise ValueError(f'{name}: expected a number, received text {shown}') from error
+    except (TypeError, IndexError, KeyError) as error:
+        message = str(error)
+        if isinstance(error, IndexError) or 'required positional argument' in message:
+            detail = 'a required argument is missing. Check the function signature.'
+        elif isinstance(error, KeyError) and isinstance(value, dict) and str(name).lower() in ('first', 'last'):
+            detail = 'expected an array, received object'
+        elif re.match(r"(float|int)\(\) argument", message) and 'NoneType' in message:
+            detail = 'expected a number, but a source value is missing or null'
+        elif re.match(r"(float|int)\(\) argument|could not convert|unsupported operand|'[<>=]+' not supported", message):
+            kinds = ', '.join(dict.fromkeys(_argument_kind(item) for item in [value, *(args or [])]))
+            detail = f'cannot use {kinds} here; expected comparable numbers or text'
+        else:
+            detail = message
+        raise ValueError(f'{name}: {detail}') from error
+
+
+def _apply_function(name: str, value: Any = None, args: list[Any] | None = None, *, lookup_tables=None):
     args = list(args or []); key = str(name or '').lower().replace('-', '').replace('_', '')
     if key == 'partitionrequired': return _partition_required(value, args)
     if key == 'decimalmath': return _decimal_math(value, args)
+    if key in ('regexextract', 'regexextractall', 'titlecase', 'camelcase', 'snakecase', 'kebabcase', 'splittrim',
+               'stripaccents', 'truncate', 'converttimezone', 'toepoch', 'fromepoch', 'addbusinessdays',
+               'businessdaysbetween', 'isoweek', 'dayofweek', 'lastdayofmonth', 'isdate', 'rounddecimal',
+               'formatnumber', 'parsenumber', 'switchcase', 'nullif', 'isblank', 'orderby', 'zip', 'minby',
+               'maxby', 'averageby', 'countby', 'hmac'):
+        # Engine-bundled extension library; linked into exports with mapper.py.
+        from .mapper_library import call
+        return call(key, value, args)
     if key in ('jsonpointer', 'jsonpatch', 'jsonmergepatch', 'jsondiff', 'joinrecords', 'deduplicaterecords',
                'redactkeys', 'masktext', 'reconcilerecords', 'aggregaterecords', 'pivotrecords', 'unpivotrecords'):
         from .mapping_documents import FUNCTIONS
@@ -826,7 +972,27 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         if key == 'greaterorequal': return value >= other
         return value <= other
     if key in ('add', 'subtract', 'multiply', 'divide'):
-        left, right = _arithmetic_operand(value), _arithmetic_operand(args[0])
+        left, right, exact = _decimal_pair(_arithmetic_operand(value), _arithmetic_operand(args[0] if args else None))
+        floats = [item for item in (left, right) if type(item) is float]
+        if not exact and floats and all(math.isfinite(item) for item in floats):
+            # Amounts are calculated as written (0.1 + 0.2 = 0.3, 19.99 * 3 = 59.97), never in binary.
+            with localcontext() as context:
+                context.prec = 34
+                a, b = (Decimal(repr(item)) if type(item) is float else Decimal(item) for item in (left, right))
+                if key == 'divide':
+                    if b.is_zero(): raise ZeroDivisionError('division by zero')
+                    return _decimal_float(a / b)
+                context.prec = 4096
+                return _decimal_float(a + b if key == 'add' else a - b if key == 'subtract' else a * b)
+        if exact:
+            # A Decimal operand or a literal no float can hold: calculate exactly.
+            with localcontext() as context:
+                context.prec = 4096 if key != 'divide' else 34
+                if key == 'add': return _exact_number(left + right)
+                if key == 'subtract': return _exact_number(left - right)
+                if key == 'multiply': return _exact_number(left * right)
+                if right.is_zero(): raise ZeroDivisionError('division by zero')
+                return _exact_number(left / right)
         if key == 'add': return left + right
         if key == 'subtract': return left - right
         if key == 'multiply': return left * right
@@ -836,7 +1002,7 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         left, right = _decimal_operand(value), _decimal_operand(args[0])
         with localcontext() as context:
             context.prec = 4096
-            return _finite_number(left + right if key == 'decimaladd' else left - right)
+            return _exact_number(left + right if key == 'decimaladd' else left - right)
     if key in ('group', 'groupby'):
         groups = {}
         for item in value or []:
@@ -847,7 +1013,7 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
     if key == 'top':
         count = int(args[0]) if args else 1
         if count < 0: raise ValueError('top count must be nonnegative')
-        return sorted(value or [], reverse=True)[:count]
+        return _sorted_values(value, True, 'top')[:count]
     if key == 'distinctvalues':
         unique = {}
         for item in value or []:
@@ -860,23 +1026,37 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         try: return value.index(args[0])
         except (ValueError, AttributeError, IndexError): return -1
     if key == 'count':
+        if value is None and not args: return 0
         return len(value) if isinstance(value, (list, tuple, dict, set, str)) and not args else len(args) + 1
     if key in ('min','max','sum','average','avg'):
         values = value if not args and isinstance(value, (list, tuple, set)) else [value, *args]
-        numeric = (_arithmetic_operand(item) for item in values)
+        numeric = _numeric_values(values)
         if key == 'min': return min(numeric, default=None)
         if key == 'max': return max(numeric, default=None)
-        if key == 'sum': return sum(numeric)
-        return sum(numeric) / len(values) if values else 0
+        if not numeric: return 0
+        exact = isinstance(numeric[0], Decimal)
+        if key == 'sum' and all(type(item) is int for item in numeric): return sum(numeric)
+        # Add decimals as written (0.1 + 0.2 = 0.3) and round once, like sumBy.
+        with localcontext() as context:
+            context.prec = 4096
+            total = sum(item if isinstance(item, Decimal) else Decimal(repr(item)) if isinstance(item, float) else Decimal(item)
+                        for item in numeric)
+            if key == 'sum': return _exact_number(total) if exact else _finite_number(total)
+            context.prec = 34
+            average = total / len(numeric)
+        return _exact_number(average) if exact else _finite_number(average)
     if key == 'flatten': return [item for group in (value or []) for item in (group if isinstance(group, list) else [group])]
     if key == 'first': return value[0] if value else None
     if key == 'last': return value[-1] if value else None
     if key == 'reverse' and isinstance(value, (list, tuple)): return list(reversed(value))
-    if key == 'sort': return sorted(value or [], reverse=bool(args and str(args[0]).lower() in ('desc','true','1')))
+    if key == 'sort': return _sorted_values(value, bool(args and str(args[0]).lower() in ('desc','true','1')), 'sort')
     if key == 'subsequence': return list(value or [])[int(args[0] if args else 0):int(args[1]) if len(args) > 1 else None]
-    if key == 'jsonrender': return json.dumps(value, separators=(',', ':') if args and args[0] is False else None, default=str, allow_nan=False)
-    text = '' if value is None else str(value)
-    if key == 'concat': return ''.join('' if item is None else str(item) for item in [value, *args])
+    if key == 'jsonrender':
+        try: from .json_exact import dumps_exact as render  # exact Decimal numbers
+        except ImportError: render = json.dumps  # standalone validation copy
+        return render(value, separators=(',', ':') if args and args[0] is False else None, default=str, allow_nan=False)
+    text = _text(value)
+    if key == 'concat': return ''.join(_text(item) for item in [value, *args])
     if key in ('uppercase','upper'): return text.upper()
     if key in ('lowercase','lower'): return text.lower()
     if key == 'trim': return text.strip()
@@ -911,7 +1091,7 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         before, found, after = text.partition(delimiter)
         return (before if key == 'substringbefore' else after) if found else ''
     if key in ('replace','matches','tokenize','split'): return _pattern_function(key, text, args)
-    if key == 'join': return str(args[0] if args else ',').join(map(str, value or []))
+    if key == 'join': return _text(args[0] if args else ',').join(map(_text, value or []))
     if key == 'startswith': return text.startswith(str(args[0] if args else ''))
     if key == 'endswith': return text.endswith(str(args[0] if args else ''))
     if key == 'contains': return str(args[0] if args else '') in text
@@ -925,12 +1105,20 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
     if key in ('padleft','padright'):
         width = int(args[0])
         if width > 16 * 1024 * 1024: raise MappingExecutionLimit('Padding exceeds 16 Mi characters')
-        return (text.rjust if key == 'padleft' else text.ljust)(width, str(args[1] if len(args) > 1 else ' ')[:1])
+        fill = _text(args[1]) if len(args) > 1 and args[1] is not None else ' '
+        if not fill: raise ValueError(f'{name} needs a fill character, for example " " or "0"')
+        return (text.rjust if key == 'padleft' else text.ljust)(width, fill[:1])
     if key == 'capitalize': return text.capitalize()
     if key == 'prefix': return str(args[0] if args else '') + text
     if key == 'suffix': return text + str(args[0] if args else '')
-    if key in ('string','tostring'): return '' if value is None else str(value)
-    if key in ('number','decimal'): return _finite_number(value)
+    if key in ('string','tostring'): return text
+    if key in ('number','decimal'):
+        if isinstance(value, Decimal): return _exact_number(value)
+        if isinstance(value, str) and _NUMERIC_TEXT.fullmatch(value.strip()):
+            number_text = value.strip()
+            if re.fullmatch(r'[+-]?\d{1,4096}', number_text): return int(number_text)  # "100" -> 100
+            return _exact_json_float(number_text)  # keeps digits a float would round
+        return _finite_number(value)
     if key in ('integer','tointeger'): return _integer_value(value)
     if key == 'boolean': return value if isinstance(value, bool) else str(value).strip().lower() in ('true','1','yes','on')
     if key == 'strictboolean': return _coerce(value, 'boolean', 'safe')
@@ -938,27 +1126,69 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         result = _coerce(value, 'integer', 'safe')
         if result is None or result < 0: raise ValueError('Expected a nonnegative whole number.')
         return result
-    if key == 'round': return _round_number(_rounded_operand(value), int(args[0]) if args else 0)
+    if key == 'round':
+        places = int(args[0]) if args else 0
+        operand = _rounded_operand(value)
+        if (type(operand) is float and math.isfinite(operand) or isinstance(operand, Decimal)) and abs(places) <= 400:
+            # XPath fn:round on the value as written: 2.675 -> 2.68, 2.5 -> 3, -2.5 -> -2.
+            exact = operand if isinstance(operand, Decimal) else Decimal(repr(operand))
+            if exact and exact.adjusted() + places >= 4000: return _round_number(operand, places)
+            with localcontext() as context:
+                context.prec = 4096
+                rounded = exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP if exact >= 0 else ROUND_HALF_DOWN)
+            return _exact_number(rounded) if isinstance(operand, Decimal) else _decimal_float(rounded)
+        return _round_number(operand, places)
     if key == 'roundhalftoeven':
         places = int(args[0]) if args else 0
         operand = _rounded_operand(value)
         if type(operand) is int:
             return _round_number(operand, places)
+        if isinstance(operand, Decimal):
+            with localcontext() as context:
+                context.prec = 4096
+                return _exact_number(operand.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_EVEN))
         return float(Decimal(str(value)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_EVEN))
     if key == 'floor': return math.floor(_arithmetic_operand(value))
     if key in ('ceiling','ceil'): return math.ceil(_arithmetic_operand(value))
     if key == 'abs': return abs(_rounded_operand(value))
     if key == 'sqrt': return math.sqrt(float(value))
     if key == 'power': return math.pow(float(value), float(args[0]))
-    if key in ('modulo','mod'): return _arithmetic_operand(value) % _arithmetic_operand(args[0])
+    if key in ('modulo','mod'):
+        left, right, exact = _decimal_pair(_arithmetic_operand(value), _arithmetic_operand(args[0] if args else None))
+        floats = [item for item in (left, right) if type(item) is float]
+        if not exact and floats and all(math.isfinite(item) for item in floats):
+            # 0.3 mod 0.1 is 0 as written, not the binary remainder 0.09999999999999998.
+            if not right: raise ZeroDivisionError('float modulo')
+            left, right = (Decimal(repr(item)) if type(item) is float else Decimal(item) for item in (left, right))
+            with localcontext() as context:
+                context.prec = 4096
+                remainder = left % right
+                if remainder and (remainder < 0) != (right < 0): remainder += right
+                return _decimal_float(remainder)
+        if not exact: return left % right
+        if right.is_zero(): raise ZeroDivisionError('integer modulo by zero')
+        with localcontext() as context:
+            context.prec = 4096
+            remainder = left % right  # Decimal keeps the dividend's sign; match float/int floor semantics
+            if remainder and (remainder < 0) != (right < 0): remainder += right
+            return _exact_number(remainder)
     if key == 'clamp': return max(float(args[0]), min(float(args[1]), float(value)))
     now = datetime.now(timezone.utc)
     if key == 'currentdate': return now.date().isoformat()
     if key == 'currenttime': return now.time().isoformat(timespec='seconds')
     if key in ('currentdatetime','now'): return now.isoformat()
-    if key in ('parsedate','parsedatetime'): return _date_value(value).isoformat()
+    if key in ('parsedate','parsedatetime'):
+        if args and args[0] not in (None, ''):
+            from .mapper_library import parse_date_pattern
+            return parse_date_pattern(value, str(args[0]), args[1] if len(args) > 1 else None).isoformat()
+        return _date_value(value).isoformat()
     if key == 'toutc': return _date_value(value).astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
-    if key in ('formatdate','formatdatetime'): return _date_value(value).strftime(_date_pattern(str(args[0] if args else 'yyyy-MM-dd')))
+    if key in ('formatdate','formatdatetime'):
+        pattern = str(args[0] if args else 'yyyy-MM-dd')
+        if '%' in pattern and len(args) < 2:
+            return _date_value(value).strftime(_date_pattern(pattern))  # legacy strftime patterns
+        from .mapper_library import format_date_pattern
+        return format_date_pattern(value, pattern, args[1] if len(args) > 1 else None)
     if key in ('adddays','addhours','addminutes','addseconds'):
         amount = float(args[0] if args else 0); unit = {'adddays':'days','addhours':'hours','addminutes':'minutes','addseconds':'seconds'}[key]
         return (_date_value(value) + timedelta(**{unit: amount})).isoformat()
@@ -975,18 +1205,25 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         return next((item for item in [value, *args] if item not in (None, '')), None)
     if key == 'ifthenelse': return args[0] if bool(value) and args else (args[1] if len(args) > 1 else None)
     if key == 'reverse': return text[::-1]
-    if key == 'jsonparse': return json.loads(text, parse_float=_finite_number, parse_constant=_finite_number)
+    if key == 'jsonparse': return json.loads(text, parse_float=_exact_json_float, parse_constant=_finite_number)
     if key in ('renderxml', 'xmlrender'): return _render_xml(value, str(args[0]) if args and args[0] not in (None, '') else 'root', bool(args[1]) if len(args) > 1 else False)
     if key == 'base64encode': return base64.b64encode(text.encode()).decode()
     if key == 'base64decode':
         try: return base64.b64decode(re.sub(r'[ \t\r\n]', '', text), validate=True).decode()
         except ValueError as error: raise ValueError('Expected valid Base64 containing UTF-8 text') from error
     if key == 'hexencode': return text.encode().hex()
-    if key == 'hexdecode': return bytes.fromhex(text).decode()
+    if key == 'hexdecode':
+        try: return bytes.fromhex(text).decode()
+        except ValueError as error: raise ValueError('Expected hexadecimal digits encoding UTF-8 text') from error
     if key == 'urlencode': return urllib.parse.quote(text, safe='')
     if key == 'urldecode': return urllib.parse.unquote(text)
     if key == 'uuid': return str(uuid.uuid4())
-    if key == 'hash': return hashlib.new(str(args[0] if args else 'sha256').replace('-', '').lower(), text.encode()).hexdigest()
+    if key == 'hash':
+        algorithm = str(args[0] if args and args[0] is not None else 'sha256').replace('-', '').lower()
+        if algorithm not in ('md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'sha3_256', 'sha3_512', 'blake2b', 'blake2s'):
+            raise ValueError(f'Unsupported hash algorithm {algorithm!r}. Use md5, sha1, sha224, sha256, sha384, sha512, '
+                             'sha3_256, sha3_512, blake2b or blake2s.')
+        return hashlib.new(algorithm, text.encode()).hexdigest()
     raise ValueError(f'Unsupported mapper function {name!r}')
 
 
@@ -995,6 +1232,13 @@ def _finite_number(value):
     if not math.isfinite(result):
         raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
     return result
+
+
+def _exact_json_float(token):
+    # jsonParse keeps decimals that a float would round (12345678901234567.89).
+    number = _finite_number(token)
+    exact = Decimal(token)
+    return number if Decimal(repr(number)) == exact else exact
 
 
 def transform_value(value: Any, functions: list[Any], lookup_tables=None):
@@ -1021,18 +1265,32 @@ def _coerce(value: Any, target_type: str, policy: str, check=None):
     if target in ('string', 'normalizedstring', 'token', 'date', 'datetime', 'time', 'anyuri'):
         if isinstance(value, str): return value
         if policy == 'strict': raise ValueError(f'Expected {target_type}, received {type(value).__name__}')
-        return str(value)
+        return _text(value)  # true/false, not Python's True/False
     if target in ('integer', 'int', 'long', 'short', 'byte'):
         if isinstance(value, bool): raise ValueError(f'Expected {target_type}, received boolean')
         if isinstance(value, int): return value
         if policy == 'strict': raise ValueError(f'Expected {target_type}, received {type(value).__name__}')
         if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
             raise ValueError(f'Cannot safely coerce {value!r} to {target_type} without losing precision')
-        return int(value)
+        if isinstance(value, str) and _NUMERIC_TEXT.fullmatch(value.strip()) and len(value) <= 4096:
+            # Flat files and XML often write whole numbers as "12.0" or "1e3".
+            value = Decimal(value.strip())
+            if value and value.adjusted() >= 4096:
+                raise ValueError(f'Cannot coerce a number of more than 4096 digits to {target_type}')
+        if isinstance(value, Decimal) and (not value.is_finite() or value != value.to_integral_value()):
+            raise ValueError(f'Cannot safely coerce {value} to {target_type} without losing precision')
+        try: return int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f'Cannot coerce {str(value)[:64]!r} to {target_type}') from None
     if target in ('number', 'decimal', 'double', 'float'):
         if isinstance(value, bool): raise ValueError(f'Expected {target_type}, received boolean')
         if isinstance(value, (int, float)): return value
+        if isinstance(value, Decimal): return _exact_number(value)  # exact decimals stay exact
         if policy == 'strict': raise ValueError(f'Expected {target_type}, received {type(value).__name__}')
+        if isinstance(value, str) and _NUMERIC_TEXT.fullmatch(value.strip()):
+            text = value.strip()
+            if re.fullmatch(r'[+-]?\d{1,4096}', text): return int(text)  # "100" -> 100
+            return _exact_json_float(text)
         return _finite_number(value)
     if target in ('boolean', 'bool'):
         if isinstance(value, bool): return value
@@ -1118,7 +1376,7 @@ def validate_xsd_output(document: Any, schema: str, _budget=None, catalog=None) 
         name = name.split(':')[-1].lower()
         if name in ('string', 'normalizedstring', 'token', 'date', 'datetime', 'time', 'anyuri', 'hexbinary', 'base64binary'): return isinstance(value, str)
         if name in ('integer', 'int', 'long', 'short', 'byte', 'nonnegativeinteger', 'positiveinteger'): return isinstance(value, int) and not isinstance(value, bool)
-        if name in ('number', 'decimal', 'double', 'float'): return isinstance(value, (int, float)) and not isinstance(value, bool)
+        if name in ('number', 'decimal', 'double', 'float'): return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
         if name in ('boolean', 'bool'): return isinstance(value, bool)
         return True
 
@@ -1343,7 +1601,7 @@ def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=Non
         if expected == 'array': return isinstance(value, list)
         if expected == 'string': return isinstance(value, str)
         if expected in ('integer', 'int'): return not isinstance(value, bool) and isinstance(value, (int, float)) and (not isinstance(value, float) or math.isfinite(value)) and int(value) == value
-        if expected in ('number', 'decimal', 'double', 'float'): return not isinstance(value, bool) and isinstance(value, (int, float)) and (not isinstance(value, float) or math.isfinite(value))
+        if expected in ('number', 'decimal', 'double', 'float'): return not isinstance(value, bool) and isinstance(value, (int, float, Decimal)) and (not isinstance(value, (float, Decimal)) or math.isfinite(value))
         if expected in ('boolean', 'bool'): return isinstance(value, bool)
         return True
     def walk(value, definition, path='', depth=0):
@@ -1426,8 +1684,8 @@ def validate_output(document: Any, schema: Any, _budget=None, *, xsd_options=Non
             if 'format' in definition and not format_valid(value, definition['format']): errors.append(f'{label}: invalid {definition["format"]} format')
             if len(value) < definition.get('minLength', 0): errors.append(f'{label}: shorter than minLength')
             if len(value) > definition.get('maxLength', len(value)): errors.append(f'{label}: longer than maxLength')
-        elif not isinstance(value, bool) and isinstance(value, (int, float)):
-            if isinstance(value, float) and not math.isfinite(value): errors.append(f'{label}: number must be finite')
+        elif not isinstance(value, bool) and isinstance(value, (int, float, Decimal)):
+            if isinstance(value, (float, Decimal)) and not math.isfinite(value): errors.append(f'{label}: number must be finite')
             else:
                 for inclusive, exclusive, lower in (('minimum', 'exclusiveMinimum', True), ('maximum', 'exclusiveMaximum', False)):
                     if inclusive in definition:
@@ -1561,6 +1819,50 @@ def _any_item_condition(condition, resolve):
     return descend([(request, paths)], {})
 
 
+_NUMERIC_TEXT = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?')
+
+
+def _quoted_literal(text: str) -> bool:
+    return len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'")
+
+
+def _is_number(value) -> bool:
+    return (type(value) in (int, float) or isinstance(value, Decimal)) and not isinstance(value, bool)
+
+
+def _numeric_operands(left, right, left_quoted: bool, right_quoted: bool):
+    """Convert numeric text to Decimal when the other operand is a number."""
+    def convert(value, quoted):
+        if quoted or not isinstance(value, str) or not _NUMERIC_TEXT.fullmatch(value.strip()):
+            return None
+        try: return Decimal(value.strip())
+        except ArithmeticError: return None
+
+    def as_decimal(number):
+        try: return Decimal(str(number)) if isinstance(number, float) else Decimal(number)
+        except (ArithmeticError, ValueError): return number
+
+    if _is_number(left) and isinstance(right, str):
+        converted = convert(right, right_quoted)
+        if converted is not None and (not isinstance(left, float) or math.isfinite(left)):
+            return as_decimal(left), converted
+    elif _is_number(right) and isinstance(left, str):
+        converted = convert(left, left_quoted)
+        if converted is not None and (not isinstance(right, float) or math.isfinite(right)):
+            return converted, as_decimal(right)
+    return left, right
+
+
+def _condition_type(value) -> str:
+    if value is None: return 'null'
+    if isinstance(value, bool): return 'boolean'
+    if _is_number(value): return 'number'
+    if isinstance(value, str): return 'text'
+    if isinstance(value, dict): return 'object'
+    if isinstance(value, (list, tuple)): return 'array'
+    return type(value).__name__
+
+
 def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
     """Evaluate conditions without splitting literals, references or function arguments.
 
@@ -1626,16 +1928,27 @@ def evaluate_condition(expression: Any, resolve, *, _item=False) -> bool:
                 left, right = Decimal(left.strip()), Decimal(str(right))
             elif isinstance(left, bool):
                 return operator == '!='
+        # Numeric text from data (XML, CSV, query strings) compares numerically
+        # with a number: "1500" > 1000 and "200" = 200 are true. A quoted
+        # literal in the condition itself still compares as text.
+        left, right = _numeric_operands(left, right, _quoted_literal(left_text), _quoted_literal(right_text))
         if operator in ('=', '==', '!='):
             same = mapping_group_identity(left) == mapping_group_identity(right)
             return not same if operator == '!=' else same
-        if left is None or right is None: return False
+        # Missing values ('' or null) never satisfy an ordering comparison.
+        if left is None or right is None or left == '' or right == '': return False
         try:
             if operator == '>': return left > right
             if operator == '<': return left < right
             if operator == '>=': return left >= right
             return left <= right
-        except TypeError: return False
+        except TypeError:
+            # Incomparable types stay False: the exported Python engines and the
+            # condition-parity contract define this result. Make it visible.
+            logging.getLogger(__name__).warning(
+                'Condition %r compares %s with %s; the comparison is false',
+                text, _condition_type(left), _condition_type(right))
+            return False
     return bool(resolve(text))
 
 
@@ -1713,7 +2026,7 @@ def validate_mapping_rules(mappings: Any, schema: Any = None, input_types: dict 
     numeric_types = {'number', 'decimal', 'double', 'float'}
     integer_types = {'integer', 'int', 'long', 'short', 'byte', 'nonnegativeinteger', 'positiveinteger'}
     import inspect
-    function_tree = ast.parse(inspect.getsource(apply_function))
+    function_tree = ast.parse(inspect.getsource(_apply_function))
     functions = {'true', 'false', 'current', 'currentelement', 'currentgroup', 'currentgroupingkey', 'parentitem', 'position', 'xpath', 'xpath1', 'xpath2'}
     for node in ast.walk(function_tree):
         if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == 'key':
@@ -1919,15 +2232,22 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f'Source {path} could not be converted to {kind}: {exc}') from exc
 
+    # Set while a repeating rule resolves its collection: a path that crosses
+    # arrays then yields one flat sequence, as XPath does.
+    sequence_paths = False
+
+    def lookup(value, path, missing=None):
+        return get_path(value, path, missing, flatten=sequence_paths)
+
     def xml_path(path, missing=None):
-        value = get_path(document, path, missing)
+        value = lookup(document, path, missing)
         head, separator, tail = path.partition('.')
         if value is missing and head not in {'input', 'last', 'activities', 'context', 'properties', 'vars', 'tasks'}:
-            return get_path(document, 'activities.' + head + '.output' + separator + tail, missing)
+            return lookup(document, 'activities.' + head + '.output' + separator + tail, missing)
         return value
 
     def sample_path(path, missing=None):
-        value = get_path(document, path, missing)
+        value = lookup(document, path, missing)
         if value is not missing:
             return value
         root, _, relative = path.partition('.')
@@ -1936,10 +2256,10 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         if root == 'activities':
             match = re.fullmatch(r'[^.]+\.output((?:\.|\[).*)?', relative)
             if match:
-                return get_path(document['last'], (match[1] or '').lstrip('.'), missing)
+                return lookup(document['last'], (match[1] or '').lstrip('.'), missing)
         elif relative and root not in {'input', 'last', 'properties', 'vars', 'context', 'tasks', 'coerced'}:
             # A standalone sample can stand in for the named upstream output.
-            return get_path(document['last'], relative, missing)
+            return lookup(document['last'], relative, missing)
         return missing
 
     def get_xml_root():
@@ -2044,7 +2364,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 and selection.startswith('${' + scope_source + '.') and selection.find('}') == len(selection) - 1
                 and not scope_source.startswith('vars.')):
             path = selection[2:-1]
-            return typed_source(path, get_path(scope, path[len(scope_source)+1:], _OMIT if rule.get('omitMissing') else None))
+            return typed_source(path, lookup(scope, path[len(scope_source)+1:], _OMIT if rule.get('omitMissing') else None))
         def evaluate_source(expression: Any, bindings=None, depth=0):
             if not isinstance(expression, str): return expression
             text = expression.strip()
@@ -2061,9 +2381,13 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if text.lower() in ('true', 'true()'): return True
             if text.lower() in ('false', 'false()'): return False
             if text.lower() in ('null', '()'): return None
-            if re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', text): return float(text) if any(char in text for char in '.eE') else int(text)
+            if re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', text):
+                # Identifiers such as 007 or 00012345 keep their leading zeros as text.
+                if re.match(r'[+-]?0\d', text): return text
+                # A literal no float can hold (1.123456789012345678901) stays an exact Decimal.
+                return _exact_json_float(text) if any(char in text for char in '.eE') else int(text)
             if text.startswith(('{', '[')):
-                try: return json.loads(text)
+                try: return json.loads(text, parse_float=_exact_json_float)
                 except ValueError: pass
             call = (_cached_function_call if len(text) <= 512 else _function_call)(text)
             if call:
@@ -2078,6 +2402,13 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                         if value not in (None, ''):
                             return value
                     return None
+                if name == 'switchcase' and len(arguments) >= 3:
+                    # Evaluate only the selected result, like ifThenElse.
+                    wanted = mapping_group_identity(argument(0))
+                    for index in range(1, len(arguments) - 1, 2):
+                        if mapping_group_identity(argument(index)) == wanted:
+                            return argument(index + 1)
+                    return argument(len(arguments) - 1) if len(arguments) % 2 == 0 else None
                 values = [argument(index) for index in range(len(arguments))]
                 if function_name in {'xpath', 'xpath1', 'xpath2'}:
                     from .mapper_xml import parse_xml, xpath_value
@@ -2120,11 +2451,11 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             # normal null so default(), exists() and strings never see _OMIT.
             missing = _OMIT if depth == 0 and rule.get('omitMissing') and re.fullmatch(r'\$\{[^}]+\}', text) else None
             if relative is not None:
-                return typed_source(source_path, get_path(scope, relative, missing))
+                return typed_source(source_path, lookup(scope, relative, missing))
             for outer_item, _, _, _, _, outer_source, _ in reversed(loop_contexts):
                 relative = _relative_path(source_path, outer_source) if outer_source else None
                 if relative is not None:
-                    return typed_source(source_path, get_path(outer_item, relative, missing))
+                    return typed_source(source_path, lookup(outer_item, relative, missing))
             if source_path.startswith('coerced.'):
                 return typed_source(source_path, coercion_value(source_path))
             if grouping_key and source_path.split('.', 1)[0] not in {'input', 'last', 'activities', 'properties', 'vars', 'context', 'tasks'}:
@@ -2143,7 +2474,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 value = xml_path(source_path, absent)
                 return typed_source(source_path, '' if value is absent else value)
             return typed_source(source_path, xml_path(source_path, missing) if options.get('inputMappingSemantics')
-                                else get_path(document, source_path, missing))
+                                else lookup(document, source_path, missing))
         return evaluate_source(selection)
 
     def condition_passes(rule: dict, scope: Any = _OMIT, scope_source: str = '') -> bool:
@@ -2195,11 +2526,23 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
     def check_output_numbers(value):
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
-        if isinstance(value, (dict, list, tuple)):
-            for index, child in enumerate(value.values() if isinstance(value, dict) else value):
+        if not isinstance(value, (dict, list, tuple)):
+            return
+        # Iterative walk: same ticks as the recursive form, without a call per scalar.
+        pending = [value]
+        while pending:
+            current = pending.pop()
+            for index, child in enumerate(current.values() if isinstance(current, dict) else current):
                 if collect_errors or index % 256 == 255:
                     tick()
-                check_output_numbers(child)
+                kind = type(child)
+                if kind is str or kind is int or kind is bool or child is None:
+                    continue
+                if isinstance(child, float):
+                    if not math.isfinite(child):
+                        raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
+                elif isinstance(child, (dict, list, tuple)):
+                    pending.append(child)
 
     def mapped_value(rule: dict, value: Any, *, collection_item=False, target=None):
         try:
@@ -2227,10 +2570,15 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             return recover_field(error, rule, target)
 
     def map_field(rule, scope=_OMIT, scope_source='', target=None, *, collection_item=False):
+        nonlocal sequence_paths
+        # copy-of copies a node sequence, like a repeating rule's collection.
+        sequence_paths = str(rule.get('operator', '')).lower() == 'copy-of'
         try:
             value, present = conditional_value(rule, scope, scope_source)
         except Exception as error:
             return recover_field(error, rule, target)
+        finally:
+            sequence_paths = False
         return mapped_value(rule, value, target=target, collection_item=collection_item) if present and value is not _OMIT else _OMIT
 
     def write_field(output, path, value, rule, target=None):
@@ -2248,12 +2596,16 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
         group_source = mapping_group_source(loop_contexts, (frame[5] for frame in loop_contexts))
         loop_source = mapping_collection_path(selection, scope_source, group_source=group_source, allow_bare=True,
                                               ancestors=tuple(frame[5] for frame in loop_contexts))
+        nonlocal sequence_paths
+        sequence_paths = True
         try:
             value = resolve_value(loop, scope, scope_source)
         except Exception as error:
             if not collect_errors: raise
             recover_field(error, loop, diagnostic_path, recoverable=False)
             return []
+        finally:
+            sequence_paths = False
         if value is _OMIT: return _OMIT
         values = value if isinstance(value, list) else ([] if value in (None, '') else [value])
         operator = str(loop.get('operator', '')).lower()
@@ -2263,7 +2615,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 tick()
                 target = f'{diagnostic_path}[{index}]' if collect_errors else None
                 value = mapped_value(loop, item, collection_item=True, target=target)
-                if value is not _OMIT: copied.append(deepcopy(value))
+                if value is not _OMIT: copied.append(_copy_value(value))
             return copied
         parent_ref = mapping_source_parent(loop_source) if not loop_contexts else None
         source_parent = resolve_value({'source': parent_ref}, scope, scope_source) if parent_ref else None
@@ -2334,14 +2686,14 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             return []
         if options.get('inputMappingSemantics') and child_free and not item_expression and not bindings:
             if operator == 'for-each-group':
-                return [{'key': str(key), 'items': deepcopy(group)} for _, group, key in iterations]
-            return [deepcopy(item) for item, _, _ in iterations]
+                return [{'key': str(key), 'items': _copy_value(group)} for _, group, key in iterations]
+            return [_copy_value(item) for item, _, _ in iterations]
         for index, (current, current_group, key) in enumerate(iterations, start=1):
             tick()
             item_path = f'{diagnostic_path}[{index}]' if collect_errors else None
             if child_free and not item_expression and not bindings and (loop.get('duplicateOf') or operator == 'for-each' and scalar_array):
                 item = mapped_value(loop, current, collection_item=True, target=item_path)
-                if item is not _OMIT: output.append(deepcopy(item))
+                if item is not _OMIT: output.append(_copy_value(item))
                 continue
             frame = iteration_focus((current, current_group, key), index)
             loop_contexts.append(frame)
@@ -2358,7 +2710,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                 loop_contexts.pop()
                 item = ({'key': str(key), 'items': current_group} if operator == 'for-each-group' and options.get('inputMappingSemantics')
                         else mapped_value(loop, current, collection_item=True, target=item_path))
-                if item is not _OMIT: output.append(deepcopy(item))
+                if item is not _OMIT: output.append(_copy_value(item))
                 continue
             if item_expression:
                 try:
@@ -2366,7 +2718,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                                      item_path, collection_item=True)
                 finally:
                     loop_contexts.pop()
-                if item is not _OMIT: output.append(deepcopy(item))
+                if item is not _OMIT: output.append(_copy_value(item))
                 continue
             item_result: dict[str, Any] = {}
             for child, relative_target in direct:
@@ -2386,7 +2738,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                     check_output_numbers(item)
             except Exception as error:
                 item = recover_field(error, loop, item_path)
-            if item is not _OMIT: output.append(item if item is item_result else deepcopy(item))
+            if item is not _OMIT: output.append(item if item is item_result else _copy_value(item))
         return output
 
     def write_loop(output, target, loop, scope=_OMIT, scope_source='', diagnostic_path=None):

@@ -1,4 +1,5 @@
 """Bounded, project-scoped Studio history. Runtime logs and outputs stay separate."""
+from .json_exact import dumps_exact
 
 import atexit
 import json
@@ -79,7 +80,7 @@ def save(project_id, summary, events, omitted=0, replay=None):
         detail['replay'] = replay
     with database() as db:
         db.execute('INSERT OR IGNORE INTO history(project,id,summary,detail) VALUES (?,?,?,?)',
-                   (project_id, summary['id'], json.dumps(summary), json.dumps(detail)))
+                   (project_id, summary['id'], dumps_exact(summary), dumps_exact(detail)))
         db.execute('''DELETE FROM history WHERE project=? AND seq < COALESCE(
             (SELECT seq FROM history WHERE project=? ORDER BY seq DESC LIMIT 1 OFFSET ?), 0)''',
                    (project_id, project_id, HISTORY_LIMIT - 1))
