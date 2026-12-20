@@ -636,6 +636,160 @@ Limitations:
 - Inputs larger than 256 KiB, or inputs that cannot be serialised, are recorded
   without the payload and cannot be replayed from the console.
 
+### Security & access: service accounts, credentials, secrets, quotas
+
+Open **Observe & govern → Security & access**. Technology Team operators see
+every tab; delivery teams see **Secrets** and **Team quotas** for their own team.
+
+- **Security posture** lists risky settings with what to do: missing or short
+  admin key, encryption key kept in the data folder, sign-in throttle off,
+  machines without agent keys, team tokens without expiry, credentials expiring
+  within 14 days or idle, secrets due for rotation, audit-ledger integrity and
+  plain HTTP from another host.
+- **Service accounts** replace the admin key in CI/CD pipelines and scripts.
+  Choose a team, scopes (`read`, `deploy`, `operate`, `secrets`, `approve`,
+  `admin` — admin is Technology Team only), an expiry (default 90 days, at most
+  365) and optionally allowed networks (CIDR ranges, matched against the peer
+  address). For environment limits write one line per environment, for example
+  `test: deploy, operate` and `production:`; once any line exists, changes are
+  allowed only in the listed environments with the listed scopes and every other
+  environment is read only. The token (`mina-sa_…`) is shown once, stored as a
+  hash and sent as `X-Control-Plane-Key`. **New token** replaces it at once;
+  **Revoke** stops it. Refused requests return 403 and are audited as
+  `service-account.denied`.
+- **Credentials & lockouts** shows each credential (admin key, team tokens,
+  service accounts, agent keys) with its last use, client address and request
+  count, and revokes team tokens and service accounts. Addresses locked after
+  repeated wrong credentials (`MINA_ADMIN_AUTH_FAILURE_LIMIT`) can be released.
+- **Secrets** groups secret names across deployments. Values are never shown;
+  equal fingerprints mean equal values. **Rotate** sets a new value in the
+  selected deployments and can restart the running ones. Every change is kept as
+  an encrypted version (10 by default); **Used by → History → Roll back**
+  restores an earlier value. History starts with this release: the value in use
+  at the first change is kept as version 1.
+- **Team quotas** cap active deployments, worker instances and stored packages
+  per team. Deploy, scale, revert, restore and upload requests over a limit get
+  HTTP 409; lowering a limit never stops running work.
+- **Settings & transfer** sets credential lifetimes, the idle threshold and the
+  secret rotation policy, and exports or imports teams, principals, resources,
+  quotas, governance settings and the audit-ledger policy as JSON. Exports never
+  contain secret values, token hashes, agent keys or encryption keys, and
+  credential-like resource fields are removed. Import shows a plan first; data
+  planes and service accounts are listed for reference only.
+
+Governance state is stored in `<data>/production/governance-*.json` and is part
+of state backups.
+
+### Change control: approvals, freeze calendar, release history and rollback
+
+Open **Production → Change control**. Delivery teams see and change their own
+deployments only; Application Viewers can only read.
+
+- **Change requests.** **New change** bundles one action on one or more
+  deployments of one team: start, stop, restart, redeploy the saved
+  configuration, upgrade to a package version, roll back to a revision, or
+  undeploy. Add a title, a change ticket, the risk, release notes and a rollback
+  plan. **Dry run** checks every action without changing anything: deployment
+  state, missing secrets, rollouts in progress, change freezes at the planned
+  time and listener-port conflicts. You can also call `POST /api/change-control/plan`
+  for a bulk dry run.
+- **Four-eyes approval.** A change that touches a protected environment needs
+  the policy's number of approvals (default 2) from different people: Technology
+  Team operators or tokens with the **Release Approver** role in the owning
+  team. The requester cannot approve their own change. A rejection needs a
+  reason. Each decision is stored with who and when, and is written to the audit
+  trail and the audit ledger. Other changes need no approval unless the policy
+  sets one.
+- **Scheduling.** Set **Run at** to run an approved change automatically at
+  that time with the requester's permissions. A change freeze postpones it until
+  the freeze ends, and it expires after **Not after**. You can also select
+  **Execute now** at any time after approval. Actions run in order. Each action
+  is checked again before it runs, and **Stop at the first failed action**
+  skips the remaining actions. Results are kept for each action.
+- **Freeze calendar** (Technology Team). Add weekly freezes in UTC, for example
+  Friday 16:00 to 08:00, which ends on Monday morning, or a freeze between two
+  dates of up to one year. Limit a freeze to environments, machines or both.
+  During a freeze, deployment changes in scope get HTTP 423, the same response
+  as a maintenance-window freeze. Stop and kill are still allowed. A Technology
+  Team operator can override with the `X-MINA-Freeze-Override: <reason>` header
+  or **Emergency execute** on a change. Every override is audited.
+- **Policy** (Technology Team). Set the protected environments (default
+  `production`, `prod`), the approvals they need, whether a ticket is required
+  and an optional ticket pattern such as `CHG-[0-9]+`. You can also turn on
+  **Refuse direct changes to protected environments**. Direct start, restart,
+  configuration, version and rollout requests for those environments then get
+  HTTP 428 and must go through a change request. New deployments are still
+  created, stopped. Approved promotions and stop/kill are not blocked. A
+  Technology Team operator can act in an emergency with the
+  `X-MINA-Change-Override: <reason>` header, which is audited.
+- **Release history.** Choose a deployment to see the versions it ran and every
+  revision with the full state at that point. Compare any two revisions, or a
+  revision with the current state. When the version differs, the comparison
+  includes the package diff. **Roll back** opens a change request that restores
+  that revision's package version and its configuration, and it follows the
+  same approval rules.
+- **Compare.** **Environment profiles** shows one package's properties for each
+  environment side by side. It flags values that are missing, blank or different
+  and types that do not match. It also lists the required and missing secrets of
+  each deployment. **Package versions** compares tasks and activities, profile
+  properties, required secrets, libraries, resources, schemas and code files.
+  **Deployments** compares two deployments, for example test and production.
+  Secret values are never returned. Only secret names and whether a value is set
+  are shown.
+- **Conflicts.** Lists ports that more than one deployment on the same machine
+  uses. Ports are read from port-named profile properties such as `http.port` or
+  `listenPort`. Kubernetes machines are skipped. The list also shows an
+  application placed twice in the same environment on one machine.
+
+State is stored in `<data>/production/change-*.json`. The scheduler runs every
+`MINA_ADMIN_CHANGE_CONTROL_INTERVAL_SECONDS` (default 20) and follows
+`MINA_ADMIN_PRODUCTION_LOOPS`.
+
+### Insight hub: executions, logs, dashboards, topology, endpoints and reports
+
+Open **Observe & govern → Insight hub**. Delivery teams see their own deployments only.
+Executions, dashboards and reports need **Activity timing** on the deployment
+(Applications → Manage); failed jobs captured by the Python engine show without it.
+
+- **Executions.** Search every job across machines by correlation id (prefix),
+  application, deployment, Task, status and time range. **Open** shows the activity
+  timeline, the failed-job record (fault and replays) and the log lines that carry the
+  correlation id. **Show redacted input** shows the captured input with credential-like
+  keys masked (audited as `failed-job.view`). **Resubmit** queues a failed-job replay.
+- **Logs.** Search the local worker logs (latest 2 MB per instance) and the tails that
+  agents send (latest 200 lines per instance) across all deployments. Filter by level,
+  text, correlation id, Task and time. **Start live tail** refreshes every 5 seconds.
+  **Download NDJSON / text** exports up to 10,000 lines (audited as `insight.logs.export`).
+  Passwords, tokens, API keys, `Authorization` values and URL passwords are masked.
+- **Dashboards.** Jobs, jobs per minute, error rate and p50/p95/p99 latency for 1 hour to
+  30 days, as a chart with a data table, per deployment, and per Task with **Focus**.
+- **Topology.** Shows data planes, deployments with their starters and live intake
+  status, and the external endpoints their connections use. It is read from the deployed
+  package: resource descriptors or, for Python engine archives, the literal
+  `SharedResource(...)` values in `application/project.py`. Package code is never run.
+  `${property}` references are resolved from the environment profile. Only scheme,
+  host and port are kept. Endpoints supplied as secrets show as *set at deploy time*.
+- **Endpoints.** **Check** opens a TCP connection, plus a TLS handshake for TLS ports,
+  from the Control Plane host and reports latency and certificate expiry. No credentials
+  or data are sent. Link-local, multicast and reserved addresses, such as cloud metadata,
+  are never contacted. Only the Technology Team can check loopback endpoints. An endpoint
+  checked in the last 10 seconds is not contacted again. Checks are audited as
+  `insight.endpoint.check`. Set `MINA_ADMIN_ENDPOINT_CHECK_INTERVAL_SECONDS` (minimum 60,
+  default 0 = off) to check running deployments automatically.
+  `MINA_ADMIN_ENDPOINT_CHECK_TIMEOUT_SECONDS` sets the timeout (default 3). The result
+  shows what the Control Plane can reach. A Data Plane can reach different hosts.
+- **Reports.** The usage and SLA report covers any range up to 92 days. It shows jobs,
+  success rate, latency, jobs per hour, availability, open failed jobs and each SLO
+  with its result. It can be viewed or downloaded as CSV (audited). **Scheduled
+  reports** run daily or weekly at an hour (UTC) with the visibility of their creator.
+  The latest 200 CSVs are kept under `<data>/production/insight/`. The Technology Team
+  can also send a totals-only summary to notification channels.
+
+API: `GET /api/insight/overview`, `/executions`, `/executions/{deploymentId}?correlationId=`,
+`/logs`, `/logs/export`, `/dashboard`, `/topology`, `/endpoints`, `/reports/usage`, `/reports`,
+`/reports/{id}/download`, `/report-schedules`; `POST /api/insight/endpoints/check`,
+`/report-schedules`, `/report-schedules/{id}/run`; `PUT|DELETE /api/insight/report-schedules/{id}`.
+
 ## REST API summary
 
 - `GET /api/health`, `/api/control-plane/overview`, `/api/monitoring`, `/api/observability`, `/api/audit`
@@ -664,13 +818,15 @@ Limitations:
 - `GET|PUT /api/deployments/{id}/activity-metrics`. Use `start=YYYY-MM-DD`, `end=YYYY-MM-DD`, and `format=csv` for an invocation export. Omit both dates for all history.
 - `GET /api/revisions/{package|deployment}/{id}`
 - Runtime operations (`/api/runtime-ops`): `GET /overview`; `GET /failed-jobs?deploymentId=&status=&kind=&deadLetter=&q=&offset=&limit=`, `GET /failed-jobs/{deploymentId}/{jobId}` (decrypted input, audited), `POST /failed-jobs/replay`, `POST /failed-jobs/close`; `GET /intake`, `GET /intake/{deploymentId}`, `PUT /intake/{deploymentId}/{taskId}`, `POST /intake/{deploymentId}/{pause-all|resume-all|rollback}`; `GET /schedules`, `GET /schedules/{deploymentId}`, `POST /schedules/{deploymentId}/{taskId}/{pause|resume|run-now}`, `PUT /schedules/{deploymentId}/settings`, `POST /schedules/{deploymentId}/blackouts`, `DELETE /schedules/{deploymentId}/blackouts/{id}`; `GET|POST /runbooks`, `PUT|DELETE /runbooks/{id}`, `POST /runbooks/{id}/run`, `GET /runbook-runs`; `GET /capacity?window=15m|1h|6h|24h|7d`; `GET /commands`, `POST /commands/{id}/cancel`; `POST /tick` (Technology Team)
+- Security & access (`/api/governance`): `GET|POST /service-accounts`, `PUT|DELETE /service-accounts/{id}`, `POST /service-accounts/{id}/{rotate|revoke}`; `GET /credentials`, `POST /credentials/revoke`, `DELETE /lockouts?address=`; `GET /secrets`, `GET /secrets/{deploymentId}/{key}/versions`, `POST /secrets/rotate`, `POST /secrets/{deploymentId}/{key}/rollback`; `GET /quotas`, `PUT /quotas/{teamId}`; `GET /posture`; `GET|PUT /settings`; `GET /config/export`, `POST /config/import` (`{"document": …, "dryRun": true}`)
+- Change control (`/api/change-control`): `GET /overview`; `GET|PUT /policy`; `GET|POST /freeze-calendar`, `PUT|DELETE /freeze-calendar/{id}`, `GET /freeze-calendar/upcoming?days=`, `GET /freeze-calendar/check?deploymentId=&at=`; `POST /plan` (dry run); `GET|POST /requests`, `GET /requests/{id}`, `GET /requests/{id}/plan`, `POST /requests/{id}/{approve|reject|cancel|execute}` (`execute` accepts `{"emergency": true, "emergencyReason": …}` for Technology Team operators); `GET /releases/{deploymentId}`; `GET /diff/revisions/{deploymentId}?from=&to=current`; `GET /diff/packages?from=&to=&teamId=`; `GET /compare/environments?packageId=&environments=`; `GET /compare/deployments?left=&right=`; `GET /conflicts?dataPlaneId=`; `POST /tick` (Technology Team)
 
 ## Security, recovery, and troubleshooting
 
 - Put Control Plane behind TLS/reverse proxy and set an API key. Restrict the data directory to the service identity.
 - Permission enforcement is performed on every backend API call. UI filtering is informational and is not the security boundary.
 - Back up the entire data directory together with the external `MINA_ADMIN_SECRET_KEY`. Losing or changing the key makes stored secrets unreadable.
-- Rotate a secret with the secret API while stopped, then restart. The API returns secret names/configuration state only.
+- Rotate a secret from **Security & access → Secrets** (optionally restarting running deployments) or with the secret API, then restart. The API returns secret names/configuration state only; earlier values can be rolled back.
 - A `FAILED` deployment preserves its error and logs. Correct the adapter or configuration and select **Restart**.
 - `No runtime adapter is configured` means package validation and deployment creation are working, but `MINA_ADMIN_RUNTIME_COMMAND` has not been supplied.
 - Control Plane PID reconciliation detects local processes that exited unexpectedly. Data-plane registration and heartbeat APIs provide the management-plane inventory. Remote command execution still requires a trusted data-plane agent/tunnel; this repository does not silently execute remote commands or claim a remote application is running without that adapter.

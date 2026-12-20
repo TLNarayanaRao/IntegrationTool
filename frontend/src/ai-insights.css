@@ -1,0 +1,48 @@
+/* AI Build project insights (AIInsightsDialog.tsx). Rendered through ModalLayer: the dialog fits the viewport,
+   header, tabs and footer stay reachable and only the body scrolls. */
+.ai-insights-dialog { display: flex; flex-direction: column; width: min(980px, calc(100vw - 24px)); height: min(760px, calc(100dvh - 24px));
+  overflow: hidden; color: var(--text); background: var(--panel, var(--surface)); border: 1px solid var(--line); border-radius: 12px; }
+.ai-insights-dialog > header, .ai-insights-dialog > footer { flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.ai-insights-dialog > footer { justify-content: flex-end; border-top: 1px solid var(--line); border-bottom: 0; }
+.ai-insights-dialog > header > span { display: flex; align-items: center; gap: 8px; color: var(--accent); }
+.ai-insights-dialog > header svg { width: 18px; height: 18px; }
+.ai-insights-dialog button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 5px 12px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font: inherit; }
+.ai-insights-dialog button.primary { color: #fff; border-color: transparent; background: linear-gradient(135deg, var(--accent), var(--accent2, var(--accent))); }
+.ai-insights-dialog button:disabled { opacity: .45; cursor: default; }
+.ai-insights-dialog button:focus-visible, .ai-insights-dialog [tabindex="0"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai-insights-tabs { flex: none; display: flex; gap: 4px; padding: 8px 14px; overflow-x: auto; border-bottom: 1px solid var(--line); }
+.ai-insights-tabs > button { flex: none; border-radius: 999px; }
+.ai-insights-tabs > button[aria-selected="true"] { color: var(--accent); border-color: var(--accent); }
+/* The shared ".runtime-modal main" rule makes dialog bodies a two-column grid; this body is one column. */
+.runtime-modal.ai-insights-dialog main.ai-insights-body { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; grid-template-columns: none; }
+.ai-insights-hint { margin: 0; color: var(--muted); }
+.ai-insights-form { display: grid; gap: 8px; }
+.ai-insights-form label { display: grid; gap: 4px; }
+.ai-insights-form label.ai-insights-check { display: flex; align-items: center; gap: 6px; }
+.ai-insights-form textarea, .ai-insights-form input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; max-height: 30vh; }
+.ai-insights-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-insights-actions > small { color: var(--muted); }
+.ai-insights-result { display: grid; gap: 6px; min-width: 0; }
+.ai-insights-result details { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--surface); }
+.ai-insights-result ol, .ai-insights-result ul { margin: 6px 0; padding-left: 20px; }
+.ai-insights-summary { margin: 0; font-weight: 600; }
+.ai-insights-table { max-width: 100%; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.ai-insights-table table { width: 100%; border-collapse: collapse; font-size: .92em; }
+.ai-insights-table th, .ai-insights-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.ai-insights-table th { position: sticky; top: 0; background: var(--panel, var(--surface)); }
+.ai-insights-table small, .ai-insights-result small { color: var(--muted); }
+.ai-insights-status, .ai-insights-risk { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: .85em; white-space: nowrap; }
+.ai-insights-status.is-tested, .ai-insights-risk.is-none { color: #2fbf71; border-color: color-mix(in srgb, #2fbf71 60%, var(--line)); }
+.ai-insights-status.is-designed, .ai-insights-risk.is-medium { color: #d9a21b; border-color: color-mix(in srgb, #d9a21b 60%, var(--line)); }
+.ai-insights-status.is-missing, .ai-insights-risk.is-high { color: #e0566a; border-color: color-mix(in srgb, #d9485b 60%, var(--line)); }
+.ai-insights-markdown { margin: 0; padding: 10px; white-space: pre-wrap; font-size: .9em; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px; max-height: none; }
+.ai-insights-notes { color: var(--muted); }
+@media (max-height: 520px) {
+  .ai-insights-dialog > header, .ai-insights-dialog > footer, .ai-insights-tabs { padding-top: 5px; padding-bottom: 5px; }
+  .ai-insights-form textarea { max-height: 18vh; }
+}

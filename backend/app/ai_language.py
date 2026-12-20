@@ -43,7 +43,10 @@ SYSTEMS: dict[str, dict] = {
     'ftp': {'label': 'FTP', 'aliases': [r'ftps?'], 'source': ('ftp', 'get'), 'target': ('ftp', 'put'), 'protocol': 'ftp'},
     'file': {'label': 'File system', 'aliases': [r'(?:local|shared|network)\s+(?:folder|directory|drive|disk)', r'file\s+share',
                                                   r'nas(?:\s+share)?', r'file\s*system', r'on\s+disk'],
-             'weak_aliases': [r'folder', r'directory'],
+             'weak_aliases': [r'folder', r'directory', r'local\s+(?:path|file)', r'(?:the\s+)?local\s+disk',
+                              # A bare file path names the local file system ("write them to /exports/sales.csv").
+                              r'/(?:[\w{}.$-]+/)*[\w{}$-][\w{}.$-]*\.(?:csv|tsv|json|jsonl|ndjson|xml|txt|dat|edi|pdf|gz|zip|parquet|avro|log|out)',
+                              r'[a-z]:\\(?:[\w .$-]+\\)*[\w$-][\w.$-]*\.(?:csv|tsv|json|jsonl|ndjson|xml|txt|dat|edi|pdf|gz|zip|parquet|avro|log|out)'],
              'source': ('file', 'read'), 'target': ('file', 'write'), 'protocol': 'file'},
     'http': {'label': 'HTTP / REST', 'aliases': [r'(?:get|post|put|patch|delete)\s+/[\w{}./-]+'],
              'weak_aliases': [r'rest(?:ful)?\s+(?:api|endpoint|service)', r'web\s*hooks?', r'apis?', r'endpoints?', r'micro-?services?',
@@ -57,7 +60,10 @@ SYSTEMS: dict[str, dict] = {
     'ldap': {'label': 'LDAP / Active Directory', 'aliases': [r'ldap(?:\s+directory)?', r'active\s+directory'],
              'source': ('basic', 'ldap_search'), 'target': ('basic', 'ldap_modify'), 'protocol': 'ldap'},
     'jdbc': {'label': 'Database (JDBC)', 'aliases': [r'postgre(?:s|sql)?', r'psql', r'oracle', r'my\s*sql', r'sql\s+server', r'mssql',
-                                                       r'db2', r'maria\s*db', r'sybase', r'jdbc', r'rdbms'],
+                                                       r'db2', r'maria\s*db', r'sybase', r'jdbc', r'rdbms', r'sqlite3?',
+                                                       r'(?:amazon\s+|aws\s+)?redshift', r'(?:amazon\s+|aws\s+)?aurora', r'teradata',
+                                                       r'azure\s+sql(?:\s+database)?', r'cockroach\s*db', r'timescale\s*db', r'greenplum',
+                                                       r'click\s*house', r'informix', r'hana\s+(?:db|database)'],
              'weak_aliases': [r'databases?', r'dbs?', r'tables?'],
              'source': ('jdbc', 'query'), 'target': ('jdbc', 'insert'), 'protocol': 'jdbc'},
     'snowflake': {'label': 'Snowflake', 'aliases': [r'snowflake'], 'source': ('snowflake', 'query'),
@@ -69,6 +75,7 @@ SYSTEMS: dict[str, dict] = {
             'event': True, 'source': ('sap', 'idoc_listener'), 'target': ('sap', 'post_idoc'), 'protocol': 'sap'},
     'as2': {'label': 'AS2', 'aliases': [r'as2'], 'source': ('basic', 'as2_receive'), 'target': ('basic', 'as2_send'), 'protocol': 'as2'},
     'excel': {'label': 'Excel workbook', 'aliases': [r'excel(?:\s+(?:workbook|spreadsheet|file))?', r'xlsx', r'spreadsheets?', r'workbooks?'],
+              'weak_aliases': [r'/(?:[\w{}.$-]+/)*[\w{}$-][\w{}.$-]*\.xlsx?'],
               'source': ('excel', 'read'), 'target': ('excel', 'write'), 'protocol': 'excel'},
     'websocket': {'label': 'WebSocket', 'aliases': [r'web\s*sockets?'], 'event': True,
                   'source': ('http', 'websocket_exchange'), 'target': ('http', 'websocket_exchange'), 'protocol': 'websocket'},
@@ -100,6 +107,23 @@ SYSTEMS: dict[str, dict] = {
     'dynamodb': {'label': 'DynamoDB', 'aliases': [r'dynamo\s*db', r'dynamo'], 'kind': _V},
     'eventhubs': {'label': 'Azure Event Hubs', 'aliases': [r'(?:azure\s+)?event\s*hubs?'], 'kind': _V, 'event': True},
     'kinesis': {'label': 'Amazon Kinesis', 'aliases': [r'(?:amazon\s+|aws\s+)?kinesis'], 'kind': _V, 'event': True},
+    # Stores and brokers reached through their REST or HTTP gateway APIs.
+    'cosmosdb': {'label': 'Azure Cosmos DB', 'aliases': [r'(?:azure\s+)?cosmos\s*(?:db)?'], 'kind': _V},
+    'cassandra': {'label': 'Apache Cassandra', 'aliases': [r'(?:apache\s+)?cassandra', r'scylla\s*(?:db)?', r'astra\s*db'], 'kind': _V},
+    'redis': {'label': 'Redis', 'aliases': [r'redis(?:\s+streams?)?'], 'kind': _V},
+    'nats': {'label': 'NATS', 'aliases': [r'nats(?:\s+jetstream)?', r'jetstream'], 'kind': _V, 'event': True},
+    'eventgrid': {'label': 'Azure Event Grid', 'aliases': [r'(?:azure\s+)?event\s*grid'], 'kind': _V, 'event': True},
+    'pulsar': {'label': 'Apache Pulsar', 'aliases': [r'(?:apache\s+)?pulsar'], 'kind': _V, 'event': True},
+    'sap_successfactors': {'label': 'SAP SuccessFactors', 'aliases': [r'success\s*factors'], 'kind': _V},
+    'twilio': {'label': 'Twilio', 'aliases': [r'twilio'], 'kind': _V},
+    'sendgrid': {'label': 'SendGrid', 'aliases': [r'send\s*grid'], 'kind': _V},
+    'github': {'label': 'GitHub', 'aliases': [r'git\s*hub'], 'kind': _V},
+    'google_sheets': {'label': 'Google Sheets', 'aliases': [r'google\s+sheets?', r'gsheets?'], 'kind': _V},
+    'airtable': {'label': 'Airtable', 'aliases': [r'airtable'], 'kind': _V},
+    'quickbooks': {'label': 'QuickBooks', 'aliases': [r'quick\s*books', r'qbo'], 'kind': _V},
+    'xero': {'label': 'Xero', 'aliases': [r'xero'], 'kind': _V},
+    'marketo': {'label': 'Marketo', 'aliases': [r'marketo'], 'kind': _V},
+    'okta': {'label': 'Okta', 'aliases': [r'okta'], 'kind': _V},
 }
 for _system in SYSTEMS.values():
     _system.setdefault('kind', 'native')
@@ -120,6 +144,9 @@ OPERATION_ACTIVITIES = {
     'claim_check': ('basic', 'claim_check_store'), 'resequence': ('basic', 'resequence'), 'join': ('basic', 'join_records'),
     'edi_parse': ('basic', 'edi_parse'), 'edi_render': ('basic', 'edi_render'), 'edi_ack': ('basic', 'edi_ack_create'),
     'cloudevent': ('basic', 'cloudevent_encode'), 'watermark': ('basic', 'watermark_read'),
+    'webhook_verify': ('basic', 'webhook_verify'), 'webhook_sign': ('basic', 'webhook_sign'), 'hash': ('basic', 'hash_payload'),
+    'schedule_window': ('basic', 'schedule_window'), 'template': ('basic', 'render_template'),
+    'json_patch': ('basic', 'json_patch'), 'odata': ('basic', 'odata_query'),
 }
 
 # ---------------------------------------------------------------------------
@@ -146,6 +173,8 @@ VOCABULARY = sorted({
     'listen', 'transform', 'exponential', 'backoff', 'deliver', 'forward', 'oracle', 'teams', 'microsoft', 'activemq',
     'decrypt', 'encrypt', 'compress', 'decompress', 'deduplicate', 'aggregate', 'resequence', 'sequence', 'signature',
     'cancelled', 'payload', 'payloads', 'transaction', 'transactions', 'employees', 'inventory', 'warehouse', 'snapshot',
+    'cassandra', 'redis', 'cosmos', 'redshift', 'sqlite', 'teradata', 'pulsar', 'jetstream', 'twilio', 'sendgrid', 'airtable',
+    'quickbooks', 'marketo', 'enumerate',
 })
 COMMON = set(r'''
 a about above after again against all also always am an and any are as at be because been before being below between both but by
@@ -388,6 +417,8 @@ CUE_PATTERNS = [
     ('SRC', r'\b(?:consum\w*|subscrib\w*(?:\s+to)?|listen\w*(?:\s+(?:on|to|for|at))?|poll\w*|read(?:s|ing)?|receiv\w*|pull\w*|'
             r'fetch\w*|extract\w*|quer(?:y|ies|ied|ying)|gets?|grab\w*|takes?|taking|collect\w*|captur\w*|ingest\w*|pick(?:s|ed)?\s+up|'
             r'picked\s+up|watch\w*|monitor\w*|download\w*|scan\w*|retriev\w*|accept\w*|hosts?|expos\w*)\b'),
+    ('SRC', r'\b(?:list(?:s|ed|ing)?|enumerat\w*)\b(?=\s+(?:(?:all|every|the|new|any|of)\s+)*(?:[\w-]+\s+)?'
+            r'(?:objects?|files?|keys?|blobs?|contents?|entries|items?)\b)'),
     ('PAIR', r'\b(?:sync\w*|cop(?:y|ies|ied)|mov(?:e|es|ed|ing)|replicat\w*|migrat\w*|transfer\w*|stream\w*|mirror\w*|export\w*|'
              r'bring\w*|feed|ship(?:s|ped)?)\b'),
     ('ARR', r'\b(?:arriv\w*|land(?:s|ed|ing)?|appear\w*|emit\w*|hits?|(?:is|are|gets?|get|being)\s+(?:dropped|uploaded|placed|put|created|'
@@ -469,6 +500,19 @@ def _clause_start(text, sentence, position):
     return sentence.start + (marks[-1] if marks else 0)
 
 
+ENRICH_PURPOSE = re.compile(r'\s*(?:[\w./:{}?=&%-]+\s+){0,4}?(?:in\s+order\s+)?to\s+(?:get|fetch|retrieve|look\s+up|lookup|enrich|add|obtain|'
+                            r'resolve|attach|append|determine|calculate|compute)\b')
+
+
+def _enrichment_call(text, verbs, verb, right, has_source):
+    """True when a call is made to enrich the message rather than to start or deliver the flow."""
+    if len(verbs) >= 2 and verbs[-2][2] == 'ENR' and re.fullmatch(
+            r'\s*(?:(?:them|it|each\s+\w+|the\s+\w+|every\s+\w+)\s+)?(?:by|via|using|through|with|and|,)?\s*', text[verbs[-2][1]:verb[0]]):
+        return True
+    # "call the pricing API to get the price" enriches only once a source has been named.
+    return has_source and bool(ENRICH_PURPOSE.match(right[:120]))
+
+
 def assign_roles(text: str, mentions: list[Mention], spans: list[Span], errors: list[Span]) -> None:
     cues = _cues(text)
     for index, mention in enumerate(mentions):
@@ -519,6 +563,10 @@ def assign_roles(text: str, mentions: list[Mention], spans: list[Span], errors: 
             role = 'source'
         elif verb and verb[2] == 'DECL_DST' and (not prep or prep[2] != 'PREP_SRC'):
             role = 'target'
+        elif verb and verb[2] == 'CALL' and _enrichment_call(text, verbs, verb, right,
+                                                             any(m.role == 'source' for m in mentions[:index])):
+            # "enrich them by calling https://…", "call the pricing API to get the price": a lookup, not the source.
+            role = 'enrichment'
         elif verb and verb[2] == 'ENR':
             # "enrich telemetry from Kinesis with ..." names the source; "enrich it with details from X" the lookup.
             between = text[verb[1]:mention.start]
@@ -974,8 +1022,27 @@ def parse_schedule(text: str):
         dow = '0,6'
     days = [DAYS[m[1]] for m in re.finditer(r'\b(?:every|on|each)\s+' + DAY_WORD + r'\b', t)] or \
            [DAYS[m[1]] for m in re.finditer(r'\b' + DAY_WORD + r'\b', t) if re.search(r'\b(?:every|on|each|at)\b', t)]
+    if days:
+        # "every Monday and Thursday", "on Mon, Wed and Fri": the listed days join the first.
+        days += [DAYS[m[1]] for m in re.finditer(r'(?:,|\band|\bor|&)\s*(?:on\s+)?' + DAY_WORD + r'\b', t)]
     if days and dow == '*':
         dow = ','.join(str(d) for d in sorted(set(days)))
+    times = re.search(r'\b(twice|two\s+times|three\s+times|thrice|four\s+times)\s+(?:a|per|each|every)\s+day\b|\btwice\s+daily\b', t)
+    if times:
+        count = {'twice': 2, 'two times': 2, 'three times': 3, 'thrice': 3, 'four times': 4}.get(
+            re.sub(r'\s+', ' ', times[1] or 'twice'), 2)
+        clocks = []
+        for clock in re.finditer(r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)', t):
+            hour = int(clock[1]) % 12 + (12 if clock[3].startswith('p') else 0)
+            clocks.append((hour, int(clock[2] or 0)))
+        if len(clocks) >= 2 and len({minute for _, minute in clocks}) == 1:
+            return {'cron': f'{clocks[0][1]} {",".join(str(h) for h in sorted({h for h, _ in clocks}))} * * {dow}'}
+        return {'cron': f'0 {",".join(str(h) for h in range(0, 24, 24 // count))} * * {dow}'}
+    if re.search(r'\bevery\s+other\s+day\b', t):
+        clock = _time(t) or (0, 0)
+        return {'cron': f'{clock[1]} {clock[0]} */2 * *'}
+    if re.search(r'\bevery\s+other\s+hour\b', t):
+        return {'cron': f'0 */2 * * {dow}'}
     business = re.search(r'\bbusiness\s+hours\b(?:\s*\(?\s*(\d{1,2})\s*(?:-|to)\s*(\d{1,2})\s*\)?)?', t)
     if business:
         hours_range = f'{int(business[1] or 9)}-{int(business[2] or 17)}'
@@ -1046,7 +1113,9 @@ def parse_schedule(text: str):
 SCHEDULE_CUE = re.compile(r'\b(?:every\s+(?:\d+\s+|one\s+|two\s+|three\s+|four\s+|five\s+|six\s+|ten\s+|fifteen\s+|twenty\s+|thirty\s+)?'
                           r'(?:seconds?|minutes?|hours?|days?|nights?|mornings?|evenings?|weeks?|months?|weekdays?|'
                           r'(?:sun|mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|satur)days?)|hourly|daily|nightly|weekly|monthly|'
-                          r'once\s+(?:a|per)\s+(?:day|week|hour|month)|on\s+weekdays|weekdays\s+at|each\s+(?:day|night|morning)|'
+                          r'once\s+(?:a|per)\s+(?:day|week|hour|month)|on\s+weekdays|weekdays\s+at|each\s+(?:week)?(?:day|night|morning)|'
+                          r'(?:twice|two\s+times|three\s+times|thrice|four\s+times)\s+(?:a|per|each|every)\s+day|twice\s+daily|'
+                          r'every\s+other\s+(?:day|hour)|'
                           r'(?:first|second|third|1st|2nd|3rd)\s+\w+day\s+of|at\s+midnight|on\s+(?:sun|mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|satur)days?|'
                           r'it\s+is\s+\d{1,2}:\d{2}|(?:at|on)\s+the\s+first\s+day|first\s+day\s+of)\b')
 
@@ -1058,7 +1127,10 @@ def extract_schedules(text, spans):
         if re.search(r'\bretr(?:y|ies|ied)\b|\btry\s+again\b|\bwait\b', chunk) and not re.search(r'\b(?:hourly|daily|nightly|weekly|run|poll|sync|pull)\b', chunk):
             continue
         cues = [m for m in SCHEDULE_CUE.finditer(chunk)
-                if not re.search(r'\bretr\w*\b[^,;]*$|\bcache\b[^,;]*$|\bfor\s*$|\bwithin\s*$|\blast\s*$', chunk[:m.start()])]
+                if not re.search(r'\bretr\w*\b[^,;]*$|\bcache\b[^,;]*$|\bfor\s*$|\bwithin\s*$|\blast\s*$', chunk[:m.start()])
+                # "daily" inside a name or path (/exports/daily-orders.csv, topic daily.sales) is not a schedule.
+                and not (chunk[m.start() - 1:m.start()] in ('/', '-', '.', '_') and m.start() > 0)
+                and not re.match(r'[-_/]|\.\w', chunk[m.end():m.end() + 2])]
         merged = []
         for match in cues:
             # "every night at midnight" is one phrase; "every 15 minutes and also nightly" are two.
@@ -1222,6 +1294,17 @@ OPERATION_PATTERNS = [
     ('cloudevent', r'\bcloud\s*events?\b'),
     ('watermark', r'\bsince\s+(?:the\s+)?(?:last|previous)\s+(?:run|sync|execution|extract|poll)\b|\bincremental\w*|\bdelta\b|'
                   r'\bonly\s+(?:the\s+)?new\s+(?:rows|records)\b|\bhigh[- ]water\s*mark\b|\bwatermark\w*|\bchanged\s+since\b'),
+    # Integration toolkit (integration_toolkit.py, odata_connector.py).
+    ('webhook_verify', r'\b(?:verify|validate|check)\w*\s+(?:the\s+|its\s+|their\s+)?(?:\w+\s+)?webhook\s+signatures?\b|'
+                       r'\bwebhook\s+signature\s+(?:check|verification|validation)\b|\bx-hub-signature|\bstripe-signature\b|\bx-slack-signature\b'),
+    ('webhook_sign', r'\bsign(?:s|ing)?\s+(?:the\s+|our\s+|each\s+)?(?:outgoing\s+|outbound\s+)?webhooks?\b'),
+    ('hash', r'\b(?:sha-?256|sha-?512|md5|crc-?32)\s+(?:hash|digest|checksum)\b|\bidempotency\s+key\b|'
+             r'\b(?:compute|calculate|generate|add)\s+(?:a\s+|the\s+)?(?:hash|checksum|digest)\b'),
+    ('schedule_window', r'\b(?:during|within|inside|outside(?:\s+of)?)\s+(?:the\s+)?(?:business|office|working)\s+hours\b|'
+                        r'\bmaintenance\s+windows?\b|\bonly\s+(?:on\s+)?(?:weekdays|business\s+days)\b'),
+    ('template', r'\b(?:render|fill|merge)\w*\s+(?:in\s+)?(?:a\s+|the\s+|an?\s+\w+\s+)?templates?\b|\busing\s+a\s+template\b'),
+    ('json_patch', r'\bjson\s*patch\b|\bmerge\s+patch\b|\brfc\s*6902\b|\brfc\s*7386\b'),
+    ('odata', r'\bodata\b'),
 ]
 FORMAT_PATTERNS = [
     ('json', r'\bjson\b'), ('xml', r'\bxml\b|\bxsd\b'), ('csv', r'\bcsv\b|\bcomma[- ]separated\b|\bdelimited\b|\.csv\b'),
@@ -1236,6 +1319,11 @@ def extract_operations(text):
         if re.search(pattern, text):
             found.append(name)
     if 'jwt_sign' in found and 'sign' in found:
+        found.remove('sign')
+    # A webhook signature check is the specific form of a signature check.
+    if 'webhook_verify' in found and 'verify_signature' in found:
+        found.remove('verify_signature')
+    if 'webhook_sign' in found and 'sign' in found:
         found.remove('sign')
     if 'decompress' in found and 'compress' in found and not re.search(r'(?<![\w-])compress(?:es|ing)?\s+(?:the|it|them)', text):
         found.remove('compress')
@@ -1430,16 +1518,31 @@ def _details(original_lower, mention):
         match = re.search(pattern, before)
         if match and key not in detail:
             detail[key] = match[1].rstrip('.,')
-    path = re.search(r'(?<![\w:/])(/[\w{}.$-]+(?:/[\w{}.$-]+)*)', window)
+    path = re.search(r'(?<![\w:/])(/[\w{}.$-]+(?:/[\w{}.$-]+)*)|(?<![\w])([a-z]:\\(?:[\w.$-]+\\)*[\w.$-]+)', window)
     if path:
-        detail['path'] = path[1].rstrip('.')
-    url = re.search(r'https?://[^\s,;"\']+', original_lower[max(0, mention.start - 80):mention.end + 80])
-    if url:
+        detail['path'] = (path[1] or path[2]).rstrip('.')
+    # A URL near a broker or database names another endpoint (an enrichment call, the delivery API), not this one.
+    # Search to the end of the text so a URL that starts inside the window is never cut short.
+    offset = mention.start if original_lower.startswith(('http://', 'https://'), mention.start) else max(0, mention.start - 80)
+    url = re.search(r'https?://[^\s,;"\']+', original_lower[offset:])
+    if url and url.start() + offset <= mention.end + 80 and mention.system in URL_SYSTEMS:
         detail['url'] = url[0].rstrip('.')
+    elif url and mention.system in VENDOR_SYSTEMS and url.start() + offset >= mention.end and not re.search(
+            r'\b(?:to|into|onto|and|then|call\w*|via|using|from)\b|[,;]', original_lower[mention.end:url.start() + offset]) \
+            and url.start() + offset - mention.end <= 40:
+        detail['url'] = url[0].rstrip('.')  # "the Salesforce API at https://…" names the vendor endpoint
     method = re.search(r'\b(get|post|put|patch|delete)\s+(/[\w{}./-]+)', original_lower[max(0, mention.start - 60):mention.end + 60])
     if method:
         detail.update(method=method[1].upper(), path=method[2].rstrip('.'))
+    if mention.system in LISTABLE and re.search(
+            r'\b(?:list(?:s|ed|ing)?|enumerat\w*)\s+(?:(?:all|every|the|new|any|of)\s+)*(?:[\w-]+\s+)?(?:objects?|files?|keys?|blobs?|contents?|entries|items?)'
+            r'\b(?:\s+[\w./-]+){0,4}?\s*$', original_lower[max(0, mention.start - 80):mention.start]):
+        detail['action'] = 'list'  # "list the objects in the S3 bucket …": enumerate, do not read one object
     return detail
+
+
+LISTABLE = {'s3', 'sftp', 'ftp', 'file'}
+URL_SYSTEMS = {'http', 'soap', 'graphql', 'websocket', 'sse', 'as2', 'email'}
 
 
 UNKNOWN_SYSTEM = re.compile(r'\b(?:the\s+)?([A-Z][A-Za-z0-9]+)\s+(?:system|server|platform|application|app|tool|portal)\b')

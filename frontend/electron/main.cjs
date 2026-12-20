@@ -214,10 +214,14 @@ function startRuntime(port, token) {
   runtimeProcess.stderr?.on('data', (value) => record('stderr', value));
   runtimeProcess.on('error', (error) => {
     runtimeStartupError = error;
-    fs.appendFileSync(runtimeLogPath, `[${new Date().toISOString()}] [spawn-error] ${error.stack || error}\n`);
+    try {
+      fs.appendFileSync(runtimeLogPath, `[${new Date().toISOString()}] [spawn-error] ${error.stack || error}\n`);
+    } catch { /* A failed log write must not crash the main process. */ }
   });
   runtimeProcess.on('exit', (code) => {
-    fs.appendFileSync(runtimeLogPath, `[${new Date().toISOString()}] [exit] Runtime exited with code ${code}\n`);
+    try {
+      fs.appendFileSync(runtimeLogPath, `[${new Date().toISOString()}] [exit] Runtime exited with code ${code}\n`);
+    } catch { /* A failed log write must not stop the exit handling below. */ }
     if (runtimeReady && !app.isQuitting && mainWindow && !mainWindow.isDestroyed()) {
       publishStartup(startupStatus.step, true, 'Local runtime stopped unexpectedly');
       dialog.showErrorBox('MINA Runtime', `The local runtime stopped unexpectedly (exit code ${code}).`);

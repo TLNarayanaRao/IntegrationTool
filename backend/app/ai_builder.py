@@ -585,6 +585,11 @@ def local_proposal(requirement: str, scope: str, current_task: dict | None = Non
                         config['path'] = value
             if kind == 'basic' and operation.startswith('s3_'):
                 activity_fields = ('bucket', 'objectKey', 'queueUrl') if operation == 's3_event' else ('bucket', 'objectKey')
+                if operation in ('s3_get', 's3_list') and 'bucket' not in config and (
+                        bucket := _declared_setting(plan_text, r'source\s+bucket')):
+                    config['bucket'] = bucket  # a fetch reads the source bucket
+                if operation == 's3_list':
+                    activity_fields = ('bucket',)
             if kind == 'basic' and operation.startswith('sqs_'):
                 activity_fields = ('queueUrl',)
             if (kind, operation) == ('basic', 'cdc_receive'):

@@ -220,7 +220,9 @@ class AdministratorTests(unittest.TestCase):
             handle.wait(timeout=10)
 
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        # Windows can release a just-killed worker's log handle a moment late under load;
+        # a leftover temp file must not turn a passing test into an error.
+        self.temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self.temporary.name)
         main.DATA_DIR = root
         main.PACKAGES_DIR, main.STAGING_DIR, main.LOGS_DIR = root / "packages", root / "staging", root / "logs"

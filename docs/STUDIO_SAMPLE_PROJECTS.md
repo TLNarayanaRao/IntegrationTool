@@ -125,3 +125,15 @@ To run the server-backed tasks:
 3. **Sync-Directory** against LDAP: set `directory.useSampleEntries` to false and set `ldap.url` (`ldaps://`), `ldap.bindDn`, `ldap.bindPassword` and `ldap.peopleDn`. Pass `{"department": "Finance"}` to read another department. Filter values are escaped. **Update-Contact-Title** needs a bind account with write access. It replaces the title of `{"uid": "...", "title": "..."}` and invalidates the cached Sales contacts.
 
 Use the **redis** cache or rate-limit store when several runtimes must share state. Use a shared folder or S3 for claim checks that another application retrieves.
+
+## Webhook and data toolkit sample
+
+[Webhook Order Gateway](../frontend/public/samples/webhook-order-gateway.json) uses Sign Webhook, Verify Webhook Signature, Hash Payload, Check Schedule Window, Query Records, JSON Patch and Render Template. All three tasks run offline in **local**. The `webhook.signingSecret` property is a demo `whsec_` secret marked `not-for-production`; bind your partner's secret in every other environment.
+
+| Task | Expected result |
+| --- | --- |
+| **Receive-Signed-Webhook** | `status: accepted`, `signatureValid: true`, a SHA-256 `idempotencyKey`, three ranked order lines (the zero-quantity line is filtered out), the order patched to `status: accepted` and `version: 4`, and a rendered confirmation. Pass `{"receivedAt": "2026-12-19T13:00:00"}` (Saturday afternoon in Europe/London) to reach **End-Deferred** with `nextOpen` on Monday at 08:00. |
+| **Detect-Forged-Webhook** | `tamperedValid: false` with `tamperedReason: MISMATCH` for the changed total, and `replayFault: WEBHOOK_TIMESTAMP_INVALID` for the call replayed an hour later. |
+| **Summarize-Shipped-Orders** | Shipped orders grouped by country with `count` and exact `sum_total`, a base64url SHA-256 `reportDigest`, and the JSON Patch `changes` against the previous report. |
+
+To receive real webhooks, put an HTTP Listener in front of **Verify Webhook Signature**, enable its **Keep raw request text** option and map the listener output to `request`. Choose the sender's convention (Standard Webhooks, GitHub, Stripe, Slack, Shopify or custom HMAC) and pass `webhookId` to **Deduplicate Message** to drop redeliveries.

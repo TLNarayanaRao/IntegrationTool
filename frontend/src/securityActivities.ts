@@ -11,6 +11,9 @@ export const securitySecretFields: Record<string, readonly string[]> = {
   sign_payload: ["signingSecret", "privateKey", "privateKeyPassphrase"],
   verify_signature: ["signingSecret"],
   data_mask: ["maskSecret"],
+  // Mirrors SECRET_FIELDS in integration_toolkit.py.
+  webhook_verify: ["signingSecret", "previousSigningSecret"],
+  webhook_sign: ["signingSecret"],
 };
 
 const defaults: Record<string, Record<string, unknown>> = {
@@ -22,6 +25,9 @@ const defaults: Record<string, Record<string, unknown>> = {
   verify_signature: { signatureAlgorithm: "HMAC-SHA256", signatureEncoding: "base64", failOnInvalid: true },
   data_mask: { maskMode: "mask", keepLast: 4, detectors: "email, phone, card, iban, ssn, ip" },
   validate_document: { documentType: "auto", validationMode: "fail", maxErrors: 100 },
+  webhook_verify: { webhookProfile: "standard", toleranceSeconds: 300, failOnInvalid: true },
+  webhook_sign: { webhookProfile: "standard" },
+  hash_payload: { hashAlgorithm: "SHA-256", digestEncoding: "hex", failOnMismatch: true },
 };
 
 export function securityActivityDefaults(operation: string): Record<string, unknown> {
@@ -70,6 +76,11 @@ export function securityActivityIssues(operation: string, config: any): Security
     const hmac = String(cfg.signatureAlgorithm || "HMAC-SHA256").startsWith("HMAC");
     if (hmac) missing("signingSecret", "HMAC secret");
     else missing(operation === "sign_payload" ? "privateKey" : "publicKey", operation === "sign_payload" ? "Private key (PEM)" : "Public key or certificate (PEM)");
+  }
+  if (operation === "webhook_verify" || operation === "webhook_sign") {
+    missing("signingSecret", "Signing secret");
+    if (cfg.webhookProfile === "hmac" && cfg.signedContent === "timestamp.body" && blank(cfg.timestampHeader)) add("Signed content timestamp.body needs a Timestamp header.", "Enter the header that carries the epoch-seconds timestamp.");
+    if (operation === "webhook_verify" && String(cfg.toleranceSeconds) === "0") add("The replay window is off.", "Set Replay window to a few minutes (300 seconds) so captured calls cannot be replayed.");
   }
   if (operation === "data_mask") {
     if (blank(cfg.maskPaths) && blank(cfg.detectors) && !hasValue(cfg, "maskPaths") && !hasValue(cfg, "detectors")) add("Mask Sensitive Data has no paths or detectors.", "Enter paths to mask, detectors, or both.");

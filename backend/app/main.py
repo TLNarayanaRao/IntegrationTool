@@ -306,6 +306,17 @@ def _trusted_studio_host(host_header: str, peer: str | None) -> bool:
     return False
 
 
+def _ip_literal_host(host_header: str) -> bool:
+    authority = _split_authority(host_header)
+    if authority is None:
+        return False
+    try:
+        ip_address(authority[0])
+    except ValueError:
+        return False
+    return True
+
+
 def _same_origin_headers(origin: str | None, site: str | None, host_header: str) -> bool:
     """Reject browser requests from another site or origin."""
     if site is not None and site not in ('same-origin', 'none'):
@@ -769,20 +780,20 @@ def _event_subscription(item: Project, task, activity, environment: str) -> dict
     if activity.type == 'sap':
         messaging_source = str(effective.get('messagingSource') or 'NoMessaging')
         if messaging_source.lower().replace(' ', '') not in ('', 'nomessaging', 'direct'):
-            destination = f"{messaging_source} Â· {effective.get('messagingDestination') or 'unconfigured destination'}"
+            destination = f"{messaging_source} · {effective.get('messagingDestination') or 'unconfigured destination'}"
             messaging_resource = next((value for value in item.resources if value.id == effective.get('messagingResourceId')), None)
             if messaging_resource: resource_name = f'{resource.name if resource else "SAP"} / {messaging_resource.name}'
         else:
             gateway = f"{effective.get('gatewayHost') or effective.get('gwhost') or 'unknown-host'}:{effective.get('gatewayService') or effective.get('gwserv') or 'unknown-service'}"
             program_id = effective.get('programId') or effective.get('progid') or 'unconfigured-program-id'
-            destination = f"{program_id} Â· gateway {gateway}"
+            destination = f"{program_id} · gateway {gateway}"
     else:
         destination = effective.get('destination') or effective.get('queue') or effective.get('topic') or effective.get('subscription') or effective.get('programId') or effective.get('path') or ('configured schedule' if activity.type == 'timer' else 'default')
     technology = activity.type.upper()
     return {
         'taskId': task.id, 'activityId': activity.id, 'name': activity.name, 'type': activity.type,
         'kind': 'subscription', 'methods': ['EVENT'], 'status': 'ready', 'destination': str(destination),
-        'resourceName': resource_name, 'url': f'{technology} Â· {resource_name} Â· {destination}',
+        'resourceName': resource_name, 'url': f'{technology} · {resource_name} · {destination}',
     }
 
 def _listener_context(item: Project, task, resources: dict, properties: dict, environment: str, debug_session_id: str | None = None) -> dict:
@@ -1132,6 +1143,8 @@ def ai_status():
 app.include_router(jira_story_router)
 from .ai_understanding_api import router as ai_understanding_router  # noqa: E402
 app.include_router(ai_understanding_router)
+from .ai_insights_api import router as ai_insights_router  # noqa: E402
+app.include_router(ai_insights_router)
 
 @app.post('/api/ai/design-assets/inspect')
 async def ai_inspect_design_assets(request: AIBuildAssetInspection):
@@ -1232,7 +1245,7 @@ def projects(response: Response):
     items = list_projects(reveal_passwords=False, unavailable=unavailable)
     if unavailable:
         response.headers['X-MINA-Unavailable-Projects'] = str(len(unavailable))
-    return [libraries.studio_project(item) for item in items]
+    return _plain_json_response([libraries.studio_project(item) for item in items], response)
 
 @app.get('/api/workspace/projects')
 def workspace_projects():
@@ -1267,7 +1280,27 @@ def project(project_id: str, response: Response):
         item = get_project(project_id, reveal_passwords=False)
         if not item: raise HTTPException(404, 'Project not found')
         _set_project_revision(response, project_revision(project_id))
-    return libraries.studio_project(item)
+    return _plain_json_response(libraries.studio_project(item), response)
+
+def _plain_json_response(payload, response: Response | None = None):
+    """Send a plain-JSON payload without FastAPI's recursive jsonable_encoder walk.
+
+    For a 2,300-activity project that walk took about three quarters of the
+    request. The bytes are identical; anything json.dumps cannot encode as is
+    (datetimes, decimals, models, NaN, SQLAlchemy keys) keeps the framework path.
+    Headers set on the injected ``response`` are carried over as FastAPI would."""
+    try:
+        result = JSONResponse(payload)
+    except (TypeError, ValueError, OverflowError):
+        return payload
+    if b'"_sa' in result.body:
+        return payload
+    if response is not None:
+        if response.status_code:
+            result.status_code = response.status_code
+        result.headers.raw.extend(response.headers.raw)
+    return result
+
 
 def _execution_response(payload):
     """Skip FastAPI's recursive conversion for ordinary JSON execution snapshots."""
@@ -1570,7 +1603,7 @@ def update_project(project_id: str, item: dict, request: Request, response: Resp
         with STORE_LOCK:
             saved = save_project(libraries.studio_project_input(item), enforce_names=True, expected_revision=expected)
             _set_project_revision(response, project_revision(project_id))
-        return libraries.studio_project(saved)
+        return _plain_json_response(libraries.studio_project(saved), response)
     except ProjectRevisionConflict:
         raise
     except ValueError as error: raise HTTPException(400, str(error)) from error
@@ -1734,7 +1767,7 @@ async def _run_loaded(item: Project, http_request: Request, request: SubtaskRunR
             event = subtask_start(task)
             validation = await asyncio.to_thread(subtask_input, item, task, event, request.input, input_format=request.input_format)
             if validation['errors']:
-                raise ValueError('Start input validation failed: ' + ' Â· '.join(validation['errors']))
+                raise ValueError('Start input validation failed: ' + ' · '.join(validation['errors']))
             initial_input = validation.get('input', request.input)
         except (ValueError, XmlError, MinaFault) as error:
             raise HTTPException(422, str(error)) from None
@@ -1885,36 +1918,39 @@ DEPLOYMENT_ARTIFACTS = {
 }
 
 def python_source_files(project_payload: dict) -> dict[str, bytes]:
-    """Generate readable workflow Python using the packaged Mina DSL."""
+    """Generate readable workflow Python using the packaged Mina DSL.
+
+    Keys are written exactly as saved (``resourceId`` stays ``resourceId``) so
+    the generated modules rebuild the same project model. A dict whose keys are
+    not all plain ASCII identifiers is written as ``options((key, value), ...)``.
+    """
+    import keyword
     header = '# Generated by MINA Studio. Changes are overwritten on export.\n\n'
-    def snake(name: str) -> str:
-        return re.sub(r'(?<!^)(?=[A-Z])', '_', str(name)).replace('-', '_')
+    def plain(key: object) -> bool:
+        # Non-ASCII identifiers are NFKC-normalized by Python, so they are not literal.
+        return (isinstance(key, str) and key.isascii() and key.isidentifier()
+                and not keyword.iskeyword(key) and key != '__debug__')
     def expression(value: object, indent: int = 0) -> str:
         if isinstance(value, str) and value.startswith('${') and value.endswith('}'):
             return f'ref({value[2:-1]!r})'
         if isinstance(value, dict):
             if not value: return 'options()'
             pad = ' ' * indent; inner = ' ' * (indent + 4)
-            parts = [f'{inner}{snake(key)}={expression(child, indent + 4)},' if re.fullmatch(r'[A-Za-z_]\w*', snake(key)) else f'{inner}({key!r}, {expression(child, indent + 4)}),' for key, child in value.items()]
+            # Positional pairs cannot follow keywords; use pairs for every key to keep the order.
+            keywords = all(plain(key) for key in value)
+            parts = [f'{inner}{key}={expression(child, indent + 4)},' if keywords else f'{inner}({key!r}, {expression(child, indent + 4)}),' for key, child in value.items()]
             return 'options(\n' + '\n'.join(parts) + '\n' + pad + ')'
         if isinstance(value, list): return '[' + ', '.join(expression(item, indent) for item in value) + ']'
         return repr(value)
     def named(values: dict, indent: int = 8) -> str:
-        return ''.join(f"{' ' * indent}{snake(key)}={expression(value, indent)},\n" for key, value in values.items())
+        return ''.join(f"{' ' * indent}{key}={expression(value, indent)},\n" if plain(key) else
+                       f"{' ' * indent}**{{{key!r}: {expression(value, indent)}}},\n" for key, value in values.items())
     dsl = '''"""Small runtime DSL used by generated MINA Python applications."""
 from app.models import Activity, CustomFunction, EnvironmentProperty, GroupDefinition, Project, SchemaAsset, SharedResource, TaskDefinition, Transition
-import re
 
-def _camel(name):
-    return re.sub(r'_([a-z])', lambda match: match.group(1).upper(), name)
-
-def _normalize(value):
-    if isinstance(value, dict): return {_camel(str(key)): _normalize(child) for key, child in value.items()}
-    if isinstance(value, list): return [_normalize(child) for child in value]
-    return value
 
 def options(*pairs, **values):
-    result = dict(pairs); result.update(values); return _normalize(result)
+    result = dict(pairs); result.update(values); return result
 
 def ref(path): return '${' + str(path) + '}'
 def point(x=100, y=100): return {'x': x, 'y': y}
@@ -1923,41 +1959,44 @@ class ActivityRef:
     def __init__(self, task, activity): self.task, self.activity = task, activity
     @property
     def id(self): return self.activity.id
-    def on_success(self, target, label=''):
-        self.task._transition(self, target, 'success', label); return target
-    def when(self, condition, target, label=''):
-        self.task._transition(self, target, 'success_condition', label, condition); return target
-    def otherwise(self, target, label=''):
-        self.task._transition(self, target, 'success_no_match', label); return target
-    def on_error(self, target, label=''):
-        self.task._transition(self, target, 'error', label); return target
+    def on_success(self, target, **fields):
+        self.task._transition(self, target, 'success', **fields); return target
+    def when(self, condition, target, **fields):
+        self.task._transition(self, target, 'success_condition', condition=condition, **fields); return target
+    def otherwise(self, target, **fields):
+        self.task._transition(self, target, 'success_no_match', **fields); return target
+    def on_error(self, target, **fields):
+        self.task._transition(self, target, 'error', **fields); return target
 
 class ActivityFamily:
     def __init__(self, task, kind): self.task, self.kind = task, kind
     def __getattr__(self, operation):
-        return lambda **values: self.task._activity(self.kind, operation if operation != 'default' else '', **values)
+        return lambda **values: self.task._activity(self.kind, operation, **values)
 
 class Task:
-    def __init__(self, id, name, kind='starter', description='', input_schema=None, output_schema=None):
-        self.id, self.name, self.kind, self.description = id, name, kind, description
-        self.input_schema, self.output_schema = input_schema or {}, output_schema or {}
+    def __init__(self, id, name, **fields):
+        self.id, self.name, self.fields = id, name, fields
         self.activities, self.transitions, self.groups = [], [], []
-    def __getattr__(self, kind): return ActivityFamily(self, kind)
-    def _activity(self, kind, operation, **values):
-        activity = Activity(id=values.pop('id'), type=kind, name=values.pop('name'), position=values.pop('position', point()), config=options(operation=operation, **values))
+    def __getattr__(self, kind):
+        if kind.startswith('_'): raise AttributeError(kind)
+        return ActivityFamily(self, kind)
+    def _activity(self, kind, operation, *, id, name, position=None, config=None):
+        config = dict(config or {})
+        if operation != 'default': config = {'operation': operation, **config}
+        activity = Activity(id=id, type=kind, name=name, position=position or point(), config=config)
         self.activities.append(activity); return ActivityRef(self, activity)
-    def _transition(self, source, target, kind, label='', condition=''):
-        self.transitions.append(Transition(id=f'{source.id}-to-{target.id}-{len(self.transitions)+1}', source=source.id, target=target.id, type=kind, label=label, condition=condition))
+    def _transition(self, source, target, kind, **fields):
+        fields.setdefault('id', f'{source.id}-to-{target.id}-{len(self.transitions)+1}')
+        self.transitions.append(Transition(source=source.id, target=target.id, type=kind, **fields))
     def group(self, **values):
-        values = dict(values); values['config'] = options(**values.pop('config', {}))
         self.groups.append(GroupDefinition(**values))
-    def build(self): return TaskDefinition(id=self.id, name=self.name, kind=self.kind, description=self.description, input_schema=self.input_schema, output_schema=self.output_schema, activities=self.activities, transitions=self.transitions, groups=self.groups)
+    def build(self): return TaskDefinition(id=self.id, name=self.name, activities=self.activities, transitions=self.transitions, groups=self.groups, **self.fields)
 
-def resource(kind, *, id, name, **config): return SharedResource(id=id, type=kind, name=name, config=options(**config))
-def schema(*, id, name, content): return SchemaAsset(id=id, name=name, content=content)
-def function(*, id, name, parameters=None, expression='', description=''): return CustomFunction(id=id, name=name, parameters=parameters or [], expression=expression, description=description)
+def resource(kind, *, id, name, config=None, **fields): return SharedResource(id=id, type=kind, name=name, config=config or {}, **fields)
+def schema(**fields): return SchemaAsset(**fields)
+def function(**fields): return CustomFunction(**fields)
 def profile(name, *values):
-    return name, [EnvironmentProperty(key=value['key'], value=value.get('value', ''), data_type=value.get('dataType', value.get('data_type', 'string'))) for value in values]
+    return name, [EnvironmentProperty(**value) for value in values]
 def project(*, resources, schemas, tasks, profiles, custom_functions=None, **values): return Project(resources=resources, schemas=schemas, tasks=tasks, properties=dict(profiles), custom_functions=custom_functions or [], **values)
 '''
     files: dict[str, bytes] = {
@@ -1980,29 +2019,37 @@ readable source into the MINA runtime model at startup.
         task_builders.append(f'        {builder_name}(),')
         activity_variables: dict[str, str] = {}; used: set[str] = set(); body: list[str] = []
         for position, activity in enumerate(task.get('activities', [])):
-            base = snake(activity.get('name') or activity.get('id') or f'activity_{position}').lower()
-            variable = re.sub(r'\W+', '_', base).strip('_') or f'activity_{position}'
+            # ASCII "step_" names cannot be keywords, start with a digit, or shadow `task`.
+            base = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', str(activity.get('name') or activity.get('id') or position)).lower()
+            variable = 'step_' + (re.sub(r'[^a-z0-9_]+', '_', base).strip('_') or str(position))
             while variable in used: variable += '_next'
             used.add(variable); activity_variables[str(activity.get('id'))] = variable
-            config = dict(activity.get('config') or {}); operation = str(config.pop('operation', '') or 'default')
-            values = {'id': activity.get('id'), 'name': activity.get('name'), 'position': activity.get('position', {})}
-            values.update(config)
+            config = dict(activity.get('config') or {})
+            operation = config.pop('operation') if 'operation' in config else 'default'
+            if not plain(operation) or operation == 'default' or operation.startswith('_'):
+                if 'operation' in (activity.get('config') or {}): config = {'operation': operation, **config}
+                operation = 'default'
+            values = {'id': activity.get('id'), 'name': activity.get('name'), 'position': activity.get('position', {}), 'config': config}
             body.append(f'    {variable} = task.{activity.get("type")}.{operation}(\n{named(values)}    )\n')
         for transition in task.get('transitions', []):
             source, target = activity_variables.get(str(transition.get('source'))), activity_variables.get(str(transition.get('target')))
             if not source or not target: continue
-            kind = transition.get('type') or 'success'; label = transition.get('label') or ''; condition = transition.get('condition') or ''
-            if kind == 'success_condition': body.append(f'    {source}.when({expression(condition)}, {target}, label={label!r})\n')
-            elif kind == 'success_no_match': body.append(f'    {source}.otherwise({target}, label={label!r})\n')
-            elif kind == 'error': body.append(f'    {source}.on_error({target}, label={label!r})\n')
-            else: body.append(f'    {source}.on_success({target}, label={label!r})\n')
+            kind = transition.get('type') or 'success'
+            extra = {key: value for key, value in transition.items()
+                     if key not in {'source', 'target', 'type', 'condition'} and value not in (None, '')}
+            arguments = ''.join(f', {key}={expression(value, 4)}' for key, value in extra.items())
+            if kind == 'success_condition': body.append(f'    {source}.when({expression(transition.get("condition") or "")}, {target}{arguments})\n')
+            else:
+                if transition.get('condition'): arguments += f', condition={expression(transition["condition"])}'
+                method = {'success_no_match': 'otherwise', 'error': 'on_error'}.get(kind, 'on_success')
+                body.append(f'    {source}.{method}({target}{arguments})\n')
         for group in task.get('groups', []): body.append(f'    task.group(\n{named(group)}    )\n')
         fields = {key: value for key, value in task.items() if key not in {'activities', 'transitions', 'groups'}}
         files[f'application/python/tasks/{module_name}.py'] = (header +
             'from ..mina_dsl import Task, options, point, ref\n\n\n'
             'def build_task():\n'
             '    task = Task(\n' + named(fields) + '    )\n' + ''.join(body) + '    return task.build()\n').encode('utf-8')
-    resources = ''.join(f"        resource({resource.get('type')!r},\n{named({**{key: value for key, value in resource.items() if key not in {'type', 'config'}}, **dict(resource.get('config') or {})}, 12)}        ),\n" for resource in project_payload.get('resources', []))
+    resources = ''.join(f"        resource({resource.get('type')!r},\n{named({key: value for key, value in resource.items() if key != 'type'}, 12)}        ),\n" for resource in project_payload.get('resources', []))
     files['application/python/resources.py'] = (header + 'from .mina_dsl import options, ref, resource\n\n\ndef build_resources():\n    return [\n' + resources + '    ]\n').encode('utf-8')
     schemas = ''.join(f"        schema(\n{named(schema_value, 12)}        ),\n" for schema_value in project_payload.get('schemas', []))
     files['application/python/schemas.py'] = (header + 'from .mina_dsl import options, ref, schema\n\n\ndef build_schemas():\n    return [\n' + schemas + '    ]\n').encode('utf-8')
@@ -2081,6 +2128,24 @@ PROPERTY_REFERENCE = re.compile(r"\$\{properties\.([^}]+)\}")
 PACKAGE_SECRET_NAME = re.compile(r'password|passwd|secret|token|private.?key|credential|service.?account|api.?key$|access.?key$', re.I)
 _AUTH_HEADER = re.compile(r'(?:proxy-)?authorization|(?:x[-_])?api[-_]?key|x-auth-token', re.I)
 _PROPERTY_REFERENCE = re.compile(r'\$\{properties\.[^{}]+\}')
+_AUTH_SCHEME_LITERAL = re.compile(
+    r'\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey|Key|Negotiate|OAuth|SharedAccessSignature|SSWS)\s*)?', re.I)
+_QUOTED_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"' + r"|'((?:[^'\\]|\\.)*)'")
+
+
+def _composed_credential_mapping(expression: str, runtime_reference: re.Pattern) -> bool:
+    """A mapping such as ``concat("Bearer ", ${activities.Login.output.token})``
+    builds a credential at run time from references. It carries no secret, so
+    packaging must keep it: blanking it sent requests without credentials
+    (and the Python engine export refused the project)."""
+    if not (runtime_reference.search(expression) or _PROPERTY_REFERENCE.search(expression)):
+        return False
+    if any(not _AUTH_SCHEME_LITERAL.fullmatch(double or single)
+           for double, single in _QUOTED_LITERAL.findall(expression)):
+        return False
+    rest = _PROPERTY_REFERENCE.sub('', runtime_reference.sub('', _QUOTED_LITERAL.sub('', expression)))
+    # Only function calls, separators and whitespace may remain: no bare value.
+    return re.fullmatch(r'(?:\s|[(),+]|[A-Za-z_]\w*\s*\()*', rest) is not None
 
 
 def _credential_field(record, key):
@@ -2199,13 +2264,24 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
     # profiles contain many connector-specific password placeholders; marking
     # every placeholder as required makes the Control Plane reject otherwise
     # valid deployments with "required secrets are missing".
+    # A secret kept in a plain-text property (crmApiToken, clientSecret …) is a
+    # secret too: same rule as the AI delivery package. Its value leaves the
+    # package and is supplied at deployment like a password property.
+    from .ai_autonomy import _secret_setting
+
+    def secret_property(value):
+        if value.get('data_type') == 'password':
+            return True
+        return (value.get('data_type', 'string') == 'string' and isinstance(value.get('value'), str)
+                and not _PROPERTY_REFERENCE.fullmatch(value['value'].strip())
+                and _secret_setting({}, str(value.get('key', ''))))
     secret_keys = [
         value['key'] for value in properties
-        if value.get('data_type') == 'password'
+        if secret_property(value)
         and value.get('value') not in (None, '')
     ]
     for value in properties:
-        if value.get('data_type') == 'password': value['value'] = ''
+        if secret_property(value): value['value'] = ''
     sensitive = re.compile(r'(password|passwd|secret|token|private.?key|credential|service.?account)', re.I)
     runtime_reference = re.compile(r'\$\{(?:input|last|activities|vars|context|attributes)(?:[./][\w:-]+|\[\d+\])*\}')
 
@@ -2255,6 +2331,8 @@ def deployment_package_files(item: Project, target: str, environment: str, artif
                         and re.fullmatch(r'tokenize\(\s*' + runtime_reference.pattern +
                                          r'\s*,\s*' + runtime_reference.pattern + r'\s*\)', child.strip(), re.I)):
                     mapped_reference = True
+                if not mapped_reference and isinstance(child, str) and '.inputMappings.' in child_path:
+                    mapped_reference = _composed_credential_mapping(child, runtime_reference)
                 if mapped_reference:
                     output[key] = child
                     continue
@@ -2636,10 +2714,6 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
         # are input to the compiler only; none enter the raw archive.
         project_payload = json.loads(files['application/project.json'])
         profile_values = project_payload['properties']
-        try:
-            python_files = engine_python_files(project_payload, profile_values)
-        except ValueError as error:
-            raise HTTPException(400, str(error)) from error
         manifest['runtime'] = 'python-async-standalone'
         mode = 'engine'
         dependency_checks, external_files = python_archive_requirements(project_payload, mode)
@@ -2673,6 +2747,15 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
             manifest['secretKeysByEnvironment'] = {
                 environment: raw_secret_keys(keys) for environment, keys in manifest['secretKeysByEnvironment'].items()
             }
+        # Preflight (run.py --check) names the secrets removed above that a
+        # deployment has not supplied; the archive holds names only.
+        required_secrets = manifest.get('secretKeysByEnvironment')
+        if not isinstance(required_secrets, dict):
+            required_secrets = {environment: manifest['secretKeys'] for environment in profile_values}
+        try:
+            python_files = engine_python_files(project_payload, profile_values, required_secrets)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
         manifest['taskInventory'] = [
             {'id': task.id, 'name': task.name, 'kind': task.kind, 'starter': task.kind == 'starter',
              'description': task.description, 'activityCount': len(task.activities),
@@ -2680,6 +2763,10 @@ def build_deployment_archive(item: Project, target: str, environments: list[str]
             for task in selected.tasks
         ]
         files = python_files
+        # Hand-off documents: names only, never property or secret values.
+        from .engine_handoff import readme_md, requirements_txt
+        files['README.md'] = readme_md(manifest, dependency_checks, external_files, profile_values, required_secrets)
+        files['requirements.txt'] = requirements_txt(dependency_checks, str(manifest.get('applicationName') or manifest.get('artifact') or 'MINA application'))
     files['manifest.json'] = json.dumps(manifest, indent=2).encode()
     artifact = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('artifact_name') or selected.id).strip('-')
     version = re.sub(r'[^A-Za-z0-9_.-]+', '-', selected.packaging.get('version') or '1.0.0').strip('-')
@@ -2980,12 +3067,22 @@ async def package_and_deploy_project(project_id: str, payload: ControlPlaneDeplo
     # environment profiles. Keep CPU/file work off the async API loop so the
     # Studio remains responsive while the package is assembled.
     try:
-        body, filename, media, _ = await asyncio.to_thread(
+        body, filename, media, manifest = await asyncio.to_thread(
             build_deployment_archive, item, payload.target, environments,
             payload.starterTaskIds or None, payload.archive, artifacts,
         )
     except Exception as error:
         raise _package_failure(item, environments, error) from error
+    # Secret-named text properties leave the archive; send their project values
+    # through the deployment's encrypted secret store instead, unless the
+    # operator supplied a value. Password properties keep their explicit entry.
+    required = set((manifest.get('secretKeysByEnvironment') or {}).get(payload.deploymentEnvironment)
+                   or manifest.get('secretKeys') or [])
+    secrets = dict(payload.secrets)
+    for prop in item.properties.get(payload.deploymentEnvironment, []):
+        if (prop.key in required and prop.key not in secrets and prop.data_type == 'string'
+                and isinstance(prop.value, str) and prop.value):
+            secrets[prop.key] = prop.value
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0), verify=verify, follow_redirects=False) as client:
             upload = await client.post(f'{base_url}/api/packages', params={'teamId': payload.teamId} if payload.teamId else None,
@@ -2996,7 +3093,7 @@ async def package_and_deploy_project(project_id: str, payload: ControlPlaneDeplo
                 'packageId': package_record['packageId'], 'teamId': payload.teamId,
                 'environment': payload.deploymentEnvironment, 'machine': payload.dataPlaneId,
                 'dataPlaneId': payload.dataPlaneId, 'capabilityId': payload.capabilityId,
-                'namespace': payload.namespace, 'instances': payload.instances, 'secrets': payload.secrets,
+                'namespace': payload.namespace, 'instances': payload.instances, 'secrets': secrets,
             }
             deployed = await client.post(f'{base_url}/api/deployments', headers={**headers, 'content-type': 'application/json'}, json=deployment_payload)
             deployed.raise_for_status()
@@ -3974,6 +4071,13 @@ async def _invoke_listener(project_id: str, listener_path: str, request: Request
     elif snapshot and active_runs.get(key) is snapshot[0] and not snapshot[0].done():
         _, item, environment, live_routes = snapshot
     else:
+        # Nothing is running, so this would execute the saved flow on demand.
+        # Offer that only to Studio's own host names or an IP literal: a
+        # DNS-rebinding page (Host: attacker.example) must not run any saved
+        # project's flow and read its answer. Live listeners stay open to all.
+        host = request.headers.get('host', '')
+        if not (_trusted_studio_host(host, request.client.host if request.client else None) or _ip_literal_host(host)):
+            raise HTTPException(404, 'No active listener for this project. Start the task in Studio first.')
         item = await asyncio.to_thread(get_project, project_id)
         if not item: raise HTTPException(404, 'Project not found')
     require_studio_environment(environment)

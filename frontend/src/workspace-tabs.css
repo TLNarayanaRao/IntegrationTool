@@ -28,6 +28,15 @@
 .saved-workspace-projects { display:grid; gap:6px; margin-top:12px; }
 .saved-workspace-projects button { display:grid; grid-template-columns:20px minmax(0,1fr) auto; gap:10px; align-items:center; text-align:left; }
 .saved-workspace-projects button span { overflow-wrap:anywhere; }
+/* Rows were unstyled native buttons: light grey slabs inside dark dialogs. */
+.saved-workspace-projects button { font:inherit; color:var(--text); background:color-mix(in srgb, var(--surface) 82%, transparent);
+  border:1px solid var(--line); border-radius:6px; padding:7px 10px; cursor:pointer; }
+.saved-workspace-projects button:hover:not(:disabled) { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.saved-workspace-projects button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.saved-workspace-projects button:disabled { opacity:.6; cursor:progress; }
+.saved-workspace-projects button > svg { width:18px; height:18px; color:var(--accent); }
+.saved-workspace-projects button small { color:var(--muted); }
+.saved-project-id { color:var(--muted); font-style:normal; font-size:.85em; }
 .deployment-explorer { width:min(1160px,calc(100vw - 24px)); }
 .deployment-connection,.deployment-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); align-items:end; gap:10px; }
 .deployment-filters { margin:18px 0 10px; }

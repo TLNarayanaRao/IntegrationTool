@@ -857,13 +857,78 @@ Six parallel reviews of the whole product. Every fix has a test; most were seen 
 - Type check and lint (0 errors), production build with its docs check, product naming check and the Python 3.11 compile (464 files) all pass.
 
 ### Still open after the final review
-- Faults raised while leaving a group or choosing a transition (JDBC transaction commit at group exit, While/Repeat condition errors, `GROUP_ITERATION_LIMIT`, transition condition errors) bypass Catch; fixing this needs a coordinated Run, Debug and export change.
-- JDBC: the activity timeout has no effect on MySQL/MariaDB; `JDBCConnectionException` offered by Build Catch never reaches a Catch.
+Five items here were fixed in round 11 (below): faults at group exit and transitions now reach Catch, both JDBC items, secret-named properties in `.mpkg` exports, the four AI language gaps, and `job_runner` tree kill. Still open:
 - Cron with both day-of-month and day-of-week restricted uses AND, while standard cron uses OR (product decision).
-- Normal `.mpkg` exports still keep values of secret-named string properties (the AI delivery package is safe).
-- AI language gaps: "write them as a CSV file to …", "read all rows from the Postgres table …", S3 listing and "enrich them by calling https://…" are not recognised yet; the quality gate marks these builds not ready.
 - Kubernetes pods use a 30 s termination grace, equal to the worker's default drain time.
-- `job_runner` timeouts kill only the direct child.
+
+## Round 11: security, threads, performance, logging, UI, themes, activities and AI Build (20 December 2026)
+
+Seven parallel reviews. Every fix has a test; most were seen failing before the fix.
+
+### Security
+- **Package exports kept secret values** (`.mpkg`, zip, tar.gz, cloud and Python-engine exports): text properties with credential names (`crmApiToken`, `oauth.clientSecret`) are now exported blank and listed as required deployment secrets, like password properties. Studio's one-click deploy sends their values through the Control Plane's encrypted secret store. Editing an environment profile in the Control Plane keeps them required.
+- **Java Invoke** could write its inline source file anywhere through a crafted class name; the class name must now be a valid Java name.
+- **Non-ASCII credentials** made HTTP listener login (Basic, Bearer, HMAC) and the Control Plane key check return HTTP 500 instead of 401; both now compare bytes.
+- **DNS rebinding in browser mode** could run a saved project's listener flow on demand; on-demand runs now need a trusted Studio host name or an IP-literal Host.
+
+### Threads, concurrency and memory
+- Control Plane job timeouts now kill the whole process tree (a Java bridge grandchild used to survive, and on Windows the timeout didn't fire until it exited). Control Plane and agent shutdown stop running jobs instead of hanging on them.
+- The HTTP rate limiter and HMAC replay store no longer sweep every entry under a global lock on each request (7.7 ms → under 0.5 ms per request at 60,000 entries).
+- A race in the idle JMS sender reaper could fail a send with "JMS sender was stopped".
+- A forced runtime exit after Studio closes now kills the runtime's child JVMs and XSLT workers.
+- Measured and sound: repeated Run, Debug and listener start/stop cycles stay bounded in memory, threads and handles.
+
+### Functional
+- **Faults after an activity completes now reach Catch and group handlers** in Run, Debug and the exported engine: a failing transition condition, a failing While condition, `GROUP_ITERATION_LIMIT`, and a JDBC transaction commit that fails at group exit. A commit or rollback failure is `JDBCTransactionException`; the task error record carries `type` and `code`.
+- `JDBCConnectionException` now reaches a Catch (it was re-wrapped).
+- The JDBC activity Timeout now applies on MySQL and MariaDB (client-side read bound).
+
+### Logging
+- The deployment worker crashed on Windows when a log contained non-ANSI text; worker and exported-engine output is now UTF-8.
+- Worker lifecycle and fatal records carry a time-zone-aware time, deployment and instance ids, and (fatal) the error type and stack trace.
+- Localhost and Linux-agent worker logs are rotated at 50 MB (`MINA_ADMIN_WORKER_LOG_MAX_MB`, `MINA_AGENT_MAX_LOG_MB`), keeping one previous log.
+- Unicode line separators in logged values could forge log records in tails and break the audit ledger's compaction; logs now split on `\n` only.
+- A lower-case `MINA_LOG_LEVEL` (the documented `info`) stopped the exported engine; levels are now case-insensitive.
+- Agent log times carry their UTC offset; two garbled characters in runtime messages are fixed; two Electron log writes can no longer crash the desktop app.
+
+### Performance
+| Endpoint or path | Before | After |
+|---|---|---|
+| Control Plane `GET /api/deployments` (3,000 deployments) | 314 ms | 69 ms |
+| `GET /api/deployment-health` | 186 ms | 61 ms |
+| Agent deployments poll (3,000 on one plane) | 423 ms | 105 ms |
+| Studio `GET /api/projects/{id}` (2,323 activities) | 246 ms | 70 ms |
+| Studio `PUT /api/projects/{id}` | 226 ms | 110 ms |
+| Studio `GET /api/projects` | 322 ms | 101 ms |
+| Task validation, 5,000 activities | 119 ms | 1.4 ms |
+
+The activity-editor bundle chunk went from 447.8 kB to 418.7 kB (budget 450 kB) by moving six self-contained panels to their own chunk.
+
+### UI/UX and themes
+- The File menu covered its own menu bar when workspace tabs were shown; Saved projects rows were unstyled and duplicate names were indistinguishable (they now show a short id); disabled primary dialog buttons looked enabled; eight Administrator console close buttons had no accessible name; the Live Data Stream theme ignored reduced motion.
+- **Six new themes:** Porcelain (light), Obsidian Amber (deep dark) and Legible Dusk (high legibility, 7:1 text) are static; Signal Traces, Zen Ripples and Desert Wind are animated with CSS transforms only, pause with the existing control and stop under reduced motion. Every theme passes WCAG AA contrast in an automated test.
+
+### New activities (8)
+Verify Webhook Signature and Sign Webhook (Standard Webhooks, GitHub, Stripe, Slack, Shopify, custom HMAC; replay window, secret rotation), Hash Payload (idempotency keys and checksums), Check Schedule Window (business hours and maintenance windows with time zones and holidays), Render Template (safe Mustache-style), JSON Patch (RFC 6902 / 7386 and diff), Query Records (filter, sort, de-duplicate, group and aggregate with exact decimals) and OData Query (v4/v2 over the HTTP transport). All work in Run, Debug, the exported engine and AI Build. The HTTP Listener gains **Keep raw request text** for signature checks, and AI Build turns it on when it adds a webhook check. New sample: **Webhook Order Gateway**.
+
+### AI Build
+- Now understands file destinations ("write them as a CSV file to /exports/sales.csv"), database tables as sources (Postgres and ten more databases), listing steps (S3, SFTP, FTP, folders) and HTTP enrichment calls, plus more systems, schedules and phrasing. New 16-requirement benchmark: 2/16 → 16/16; the existing autonomy benchmark is unchanged (22/22, 8/8 held out).
+- **Project insights** (AI Build → Project insights), computed locally with no AI provider and no credentials: plain-English explanation, acceptance criteria traced to activities and tests, change impact for a field, volume and latency estimate, fix suggestions for a failed run, and a downloadable design document.
+
+### Verification
+- Full backend: 2,223 tests (26 skipped), all pass; the run added no files to the real `backend/data/logs`.
+- Administrator 248, console 42/42, scripts 38, frontend 460/460, Control Plane desktop 8/8.
+- Type check and lint (0 errors), production build with its docs check, product naming check and the Python 3.11 compile (494 files) all pass. Largest chunks: index 434.5 kB, activity-editor 418.7 kB (budget 450 kB).
+- Live check in Studio: the new themes render correctly. Project insights opened on a saved project and showed two bugs, both fixed with tests: every contract-bound REST receiver was explained as "POST /" (it now reads the method and path from the OpenAPI contract), and the shared dialog grid split the insights body into two columns.
+- One Administrator test failed once while the full backend suite loaded the machine: Windows released a killed worker's log handle late, so deleting the test's temp folder failed. It passed 10 of 10 isolated runs; the test's temp-folder cleanup now tolerates this.
+
+### Still open after round 11
+- For Each with *accumulate output* is quadratic above the default 10,000-iteration limit; a fix changes observable accumulator semantics (product decision).
+- The audit ledger's compaction has a crash window that reports tampering; needs a two-phase design.
+- In browser mode, saved listener flows can still run on demand for any website when nothing is running (product decision); the Control Plane profile editor lets a token be typed into a plain text property.
+- The run history keeps up to 100 executions with full payloads per project in memory (bounded).
+- Low-contrast primary buttons in some older dark themes need per-theme colours.
+- AI Build: query results written to a file are not formatted as CSV with headers; NATS subjects and Redis stream names aren't captured; fix suggestions are rule-based only.
 
 ## Automated checks (original baseline, 18 December)
 
@@ -955,3 +1020,31 @@ Tooling notes (fixed: [README Tests section](../README.md#tests) and `backend/re
 ## Reported but rejected
 
 - "librdkafka rejects `max.poll.records`, so every Kafka receive fails." False: the installed `confluent_kafka` builds a Consumer with that property set.
+
+## Round 12: Control Plane features and Python engine export (19 December 2026)
+
+### Control Plane: new features
+- **Change control** (Production → Change control; `change_control.py`, `change_requests.py`, `release_insight.py`): change requests with four-eyes approval for protected environments, dry run, scheduled and emergency execution, a recurring/dated freeze calendar (HTTP 423), a change policy with optional enforcement (HTTP 428), release history with revision diffs and rollback that restores version and configuration, environment/package/deployment comparison, and listener port conflict detection.
+- **Insight hub** (Observe & govern → Insight hub; `observability_hub.py`, `insight_logs.py`, `insight_topology.py`, `insight_reports.py`): execution explorer across deployments, redacted log search with live tail and download, throughput/error/latency dashboards, topology map read from deployed packages, TCP/TLS endpoint checks with address safety, usage/SLA reports with CSV export and schedules.
+- **Security & access** (Observe & govern → Security & access; `governance.py`): scoped service accounts (hashed, per-environment scopes, CIDR limits, expiry), credential activity and lockout release, secret versions with rotation and rollback (values never returned), team quotas (HTTP 409), security posture checks, and settings export/import without secret values.
+
+### Python engine export: fixes
+- Authorization headers composed from an earlier activity (`concat("Bearer ", ${…})`) were blanked in every package format, so deployed apps sent no credentials.
+- `transform` and `ai_transform` activities (created by AI Build) could not be exported.
+- Configuration errors printed tracebacks; now one line with exit code 2 (task failure 1, Ctrl+C 130).
+- A stop signal waited without limit for threads blocked in I/O (56.7 s observed); now bounded.
+- `run.py --check` reported ready with missing deployment secrets or a missing Java bridge; both are now reported.
+- New `MINA_LOG_FORMAT`, `MINA_LOG_FILE`, `MINA_LOG_MAX_BYTES`, `MINA_LOG_BACKUP_COUNT`; invalid values warn.
+- The readable Python source generator failed on every sample; rewritten with an exact round-trip test (it is not used by any current export).
+- Every engine archive now ships a `README.md` (tasks, environments, property and secret names, run commands, exit codes) and a pip `requirements.txt` merged from the same dependency checks `run.py --check` uses; the corpus test checks both for all 59 samples and that each version bound admits the tested package version.
+- New guards: `test_r12_export_corpus.py` exports all 59 samples (compile on 3.11, import closure, no secrets, preflight, 16 run against Studio Run, listener and timer start/stop) and `test_r12_export_activity_coverage.py` fails if any activity type is not exportable (192 operations checked on 3.11).
+
+### Verification
+- Backend full suite 2,251 (26 skipped), Administrator 295, console 56/56, scripts, frontend 460/460, Control Plane desktop 8/8, type check, lint (0 errors), production build, docs check, naming check, Python 3.11 compile (509 files).
+- Live check of the three new Control Plane views on a throw-away data folder: all render, no console errors.
+
+### Still open after round 12
+- Four-eyes approval needs individual credentials: everyone on the shared admin key counts as one person.
+- Change-policy enforcement and automatic endpoint checks are off by default.
+- The Java bridge classes are not bundled in engine archives (preflight reports them); projects with only Sub Tasks cannot be packaged.
+- Business-key search and full remote log history need engine and agent changes.

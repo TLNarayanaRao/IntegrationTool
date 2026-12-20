@@ -113,12 +113,14 @@ EXTRA_REQUIREMENTS = {
     ('basic', 'get_process_variable'): {'variable': 'Task variable name'},
     ('basic', 's3_get'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
     ('basic', 's3_put'): {'bucket': 'S3 bucket', 'objectKey': 'S3 object key'},
+    ('basic', 's3_list'): {'bucket': 'S3 bucket'},
     ('basic', 'sqs_send'): {'queueUrl': 'SQS queue URL'},
     ('basic', 'sqs_receive'): {'queueUrl': 'SQS queue URL'},
     ('basic', 's3_event'): {'queueUrl': 'S3 notification queue URL'},
     ('basic', 'cdc_receive'): {'channel': 'PostgreSQL change channel'},
     ('basic', 'email_send'): {'to': 'Recipient email address'},
     ('basic', 'graphql_invoke'): {'url': 'GraphQL endpoint URL or shared base URL'},
+    ('basic', 'odata_query'): {'url': 'OData service URL or shared base URL'},
     ('basic', 'ldap_search'): {'baseDn': 'LDAP search base DN'},
     ('sap', 'rfc_bapi_listener'): {'functionName': 'RFC / BAPI function name'},
 }
@@ -141,6 +143,8 @@ SECURITY_KEYS = {
     else ('privateKey', 'Signing private key property'),
     'verify_signature': lambda cfg: ('signingSecret', 'HMAC signing secret property') if str(cfg.get('signatureAlgorithm') or 'HMAC').startswith('HMAC')
     else ('publicKey', 'Signer public key'),
+    'webhook_verify': lambda cfg: ('signingSecret', 'Webhook signing secret property'),
+    'webhook_sign': lambda cfg: ('signingSecret', 'Webhook signing secret property'),
 }
 
 

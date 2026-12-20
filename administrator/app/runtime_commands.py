@@ -297,7 +297,8 @@ def _run_local(command_id: str) -> None:
         job = {**command["spec"], "input": oc.unseal(command.get("sealedInput"))}
         status, result = job_runner.run_job_process(list(arguments), core.deployment_package_path(item), local_environment(item), job,
                                          int(command["timeoutSeconds"]))
-        finish(command_id, status, result)
+        # UNKNOWN: the job was stopped because the Control Plane shut down.
+        finish(command_id, status, result, allow_unknown=status == "UNKNOWN")
     except Exception as error:  # never leave a local command DELIVERED forever
         try:
             finish(command_id, "FAILED", {"message": f"Local execution failed: {error}"})

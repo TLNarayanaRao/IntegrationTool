@@ -612,18 +612,24 @@ _jms_reaper_started = False
 def _reap_jms_senders() -> None:
     while True:
         time.sleep(30)
-        expired = []
-        with _jms_senders_lock:
-            for key, entry in list(_jms_senders.items()):
-                if time.monotonic() - entry.get('lastUsed', time.monotonic()) < 60: continue
-                if not entry['lock'].acquire(blocking=False): continue
-                entry['stopped'] = True
-                del _jms_senders[key]
-                expired.append(entry)
-        for entry in expired:
-            try:
-                if entry.get('worker'): entry['worker'].close()
-            finally: entry['lock'].release()
+        _reap_idle_jms_senders()
+
+
+def _reap_idle_jms_senders() -> None:
+    expired = []
+    with _jms_senders_lock:
+        for key, entry in list(_jms_senders.items()):
+            if time.monotonic() - entry.get('lastUsed', time.monotonic()) < 60: continue
+            if not entry['lock'].acquire(blocking=False): continue
+            # 'idle', not True: a send that already looked this entry up
+            # starts a new sender instead of failing (see _send_jms_reused).
+            entry['stopped'] = 'idle'
+            del _jms_senders[key]
+            expired.append(entry)
+    for entry in expired:
+        try:
+            if entry.get('worker'): entry['worker'].close()
+        finally: entry['lock'].release()
 
 
 def close_jms_senders(scope: str | None = None, *, force: bool = False) -> None:
@@ -694,6 +700,10 @@ def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: fl
     waiting = time.perf_counter()
     with entry['lock']:
         session_wait_ms = (time.perf_counter() - waiting) * 1000
+        if entry['stopped'] == 'idle':
+            # The idle reaper retired this sender between the lookup and the
+            # lock; it is no longer registered, so the retry starts a new one.
+            return _send_jms_reused(config, values, timeout, operation)
         if entry['stopped']: raise JavaBridgeError('JMS sender was stopped')
         worker = entry.get('worker')
         reused = worker is not None and worker.process.poll() is None

@@ -9,10 +9,14 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
 RUNTIME_HOOK_VARIABLES = ("MINA_CONTROL_FILE", "MINA_FAILED_JOBS_DIR", "MINA_RUNTIME_STATUS_FILE", "MINA_WORKER_HEARTBEAT_FILE")
+_LIVE_LOCK = threading.Lock()
+_LIVE: set[subprocess.Popen] = set()  # jobs running in this process
+_STOPPED_FOR_SHUTDOWN: set[subprocess.Popen] = set()
 
 
 def run_job_process(arguments: list[str], cwd: Path, environment: dict[str, str], job: dict[str, Any],
@@ -28,19 +32,82 @@ def run_job_process(arguments: list[str], cwd: Path, environment: dict[str, str]
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump(job, stream, ensure_ascii=False)
-        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        # The job leads its own process group so a timeout can stop the whole
+        # tree: the runtime may start a Java bridge or SAP worker of its own.
+        options: dict[str, Any] = {}
+        if os.name == "nt":
+            options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            options["start_new_session"] = True
         try:
-            completed = subprocess.run([*arguments, "--replay-file", path], cwd=cwd, env=environment, capture_output=True,
-                                       timeout=timeout, creationflags=flags)
-        except subprocess.TimeoutExpired:
-            return "FAILED", {"message": f"The job did not finish within {timeout} seconds and was stopped", "exitCode": None}
+            process = subprocess.Popen([*arguments, "--replay-file", path], cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
         except OSError as error:
             return "FAILED", {"message": f"The runtime could not be started: {error}", "exitCode": None}
-        return interpret(completed.returncode, completed.stdout.decode("utf-8", "replace"), completed.stderr.decode("utf-8", "replace"))
+        with _LIVE_LOCK:
+            _LIVE.add(process)
+        stopped_for_shutdown = False
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _stop_tree(process)
+            return "FAILED", {"message": f"The job did not finish within {timeout} seconds and was stopped", "exitCode": None}
+        except BaseException:
+            _stop_tree(process)
+            raise
+        finally:
+            with _LIVE_LOCK:
+                _LIVE.discard(process)
+                stopped_for_shutdown = process in _STOPPED_FOR_SHUTDOWN
+                _STOPPED_FOR_SHUTDOWN.discard(process)
+        if stopped_for_shutdown:
+            return "UNKNOWN", {"message": "The job was stopped because its host (Control Plane or data-plane agent) shut down; "
+                                          "it may or may not have completed and is not re-run.", "exitCode": process.returncode}
+        return interpret(process.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace"))
     finally:
         try:
             os.unlink(path)
         except OSError:
+            pass
+
+
+def stop_running_jobs() -> int:
+    """Kill every job this process is running, with its descendants.
+
+    Called when the Control Plane or the agent shuts down. Job threads used to
+    keep the process alive until each job ended (up to an hour), and a job's
+    tree was orphaned when the host was then killed. The job's own thread
+    reaps it and reports UNKNOWN."""
+    from .worker_shutdown import WorkerStop
+
+    with _LIVE_LOCK:
+        processes = list(_LIVE)
+        _STOPPED_FOR_SHUTDOWN.update(processes)
+    for process in processes:
+        WorkerStop(process, group=True, label="replay job").kill()
+    return len(processes)
+
+
+def _stop_tree(process: subprocess.Popen) -> None:
+    """Kill the job and every descendant (worker_shutdown), then reap it.
+
+    subprocess.run killed only the direct child; a grandchild kept running and,
+    on Windows, kept the output pipe open so the timeout waited for it too."""
+    from .worker_shutdown import FORCE_WAIT_SECONDS, WorkerStop
+
+    WorkerStop(process, group=True, label="replay job").kill()
+    try:
+        process.communicate(timeout=FORCE_WAIT_SECONDS)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        for stream in (process.stdout, process.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=FORCE_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
             pass
 
 

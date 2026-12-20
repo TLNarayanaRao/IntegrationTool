@@ -12,8 +12,34 @@ from typing import Any
 
 from .deployment_values import deployment_overrides, environment_overrides, typed_override
 from .requirements import CHECKS, EXTERNAL_FILES, PATH_PROPERTIES, PATH_PROPERTY_KEYS, TYPED_OVERRIDES
+try:
+    from .requirements import REQUIRED_SECRETS
+except ImportError:  # compiled without a deployment manifest
+    REQUIRED_SECRETS: dict[str, list[str]] = {}
 
 PATH_REFERENCE = re.compile(r'\$\{([^}]+)\}')
+
+
+def missing_secrets(environment: str, overrides: dict[str, Any] | None = None) -> list[str]:
+    """Names of the secrets removed from the archive that this deployment has
+    not supplied through MINA_SECRET_VALUES, MINA_SECRET_FILE or MINA_PROP_<key>.
+    Values are never returned."""
+    required = REQUIRED_SECRETS.get(environment) or []
+    if not required:
+        return []
+    if overrides is None:
+        overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+    env = environment_overrides()
+    # Windows upper-cases environment variable names; the engine matches them case-insensitively.
+    folded = {name.casefold(): value for name, value in env.items()} if os.name == 'nt' else {}
+
+    def supplied(key: str) -> bool:
+        if key in overrides:
+            return overrides[key] not in (None, '')
+        if key in env:
+            return env[key] != ''
+        return folded.get(key.casefold()) not in (None, '')
+    return [key for key in required if not supplied(key)]
 
 
 def _module_available(name: str) -> bool:
@@ -67,9 +93,22 @@ def check_runtime(environment: str | None = None) -> dict[str, Any]:
         java = _bridge_java()
         checks.append({'name': 'Java runtime', 'kind': 'executable', 'ok': bool(java), 'found': java,
                        'required': ['java'], 'install': 'Set MINA_JAVA to a Java executable or provision Java on PATH.'})
+    if any(item.get('name') == 'Java vendor bridge' for item in CHECKS):
+        # EMS/JMS/SAP/JDBC-over-Java start MinaJavaBridge from <bridge home>/classes
+        # (engine/java_bridge.py); the archive carries Python only.
+        home = os.environ.get('MINA_JAVA_BRIDGE_HOME') or os.environ.get('FABRIC_JAVA_BRIDGE_HOME')
+        bridge = (Path(home).expanduser() if home else Path(__file__).resolve().parents[1] / 'java-bridge' / 'build') / 'classes'
+        found = (bridge / 'com' / 'mina' / 'bridge' / 'MinaJavaBridge.class').is_file()
+        checks.append({'name': 'MINA Java bridge classes', 'kind': 'external-file', 'ok': found,
+                       'found': str(bridge) if found else None, 'required': ['com/mina/bridge/MinaJavaBridge.class'],
+                       'install': 'Copy java-bridge/build/classes from the MINA Studio installation (or build it with '
+                                  'scripts/build-java-bridge.ps1) and set MINA_JAVA_BRIDGE_HOME to the folder that contains classes.'})
     declared_keys = {key for keys in PATH_PROPERTY_KEYS.values() for key in keys}
     try:
         overrides = deployment_overrides(os.environ.get('MINA_SECRET_FILE'), os.environ.get('MINA_SECRET_VALUES'))
+        for key in missing_secrets(environment, overrides):
+            checks.append({'name': key, 'kind': 'secret', 'ok': False, 'required': [key], 'found': None,
+                           'install': f'Supply {key!r} in MINA_SECRET_VALUES or MINA_SECRET_FILE, or set MINA_PROP_{key}.'})
         values = _path_values(environment, overrides)
         # Preflight runs without importing the engine or optional packages.
         env = environment_overrides()

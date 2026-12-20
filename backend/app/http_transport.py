@@ -1,7 +1,7 @@
 """Shared Python HTTP transport and authentication for Studio and both exports."""
 from __future__ import annotations
 from .json_exact import dumps_exact
-import atexit, base64, hashlib, hmac, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
+import atexit, base64, hashlib, heapq, hmac, json, math, os, re, ssl, tempfile, threading, time, urllib.parse, uuid
 from pathlib import Path
 import httpx
 from .rest_contract import encode_reserved_query, multipart_contract, multipart_form_bytes, operation_config, reserved_query_keys, validate_parameters, wire_parameters
@@ -213,6 +213,7 @@ def _seconds(cfg,ms,seconds,default):
     return value or None
 
 _POOL={};_POOL_LOCK=threading.RLock();_TOKENS={};_TOKEN_SCOPES={};_NONCES={};_SECURITY_LOCK=threading.RLock()
+_NONCE_EXPIRY=[]  # heap of (deadline, _NONCES key)
 
 def close_clients(scope=None):
     with _POOL_LOCK:
@@ -816,6 +817,11 @@ def request(cfg,connection=None):
         try:circuit_result(cfg,circuit,failed)
         finally:_release_route(client,route,gate)
 
+def _same_secret(supplied,expected):
+    """Constant-time text comparison. ``hmac.compare_digest`` raises TypeError for
+    non-ASCII ``str``, which turned a caller's non-ASCII credential into HTTP 500."""
+    return hmac.compare_digest(str(supplied).encode('utf-8','surrogatepass'),str(expected).encode('utf-8','surrogatepass'))
+
 def _basic(headers):
     try:
         kind,value=headers.get('authorization','').split(' ',1)
@@ -869,7 +875,7 @@ def authorize(cfg,method,target,headers,body=b'',peer_verified=False):
     if scheme in ('basic','ldap'):
         user,pwd=_basic(headers)
         if scheme=='ldap':return ldap_authenticate(cfg,user,pwd)
-        if not cfg.get('username') or not cfg.get('password') or not hmac.compare_digest(user,str(cfg['username'])) or not hmac.compare_digest(pwd,str(cfg['password'])):raise HTTPFault('Authentication failed')
+        if not cfg.get('username') or not cfg.get('password') or not _same_secret(user,str(cfg['username'])) or not _same_secret(pwd,str(cfg['password'])):raise HTTPFault('Authentication failed')
         return {'subject':user}
     if scheme=='certificate':
         if not peer_verified:raise HTTPFault('Verified mutual TLS is required')
@@ -877,7 +883,7 @@ def authorize(cfg,method,target,headers,body=b'',peer_verified=False):
     authorization=headers.get('authorization','')
     if scheme=='bearer':
         token=str(cfg.get('bearerToken') or '')
-        if not token or not hmac.compare_digest(authorization,'Bearer '+token):raise HTTPFault('Authentication failed')
+        if not token or not _same_secret(authorization,'Bearer '+token):raise HTTPFault('Authentication failed')
         return {}
     if scheme=='jwt':
         import jwt
@@ -909,18 +915,25 @@ def authorize(cfg,method,target,headers,body=b'',peer_verified=False):
         except ValueError:valid=False
         if not valid or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',nonce) or headers.get('x-mina-key-id')!=str(cfg.get('hmacKeyId') or 'default'):raise HTTPFault('Authentication failed')
         expected='HMAC '+hmac_signature(cfg,method,target,body,stamp,nonce)
-        if not hmac.compare_digest(authorization,expected):raise HTTPFault('Authentication failed')
+        if not _same_secret(authorization,expected):raise HTTPFault('Authentication failed')
         if str(cfg.get('policyStore') or 'memory')=='redis':
             from .http_policy import claim_nonce
             if not claim_nonce(cfg,nonce,2*window):raise HTTPFault('Authentication failed')
             return {'keyId':cfg.get('hmacKeyId') or 'default'}
         with _SECURITY_LOCK:
             now=time.time()
-            for key,deadline in list(_NONCES.items()):
-                if deadline<now:del _NONCES[key]
+            # Expire through a deadline heap: sweeping every nonce on every
+            # request held _SECURITY_LOCK for milliseconds per HMAC request.
+            if len(_NONCE_EXPIRY)>2*len(_NONCES)+1024:
+                _NONCE_EXPIRY[:]=[(deadline,key) for key,deadline in _NONCES.items()];heapq.heapify(_NONCE_EXPIRY)
+            while _NONCE_EXPIRY and _NONCE_EXPIRY[0][0]<now:
+                _,key=heapq.heappop(_NONCE_EXPIRY)
+                if _NONCES.get(key,now)<now:del _NONCES[key]
             key=hashlib.sha256((str(cfg.get('hmacSecret'))+nonce).encode()).hexdigest()
-            if key in _NONCES:raise HTTPFault('Authentication failed')
+            if key in _NONCES:
+                if _NONCES[key]>=now:raise HTTPFault('Authentication failed')
+                del _NONCES[key]
             if len(_NONCES)>=100000:raise HTTPFault('Authentication capacity exceeded','HTTP_SECURITY',503)
-            _NONCES[key]=now+2*window
+            _NONCES[key]=now+2*window;heapq.heappush(_NONCE_EXPIRY,(now+2*window,key))
         return {'keyId':cfg.get('hmacKeyId') or 'default'}
     raise HTTPFault('Unsupported inbound authentication','HTTP_CONFIGURATION',400)

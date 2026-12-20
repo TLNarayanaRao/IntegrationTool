@@ -701,7 +701,26 @@ def harden(state, requirement: str, options: dict, ledger: Ledger) -> list[dict]
         _logging_steps(owned, applied)
     if options.get('connectionProperties'):
         _connection_steps(state, requirement, ledger, applied)
+    keep_webhook_raw_body(owned, applied)
     return applied
+
+
+def keep_webhook_raw_body(tasks: list[dict], applied: list[dict] | None = None) -> None:
+    """A webhook signature covers the exact request bytes, so a task that verifies one
+    behind an HTTP Listener needs the listener's Keep raw request text option."""
+    for task in tasks:
+        activities = task.get('activities') or []
+        if not any(a.get('type') == 'basic' and (a.get('config') or {}).get('operation') == 'webhook_verify'
+                   for a in activities):
+            continue
+        for activity in activities:
+            config = activity.get('config')
+            if activity.get('type') == 'http_listener' and isinstance(config, dict) and not config.get('keepRawBody'):
+                config['keepRawBody'] = True
+                if applied is not None:
+                    applied.append({'step': 'webhook-raw-body', 'task': task.get('name') or task.get('id'),
+                                    'activity': activity.get('name') or activity.get('id'),
+                                    'detail': 'Kept the raw request text so the webhook signature can be verified.'})
 
 
 # ---------------------------------------------------------------------------
@@ -832,6 +851,25 @@ def requirement_coverage(understood: dict | None, project: dict, requirement: st
             found = sorted(wanted & kinds)
             rows.append({'clause': f'{role}: {item.get("label") or item["system"]}', 'covered': bool(found),
                          'evidence': ', '.join(found) or 'no matching activity'})
+    if not endpoints:
+        # A literal build may misread a transport, but an endpoint named exactly ("Kafka topic orders.taxed")
+        # must still appear somewhere in the design.
+        for role, key in (('Source', 'sources'), ('Destination', 'destinations')):
+            for item in understood.get(key) or []:
+                details = item.get('details') or {}
+                field = next((k for k in ('topic', 'queue', 'table', 'bucket', 'collection') if details.get(k)), '')
+                name = str(details[field]) if field else ''
+                if len(name) < 3:
+                    continue
+                covered = name.lower() in texts
+                # A matching activity whose setting is still empty is a repairable gap, not a dropped endpoint.
+                wanted = SYSTEM_KINDS.get(item['system'], {'http', 'rest', 'basic'})
+                settings = ('sql', 'table') if field == 'table' else (field,)
+                blank = not covered and any(a['type'] in wanted and not any((a.get('config') or {}).get(s) for s in settings)
+                                            for a in activities)
+                rows.append({'clause': f'{role}: {item.get("label") or item["system"]} {name}', 'covered': covered or blank,
+                             'evidence': 'named in the design' if covered else
+                             'activity present, setting left for repair' if blank else 'name not found in the design'})
     # A lookup or enrichment call ("look up the customer in SQL Server") must appear as a called activity,
     # never as the event source; the literal parser can drop it without a trace.
     from .ai_build_transports import starter_operation

@@ -265,7 +265,11 @@ def compact(force: bool = False) -> dict[str, Any]:
     with LEDGER_LOCK:
         lines = []
         try:
-            lines = ledger_file().read_text(encoding="utf-8").splitlines()
+            # One entry per "\n" only. str.splitlines() also splits on U+2028,
+            # U+2029 and U+0085, which canonical JSON (ensure_ascii=False) keeps
+            # unescaped inside audited text, and so broke entries in two.
+            with ledger_file().open("r", encoding="utf-8", newline="") as stream:
+                lines = stream.read().split("\n")
         except FileNotFoundError:
             return {"removed": 0}
         lines = [line for line in lines if line.strip()]

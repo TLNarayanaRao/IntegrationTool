@@ -431,6 +431,15 @@
     "ready": true
   },
   {
+    "id": "webhook-order-gateway",
+    "name": "Webhook Order Gateway",
+    "category": "Integration patterns",
+    "description": "Verify a signed partner webhook, derive an idempotency key, check business hours, rank and patch the order and render a confirmation. Further tasks refuse forged and replayed calls, and group, hash and diff an order report. Runs offline.",
+    "activities": ["Sign Webhook", "Verify Webhook Signature", "Hash Payload", "Check Schedule Window", "Query Records", "JSON Patch", "Render Template"],
+    "file": "/samples/webhook-order-gateway.json",
+    "ready": true
+  },
+  {
     "id": "http-rest-01-host-one-http",
     "name": "01 \u00b7 Host one REST API",
     "category": "HTTP & REST / Hosting",

@@ -162,6 +162,7 @@ import "./groups.css";
 import "./plain-themes.css";
 import "./workspace-themes.css";
 import "./dynamic-themes.css";
+import "./studio-themes-2026.css";
 import "./configuration-layout.css";
 import { deferredDialog } from "./deferredDialog";
 
@@ -175,6 +176,7 @@ const EventContracts = deferredDialog(() => import("./EventContracts"));
 const ApiBlueprint = deferredDialog(() => import("./ApiBlueprint"));
 const AIRequirementGallery = deferredDialog(() => import("./AIRequirementGallery"));
 const AIUnderstandingPanel = React.lazy(() => import("./AIUnderstandingPanel"));
+const AIInsightsDialog = deferredDialog(() => import("./AIInsightsDialog"));
 
 // Optimistic concurrency: the runtime returns the stored project revision on
 // every project read and write; writes send it back as If-Match so a project
@@ -438,6 +440,12 @@ const themeOptions = [
   { value: "meteor-shower", label: "Meteor Shower", detail: "Silvery meteors streak diagonally across a midnight sky" },
   { value: "ocean-tides", label: "Ocean Tides", detail: "Layers of blue waves roll gently across the background" },
   { value: "lantern-glow", label: "Lantern Glow", detail: "Warm paper lanterns rise and sway in the background" },
+  { value: "signal-traces", label: "Signal Traces", detail: "Message pulses travel along faint routing traces on deep navy" },
+  { value: "zen-ripples", label: "Zen Ripples", detail: "Slow ripples spread across a calm teal pond" },
+  { value: "desert-wind", label: "Desert Wind", detail: "Sand drifts over dusk dunes with warm amber glass" },
+  { value: "plain-porcelain", label: "Porcelain", detail: "Refined light workspace with indigo ink and soft rounded panels" },
+  { value: "obsidian", label: "Obsidian Amber", detail: "Deep near-black panels with amber and jade highlights" },
+  { value: "legible-dusk", label: "Legible Dusk", detail: "High-legibility dark theme: AAA text, thick focus rings, colour-blind-safe accents" },
   { value: "compact-workbench", label: "Compact Workbench", detail: "Tight explorer rows, a slimmer ribbon, and small square controls" },
   { value: "blueprint-board", label: "Blueprint Board", detail: "Ruled canvas, framed activities, and drafting-style labels" },
   { value: "plain-reading-room", label: "Reading Room", detail: "Larger labels, spaced controls, and a paper-like workspace" },
@@ -604,6 +612,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "http", operation: "websocket_exchange", label: "WebSocket Exchange", asset: "http-request.svg" },
       { type: "http", operation: "write_precondition", label: "HTTP Write Preconditions", asset: "http-response.svg" },
       { type: "basic", operation: "graphql_invoke", label: "GraphQL Invoke", asset: "graphql.svg" },
+      { type: "basic", operation: "odata_query", label: "OData Query", asset: "odata-query.svg" },
       {
         type: "http_response",
         operation: "response",
@@ -827,6 +836,7 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "claim_check_retrieve", label: "Claim Check Retrieve", asset: "pattern-claim-check.svg" },
       { type: "basic", operation: "claim_check_delete", label: "Claim Check Delete", asset: "pattern-claim-check.svg" },
       { type: "basic", operation: "resequence", label: "Resequence Messages", asset: "pattern-resequence.svg" },
+      { type: "basic", operation: "schedule_window", label: "Check Schedule Window", asset: "pattern-schedule-window.svg" },
     ],
   },
   {
@@ -875,6 +885,9 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "verify_signature", label: "Verify Payload Signature", asset: "security-sign.svg" },
       { type: "basic", operation: "data_mask", label: "Mask Sensitive Data", asset: "data-mask.svg" },
       { type: "basic", operation: "validate_document", label: "Validate Document", asset: "data-validate.svg" },
+      { type: "basic", operation: "webhook_verify", label: "Verify Webhook Signature", asset: "security-webhook.svg" },
+      { type: "basic", operation: "webhook_sign", label: "Sign Webhook", asset: "security-webhook.svg" },
+      { type: "basic", operation: "hash_payload", label: "Hash Payload", asset: "security-hash.svg" },
     ],
   },
   {
@@ -886,6 +899,15 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "email_parse", label: "Parse Email", asset: "email-parse.svg" },
       { type: "basic", operation: "ldap_search", label: "LDAP Search", asset: "ldap.svg" },
       { type: "basic", operation: "ldap_modify", label: "LDAP Modify", asset: "ldap.svg" },
+    ],
+  },
+  {
+    name: "Data Toolkit",
+    icon: Table2,
+    items: [
+      { type: "basic", operation: "render_template", label: "Render Template", asset: "data-template.svg" },
+      { type: "basic", operation: "json_patch", label: "JSON Patch", asset: "data-json-patch.svg" },
+      { type: "basic", operation: "query_records", label: "Query Records", asset: "data-query-records.svg" },
     ],
   },
 ];
@@ -1628,10 +1650,16 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   });
   const startIds = [...events, ...task.activities.filter(item => item.type === "catch")].map(item => item.id);
   const reachable = new Set(startIds), queue = [...startIds];
-  while (queue.length) {
-    const current = queue.shift()!;
-    task.transitions.filter((transition) => transition.source === current).forEach((transition) => {
-      if (!reachable.has(transition.target)) { reachable.add(transition.target); queue.push(transition.target); }
+  // Index transitions by source once: scanning every transition for each
+  // visited activity made validation O(activities × transitions).
+  const outgoing = new Map<string, string[]>();
+  task.transitions.forEach((transition) => {
+    const targets = outgoing.get(transition.source);
+    if (targets) targets.push(transition.target); else outgoing.set(transition.source, [transition.target]);
+  });
+  for (let index = 0; index < queue.length; index++) {
+    (outgoing.get(queue[index]) || []).forEach((next) => {
+      if (!reachable.has(next)) { reachable.add(next); queue.push(next); }
     });
   }
   task.activities.filter((item) => !reachable.has(item.id)).forEach((item) => add("warning", "Flow", `${item.name} is not on an executable path.`, "Connect it to an upstream activity or remove it.", item.id));
@@ -2943,6 +2971,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       claim_check_retrieve: { claimStore: "", deleteOnRetrieve: false },
       claim_check_delete: { claimStore: "" },
       resequence: { namespace: "default", action: "submit", firstSequence: 1, maxBuffered: 1000, gapTimeoutSeconds: 300 },
+      schedule_window: { timezone: "UTC", windows: "Mon-Fri 08:00-18:00", holidays: "", outsideAction: "route" },
+      render_template: { template: "", escapeMode: "none", outputFormat: "text", missingValues: "fail" },
+      json_patch: { patchMode: "apply" },
+      query_records: { filter: "", matchMode: "all", sortBy: "", limit: 0 },
+      odata_query: { url: "", entitySet: "", odataVersion: "4.0", followNextLinks: true, maxPages: 10, maxRecords: 10000, includeCount: false },
     } as Record<string, object>)[d.operation || ""] || {});
     if (["mapper", "transform", "ai_transform"].includes(d.type))
       Object.assign(config, {
@@ -6542,6 +6575,7 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
   // Understanding-first build ("Explain my understanding") and the examples gallery, loaded on demand.
   const [explain, setExplain] = useState(false);
   const [gallery, setGallery] = useState(false);
+  const [insights, setInsights] = useState(false);
   const [error, setError] = useState("");
   const [designFiles, setDesignFiles] = useState<File[]>([]);
   const [sourceSchema, setSourceSchema] = useState("");
@@ -6811,6 +6845,9 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
             <button type="button" disabled={busy || !!designFiles.length || !!sampleFiles.length} aria-pressed={scope === "task"} onClick={() => changeScope("task")}><Activity/> Replace Task</button>
             <button type="button" disabled={busy} aria-pressed={scope === "project"} onClick={() => changeScope("project")}><Package/> Replace Project</button></>}
             {onReviewFlow && <button type="button" disabled={busy} onClick={() => onReviewFlow(requirement)}>Review or Extend Flow</button>}
+            {!newProject && <button type="button" disabled={busy || developerBusy} onClick={() => setInsights(true)}
+              title="Explain the project, trace acceptance criteria, analyse change impact, estimate volume, fix a failed run or export a design document">
+              Project insights</button>}
             {!jiraSeed && <button type="button" className="ai-developer-toggle" disabled={busy || developerBusy} aria-pressed={developer}
               onClick={() => { setDeveloper(!developer); setPreview(null); setError(""); }}>
               <WandSparkles/> {newProject ? "Autonomous developer" : "Improve this project"}</button>}
@@ -6833,6 +6870,8 @@ function AIBuilderDialog({ currentTask, project, packages, onClose, prepare, onA
               onClick={() => { setExplain(!explain); setDeveloper(false); setPreview(null); setError(""); }}>Explain my understanding</button>
             <button type="button" disabled={busy || developerBusy} onClick={() => setGallery(true)}>Requirement examples</button>
           </div>}
+          {insights && <AIInsightsDialog project={project} projectId={contextProjectId} requirement={requirement}
+            environment={project.active_environment} onClose={() => setInsights(false)}/>}
           {gallery && <AIRequirementGallery onClose={() => setGallery(false)} onUse={(text: string) => {
             setRequirement(text); setPreview(null); setError(""); setGallery(false);
           }}/>}
@@ -9203,14 +9242,16 @@ function SavedProjects({ open, focusOpen, onClose }: {
     finally { if (!requests.signal.aborted) setBusy(false); }
   };
   const filtered = projects?.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  // Several saved projects can share a name (samples opened twice); show a short id so they can be told apart.
+  const repeatedNames = new Set((projects ?? []).map(item => item.name).filter((name, index, names) => names.indexOf(name) !== index));
   return <ModalLayer onEscape={onClose}><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Saved projects">
     <header><b>Saved projects</b><button type="button" aria-label="Close saved projects" onClick={onClose}>×</button></header>
     <main><label>Find a project<input value={filter} onChange={event => setFilter(event.target.value)} autoFocus/></label>
       {error && <p role="alert">{error}</p>}
       {!projects && !error && <p role="status">Loading projects…</p>}
       {filtered && !filtered.length && <p>No matching saved projects.</p>}
-      <div className="saved-workspace-projects">{filtered?.map(item => <button type="button" key={item.id} disabled={busy} onClick={() => void loadProject(item.id)}>
-        <IntegrationApplicationIcon/><span>{item.name}</span><small>{item.environment}</small>
+      <div className="saved-workspace-projects">{filtered?.map(item => <button type="button" key={item.id} disabled={busy} onClick={() => void loadProject(item.id)} title={`${item.name} (${item.id})`}>
+        <IntegrationApplicationIcon/><span>{item.name}{repeatedNames.has(item.name) && <em className="saved-project-id"> · {item.id.slice(-8)}</em>}</span><small>{item.environment}</small>
       </button>)}</div>
     </main><footer><button type="button" onClick={onClose}>Close</button></footer>
   </div></ModalLayer>;

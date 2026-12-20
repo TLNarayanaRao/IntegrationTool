@@ -40,6 +40,28 @@ container image.
 | `MINA_AI_MODEL` | `gpt-5` | AI Builder model name when `OPENAI_API_KEY` is configured. |
 | `OPENAI_API_KEY` | unset | Enables the OpenAI AI Builder provider. Store as a secret. |
 
+### Engine Python archives (`.pympkg`)
+
+Each archive has a `README.md` (tasks, environments, property and secret names, run commands) and a pip
+`requirements.txt` at its root: `python -m pip install -r requirements.txt`, then `python run.py --check`.
+Neither file contains property or secret values.
+
+`python run.py --help` lists these and the exit codes. Besides `MINA_ENVIRONMENT`,
+`MINA_PROP_<key>`, `MINA_SECRET_VALUES` / `MINA_SECRET_FILE` and `MINA_DATA_DIR`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MINA_HTTP_HOST`, `MINA_HTTP_PORT` | listener settings | Bind address and port of every HTTP listener. |
+| `MINA_ENABLED_STARTERS` | all | JSON list of Starter Task IDs to run. An invalid value is ignored with a warning, as in the deployment worker. |
+| `MINA_SHUTDOWN_GRACE_SECONDS` | `30` | Time jobs in flight get to finish after Ctrl+C, Ctrl+Break or SIGTERM. A worker thread still blocked in I/O afterwards no longer holds the process. |
+| `MINA_LOG_LEVEL` | `info` | `debug` also prints tracebacks for task and configuration failures. An unknown value logs a warning and uses `info`. |
+| `MINA_LOG_FORMAT` | `text` | `json` writes one JSON object per line. |
+| `MINA_LOG_FILE` | unset | Also write the log to this file, rotated by size. |
+| `MINA_LOG_MAX_BYTES`, `MINA_LOG_BACKUP_COUNT` | `10485760`, `5` | Rotation size and number of rotated files kept for `MINA_LOG_FILE`. |
+
+`python run.py --check` also names (never shows) every secret removed from the
+archive that the deployment has not supplied.
+
 The Electron Studio sets `MINA_PORT`, `MINA_DATA_DIR`,
 `MINA_LOG_LEVEL`, and `MINA_BUILD_VERSION` for its child runtime. It also
 supports these Studio-only process variables:
@@ -59,7 +81,8 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_API_KEY` | unset | Set an owner key before starting the Control Plane. Protected APIs require an owner key or scoped team token, including on localhost. Use `X-Admin-Key` or `X-Control-Plane-Key`. Store credentials in a secret manager. |
 | `MINA_ADMIN_ALLOW_DELIVERY_TEAMS_ON_LOCALHOST` | disabled | Set to `1` to let delivery teams deploy to the localhost Data Plane. Workers there run as the Control Plane OS user and can read its data directory, so enable only when every team is trusted. |
 | `MINA_ADMIN_ALLOW_ADMIN_KEY_FOR_AGENTS` | disabled | Set to `1` to let Data Plane agents authenticate with the Technology owner key (legacy installs). New installs use the per-plane agent key issued at registration. |
-| `MINA_ADMIN_TEAM_TOKEN_DAYS` | `90` | Default lifetime of newly issued team tokens. Existing tokens without an expiry keep working. |
+| `MINA_ADMIN_TEAM_TOKEN_DAYS` | `90` | Default lifetime of newly issued team tokens. Existing tokens without an expiry keep working. Scoped service-account tokens (**Security & access**) have their own lifetimes in the governance settings, not an environment variable. |
+| `MINA_ADMIN_AUTH_FAILURE_LIMIT` | `30` | Number of different wrong credentials from one client address within 5 minutes before that address gets HTTP 429 for every keyed request. `0` disables the lockout. Locked addresses are listed and released in **Security & access → Credentials & lockouts**. |
 | `MINA_ALLOW_INSECURE_HTTP` | disabled | Linux Data Plane agent only: set to `1` (or `--allow-insecure-http`, or `allow_insecure_http` in the INI) to allow an `http://` Control Plane URL. The default requires HTTPS. |
 | `MINA_ADMIN_ALLOW_LOCAL_OWNER` | disabled | Set to `1` only for isolated single-user development without an owner key. Direct same-origin loopback checks still apply. Never enable on shared hosts. |
 | `MINA_ADMIN_SECRET_KEY` | generated local key | Stable encryption key for stored deployment secrets. Required from a durable secret store for production and clustered deployments. |
@@ -71,6 +94,10 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_WEB` | bundled `web` directory | Override location of Control Plane frontend files. |
 | `MINA_ADMIN_FAILED_JOB_RETENTION_DAYS` | `30` | Days that Runtime operations keeps failed jobs. There are also at most 2,000 per deployment. |
 | `MINA_ADMIN_RUNTIME_OPS_INTERVAL_SECONDS` | `5` | Interval of the Runtime operations sweep. The sweep expires commands, runs host-worker commands, collects host failed jobs and status, and fires automatic runbooks. |
+| `MINA_ADMIN_ENDPOINT_CHECK_INTERVAL_SECONDS` | `0` (off) | Insight hub: check the external endpoints of running deployments automatically at this interval (minimum 60). The check is a TCP connection and TLS handshake from the Control Plane host. |
+| `MINA_ADMIN_ENDPOINT_CHECK_TIMEOUT_SECONDS` | `3` | Insight hub: connection timeout of one endpoint check (0.5–30). |
+| `MINA_ADMIN_WORKER_LOG_MAX_MB` | `50` | Size at which a localhost worker log (`<deployment>-<n>.log`) is rotated when the worker starts. One previous log (`.1`) is kept. |
+| `MINA_AGENT_MAX_LOG_MB` | `50` | Linux Data Plane agent: the same rotation for its worker logs (INI key `max_log_mb`). |
 
 The Linux service wrapper also recognizes:
 

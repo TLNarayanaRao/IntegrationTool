@@ -173,7 +173,7 @@ async def run_deployment(application: Path, environment: str) -> None:
             enabled_ids = set(json.loads(enabled))
             tasks = [task for task in tasks if task.id in enabled_ids]
         except (TypeError, ValueError, json.JSONDecodeError):
-            print(json.dumps({"level": "WARNING", "kind": "configuration", "message": "Ignoring invalid MINA_ENABLED_STARTERS"}), flush=True)
+            print(json.dumps(_worker_record("WARNING", "configuration", "Ignoring invalid MINA_ENABLED_STARTERS")), flush=True)
     if not tasks:
         raise ValueError("The packaged application has no enabled Starter Tasks")
 
@@ -248,8 +248,20 @@ def _grace_seconds() -> float:
         return 30.0
 
 
+def _worker_record(level: str, kind: str, message: str, **extra) -> dict:
+    """A worker log record with a time zone-aware timestamp and the deployment
+    and worker identity, so lifecycle and fatal records can be correlated."""
+    from datetime import datetime, timezone
+    record = {'time': datetime.now(timezone.utc).astimezone().isoformat(), 'level': level, 'kind': kind, 'message': message}
+    for key, variable in (('deploymentId', 'MINA_DEPLOYMENT_ID'), ('instanceId', 'MINA_INSTANCE_ID')):
+        if os.environ.get(variable):
+            record[key] = os.environ[variable]
+    record.update(extra)
+    return record
+
+
 def _lifecycle(message: str, level: str = 'INFO') -> None:
-    print(json.dumps({'level': level, 'kind': 'lifecycle', 'message': message}, ensure_ascii=False), flush=True)
+    print(json.dumps(_worker_record(level, 'lifecycle', message), ensure_ascii=False), flush=True)
 
 
 async def _job(work):
@@ -376,7 +388,23 @@ async def run_until_stopped(application: Path, environment: str) -> None:
         _STOP = None
 
 
+def utf8_output() -> None:
+    """Write the worker log as UTF-8 whatever the OS locale.
+
+    The Control Plane and the agents redirect stdout/stderr into the instance
+    log and read it as UTF-8. On Windows the pipe/file encoding is the ANSI code
+    page, so a record holding text outside it (for example 東京 in a payload or
+    a message) raised UnicodeEncodeError from print, and other non-ASCII text
+    was written in the code page instead of UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main() -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Run a packaged MINA application")
     parser.add_argument("--application", required=True, help="Path to the packaged application directory")
     parser.add_argument("--environment", "--env", dest="environment", default=None)
@@ -391,7 +419,11 @@ def main() -> int:
     except KeyboardInterrupt:
         return 0
     except Exception as exc:
-        print(json.dumps({"level": "ERROR", "kind": "runtime", "message": str(exc)}, ensure_ascii=False), file=sys.stderr, flush=True)
+        import traceback
+        # The worker is exiting: keep the cause and the stack, not only the text.
+        print(json.dumps(_worker_record("ERROR", "runtime", str(exc) or exc.__class__.__name__,
+                                        errorType=exc.__class__.__name__, stackTrace=traceback.format_exc()),
+                         ensure_ascii=False, default=str), file=sys.stderr, flush=True)
         return 1
     return 0
 

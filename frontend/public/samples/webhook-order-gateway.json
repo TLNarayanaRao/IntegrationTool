@@ -1,0 +1,756 @@
+{
+  "id": "sample-webhook-order-gateway",
+  "name": "Webhook Order Gateway",
+  "description": "Verify a signed partner webhook, derive an idempotency key, check business hours, rank and patch the order, and render a confirmation. A second task shows forged and replayed calls being refused, and a third groups, hashes and diffs an order report. Runs offline.",
+  "active_environment": "local",
+  "active_task_id": "Receive-Signed-Webhook",
+  "properties": {
+    "local": [
+      {
+        "key": "webhook.signingSecret",
+        "value": "whsec_ZGVtby1vbmx5LW5vdC1mb3ItcHJvZHVjdGlvbi13ZWJob29rLWtleQ==",
+        "data_type": "password"
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "Receive-Signed-Webhook",
+      "name": "Receive-Signed-Webhook",
+      "kind": "starter",
+      "package_path": "Webhook-Order-Gateway",
+      "description": "A partner signs an order webhook (Standard Webhooks). MINA verifies the signature and replay window, derives an idempotency key, checks business hours in Europe/London, ranks the order lines, applies a JSON Patch guarded by the version, and renders a confirmation. Pass {\"receivedAt\": \"2026-12-19T10:00:00\"} (a Saturday) to see the order deferred until the next opening.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "receivedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "order",
+          "data_type": "object",
+          "value": {
+            "orderId": "PO-7841",
+            "version": 3,
+            "status": "received",
+            "currency": "EUR",
+            "tags": [
+              "partner"
+            ],
+            "customer": {
+              "id": "C-1002",
+              "name": "Example Retail Ltd"
+            },
+            "lines": [
+              {
+                "sku": "WIDGET-7",
+                "quantity": 12,
+                "amount": 150.0
+              },
+              {
+                "sku": "CABLE-2",
+                "quantity": 0,
+                "amount": 0
+              },
+              {
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "amount": 120.5
+              },
+              {
+                "sku": "BOLT-9",
+                "quantity": 40,
+                "amount": 18.4
+              }
+            ],
+            "total": 288.9
+          }
+        },
+        {
+          "name": "statusPatch",
+          "data_type": "array",
+          "value": [
+            {
+              "op": "test",
+              "path": "/version",
+              "value": 3
+            },
+            {
+              "op": "replace",
+              "path": "/status",
+              "value": "accepted"
+            },
+            {
+              "op": "replace",
+              "path": "/version",
+              "value": 4
+            },
+            {
+              "op": "add",
+              "path": "/tags/-",
+              "value": "webhook-verified"
+            }
+          ]
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Sign-As-Partner",
+          "name": "Sign-As-Partner",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "webhook_sign",
+            "webhookProfile": "standard",
+            "signingSecret": "${properties.webhook.signingSecret}",
+            "inputMappings": {
+              "body": "${vars.order}",
+              "timestamp": "\"1797588000\"",
+              "webhookId": "\"msg_2Ndemo7841\""
+            }
+          }
+        },
+        {
+          "id": "Verify-Webhook",
+          "name": "Verify-Webhook",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "webhook_verify",
+            "webhookProfile": "standard",
+            "signingSecret": "${properties.webhook.signingSecret}",
+            "toleranceSeconds": 300,
+            "failOnInvalid": true,
+            "inputMappings": {
+              "headers": "${activities.Sign-As-Partner.output.headers}",
+              "body": "${activities.Sign-As-Partner.output.body}",
+              "verificationTime": "\"1797588042\""
+            }
+          }
+        },
+        {
+          "id": "Idempotency-Key",
+          "name": "Idempotency-Key",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "hash_payload",
+            "hashAlgorithm": "SHA-256",
+            "digestEncoding": "hex",
+            "keyFields": "orderId, customer.id, version",
+            "failOnMismatch": true,
+            "inputMappings": {
+              "payload": "${activities.Verify-Webhook.output.payload}"
+            }
+          }
+        },
+        {
+          "id": "Check-Business-Hours",
+          "name": "Check-Business-Hours",
+          "type": "basic",
+          "position": {
+            "x": 805,
+            "y": 160
+          },
+          "config": {
+            "operation": "schedule_window",
+            "timezone": "Europe/London",
+            "windows": "Mon-Fri 08:00-18:00\nSat 09:00-12:00",
+            "holidays": "2026-12-25 Christmas Day\n2026-12-28 Boxing Day (substitute)",
+            "outsideAction": "route",
+            "inputMappings": {
+              "at": "jsonPointer(${input}, \"/receivedAt\", \"2026-12-18T10:15:00\")",
+              "payload": "${activities.Verify-Webhook.output.payload}"
+            }
+          }
+        },
+        {
+          "id": "Rank-Lines",
+          "name": "Rank-Lines",
+          "type": "basic",
+          "position": {
+            "x": 995,
+            "y": 160
+          },
+          "config": {
+            "operation": "query_records",
+            "filter": "quantity > 0",
+            "matchMode": "all",
+            "sortBy": "amount desc",
+            "selectFields": "sku, quantity, amount",
+            "inputMappings": {
+              "records": "${activities.Verify-Webhook.output.payload.lines}"
+            }
+          }
+        },
+        {
+          "id": "Accept-Order",
+          "name": "Accept-Order",
+          "type": "basic",
+          "position": {
+            "x": 1185,
+            "y": 160
+          },
+          "config": {
+            "operation": "json_patch",
+            "patchMode": "apply",
+            "inputMappings": {
+              "document": "${activities.Verify-Webhook.output.payload}",
+              "patch": "${vars.statusPatch}"
+            }
+          }
+        },
+        {
+          "id": "Render-Confirmation",
+          "name": "Render-Confirmation",
+          "type": "basic",
+          "position": {
+            "x": 1375,
+            "y": 160
+          },
+          "config": {
+            "operation": "render_template",
+            "template": "Order {{orderId}} from {{customer.name}} was accepted.\n{{#each lines}}{{@number}}. {{sku}} x {{quantity}} = {{amount | number:2}} {{$root.currency}}\n{{/each}}Reference: {{reference | truncate:16}}\n",
+            "escapeMode": "none",
+            "outputFormat": "text",
+            "missingValues": "fail",
+            "inputMappings": {
+              "data": {
+                "orderId": "${activities.Accept-Order.output.document.orderId}",
+                "customer": "${activities.Accept-Order.output.document.customer}",
+                "currency": "${activities.Accept-Order.output.document.currency}",
+                "lines": "${activities.Rank-Lines.output.records}",
+                "reference": "${activities.Idempotency-Key.output.digest}"
+              }
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1565,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"accepted\"",
+              "webhookId": "${activities.Verify-Webhook.output.webhookId}",
+              "signatureValid": "${activities.Verify-Webhook.output.valid}",
+              "idempotencyKey": "${activities.Idempotency-Key.output.digest}",
+              "businessHours": "${activities.Check-Business-Hours.output.open}",
+              "order": "${activities.Accept-Order.output.document}",
+              "rankedLines": "${activities.Rank-Lines.output.records}",
+              "confirmation": "${activities.Render-Confirmation.output.text}"
+            }
+          }
+        },
+        {
+          "id": "End-Deferred",
+          "name": "End-Deferred",
+          "type": "end",
+          "position": {
+            "x": 995,
+            "y": 340
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"deferred\"",
+              "webhookId": "${activities.Verify-Webhook.output.webhookId}",
+              "idempotencyKey": "${activities.Idempotency-Key.output.digest}",
+              "nextOpen": "${activities.Check-Business-Hours.output.nextOpen}",
+              "secondsUntilOpen": "${activities.Check-Business-Hours.output.secondsUntilOpen}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Webhook-Fault",
+          "name": "Catch-Webhook-Fault",
+          "type": "catch",
+          "position": {
+            "x": 425,
+            "y": 340
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Rejected",
+          "name": "End-Rejected",
+          "type": "end",
+          "position": {
+            "x": 615,
+            "y": 340
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"rejected\"",
+              "faultType": "${Catch-Webhook-Fault.type}",
+              "reason": "${Catch-Webhook-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Sign-As-Partner",
+          "source": "Start",
+          "target": "Sign-As-Partner",
+          "type": "success"
+        },
+        {
+          "id": "Sign-As-Partner-to-Verify-Webhook",
+          "source": "Sign-As-Partner",
+          "target": "Verify-Webhook",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Webhook-to-Idempotency-Key",
+          "source": "Verify-Webhook",
+          "target": "Idempotency-Key",
+          "type": "success"
+        },
+        {
+          "id": "Idempotency-Key-to-Check-Business-Hours",
+          "source": "Idempotency-Key",
+          "target": "Check-Business-Hours",
+          "type": "success"
+        },
+        {
+          "id": "Check-Business-Hours-to-Rank-Lines",
+          "source": "Check-Business-Hours",
+          "target": "Rank-Lines",
+          "type": "success_condition",
+          "condition": "${Check-Business-Hours.open} = true()"
+        },
+        {
+          "id": "Check-Business-Hours-to-End-Deferred",
+          "source": "Check-Business-Hours",
+          "target": "End-Deferred",
+          "type": "success_condition",
+          "condition": "${Check-Business-Hours.open} = false()"
+        },
+        {
+          "id": "Rank-Lines-to-Accept-Order",
+          "source": "Rank-Lines",
+          "target": "Accept-Order",
+          "type": "success"
+        },
+        {
+          "id": "Accept-Order-to-Render-Confirmation",
+          "source": "Accept-Order",
+          "target": "Render-Confirmation",
+          "type": "success"
+        },
+        {
+          "id": "Render-Confirmation-to-End",
+          "source": "Render-Confirmation",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Webhook-Fault-to-End-Rejected",
+          "source": "Catch-Webhook-Fault",
+          "target": "End-Rejected",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Detect-Forged-Webhook",
+      "name": "Detect-Forged-Webhook",
+      "kind": "starter",
+      "package_path": "Webhook-Order-Gateway",
+      "description": "Shows the two attacks a webhook endpoint must refuse. A changed total no longer matches the signature (reported with Fault on invalid signature cleared), and a correctly signed call replayed an hour later raises WEBHOOK_TIMESTAMP_INVALID, which Catch turns into a rejection.",
+      "task_variables": [
+        {
+          "name": "order",
+          "data_type": "object",
+          "value": {
+            "orderId": "PO-7841",
+            "version": 3,
+            "status": "received",
+            "currency": "EUR",
+            "tags": [
+              "partner"
+            ],
+            "customer": {
+              "id": "C-1002",
+              "name": "Example Retail Ltd"
+            },
+            "lines": [
+              {
+                "sku": "WIDGET-7",
+                "quantity": 12,
+                "amount": 150.0
+              },
+              {
+                "sku": "CABLE-2",
+                "quantity": 0,
+                "amount": 0
+              },
+              {
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "amount": 120.5
+              },
+              {
+                "sku": "BOLT-9",
+                "quantity": 40,
+                "amount": 18.4
+              }
+            ],
+            "total": 288.9
+          }
+        },
+        {
+          "name": "tamperedBody",
+          "data_type": "string",
+          "value": "{\"orderId\":\"PO-7841\",\"version\":3,\"status\":\"received\",\"currency\":\"EUR\",\"tags\":[\"partner\"],\"customer\":{\"id\":\"C-1002\",\"name\":\"Example Retail Ltd\"},\"lines\":[{\"sku\":\"WIDGET-7\",\"quantity\":12,\"amount\":150.0},{\"sku\":\"CABLE-2\",\"quantity\":0,\"amount\":0},{\"sku\":\"GADGET-3\",\"quantity\":3,\"amount\":120.5},{\"sku\":\"BOLT-9\",\"quantity\":40,\"amount\":18.4}],\"total\":1.0}"
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Sign-As-Partner",
+          "name": "Sign-As-Partner",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "webhook_sign",
+            "webhookProfile": "standard",
+            "signingSecret": "${properties.webhook.signingSecret}",
+            "inputMappings": {
+              "body": "${vars.order}",
+              "timestamp": "\"1797588000\"",
+              "webhookId": "\"msg_2Ndemo7841\""
+            }
+          }
+        },
+        {
+          "id": "Verify-Tampered",
+          "name": "Verify-Tampered",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "webhook_verify",
+            "webhookProfile": "standard",
+            "signingSecret": "${properties.webhook.signingSecret}",
+            "toleranceSeconds": 300,
+            "failOnInvalid": false,
+            "inputMappings": {
+              "headers": "${activities.Sign-As-Partner.output.headers}",
+              "body": "${vars.tamperedBody}",
+              "verificationTime": "\"1797588042\""
+            }
+          }
+        },
+        {
+          "id": "Verify-Replayed",
+          "name": "Verify-Replayed",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "webhook_verify",
+            "webhookProfile": "standard",
+            "signingSecret": "${properties.webhook.signingSecret}",
+            "toleranceSeconds": 300,
+            "failOnInvalid": true,
+            "inputMappings": {
+              "headers": "${activities.Sign-As-Partner.output.headers}",
+              "body": "${activities.Sign-As-Partner.output.body}",
+              "verificationTime": "\"1797591600\""
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 805,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"replay accepted unexpectedly\""
+            }
+          }
+        },
+        {
+          "id": "Catch-Replay",
+          "name": "Catch-Replay",
+          "type": "catch",
+          "position": {
+            "x": 615,
+            "y": 340
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Rejected",
+          "name": "End-Rejected",
+          "type": "end",
+          "position": {
+            "x": 805,
+            "y": 340
+          },
+          "config": {
+            "inputMappings": {
+              "tamperedValid": "${activities.Verify-Tampered.output.valid}",
+              "tamperedReason": "${activities.Verify-Tampered.output.reason}",
+              "replayFault": "${Catch-Replay.type}",
+              "replayMessage": "${Catch-Replay.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Sign-As-Partner",
+          "source": "Start",
+          "target": "Sign-As-Partner",
+          "type": "success"
+        },
+        {
+          "id": "Sign-As-Partner-to-Verify-Tampered",
+          "source": "Sign-As-Partner",
+          "target": "Verify-Tampered",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Tampered-to-Verify-Replayed",
+          "source": "Verify-Tampered",
+          "target": "Verify-Replayed",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Replayed-to-End",
+          "source": "Verify-Replayed",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Replay-to-End-Rejected",
+          "source": "Catch-Replay",
+          "target": "End-Rejected",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Summarize-Shipped-Orders",
+      "name": "Summarize-Shipped-Orders",
+      "kind": "starter",
+      "package_path": "Webhook-Order-Gateway",
+      "description": "Groups shipped orders by country with count and exact-decimal totals, computes a SHA-256 digest of the report for the reconciliation file, and creates the JSON Patch between yesterday's and today's report.",
+      "task_variables": [
+        {
+          "name": "orders",
+          "data_type": "array",
+          "value": [
+            {
+              "orderId": "PO-7841",
+              "country": "DE",
+              "status": "shipped",
+              "total": 288.9
+            },
+            {
+              "orderId": "PO-7842",
+              "country": "FR",
+              "status": "shipped",
+              "total": "74.10"
+            },
+            {
+              "orderId": "PO-7843",
+              "country": "DE",
+              "status": "cancelled",
+              "total": 12.0
+            },
+            {
+              "orderId": "PO-7844",
+              "country": "DE",
+              "status": "shipped",
+              "total": 1020.25
+            },
+            {
+              "orderId": "PO-7845",
+              "country": "FR",
+              "status": "shipped",
+              "total": 15.75
+            }
+          ]
+        },
+        {
+          "name": "previousReport",
+          "data_type": "array",
+          "value": [
+            {
+              "country": "DE",
+              "count": 1,
+              "sum_total": 288.9
+            },
+            {
+              "country": "FR",
+              "count": 2,
+              "sum_total": 89.85
+            }
+          ]
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Group-By-Country",
+          "name": "Group-By-Country",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "query_records",
+            "filter": "status = shipped",
+            "groupBy": "country",
+            "aggregates": "count, sum(total)",
+            "sortBy": "country",
+            "inputMappings": {
+              "records": "${vars.orders}"
+            }
+          }
+        },
+        {
+          "id": "Report-Digest",
+          "name": "Report-Digest",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "hash_payload",
+            "hashAlgorithm": "SHA-256",
+            "digestEncoding": "base64url",
+            "inputMappings": {
+              "payload": "${activities.Group-By-Country.output.groups}"
+            }
+          }
+        },
+        {
+          "id": "Report-Changes",
+          "name": "Report-Changes",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "json_patch",
+            "patchMode": "diff",
+            "inputMappings": {
+              "document": "${vars.previousReport}",
+              "target": "${activities.Group-By-Country.output.groups}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 805,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "report": "${activities.Group-By-Country.output.groups}",
+              "reportDigest": "${activities.Report-Digest.output.digest}",
+              "changes": "${activities.Report-Changes.output.patch}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Group-By-Country",
+          "source": "Start",
+          "target": "Group-By-Country",
+          "type": "success"
+        },
+        {
+          "id": "Group-By-Country-to-Report-Digest",
+          "source": "Group-By-Country",
+          "target": "Report-Digest",
+          "type": "success"
+        },
+        {
+          "id": "Report-Digest-to-Report-Changes",
+          "source": "Report-Digest",
+          "target": "Report-Changes",
+          "type": "success"
+        },
+        {
+          "id": "Report-Changes-to-End",
+          "source": "Report-Changes",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

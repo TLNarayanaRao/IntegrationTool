@@ -31,6 +31,12 @@ export default defineConfig({
             { name: "vendor", test: /node_modules/ },
             { name: "icons", test: /\.svg(?:\?|$)/ },
             { name: "mapping", test: /[\\/]src[\\/](?:mapper|[tT]ransformation|[sS]chema|[xX]path)/ },
+            // Activity-specific panels live in their own module so the
+            // activity-editor chunk stays under the 450 kB per-chunk budget.
+            // Listed first: a group also captures its dependencies.
+            { name: "activity-panels", test: /[\\/]src[\\/]ActivityPanels\.tsx$/ },
+            // Activity pack contracts used by ActivityEditor, kept out of its size-budgeted chunk.
+            { name: "activity-packs", test: /[\\/]src[\\/]activities[\\/]/ },
             { name: "activity-editor", test: /[\\/]src[\\/]ActivityEditor\.tsx$/ },
             {
               debugName: "workspace",

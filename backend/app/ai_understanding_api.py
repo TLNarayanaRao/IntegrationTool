@@ -65,7 +65,9 @@ def _check(u: dict) -> dict:
                 raise HTTPException(422, f'Unknown system “{system}”. Choose one of: ' + ', '.join(sorted(SYSTEMS)) + '.')
             details = item.get('details') if isinstance(item, dict) and isinstance(item.get('details'), dict) else {}
             details = {k: str(v)[:300] for k, v in details.items() if isinstance(v, (str, int)) and k in (
-                'topic', 'queue', 'subscription', 'table', 'bucket', 'index', 'collection', 'path', 'url', 'method')}
+                'topic', 'queue', 'subscription', 'table', 'bucket', 'index', 'collection', 'path', 'url', 'method', 'action')}
+            if str(details.get('action', 'list')).lower() != 'list':
+                details.pop('action')  # only "list" (enumerate the location) is an endpoint action
             clean.append({'system': system, 'label': SYSTEMS[system]['label'], 'role': role, 'kind': SYSTEMS[system]['kind'],
                           **({'inbound': True} if isinstance(item, dict) and item.get('inbound') else {}), 'details': details})
         u[key] = clean

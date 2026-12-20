@@ -80,6 +80,22 @@ _monotonic = time.monotonic
 MAX_TELEMETRY_LOGS = 8
 MAX_TELEMETRY_LOG_BYTES = 256 * 1024
 MAX_REPORT_LOG_BYTES = 128 * 1024
+# Worker logs keep their name across restarts; keep one previous log, as the
+# Python agent does, instead of appending to the same file forever.
+try:
+    MAX_WORKER_LOG_BYTES = max(1, int(os.environ.get("MINA_AGENT_MAX_LOG_MB", dp.get("max_log_mb", "50")) or 50)) * 1024 * 1024
+except ValueError:
+    MAX_WORKER_LOG_BYTES = 50 * 1024 * 1024
+
+
+def rotate_worker_log(path):
+    try:
+        if path.stat().st_size > MAX_WORKER_LOG_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"Could not rotate {path.name}: {exc}", file=sys.stderr, flush=True)
 
 def tail_log_lines(path, line_count, byte_limit):
     """Return a bounded UTF-8 tail of a log without loading its full contents."""
@@ -92,7 +108,10 @@ def tail_log_lines(path, line_count, byte_limit):
     except OSError:
         return []
     # A partial first line is expected when reading from the middle of a file.
-    return payload.decode("utf-8", errors="replace").splitlines()[-line_count:]
+    # Split on "\n" only: splitlines() also splits on U+2028/U+0085 that JSON
+    # records keep inside logged values, so a value could pose as a record.
+    text = payload.decode("utf-8", errors="replace")
+    return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")][-line_count:] if text else []
 
 def acquire_agent_lock():
     """Allow only one reconciliation agent for a data plane on this host."""
@@ -357,6 +376,7 @@ def _start_instances(deployment):
         # Older exported archives still consume the original launch contract.
         for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT', 'ENABLED_STARTERS'):
             env['FABRIC_' + key] = env['MINA_' + key]
+        rotate_worker_log(log)
         handle = log.open("ab")
         try:
             process = subprocess.Popen(

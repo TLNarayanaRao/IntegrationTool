@@ -12,6 +12,9 @@ const scenes = {
   "meteor-shower": { count: 12, size: 36, duration: 12, drift: 0 },
   "ocean-tides": { count: 4, size: 0, duration: 15, drift: 95 },
   "lantern-glow": { count: 12, size: 8, duration: 20, drift: 65 },
+  "signal-traces": { count: 12, size: 0, duration: 9, drift: 0 },
+  "zen-ripples": { count: 7, size: 54, duration: 13, drift: 0 },
+  "desert-wind": { count: 34, size: 2, duration: 11, drift: 46 },
 };
 
 type Scene = keyof typeof scenes;

@@ -213,6 +213,10 @@ def install(app: FastAPI, core: Any) -> None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             app.state.runtime_ops_task = None
+        # Replay jobs run in LOCAL_EXECUTOR threads, which keep the process
+        # alive until each job ends; stop their process trees now.
+        from . import job_runner
+        await asyncio.to_thread(job_runner.stop_running_jobs)
 
     app.router.on_startup.append(start)
     app.router.on_shutdown.append(stop)

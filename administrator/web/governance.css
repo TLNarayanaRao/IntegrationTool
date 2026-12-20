@@ -1,0 +1,17 @@
+/* Security & access console (governance.js). Dialog sizing comes from production.css (prod-dialog). */
+.gov-level{display:inline-block;min-width:70px;padding:3px 8px;border-radius:5px;font:700 10px Consolas,monospace;text-align:center;border:1px solid var(--line)}
+.gov-level.critical{color:#ffd0d0;background:#4a1418;border-color:#a53a40}
+.gov-level.warning{color:#ffe7b0;background:#3f3010;border-color:#a07a22}
+.gov-level.ok{color:#c5f5d5;background:#113222;border-color:#2c7a4c}
+.gov-table td small{display:block;margin-top:3px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.gov-table code{font:11px Consolas,monospace;color:#8debf4}
+.gov-meter{display:block;width:100%;max-width:160px;height:6px;margin-top:5px;border-radius:3px;background:#0c2738;overflow:hidden}
+.gov-meter i{display:block;width:var(--value);height:100%;background:var(--cyan)}
+.gov-fieldset{margin:10px 0;padding:8px 12px;border:1px solid var(--line);border-radius:7px}
+.gov-fieldset legend{padding:0 6px;color:#b5cedd;font-size:12px}
+.gov-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.gov-file{display:inline-flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--line);border-radius:7px;cursor:pointer}
+.gov-file:focus-within{outline:2px solid var(--cyan);outline-offset:2px}
+.gov-file input{max-width:220px}
+.gov-token{width:100%;font:12px Consolas,monospace}
+dialog.prod-dialog textarea{width:100%;min-height:72px;resize:vertical}

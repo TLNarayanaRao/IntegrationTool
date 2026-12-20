@@ -5,6 +5,7 @@ from .faults import MinaFault, RuntimeFault
 import asyncio
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -20,6 +21,9 @@ async def java_invoke(cfg, payload):
         raise RuntimeFault(str(error), fault_type=error.fault_type) from error
     except (RuntimeError, OSError, ValueError) as error:
         raise RuntimeFault(str(error), fault_type='JAVA_INVOCATION', cause=type(error).__name__) from error
+
+
+_JAVA_CLASS_NAME = re.compile(r'[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*')
 
 
 class _JavaFault(RuntimeError):
@@ -45,6 +49,10 @@ async def _java_invoke(cfg, payload):
         return json.loads(out.decode())
     class_name, method = str(cfg.get('className') or '').strip(), str(cfg.get('method') or '').strip()
     if not class_name or not method: raise _JavaFault('Java Invoke requires a class name and method', 'JAVA_CLASS_NOT_FOUND')
+    # The simple class name becomes a file name: a path ("C:\\x\\Evil", "../Evil")
+    # must not write the source outside the private build folder.
+    if not _JAVA_CLASS_NAME.fullmatch(class_name):
+        raise _JavaFault(f'Java Invoke class name is not a valid Java class name: {class_name[:200]}', 'JAVA_CLASS_NOT_FOUND')
     path_text = str(cfg.get('artifactPath') or '').strip()
     artifact = Path(path_text).expanduser()
     source = str(cfg.get('sourceCode') or '')

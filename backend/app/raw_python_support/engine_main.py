@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from typing import Any
 
 from .engine.models import effective_event_activities
@@ -56,6 +57,47 @@ async def _job(work):
             job.cancel()  # an ordinary cancellation still cancels the job
             await asyncio.gather(job, return_exceptions=True)
         raise
+
+
+_STOP_REQUESTED = False  # a stop signal ended the application
+
+
+def _release_blocked_workers(loop) -> None:
+    """Stop waiting for worker threads once the shutdown grace period is over.
+
+    Blocking calls (a database connect, a broker or socket read) run in the
+    loop's default executor. A cancelled job leaves its thread running until
+    that call returns -- a connect can take minutes -- and ``asyncio.run``
+    waits for every such thread without limit. Detach the executor here;
+    ``main`` gives the threads a moment and then exits past any still blocked.
+    """
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
+    executor = getattr(loop, '_default_executor', None)
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=True)
+        loop._default_executor = None
+
+
+def _exit_past_blocked_threads(code: int, wait_seconds: float = 2.0) -> None:
+    """After a stop, exit even if a worker thread is still blocked in I/O."""
+    import threading
+    import time
+    deadline = time.monotonic() + wait_seconds
+    workers = [thread for thread in threading.enumerate()
+               if thread is not threading.main_thread() and not thread.daemon]
+    for thread in workers:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    blocked = [thread.name for thread in workers if thread.is_alive()]
+    if not blocked:
+        return
+    LOG.warning('Stopped with %d worker thread(s) still blocked in I/O (%s); exiting without waiting for them',
+                len(blocked), ', '.join(sorted(blocked)[:5]))
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try: stream.flush()
+        except (OSError, ValueError): pass
+    os._exit(code)
 
 
 def _grace_seconds() -> float:
@@ -110,6 +152,7 @@ async def _until_stopped(work):
                 await asyncio.gather(*pending, return_exceptions=True)
         main.cancel()
         await asyncio.gather(main, return_exceptions=True)
+        _release_blocked_workers(loop)
         LOG.info('Shutdown complete')
         return None
     finally:
@@ -236,7 +279,38 @@ async def _drain_background(*, cancel=False) -> None:
     await RUNTIME.drain_background(cancel=cancel)
 
 
+def _warn_missing_secrets(environment: str | None) -> None:
+    """Name (never show) secrets removed from the archive that were not supplied."""
+    from .diagnostics import missing_secrets
+    try:
+        absent = missing_secrets(environment or os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT))
+    except ValueError:
+        return  # an unreadable MINA_SECRET_FILE / MINA_SECRET_VALUES is reported by prepare()
+    if absent:
+        LOG.warning('Secret values not supplied for environment %r: %s. Supply them in MINA_SECRET_VALUES or '
+                    'MINA_SECRET_FILE, or as MINA_PROP_<key>; activities that use them will fail.',
+                    environment, ', '.join(absent))
+
+
+def _enabled_starters(value: str, project) -> set | None:
+    try:
+        selected = json.loads(value)
+        if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected):
+            raise ValueError
+    except (ValueError, RecursionError):
+        # Same rule as the managed MINA worker (run_deployment.py).
+        LOG.warning('Ignoring invalid MINA_ENABLED_STARTERS: expected a JSON list of Starter Task IDs, for example ["main"]')
+        return None
+    starters = {task.id for task in project.tasks if task.kind == 'starter'}
+    unknown = sorted(set(selected) - starters)
+    if unknown:
+        LOG.warning('MINA_ENABLED_STARTERS names unknown Starter Tasks: %s (packaged: %s)',
+                    ', '.join(unknown), ', '.join(sorted(starters)) or 'none')
+    return set(selected)
+
+
 async def _run_cli_task(task_id, payload, environment, raw_output=False):
+    _warn_missing_secrets(environment)
     try:
         result = await run_task(task_id, payload, environment, raw_output=raw_output)
     except BaseException:
@@ -470,8 +544,9 @@ async def _serve_http(project, listeners, environment: str) -> None:
 async def run_application(environment_name: str | None = None) -> None:
     project = prepare(environment_name)
     environment_name = project.active_environment
+    _warn_missing_secrets(environment_name)
     enabled = os.environ.get('MINA_ENABLED_STARTERS')
-    enabled_ids = set(json.loads(enabled)) if enabled else None
+    enabled_ids = _enabled_starters(enabled, project) if enabled else None
     starters = [task for task in project.tasks if task.kind == 'starter' and (enabled_ids is None or task.id in enabled_ids)]
     if not starters:
         if not os.environ.get('MINA_DEPLOYMENT_ID'):
@@ -505,14 +580,142 @@ async def run_application(environment_name: str | None = None) -> None:
 
 def _task_input(args):
     if getattr(args, 'input_file', None) is None:
-        return json.loads(args.input)
-    with open(args.input_file, encoding='utf-8-sig') as stream:
-        return json.load(stream)
+        try:
+            return json.loads(args.input)
+        except ValueError as error:
+            raise ValueError(f'--input is not valid JSON: {error}') from None
+    try:
+        with open(args.input_file, encoding='utf-8-sig') as stream:
+            return json.load(stream)
+    except OSError as error:
+        raise ValueError(f'Cannot read --input-file {args.input_file}: {error.strerror or error}') from None
+    except ValueError as error:
+        raise ValueError(f'--input-file {args.input_file} is not valid JSON: {error}') from None
+
+
+_HELP_EPILOG = '''\
+Without --task, --qualify-task, --check or --replay-file the application runs
+its Starter Tasks (listeners, timers and one-shot tasks) until they finish or
+a stop signal (Ctrl+C, Ctrl+Break, SIGTERM) arrives. Jobs in flight get
+MINA_SHUTDOWN_GRACE_SECONDS to finish; a second signal cancels them at once.
+
+Environment variables:
+  MINA_ENVIRONMENT              packaged environment profile (default: --environment)
+  MINA_PROP_<key>               override property <key>, for example MINA_PROP_api.port=9090
+  MINA_SECRET_VALUES            JSON object of property and connection secret values
+  MINA_SECRET_FILE              UTF-8 JSON file with the same object (MINA_SECRET_VALUES wins)
+  MINA_HTTP_HOST, MINA_HTTP_PORT
+                                bind address and port of every HTTP listener
+  MINA_ENABLED_STARTERS         JSON list of Starter Task IDs to run (default: all)
+  MINA_SHUTDOWN_GRACE_SECONDS   time jobs in flight get to finish on stop (default 30)
+  MINA_LOG_LEVEL                DEBUG, INFO (default), WARNING, ERROR; DEBUG adds tracebacks
+  MINA_LOG_FORMAT               text (default) or json: one JSON object per line
+  MINA_LOG_FILE                 also write the log to this file, rotated by size
+  MINA_LOG_MAX_BYTES            size at which MINA_LOG_FILE rotates (default 10485760)
+  MINA_LOG_BACKUP_COUNT         rotated files kept (default 5)
+  MINA_DATA_DIR                 local state (message receipts, watermarks; default ~/.mina)
+
+Exit codes:
+  0  completed, or stopped by a signal
+  1  a task failed
+  2  configuration error: unknown environment or task, invalid property
+     override, unreadable input, listener settings; --check found a problem
+  3  --qualify-task thresholds were not met
+  4  --replay-file job failed
+  130 interrupted while running --task, --qualify-task or --replay-file
+'''
+
+
+class _JsonLogFormatter(logging.Formatter):
+    """One JSON object per line. Activity and job records are already JSON
+    objects: they are written as they are, with the logger name added."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = record.getMessage()
+        entry = None
+        if message.startswith('{'):
+            try:
+                entry = json.loads(message)
+            except ValueError:
+                entry = None
+        if not isinstance(entry, dict):
+            entry = {'time': self.formatTime(record), 'level': record.levelname, 'message': message}
+        entry.setdefault('logger', record.name)
+        if record.exc_info:
+            entry['stackTrace'] = self.formatException(record.exc_info)
+        return json.dumps(entry, ensure_ascii=False, default=str)
+
+
+def _log_setting(name: str, default: int, minimum: int, problems: list) -> int:
+    value = os.environ.get(name)
+    if value in (None, ''):
+        return default
+    try:
+        number = int(value)
+        if number < minimum:
+            raise ValueError
+        return number
+    except ValueError:
+        problems.append(f'{name}={value!r} is not a whole number of at least {minimum}; using {default}')
+        return default
+
+
+def _configure_logging() -> None:
+    """MINA_LOG_LEVEL, MINA_LOG_FORMAT and MINA_LOG_FILE (rotated by size)."""
+    problems: list[str] = []
+    # MINA_LOG_LEVEL is documented in lower case (info, warning) for the Studio
+    # runtime; Python logging accepts only upper-case names and refused to start.
+    requested = str(os.environ.get('MINA_LOG_LEVEL') or 'INFO').strip().upper()
+    level = logging.getLevelName(requested)
+    if not isinstance(level, int):
+        problems.append(f'MINA_LOG_LEVEL={requested!r} is not DEBUG, INFO, WARNING, ERROR or CRITICAL; using INFO')
+        level = logging.INFO
+    style = str(os.environ.get('MINA_LOG_FORMAT') or 'text').strip().lower()
+    if style not in ('text', 'json'):
+        problems.append(f'MINA_LOG_FORMAT={style!r} is not text or json; using text')
+        style = 'text'
+    formatter = _JsonLogFormatter() if style == 'json' else logging.Formatter('%(asctime)s %(levelname)s %(message)s')
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    path = str(os.environ.get('MINA_LOG_FILE') or '').strip()
+    if path:
+        from logging.handlers import RotatingFileHandler
+        from pathlib import Path
+        max_bytes = _log_setting('MINA_LOG_MAX_BYTES', 10 * 1024 * 1024, 1024, problems)
+        backups = _log_setting('MINA_LOG_BACKUP_COUNT', 5, 0, problems)
+        target = Path(path).expanduser()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            handlers.append(RotatingFileHandler(target, maxBytes=max_bytes, backupCount=backups, encoding='utf-8'))
+        except OSError as error:
+            problems.append(f'Cannot write MINA_LOG_FILE {path}: {error.strerror or error}; logging to the console only')
+    for handler in handlers:
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=level, handlers=handlers)
+    for problem in problems:
+        LOG.warning(problem)
+
+
+def _report_failure(error: BaseException) -> int:
+    """Log why the application stopped and return its exit code.
+
+    A failed task (1) and a configuration problem (2) are reported in one line
+    an operator can act on; any other error keeps its traceback, as does
+    every failure at MINA_LOG_LEVEL=DEBUG.
+    """
+    configuration = isinstance(error, (ValueError, OSError))
+    detail = f'{type(error).__name__}: {error}'
+    if (configuration or isinstance(error, RuntimeError)) and not LOG.isEnabledFor(logging.DEBUG):
+        LOG.error('Python application failed: %s', detail)
+    else:
+        LOG.error('Python application failed: %s', detail, exc_info=error)
+    return 2 if configuration else 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='Run an exported Python integration application')
-    parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT))
+    parser = argparse.ArgumentParser(description='Run an exported Python integration application',
+                                     epilog=_HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--environment', default=os.environ.get('MINA_ENVIRONMENT', DEFAULT_ENVIRONMENT),
+                        help=f'Packaged environment profile: {", ".join(PACKAGED_ENVIRONMENTS)} (default %(default)s)')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--task', help='Run an individual task')
     action.add_argument('--qualify-task', help='Exercise a task repeatedly using its configured connections')
@@ -524,14 +727,22 @@ def main() -> int:
     parser.add_argument('--max-p95-ms', type=float, default=0)
     parser.add_argument('--max-memory-growth-mb', type=float, default=0)
     inputs = parser.add_mutually_exclusive_group()
-    inputs.add_argument('--input', default='{}')
+    inputs.add_argument('--input', default='{}', help='Task input as JSON (default {})')
     inputs.add_argument('--input-file', help='Read task input from a UTF-8 JSON file instead of a command-line argument')
     action.add_argument('--check', action='store_true', help='Validate target runtime dependencies without starting the application')
     action.add_argument('--replay-file', help='Run one job described by a MINA failed-job JSON file (Data Plane replay and run-now)')
     args = parser.parse_args()
     if args.input_file is not None and not (args.task or args.qualify_task):
         parser.error('--input-file requires --task or --qualify-task')
-    logging.basicConfig(level=os.environ.get('MINA_LOG_LEVEL', 'INFO'), format='%(asctime)s %(levelname)s %(message)s')
+    # Logs and results are UTF-8 whatever the OS locale: on Windows the ANSI code
+    # page cannot encode every logged value, and Data Plane agents read UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
+        except (AttributeError, ValueError, OSError):
+            pass
+    _configure_logging()
+    code = 0
     try:
         if args.check:
             from .diagnostics import check_runtime
@@ -552,13 +763,15 @@ def main() -> int:
             from .runtime_heartbeat import with_runtime_heartbeat
             asyncio.run(_until_stopped(with_runtime_heartbeat(run_application(args.environment))))
     except KeyboardInterrupt:
-        return 0
-    except Exception:
-        LOG.exception('Python application failed')
-        return 1
+        # Ctrl+C ends a running application cleanly; it interrupts a single job.
+        code = 130 if (args.task or args.qualify_task or args.replay_file) else 0
+    except Exception as error:
+        code = _report_failure(error)
     finally:
         RUNTIME.close_publishers()
-    return 0
+    if _STOP_REQUESTED:
+        _exit_past_blocked_threads(code)
+    return code
 
 
 if __name__ == '__main__':

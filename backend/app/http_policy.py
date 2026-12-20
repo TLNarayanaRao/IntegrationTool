@@ -1,6 +1,6 @@
 """HTTP resilience, JWT rotation and optional distributed request policies."""
 from __future__ import annotations
-import hashlib, ipaddress, json, math, random, re, secrets, threading, time, urllib.parse
+import hashlib, heapq, ipaddress, json, math, random, re, secrets, threading, time, urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
 from .retry_policy import ActivityCircuits, CircuitCapacityError, CircuitOpenError
@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 from urllib.request import parse_http_list
 
 _LOCK=threading.RLock();_RATES={};_JWKS={};_REDIS={}
+_RATE_EXPIRY=[]  # heap of (deadline, _RATES key)
 # Per-JWKS-URL fetch locks, so a slow key endpoint never blocks the global lock.
 _JWKS_FETCH={}
 _HTTP_CIRCUITS = ActivityCircuits()
@@ -297,6 +298,16 @@ def claim_nonce(cfg, nonce, ttl):
     try:return bool(redis_client(cfg).set(identity,'1',nx=True,ex=max(1,math.ceil(ttl))))
     except Exception:raise fault('Distributed replay protection unavailable','HTTP_SECURITY',503) from None
 
+def _expire_rates(now):
+    """Drop expired windows (caller holds _LOCK). Heap entries whose key was
+    cleared or replaced are skipped; the heap is rebuilt if it drifts far
+    from _RATES (for example after _RATES.clear())."""
+    if len(_RATE_EXPIRY)>2*len(_RATES)+1024:
+        _RATE_EXPIRY[:]=[(record[1],key) for key,record in _RATES.items()];heapq.heapify(_RATE_EXPIRY)
+    while _RATE_EXPIRY and _RATE_EXPIRY[0][0]<=now:
+        _,key=heapq.heappop(_RATE_EXPIRY);record=_RATES.get(key)
+        if record is not None and record[1]<=now:del _RATES[key]
+
 def rate_limit(cfg, remote):
     from .http_transport import number
     limit=int(number(cfg,'rateLimitRequests',0,0,10000000))
@@ -311,11 +322,14 @@ def rate_limit(cfg, remote):
         except Exception:raise fault('Distributed throttling unavailable','HTTP_SECURITY',503) from None
     else:
         with _LOCK:
-            for key,record in list(_RATES.items()):
-                if record[1]<=now:del _RATES[key]
+            # Expire through a deadline heap: sweeping every client on every
+            # request held _LOCK for milliseconds and serialised all listeners.
+            _expire_rates(now)
             key=(identity,bucket)
-            if key not in _RATES and len(_RATES)>=100000:raise fault('Rate limiter capacity exceeded','HTTP_SECURITY',503)
-            count,deadline=_RATES.get(key,(0,(bucket+1)*window));count+=1;_RATES[key]=(count,deadline)
+            if key not in _RATES:
+                if len(_RATES)>=100000:raise fault('Rate limiter capacity exceeded','HTTP_SECURITY',503)
+                deadline=(bucket+1)*window;_RATES[key]=(0,deadline);heapq.heappush(_RATE_EXPIRY,(deadline,key))
+            count,deadline=_RATES[key];count+=1;_RATES[key]=(count,deadline)
     if count>limit:raise fault('HTTP request rate limit exceeded','HTTP_RATE_LIMIT',429,{'Retry-After':str(ttl)})
 
 @dataclass(frozen=True)

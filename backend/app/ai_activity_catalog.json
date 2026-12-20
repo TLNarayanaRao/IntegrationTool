@@ -35,6 +35,7 @@
   {"type":"http","operation":"websocket_exchange","label":"WebSocket Exchange","category":"HTTP & APIs","resource":"http","required":{}},
   {"type":"http","operation":"write_precondition","label":"HTTP Write Preconditions","category":"HTTP & APIs","required":{}},
   {"type":"basic","operation":"graphql_invoke","label":"GraphQL Invoke","category":"HTTP & APIs","resource":"http","required":{"query":"Query or mutation"}},
+  {"type":"basic","operation":"odata_query","label":"OData Query","category":"HTTP & APIs","resource":"http","required":{}},
   {"type":"http_response","operation":"response","label":"HTTP Response","category":"HTTP & APIs","required":{}},
   {"type":"rest","operation":"receiver","label":"REST API Receiver","category":"HTTP & APIs","resource":"http","required":{}},
   {"type":"rest","operation":"invoke","label":"REST API Invoke","category":"HTTP & APIs","resource":"http","required":{}},
@@ -137,6 +138,7 @@
   {"type":"basic","operation":"claim_check_retrieve","label":"Claim Check Retrieve","category":"Integration Patterns","required":{"ticket":"Claim ticket"}},
   {"type":"basic","operation":"claim_check_delete","label":"Claim Check Delete","category":"Integration Patterns","required":{"ticket":"Claim ticket"}},
   {"type":"basic","operation":"resequence","label":"Resequence Messages","category":"Integration Patterns","required":{"correlationKey":"Correlation key"}},
+  {"type":"basic","operation":"schedule_window","label":"Check Schedule Window","category":"Integration Patterns","required":{"windows":"Open windows"}},
   {"type":"basic","operation":"edi_parse","label":"Parse and Validate EDI","category":"Trading Partners","required":{}},
   {"type":"basic","operation":"edi_render","label":"Render EDI","category":"Trading Partners","required":{}},
   {"type":"basic","operation":"edi_ack_create","label":"Create EDI Acknowledgement","category":"Trading Partners","required":{}},
@@ -167,9 +169,15 @@
   {"type":"basic","operation":"verify_signature","label":"Verify Payload Signature","category":"Security and Data Quality","required":{"signature":"Detached signature"}},
   {"type":"basic","operation":"data_mask","label":"Mask Sensitive Data","category":"Security and Data Quality","required":{}},
   {"type":"basic","operation":"validate_document","label":"Validate Document","category":"Security and Data Quality","required":{}},
+  {"type":"basic","operation":"webhook_verify","label":"Verify Webhook Signature","category":"Security and Data Quality","required":{}},
+  {"type":"basic","operation":"webhook_sign","label":"Sign Webhook","category":"Security and Data Quality","required":{}},
+  {"type":"basic","operation":"hash_payload","label":"Hash Payload","category":"Security and Data Quality","required":{}},
   {"type":"basic","operation":"email_send","label":"Send Email","category":"Email and Directory","resource":"smtp","required":{}},
   {"type":"basic","operation":"email_receive","label":"Receive Email","category":"Email and Directory","resource":"imap","required":{}},
   {"type":"basic","operation":"email_parse","label":"Parse Email","category":"Email and Directory","required":{}},
   {"type":"basic","operation":"ldap_search","label":"LDAP Search","category":"Email and Directory","resource":"ldap","required":{}},
-  {"type":"basic","operation":"ldap_modify","label":"LDAP Modify","category":"Email and Directory","resource":"ldap","required":{"dn":"Entry DN"}}
+  {"type":"basic","operation":"ldap_modify","label":"LDAP Modify","category":"Email and Directory","resource":"ldap","required":{"dn":"Entry DN"}},
+  {"type":"basic","operation":"render_template","label":"Render Template","category":"Data Toolkit","required":{"template":"Template"}},
+  {"type":"basic","operation":"json_patch","label":"JSON Patch","category":"Data Toolkit","required":{}},
+  {"type":"basic","operation":"query_records","label":"Query Records","category":"Data Toolkit","required":{}}
 ]

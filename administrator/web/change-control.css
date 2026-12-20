@@ -1,0 +1,25 @@
+/* Change control console (change-control.js). Builds on production.css (tables, dialogs, fields). */
+.chg-filter{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:14px 19px}
+.chg-filter .prod-field{min-width:180px;flex:1 1 220px;margin:0}
+.chg-filter button[type=submit]{width:auto;padding:8px 14px}
+.chg-subtitle{font-size:13px;margin:14px 19px 6px;color:#b5cedd}
+dialog.prod-dialog .chg-subtitle{margin:14px 0 6px}
+.chg-table td small.prod-bad{color:var(--red)}
+.chg-none{color:var(--muted);font-style:italic}
+.chg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:0 14px}
+.chg-actions{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 10px}
+.chg-actions button,.chg-dry-run button{width:auto;padding:7px 12px;border:1px solid var(--line);font-size:12.5px}
+.chg-dry-run{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0 4px;color:var(--muted);font-size:12px}
+.chg-plan{margin:6px 0}
+.chg-plan-summary{margin:8px 0;font-size:12.5px;color:#b5cedd}
+.chg-plan-summary small{display:block;color:var(--muted)}
+.panel .chg-plan-summary,.panel .chg-diff>p{padding:0 19px}
+.chg-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto;padding:8px 10px;border:1px solid var(--line2);border-radius:7px;color:#cfe0ea;font-size:12.5px}
+.chg-versions{margin:0 19px 10px;padding-left:18px;font-size:12.5px;line-height:1.7}
+.chg-versions small{color:var(--muted)}
+.chg-attention td:first-child{box-shadow:inset 3px 0 0 var(--amber,#e0a84a)}
+.chg-policy{padding:6px 19px 14px;max-width:760px}
+.chg-policy .modal-actions{justify-content:flex-start}
+#chgRevisionDiff,#chgEnvResult,#chgVersionResult,#chgDeploymentResult{padding-bottom:6px}
+.chg-tabs button:focus-visible,.chg-actions button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+@media (max-width:700px){.chg-filter .prod-field{min-width:100%}}

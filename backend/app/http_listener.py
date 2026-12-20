@@ -254,6 +254,8 @@ async def _handle_request(app,scope,receive,send,state):
                 if validate_request or cfg.get('requestContentTypes'):
                     raise HTTPFault('Could not map the XML request body', 'HTTP_BAD_REQUEST', 400) from error
         if not textual and not upload:payload['binaryContent']=base64.b64encode(raw).decode()
+        # Opt-in exact request text, for webhook signature checks over the bytes the sender signed.
+        if textual and not upload and boolean(cfg.get('keepRawBody')):payload['rawBody']=text
         if upload:payload.update(fileName=upload.name,size=size)
         if mime is not None:
             payload['mimeEnvelopeElement'] = mime

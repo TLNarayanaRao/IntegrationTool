@@ -84,8 +84,13 @@ def _finish_python_archive(files, project, kind, checks, external_files):
     return files
 
 
+# Webhook, hash, schedule-window, template, JSON Patch and record-query activities (integration_toolkit.py).
+TOOLKIT_OPERATIONS = ('webhook_verify', 'webhook_sign', 'hash_payload', 'schedule_window', 'render_template',
+                      'json_patch', 'query_records')
 SUPPORTED = {
     ('start', ''), ('end', ''), ('log', ''), ('mapper', ''), ('confirm', ''), ('confirm', 'acknowledge'),
+    # Older and AI-built projects save DataCompose as "transform"/"ai_transform"; the runtime maps them alike.
+    ('transform', ''), ('ai_transform', ''),
     ('call_task', ''), ('catch', ''), ('throw', ''), ('rethrow', ''),
     ('basic', 'empty'), ('basic', 'assign'), ('basic', 'get_process_variable'), ('basic', 'sleep'), ('basic', 'checkpoint'),
     *((('basic', operation) for operation in ('deduplicate', 'message_receipt', 'replay_messages', 'aggregate_messages', 'split_records'))),
@@ -101,7 +106,9 @@ SUPPORTED = {
     *((('basic', operation) for operation in ('jwt_sign', 'jwt_verify', 'encrypt_payload', 'decrypt_payload',
                                               'sign_payload', 'verify_signature', 'data_mask', 'validate_document'))),
     *((('basic', operation) for operation in ('edi_parse', 'edi_render', 'edi_ack_create', 'edi_ack_read', 'as2_send', 'as2_receive', 'as2_receipt', 'as2_lookup', 'as2_mdn_receive', 'as2_mdn_deliver'))),
+    *((('basic', operation) for operation in TOOLKIT_OPERATIONS)), ('basic', 'odata_query'),
     ('basic', 'get_shared_variable'), ('basic', 'set_shared_variable'), ('basic', 'external_command'),
+    ('basic', 'get_context'), ('basic', 'set_context'),
     *((('file', operation) for operation in ('read', 'write', 'list', 'delete', 'rename', 'copy', 'poll', 'checksum', 'mkdir', 'exists',
                                            'read_batch_delimited', 'read_batch_text', 'read_batch_xml', 'read_batch_json', 'path_parts', 'compare_content'))),
     *((('ftp', operation) for operation in ('get', 'put', 'delete', 'dir', 'change_dir'))),
@@ -127,7 +134,7 @@ SUPPORTED = {
     *((('jdbc', operation) for operation in ('insert', 'update', 'query', 'truncate', 'delete', 'call', 'dynamic', 'metadata', 'health_check'))),
 }
 # Email, GraphQL and LDAP activities: shared connection type and engine module.
-CONNECTIVITY_RESOURCE_TYPES = {'email_send': 'smtp', 'email_receive': 'imap', 'graphql_invoke': 'http',
+CONNECTIVITY_RESOURCE_TYPES = {'email_send': 'smtp', 'email_receive': 'imap', 'graphql_invoke': 'http', 'odata_query': 'http',
                                'ldap_search': 'ldap', 'ldap_modify': 'ldap'}
 CONNECTIVITY_MODULES = {'email_send': 'email_connectors', 'email_receive': 'email_connectors', 'email_parse': 'email_connectors',
                         'graphql_invoke': 'graphql_connector', 'ldap_search': 'directory_connectors', 'ldap_modify': 'directory_connectors'}
@@ -139,7 +146,8 @@ SUPPORTED_GROUP_TYPES = {'if', 'for_each', 'iterate', 'while', 'repeat', 'repeat
                          'parallel_for_each', 'pick_first', 'first_successful', 'scatter_gather', 'async'}
 ACTIVITY_CAPABILITY_BY_KIND = {
     'timer': 'timer', 'confirm': 'confirm', 'throw': 'faults', 'rethrow': 'faults',
-    'log': 'log', 'basic': 'basic', 'mapper': 'mapper', 'call_task': 'call_task',
+    'log': 'log', 'basic': 'basic', 'mapper': 'mapper', 'transform': 'mapper', 'ai_transform': 'mapper',
+    'call_task': 'call_task',
     'file': 'file', 'excel': 'excel', 'ftp': 'transfer', 'sftp': 'transfer',
     'http_response': 'http_response', 'script_transform': 'script_transform', 'python': 'python',
     'java': 'java', 'kafka': 'kafka', 'pubsub': 'pubsub', 'sap': 'sap',
@@ -532,7 +540,7 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
         add('AS2 CMS and transport', ['cryptography', 'asn1crypto', 'httpx'], 'python -m pip install "cryptography>=50" "asn1crypto>=1.5,<2" httpx')
     if any(kind == 'basic' and operation in ('ldap_search', 'ldap_modify') for kind, operation in activity_pairs):
         add('LDAP directory client', ['ldap3'], 'python -m pip install ldap3')
-    if ('basic', 'graphql_invoke') in activity_pairs:
+    if ('basic', 'graphql_invoke') in activity_pairs or ('basic', 'odata_query') in activity_pairs:
         add('HTTP transport', ['httpx'], 'python -m pip install httpx')
         add('HTTP contracts', ['jsonschema','yaml','regex','lxml.etree'], 'python -m pip install jsonschema PyYAML regex lxml')
     if any('postgresql' in setting_values(config.get('reconciliationBackend')) for config in resources.get('trading_partner', [])):
@@ -639,7 +647,8 @@ def raw_python_requirements(project: dict, *, mode: str = 'engine') -> tuple[lis
     if any(source in sap_sources and needs_external(source) for source in ('ems', 'jms')):
         bridge_kinds.add('sap-messaging-bridge')
     if bridge_kinds:
-        add('Java vendor bridge', [], 'Provision Java plus the licensed vendor JARs in the configured driver directory.', java=True)
+        add('Java vendor bridge', [], 'Provision Java, the MINA Java bridge classes (set MINA_JAVA_BRIDGE_HOME) and the '
+            'licensed vendor JARs in the configured driver directory.', java=True)
     external: list[str] = []
     if uses_jdbc:
         adapters=[({'postgres','postgresql'},'PostgreSQL JDBC activity','psycopg','"psycopg[binary]"'),
@@ -689,9 +698,10 @@ def python_archive_resource_ids(project: dict) -> set[str]:
     return {resource['id'] for resource in resources}
 
 
-def _requirements_module(checks, external_files, profiles):
+def _requirements_module(checks, external_files, profiles, required_secrets=None):
     # Preflight must run before optional libraries are installed. Store only
     # the profile values needed to check paths, rather than importing the app.
+    # Required secrets are names only: their values are supplied at deployment.
     references = {name for path in external_files for name in re.findall(r'\$\{([^}]+)\}', path)}
     path_keys = references | {name.removeprefix('properties.') for name in references}
     path_properties = {
@@ -711,7 +721,8 @@ def _requirements_module(checks, external_files, profiles):
             f'EXTERNAL_FILES = {pformat(external_files, width=100, sort_dicts=False)}\n'
             f'TYPED_OVERRIDES = {pformat(typed_overrides, width=100, sort_dicts=False)}\n'
             f'PATH_PROPERTIES = {pformat(path_properties, width=100, sort_dicts=False)}\n'
-            f'PATH_PROPERTY_KEYS = {pformat(declared_keys, width=100, sort_dicts=False)}\n').encode('utf-8')
+            f'PATH_PROPERTY_KEYS = {pformat(declared_keys, width=100, sort_dicts=False)}\n'
+            f'REQUIRED_SECRETS = {pformat({name: sorted((required_secrets or {}).get(name, [])) for name in profiles}, width=100, sort_dicts=False)}\n').encode('utf-8')
 
 
 def validate_export_mappings(project: dict) -> None:
@@ -900,6 +911,11 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
         pending.add('trading_partner')
     optional.update(CONNECTIVITY_MODULES.values())
     pending.update(CONNECTIVITY_MODULES[operation] for operation in operations & CONNECTIVITY_MODULES.keys())
+    optional.update({'integration_toolkit', 'odata_connector'})
+    if operations & set(TOOLKIT_OPERATIONS):
+        pending.add('integration_toolkit')
+    if 'odata_query' in operations:
+        pending.add('odata_connector')
     transform_pipeline = 'script_transform' in kinds or any(a.get('config',{}).get('streamEnabled') for t in project.get('tasks',[]) for a in t.get('activities',[]))
     if transform_pipeline: pending.add('transform_engine')
     xsd_projection = (transform_pipeline or bool(kinds & {'xml', 'json', 'flat'}) or _has_mapper_binding(project)
@@ -998,7 +1014,7 @@ def _transformation_tools(project, package):
     index = _schema_index(schemas)
     for task in project.get('tasks', []):
         for activity in task.get('activities', []):
-            if activity.get('type') != 'mapper': continue
+            if activity.get('type') not in ('mapper', 'transform', 'ai_transform'): continue
             config = {key:value for key,value in _runtime_activity_config(activity).items() if key not in {'templateHistory','contractBaseline','lastTestOutput','sampleInput'}}
             config['customFunctions'] = list({item['name']: item for item in [*config.get('customFunctions', []), *project.get('custom_functions', [])]}.values())
             _mapper_schema_config(config, schemas, activity.get('name'), index)
@@ -1180,12 +1196,15 @@ def _engine_task_source(task, modules):
     return '\n'.join(lines + factories) + '\n\n\n'
 
 
-def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[str, bytes]:
+def engine_python_files(project: dict, profiles: dict[str, list[dict]],
+                        required_secrets: dict[str, list[str]] | None = None) -> dict[str, bytes]:
     """Compile every persisted activity/group to Python model constructors.
 
     The bundled engine is the exact Python execution implementation used by
     Studio, including its SAP JCo and EMS/JMS bridges. Vendor runtimes/JARs
     remain external licensed dependencies of the target data plane.
+    ``required_secrets`` names, per environment, the secret values removed
+    from the archive; preflight reports those not supplied at deployment.
     """
     project = dict(_normalize_transform_project(project))
     if project.get('lookup_tables'):
@@ -1295,7 +1314,7 @@ def engine_python_files(project: dict, profiles: dict[str, list[dict]]) -> dict[
     ).encode('utf-8')
     files.update(_transformation_tools(project, 'application.engine'))
     checks, external_files = python_archive_requirements(project, 'engine')
-    files['application/requirements.py'] = _requirements_module(checks, external_files, profiles)
+    files['application/requirements.py'] = _requirements_module(checks, external_files, profiles, required_secrets)
     return _finish_python_archive(files, project, 'Engine', checks, external_files)
 
 

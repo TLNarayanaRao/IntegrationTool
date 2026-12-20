@@ -23,10 +23,13 @@ export default function StudioMenu({ label, open, toggle, close, children, file 
       const below = window.innerHeight - bounds.bottom - margin;
       const above = bounds.top - margin;
       const aboveTrigger = panel.scrollHeight > below && above > below;
-      panel.style.left = `${Math.max(margin, Math.min(bounds.left, window.innerWidth - panel.offsetWidth - margin))}px`;
-      panel.style.top = aboveTrigger ? "auto" : `${bounds.bottom}px`;
-      panel.style.bottom = aboveTrigger ? `${window.innerHeight - bounds.top}px` : "auto";
-      panel.style.maxHeight = `${Math.max(0, aboveTrigger ? above : below)}px`;
+      // "important" so the legacy `.project-menu { top: 31px !important }` rule cannot pin the File
+      // menu over its own menu bar when the workspace tab strip pushes the bar down.
+      const set = (property: string, value: string) => panel.style.setProperty(property, value, "important");
+      set("left", `${Math.max(margin, Math.min(bounds.left, window.innerWidth - panel.offsetWidth - margin))}px`);
+      set("top", aboveTrigger ? "auto" : `${bounds.bottom}px`);
+      set("bottom", aboveTrigger ? `${window.innerHeight - bounds.top}px` : "auto");
+      set("max-height", `${Math.max(0, aboveTrigger ? above : below)}px`);
     };
     place();
     (items()[0] ?? panel).focus({preventScroll: true});

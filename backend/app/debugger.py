@@ -464,7 +464,27 @@ class DebugManager:
         trace.activity(frame, activity, 'received', duration)
         state['logs'].append(arrival)
         outgoing = [edge for edge in task.transitions if edge.source == activity.id]
-        chosen_edges = self.runtime.select_group_transitions(self.runtime.eligible_success_transitions(outgoing, ctx), ctx, state.get('groupPlans', {}).get(task.id, {}))
+        try:
+            chosen_edges = self.runtime.select_group_transitions(self.runtime.eligible_success_transitions(outgoing, ctx), ctx, state.get('groupPlans', {}).get(task.id, {}))
+        except Exception as error:
+            # Like Run, a failing transition condition after the event goes to
+            # the group handlers, then the task Catch. Unhandled, it is raised
+            # (and fails the intake) as before.
+            state.setdefault('groupPlans', {}).setdefault(task.id, self.runtime.compile_groups(task))
+            ctx.setdefault('_process', task); ctx.setdefault('groupStack', [])
+            previous = state.get('_autoContinue')
+            state['_autoContinue'] = True
+            try:
+                await self._propagate_fault(state, frame, task, activity, error, 0, boundary=True)
+            finally:
+                if previous is None:
+                    state.pop('_autoContinue', None)
+                else:
+                    state['_autoContinue'] = previous
+            if state.get('status') == 'paused':
+                trace.suspend()
+                return self.view(state)
+            return await self._drive(state, 'continue', {}, check_entry=True)
         if not chosen_edges:
             await self.runtime.release_delivery_scope(state['deliveryScope'])
             if activity.type == 'sap' and ctx.get('transport') is not None:
@@ -991,12 +1011,15 @@ class DebugManager:
                          code=str(fault.get('code') or ''), details=details if isinstance(details, dict) else {},
                          cause=fault.get('cause'))
 
-    async def _propagate_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None):
+    async def _propagate_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None,
+                               boundary=False):
         """Route a fault in the current frame, then unwind Sub Task frames until handled."""
         trace = state['trace']
         project = state['project']
-        while not await self._handle_fault(state, frame, task, activity, error, duration, timing_scope, fork_fault=fork_fault):
+        while not await self._handle_fault(state, frame, task, activity, error, duration, timing_scope, fork_fault=fork_fault,
+                                           boundary=boundary):
             fork_fault = None
+            boundary = False
             if len(state['frames']) == 1:
                 raise error
             failed = state['frames'].pop()
@@ -1026,11 +1049,19 @@ class DebugManager:
             ctx['groupStack'] = stack
             stack.extend(inner)
 
-    async def _handle_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None):
+    async def _handle_fault(self, state, frame, task, activity, error, duration, timing_scope=None, *, fork_fault=None,
+                            boundary=False):
         trace = state['trace']
         ctx = frame['context']
         plans = state['groupPlans'][task.id]
-        if fork_fault is None:
+        if boundary:
+            # The activity completed; leaving it failed. Its output stays and its
+            # error transition does not apply (as in Run's route_boundary_fault).
+            fault, edge = self.runtime.fault_payload(error, activity.id), None
+            state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'transition',
+                                  'message': f'Transition failed: {task.name} / {activity.name}: {WorkflowRuntime.error_text(error)}',
+                                  **self._log_location(state, frame, activity), 'faultType': fault['type']})
+        elif fork_fault is None:
             trace.activity(frame, activity, 'failed', duration)
             state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'kind': 'activity', 'message': f'Activity failed: {task.name} / {activity.name} in {duration:.3f} ms: {WorkflowRuntime.error_text(error)}', **self._log_location(state, frame, activity), 'activityType': activity.type, 'durationMs': round(duration, 3), **({'timingScope': timing_scope} if timing_scope else {})})
             self.runtime.forget_activity_output(activity.id, ctx)
@@ -1095,9 +1126,16 @@ class DebugManager:
         ctx = frame['context']
         plans = state['groupPlans'][task.id]
         outgoing = self._task_index(state, task.id)[2].get(activity.id, [])
-        edges = [] if activity.type in ('end', 'http_response') else self.runtime.select_group_transitions(
-            self.runtime.eligible_success_transitions(outgoing, ctx), ctx, plans)
-        target = await self.runtime.leave_group_for_transitions(activity.id, edges, ctx, plans)
+        try:
+            edges = [] if activity.type in ('end', 'http_response') else self.runtime.select_group_transitions(
+                self.runtime.eligible_success_transitions(outgoing, ctx), ctx, plans)
+            target = await self.runtime.leave_group_for_transitions(activity.id, edges, ctx, plans)
+        except Exception as error:
+            # A transition condition, a loop condition, an iteration limit or a
+            # JDBC commit failed after the activity completed: like Run, route it
+            # to the enclosing group handlers, then the task Catch.
+            await self._propagate_fault(state, frame, task, activity, error, 0, boundary=True)
+            return
         if target is None:
             await self._complete_frame(state, frame, task)
             return

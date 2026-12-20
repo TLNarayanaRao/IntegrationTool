@@ -14,7 +14,7 @@ The standard Cloud package includes templates for self-managed Kubernetes. For C
 ## 1. Export the application in Studio
 
 1. Open your project and select **Validate Project**. Fix errors and test with the intended environment.
-2. Open **Package** and select the Starter Tasks and environment profiles. Download the standard `.mpkg` to run the saved flow with the MINA engine in the runtime image. The Engine Python export produces `.pympkg` files.
+2. Open **Package** and select the Starter Tasks and environment profiles. Download the standard `.mpkg` to run the saved flow with the MINA engine in the runtime image. The Engine Python export produces `.pympkg` files with a `README.md` and a pip `requirements.txt` at the root, so a Python image can run `pip install -r requirements.txt` directly.
 3. For HTTP or REST, configure the packaged listener to bind to `0.0.0.0`. Pick one port for the first smoke test and record the method and URI path. For event-driven flows, record the test destination and configure that environment's connector properties.
 4. Move passwords into typed environment properties or supported shared-connection secret fields. Check `manifest.json` inside the archive for `secretKeys` or `secretKeysByEnvironment`.
 

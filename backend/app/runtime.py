@@ -725,6 +725,16 @@ class WorkflowRuntime(DataFormats):
                         except Exception:
                             logging.getLogger(__name__).exception('Cancelled JDBC transaction cleanup failed')
                         raise
+                    except MinaFault:
+                        raise
+                    except Exception as exc:
+                        # A driver error class name (IntegrityError, OperationalError)
+                        # is not a JDBC fault a Catch or group handler is offered.
+                        if getattr(exc, 'fault_type', None):
+                            raise
+                        step = 'commit' if success else 'rollback'
+                        raise MinaFault(f'{plan["group"].name}: JDBC transaction {step} failed: {self.error_text(exc)}',
+                                        fault_type='JDBCTransactionException', details={'phase': step}) from exc
                 elif worker is not None:
                     worker.shutdown(wait=False)
         finally:
@@ -1084,7 +1094,7 @@ class WorkflowRuntime(DataFormats):
             if owns_deliveries:
                 await self.release_delivery_scope(delivery_scope)
             # Record the configuration fault like any other job failure.
-            task_state['error'] = {'message': str(exc), 'activityId': ''}
+            task_state['error'] = {'message': str(exc), 'activityId': '', 'type': getattr(exc, 'fault_type', None) or exc.__class__.__name__}
             self.log(logs, 'ERROR', str(exc)); return finish('failed', {})
         incoming = {t.target for t in process.transitions}
         starts = [activity_by_id[entry_activity_id]] if entry_activity_id in activity_by_id else ([a for a in process.activities if a.type == 'start'] or [a for a in process.activities if a.id not in incoming and a.type != 'catch'])
@@ -1169,6 +1179,32 @@ class WorkflowRuntime(DataFormats):
             # The branch recorded its failure on the shared task state; the job
             # now continues in the Catch path.
             task_state.pop('error', None)
+            record_route(caught.id, 'catch')
+            return caught.id
+
+        async def route_boundary_fault(exc):
+            """Route a fault raised after an activity completed like an activity fault.
+
+            Choosing the next transition (a condition that fails) and leaving a
+            group (a JDBC commit, a While/Repeat condition, an iteration limit)
+            happen after the activity succeeded, so its error transition does not
+            apply; the enclosing group handlers, then the task Catch, do. Debug
+            (``DebugManager._follow_success``) routes these faults the same way.
+            """
+            fault = self.fault_payload(exc, current.id)
+            self.log(logs, 'ERROR', f'Transition failed: {process.name} / {current.name}: {self.error_text(exc)}',
+                     kind='transition', taskId=process.id, runtimeActivityId=current.id, activityName=current.name,
+                     faultType=fault['type'])
+            self.record_execution_fault(context, fault)
+            retry_target = await self.recover_group_fault(context, group_plans, fault)
+            if retry_target:
+                record_route(retry_target, 'group recovery')
+                return retry_target
+            caught = None if defer_process_catch else self.route_catch(process.activities, context, fault)
+            if not caught:
+                if branch_output is not None:
+                    branch_output['fault'] = fault
+                return None
             record_route(caught.id, 'catch')
             return caught.id
 
@@ -1268,11 +1304,17 @@ class WorkflowRuntime(DataFormats):
                         record_route(caught.id, 'catch')
                         current = caught
                         continue
-                else:
-                    chosen_edges = self.select_group_transitions(self.eligible_success_transitions(outgoing, context), context, group_plans)
                 if error:
                     chosen_edges = [chosen] if chosen else []
-                target_id = await self.leave_group_for_transitions(current.id, chosen_edges, context, group_plans, success=not error)
+                    target_id = await self.leave_group_for_transitions(current.id, chosen_edges, context, group_plans, success=False)
+                else:
+                    try:
+                        chosen_edges = self.select_group_transitions(self.eligible_success_transitions(outgoing, context), context, group_plans)
+                        target_id = await self.leave_group_for_transitions(current.id, chosen_edges, context, group_plans)
+                    except Exception as boundary_fault:
+                        handler = await route_boundary_fault(boundary_fault)
+                        if handler is None: raise
+                        current = activity_by_id[handler]; continue
                 if target_id is None:
                     if context.get('groupStack'): raise RuntimeErrorWithLogs(f'{current.name} has no matching outgoing transition')
                     break
@@ -1342,7 +1384,11 @@ class WorkflowRuntime(DataFormats):
                 status = getattr(exc, 'status', None)
                 if isinstance(status, int) and 400 <= status <= 599:
                     execution_capture['httpStatus'] = status
-            task_state['error'] = {'message': self.error_text(exc), 'activityId': current.id}
+            escaped = getattr(exc, 'fault', None) if isinstance(exc, ParallelBranchFault) else None
+            escaped = escaped if isinstance(escaped, dict) else {}
+            task_state['error'] = {'message': self.error_text(exc), 'activityId': current.id,
+                                   'type': str(escaped.get('type') or getattr(exc, 'fault_type', None) or exc.__class__.__name__),
+                                   'code': str(escaped.get('code') or getattr(exc, 'code', '') or '')}
             return finish('failed', {})
         finally:
             if owns_deliveries and delivery_scope:
@@ -1874,6 +1920,17 @@ class WorkflowRuntime(DataFormats):
                 from .security_activities import execute
                 # The saved config proves keys are property-bound, not inline or recorded inputs.
                 return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']), activity.config)
+            if operation in {'webhook_verify', 'webhook_sign', 'hash_payload', 'schedule_window', 'render_template',
+                             'json_patch', 'query_records'}:
+                from .integration_toolkit import execute
+                # The saved config proves webhook secrets are property-bound, not inline or recorded inputs.
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']), activity.config)
+            if operation == 'odata_query':
+                from .odata_connector import execute
+                shared = (ctx.get('resources') or {}).get(cfg.get('resourceId')) if cfg.get('resourceId') else None
+                cfg['_httpScope'] = getattr(ctx.get('project'), 'id', None) or str(id(self))
+                return await asyncio.to_thread(execute, operation, cfg, shared.type if shared else None,
+                                               self.resolve(shared.config, ctx) if shared else None)
             if operation in {'data_mask', 'validate_document'}:
                 from .data_quality import execute
                 return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']),

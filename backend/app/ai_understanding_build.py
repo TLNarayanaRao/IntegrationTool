@@ -32,6 +32,8 @@ FETCHERS = {
     'kafka': 'Kafka Get Messages', 'amqp': 'AMQP Get Message', 'jms': 'Get JMS Queue Message', 'sse': 'Read Server-Sent Events',
     'websocket': 'WebSocket Exchange', 'as2': 'AS2 Receive',
 }
+# "List the objects in the S3 bucket …": enumerate the location instead of reading one item.
+LISTERS = {'s3': 'S3 List Objects', 'sftp': 'SFTP Directory', 'ftp': 'FTP Directory', 'file': 'List Files'}
 PUBLISHERS = {
     'kafka': 'Kafka', 'pubsub': 'Pub/Sub', 'ems': 'EMS Queue Sender', 'jms': 'JMS Send Message', 'amqp': 'AMQP Send Message',
     'sqs': 'SQS Send Message', 's3': 'S3 Write Object', 'sftp': 'SFTP Put', 'ftp': 'FTP Put', 'file': 'Write File',
@@ -47,13 +49,17 @@ OPERATION_LABELS = {
     'cache': 'Cache Put', 'rate_limit': 'Rate Limit', 'claim_check': 'Claim Check Store', 'resequence': 'Resequence Messages',
     'join': 'Join Records', 'edi_parse': 'Parse and Validate EDI', 'edi_render': 'Render EDI', 'edi_ack': 'Create EDI Acknowledgement',
     'cloudevent': 'Create CloudEvent', 'watermark': 'Read Watermark',
+    'webhook_verify': 'Verify Webhook Signature', 'webhook_sign': 'Sign Webhook', 'hash': 'Hash Payload',
+    'schedule_window': 'Check Schedule Window', 'template': 'Render Template', 'json_patch': 'JSON Patch',
+    'odata': 'OData Query',
 }
 # Operations that act on the received document come before business rules;
 # the rest run after the rules, before publication.
-EARLY_OPERATIONS = ('decompress', 'unzip', 'decrypt', 'verify_signature', 'jwt_verify', 'edi_parse', 'validate_document', 'deduplicate',
-                    'resequence', 'split', 'claim_check', 'watermark')
+EARLY_OPERATIONS = ('webhook_verify', 'schedule_window', 'decompress', 'unzip', 'decrypt', 'verify_signature', 'jwt_verify',
+                    'edi_parse', 'validate_document', 'deduplicate', 'resequence', 'split', 'claim_check', 'watermark')
 UNDECLARED_TARGETS = {'GraphQL Invoke', 'Write Excel Workbook'}
 BROKER_TARGETS = {'kafka': 'Kafka topic', 'pubsub': 'Pub/Sub topic', 'ems': 'EMS queue', 'jms': 'JMS queue', 'amqp': 'AMQP queue'}
+FIRST_RUN = '2026-01-01T00:00:00Z'
 TRANSIENT_FAULTS = ['timeouts', 'connection errors', '429', '500', '502', '503', '504']
 
 
@@ -154,6 +160,14 @@ def retry_sentence(retry: dict | None) -> str:
     return sentence + '.'
 
 
+def _property_base(system: str) -> str:
+    """Property prefix for a system's URL: its name's first word, unless that is only the vendor ("Apache Cassandra")."""
+    first = re.sub(r'[^A-Za-z0-9]', '', NAMES.get(system, system).split()[0]).lower()
+    if first in ('apache', 'azure', 'amazon', 'aws', 'google', 'microsoft', 'ms', 'sap'):
+        return re.sub(r'[^A-Za-z0-9]', '', system).lower()
+    return first
+
+
 def _detail(endpoint: dict, *keys) -> str:
     details = endpoint.get('details') or {}
     return next((str(details[key]) for key in keys if details.get(key)), '')
@@ -247,6 +261,8 @@ def render(understanding: dict) -> dict:
             starter_label = 'S3 Event Receiver'
         else:
             fetch = 'REST API Invoke' if vendor or system in ('gcs', 'azure_blob', 'sns', 'eventhubs', 'kinesis') else FETCHERS.get(system)
+            if str((primary.get('details') or {}).get('action') or '').lower() == 'list':
+                fetch = LISTERS.get(system, fetch)
             if trigger.get('type') in ('schedule', 'file'):
                 starter_label = 'Scheduler'
             elif fetch and trigger.get('type') == 'event' and not (system in STARTERS and not inbound):
@@ -284,7 +300,11 @@ def render(understanding: dict) -> dict:
             if trigger.get('cron'):
                 lines.append(f'Cron: "{trigger["cron"]}".')
             elif trigger.get('intervalSeconds'):
-                lines.append(f'Run every {int(trigger["intervalSeconds"])} seconds.')
+                seconds = int(trigger['intervalSeconds'])
+                # A repeating Scheduler needs a first run; one in the past fires when the deployment starts.
+                lines.append(f'First run: "{FIRST_RUN}".')
+                lines.append(f'Run every {seconds} seconds.')
+                notes.append(f'The Scheduler fires when the deployment starts and then every {seconds} seconds.')
             elif trigger.get('type') == 'file':
                 lines.append('Cron: "* * * * *".')
                 notes.append(f'{NAMES[system]} has no arrival listener in MINA; the Scheduler polls it every minute.')
@@ -292,8 +312,10 @@ def render(understanding: dict) -> dict:
             lookup = (system, details)
         elif fetch:
             lines.append(f'Then use {fetch}.')
-            if details.get('path') and fetch in ('Read File', 'SFTP Get', 'FTP Get'):
+            if details.get('path') and fetch in ('Read File', 'SFTP Get', 'FTP Get', 'List Files'):
                 lines.append(f'Source path: "{details["path"]}".')
+            if details.get('bucket') and fetch in ('S3 Read Object', 'S3 List Objects'):
+                lines.append(f'Source bucket: "{details["bucket"]}".')
     formats = u.get('formats') or []
     parsed = False
     if primary and starter_label and starter_label not in ('Scheduler',) and not fetch:
@@ -333,7 +355,7 @@ def render(understanding: dict) -> dict:
     if lookup:
         # The lookup URL is an environment property: AI Build never invents endpoints.
         system, details = lookup
-        prop = re.sub(r'[^A-Za-z0-9]', '', NAMES.get(system, system).split()[0]).lower() + 'Url'
+        prop = _property_base(system) + 'Url'
         url = details.get('url') or '${properties.' + prop + '}'
         if operations and fetch == 'REST API Invoke':
             notes.append('Add ' + ', '.join(OPERATION_LABELS[op] for op in operations if op in OPERATION_LABELS) +
@@ -399,9 +421,11 @@ def render(understanding: dict) -> dict:
                 lines.append(f'Target queue: "{details["queue"]}".')
             if system == 's3' and details.get('bucket'):
                 lines.append(f'Target bucket: "{details["bucket"]}".')
+            if system in ('file', 'sftp', 'ftp') and details.get('path'):
+                lines.append(f'Target path: "{details["path"]}".')
             if label == 'REST API Invoke' and (details.get('url') or lookup):
                 # With a lookup in the flow the delivery call needs its own URL so it stays in Publication.
-                prop = re.sub(r'[^A-Za-z0-9]', '', NAMES.get(system, system).split()[0]).lower() + 'TargetUrl'
+                prop = _property_base(system) + 'TargetUrl'
                 lines.append(f'Target URL: "{details.get("url") or "${properties." + prop + "}"}".')
                 if not details.get('url'):
                     notes.append(f'Set the {prop} property to the {NAMES.get(system, system)} endpoint that receives the data.')

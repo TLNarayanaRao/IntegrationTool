@@ -26,6 +26,7 @@ from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 from ..app.worker_process import process_usage, psutil
+from ..app.job_runner import stop_running_jobs
 from ..app.worker_shutdown import GRACE_VARIABLE, WorkerStop, shutdown_grace, stop_workers
 
 LOG = logging.getLogger('mina.agent')
@@ -120,6 +121,14 @@ class PythonAgent:
         self.ops = AgentRuntimeOps(self)
 
     async def close(self):
+        # Running replay jobs would keep the agent alive (asyncio.to_thread)
+        # until they end, then be orphaned when the agent is killed: stop their
+        # process trees and let the jobs report UNKNOWN before the client closes.
+        ops = getattr(self, 'ops', None)
+        if ops is not None and ops.running:
+            await asyncio.to_thread(stop_running_jobs)
+            try: await ops.drain(10.0)
+            except Exception: LOG.warning('Could not report jobs stopped by the agent shutdown')
         await self.client.aclose()
         self._stop_all()
 
@@ -345,7 +354,9 @@ class PythonAgent:
             if not path.is_file(): continue
             with path.open('rb') as stream:
                 stream.seek(max(0, path.stat().st_size - 65536))
-                lines = stream.read().decode('utf-8', errors='replace').splitlines()[-200:]
+                text = stream.read().decode('utf-8', errors='replace')
+            # "\n" only: splitlines() also splits on U+2028/U+0085 inside logged values.
+            lines = [line.removesuffix('\r') for line in text.removesuffix('\n').split('\n')][-200:] if text else []
             output.append({'instanceId': f'{deployment_id[:8]}-{index}', 'lines': lines})
         return output
 
@@ -802,8 +813,20 @@ async def _main():
     finally: await agent.close()
 
 
+class IsoTimeFormatter(logging.Formatter):
+    """ISO 8601 timestamps with the UTC offset, so agent records from machines in
+    different time zones can be ordered against Control Plane and worker logs."""
+    def formatTime(self, record, datefmt=None):
+        from datetime import datetime
+        return datetime.fromtimestamp(record.created).astimezone().isoformat(timespec='milliseconds')
+
+
 def main() -> int:
-    logging.basicConfig(level=env_value('MINA_AGENT_LOG_LEVEL', 'INFO'), format='%(asctime)s %(levelname)s %(message)s')
+    handler = logging.StreamHandler()
+    handler.setFormatter(IsoTimeFormatter('%(asctime)s %(levelname)s %(message)s'))
+    # Accept "info" as well as "INFO"; an unknown name used to stop the agent at start.
+    level = logging.getLevelName(str(env_value('MINA_AGENT_LOG_LEVEL', 'INFO') or 'INFO').strip().upper())
+    logging.basicConfig(level=level if isinstance(level, int) else logging.INFO, handlers=[handler])
     try: asyncio.run(_main())
     except KeyboardInterrupt: return 0
     return 0

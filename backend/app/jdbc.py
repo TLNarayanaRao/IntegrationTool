@@ -647,6 +647,10 @@ def _connect_native(config: dict):
             return snowflake_connect(config)
     except ImportError as exc:
         raise JdbcAdapterError(f"The optional Python adapter for {driver} is not installed", "JDBCConnectionNotFoundException") from exc
+    except JdbcAdapterError:
+        # Keep the specific fault (for example JDBCConnectionException for a
+        # MySQL TLS requirement) so a Catch offered by Build Catch can match it.
+        raise
     except Exception as exc:
         raise JdbcAdapterError(f"Unable to connect using {driver}: {exc}", "JDBCConnectionNotFoundException") from exc
     raise JdbcAdapterError(f"Unsupported JDBC driver {driver}", "JDBCConnectionNotFoundException")
@@ -937,6 +941,7 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
     sqlite_deadline = None
     sqlite_expired = False
     native_timeout = None
+    mysql_timed = False
     try:
         cursor = connection.cursor()
         timeout = int(config.get("timeout") or 0)
@@ -958,6 +963,13 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
         if timeout>0 and driver in ('sqlserver','mssql'):
             native_timeout=('timeout',connection.timeout)
             connection.timeout=timeout
+        if timeout>0 and driver in ('mysql','mariadb') and hasattr(connection,'_read_timeout'):
+            # PyMySQL has no statement timeout; it re-applies _read_timeout to the
+            # socket before every server reply, so the activity Timeout bounds the
+            # wait for this statement (the connection is closed when it expires).
+            native_timeout=('_read_timeout',connection._read_timeout)
+            connection._read_timeout=timeout
+            mysql_timed=True
         if driver in _POSTGRES and timeout > 0:
             if not manage_transaction:
                 cursor.execute("SHOW statement_timeout")
@@ -1093,6 +1105,9 @@ def _execute(connection_config: dict, config: dict, connection=None, manage_tran
             raise
         if sqlite_expired:
             raise JdbcAdapterError('SQLite statement exceeded the configured timeout', 'ActivityTimedOutException') from exc
+        if mysql_timed and (isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError)
+                            or isinstance(exc.__cause__, TimeoutError)):
+            raise JdbcAdapterError(f'{driver} statement exceeded the configured timeout of {timeout} s', 'ActivityTimedOutException') from exc
         raise JdbcAdapterError(str(exc), "JDBCSQLException") from exc
     finally:
         try:

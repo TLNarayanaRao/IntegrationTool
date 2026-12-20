@@ -43,7 +43,74 @@ class DesktopAccess:
                 scope = {**scope, 'headers': [(key, value) for key, value in scope['headers'] if key != self.header]}
         await self.app(scope, receive, send)
 
-def watch_parent_lifeline(server, stream, *, grace_seconds=5.0, force_exit=os._exit, sleep=None):
+def _child_pids(parent_pid):
+    """{pid: parent pid} of every process, without psutil (not bundled)."""
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+
+        class Entry(ctypes.Structure):
+            _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('th32ProcessID', wintypes.DWORD),
+                        ('th32DefaultHeapID', ctypes.c_size_t), ('th32ModuleID', wintypes.DWORD),
+                        ('cntThreads', wintypes.DWORD), ('th32ParentProcessID', wintypes.DWORD),
+                        ('pcPriClassBase', ctypes.c_long), ('dwFlags', wintypes.DWORD), ('szExeFile', ctypes.c_wchar * 260)]
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if snapshot in (None, wintypes.HANDLE(-1).value):
+            return {}
+        parents = {}
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(Entry)
+            more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                parents[entry.th32ProcessID] = entry.th32ParentProcessID
+                more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+        return parents
+    import subprocess
+    listing = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=5, check=False).stdout.decode('ascii', 'replace')
+    parents = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():
+            parents[int(fields[0])] = int(fields[1])
+    return parents
+
+
+def kill_descendants(root=None):
+    """Kill every descendant of this runtime (JVM bridges, XSLT workers)."""
+    root = root or os.getpid()
+    parents = _child_pids(root)
+    descendants, frontier = [], [root]
+    while frontier:
+        current = frontier.pop()
+        for pid, parent in parents.items():
+            if parent == current and pid not in descendants and pid != root:
+                descendants.append(pid)
+                frontier.append(pid)
+    for pid in reversed(descendants):
+        try:
+            if os.name == 'nt':
+                import ctypes
+                kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+                kernel32.OpenProcess.restype = ctypes.c_void_p
+                handle = kernel32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+                if handle:
+                    try: kernel32.TerminateProcess(ctypes.c_void_p(handle), 1)
+                    finally: kernel32.CloseHandle(ctypes.c_void_p(handle))
+            else:
+                import signal
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return descendants
+
+
+def watch_parent_lifeline(server, stream, *, grace_seconds=5.0, force_exit=os._exit, sleep=None, kill_children=None):
     """Stop the runtime when the desktop shell closes its standard input.
 
     Studio keeps a pipe open to this process. A normal quit closes it, and so
@@ -64,6 +131,15 @@ def watch_parent_lifeline(server, stream, *, grace_seconds=5.0, force_exit=os._e
             pass
         server.should_exit = True
         (sleep or time.sleep)(grace_seconds)
+        # os._exit skips atexit and shutdown handlers: stop the JVM bridges,
+        # XSLT workers and other children first, or they outlive Studio.
+        # (Only with the real os._exit: a test's fake exit must not kill the test runner's children.)
+        killer = kill_children if kill_children is not None else (kill_descendants if force_exit is os._exit else None)
+        try:
+            if killer is not None:
+                killer()
+        except Exception:
+            pass
         force_exit(0)
 
     thread = threading.Thread(target=wait, name='mina-parent-lifeline', daemon=True)
@@ -78,7 +154,8 @@ if __name__ == '__main__':
         raise SystemExit('Dynamic desktop startup requires a per-launch token.')
     sidecar = DesktopAccess(app, token) if token else app
     config = uvicorn.Config(sidecar, host='127.0.0.1', port=port, proxy_headers=not token,
-                            log_level=os.environ.get('MINA_LOG_LEVEL', 'warning'), access_log=not token,
+                            # Uvicorn knows only lower-case names; "WARNING" stopped the runtime at start.
+                            log_level=(os.environ.get('MINA_LOG_LEVEL') or 'warning').strip().lower(), access_log=not token,
                             timeout_keep_alive=30 if token else 5)
     server = uvicorn.Server(config)
     lifeline = os.environ.pop('MINA_PARENT_LIFELINE', '') == 'stdin'
