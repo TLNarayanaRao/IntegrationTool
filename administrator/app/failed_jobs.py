@@ -33,7 +33,7 @@ from . import runtime_commands
 
 MAX_PER_DEPLOYMENT = 2000
 MAX_UPLOAD = 200
-MAX_INPUT_CHARS = 400_000  # 256 KiB of input, base64 or JSON text
+MAX_INPUT_CHARS = oc.MAX_JOB_INPUT_CHARS  # 256 KiB of input, base64 or JSON text
 MAX_BULK = 100
 STATUSES = {"NEW", "REPLAY_QUEUED", "REPLAYED", "REPLAY_FAILED", "DISCARDED", "RESOLVED"}
 OPEN = {"NEW", "REPLAY_FAILED"}
@@ -189,6 +189,9 @@ def on_command(command: dict[str, Any]) -> None:
         if job.get("pendingCommandId") == command["id"]:
             job.pop("pendingCommandId", None)
             job["status"] = status
+        elif ((command.get("result") or {}).get("lateResult") and job.get("status") == "REPLAY_FAILED"
+              and (job.get("replays") or [{}])[-1].get("commandId") == command["id"]):
+            job["status"] = status  # the agent's real outcome arrived after the lease ended (was UNKNOWN)
         save_jobs(command["deploymentId"], values)
 
 
@@ -206,10 +209,13 @@ def replay(payload: ReplayRequest, request: Request) -> dict[str, Any]:
     reason = oc.require_reason(payload.reason)
     if payload.useEditedInput and len(payload.jobIds) != 1:
         raise HTTPException(422, "An edited payload can be used when replaying a single job")
+    if payload.useEditedInput:
+        oc.require_input_size(payload.input)
     queued, skipped = [], []
     with oc.lock():
         values = jobs(item["id"])
-        for job in _select(values, payload.jobIds):
+        selected = _select(values, payload.jobIds)
+        for position, job in enumerate(selected):
             if job["status"] == "REPLAY_QUEUED":
                 skipped.append({"id": job["id"], "reason": "A replay of this job is already pending"})
                 continue
@@ -222,9 +228,16 @@ def replay(payload: ReplayRequest, request: Request) -> dict[str, Any]:
                 job_input, encoding, edited = oc.unseal(job["sealedInput"]), job.get("inputEncoding") or "json", False
             spec = {"taskId": job["taskId"], "entryActivityId": job.get("entryActivityId"), "mode": job.get("mode"),
                     "inputEncoding": encoding}
-            command = runtime_commands.enqueue(item, spec, job_input, identity=identity, reason=reason,
-                                               origin={"kind": "failed-job", "id": job["id"]},
-                                               expires_in=payload.expiresInSeconds, timeout=payload.timeoutSeconds)
+            try:
+                command = runtime_commands.enqueue(item, spec, job_input, identity=identity, reason=reason,
+                                                   origin={"kind": "failed-job", "id": job["id"]},
+                                                   expires_in=payload.expiresInSeconds, timeout=payload.timeoutSeconds)
+            except HTTPException as error:
+                if not queued:
+                    raise  # nothing changed yet: report the error as is
+                # Keep what was queued consistent (saved below) and report the rest as skipped.
+                skipped.extend({"id": value["id"], "reason": str(error.detail)} for value in selected[position:])
+                break
             job["status"], job["pendingCommandId"] = "REPLAY_QUEUED", command["id"]
             job.setdefault("replays", []).append({"commandId": command["id"], "requestedAt": command["createdAt"],
                                                   "requestedBy": pc.actor(identity)["name"], "reason": reason,

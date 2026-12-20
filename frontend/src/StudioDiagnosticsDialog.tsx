@@ -21,7 +21,7 @@ export default function StudioDiagnosticsDialog({ onClose }: { onClose: () => vo
     );
     return () => controller.abort();
   }, []);
-  return <ModalLayer className="modal-backdrop">
+  return <ModalLayer className="modal-backdrop" onEscape={onClose}>
     <section className="runtime-modal help-dialog" role="dialog" aria-modal="true" aria-labelledby="diagnostics-reporting-title">
       <header><b id="diagnostics-reporting-title">Diagnostic reporting</b><button type="button" onClick={onClose} aria-label="Close reporting status">×</button></header>
       <main>

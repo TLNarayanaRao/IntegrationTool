@@ -165,7 +165,7 @@ export default function IntegrationLibraries<P extends LibraryProject>({ project
     });
   }
 
-  return <ModalLayer><section className="integration-libraries" role="dialog" aria-modal="true" aria-labelledby="library-title">
+  return <ModalLayer onEscape={onClose}><section className="integration-libraries" role="dialog" aria-modal="true" aria-labelledby="library-title">
     <header><h2 id="library-title">Integration Libraries</h2><button autoFocus type="button" onClick={onClose} aria-label="Close Integration Libraries">×</button></header>
     <nav aria-label="Library actions">
       <button type="button" aria-pressed={mode === "install"} onClick={() => setMode("install")}>Use a library</button>

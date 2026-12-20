@@ -507,6 +507,33 @@ class WorkflowRuntime(DataFormats):
                 plans[group.id].update(routes=routes, continuation=destinations.pop())
         return plans
 
+    def _group_number(self, group: GroupDefinition, label: str, raw, ctx: dict, default, *, integer: bool = True):
+        """A numeric group setting, or GROUP_VALIDATION naming the setting.
+
+        Blank values use the default. Text such as "3" is accepted; text that is
+        not a finite number fails as a typed group fault instead of ValueError."""
+        value = self.resolve(raw, ctx) if raw not in (None, '') else default
+        if value in (None, ''):
+            value = default
+        try:
+            if isinstance(value, bool):
+                raise ValueError(value)
+            if integer:
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    number = float(str(value).strip())
+                    if not math.isfinite(number) or number != int(number):
+                        raise ValueError(value) from None
+                    return int(number)
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError(value)
+            return number
+        except (TypeError, ValueError, OverflowError) as exc:
+            kind = 'a whole number' if integer else 'a finite number'
+            raise MinaFault(f'{group.name}: {label} must be {kind}; got {value!r}', fault_type='GROUP_VALIDATION') from exc
+
     @staticmethod
     def _group_ancestors(group: GroupDefinition, plans: dict[str, dict]) -> list[str]:
         result, current = [], group
@@ -561,7 +588,7 @@ class WorkflowRuntime(DataFormats):
         elif kind in ('for_each', 'iterate'):
             source_value = cfg.get('collection', cfg.get('source'))
             if kind == 'for_each' and source_value in (None, ''):
-                start, end, increment = (int(self.resolve(1 if cfg.get(key) is None else cfg[key], ctx)) for key in ('start', 'end', 'increment'))
+                start, end, increment = (self._group_number(group, key, cfg.get(key), ctx, 1) for key in ('start', 'end', 'increment'))
                 if increment == 0: raise MinaFault(f'{group.name} increment cannot be zero', fault_type='GROUP_VALIDATION')
                 source = range(start, end + (1 if increment > 0 else -1), increment)
             else:
@@ -587,13 +614,13 @@ class WorkflowRuntime(DataFormats):
                 else:
                     ctx['vars'][accumulator] = state['accumulatedOutput']
         elif kind == 'repeat':
-            state['count'] = max(0, int(self.resolve(cfg.get('count', cfg.get('iterations', 1)), ctx) or 0)); should_run = True if cfg.get('condition') else state['count'] > 0
+            state['count'] = max(0, self._group_number(group, 'count', cfg.get('count', cfg.get('iterations', 1)), ctx, 0)); should_run = True if cfg.get('condition') else state['count'] > 0
             self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), 1)
             self._set_group_variable(state, ctx, 'currentIndex', 1)
         elif kind == 'repeat_on_error':
             if cfg.get('resetOnRetry') is True:
                 state['retryInput'], state['retryVars'] = copy.deepcopy((ctx['last'], ctx['vars']))
-            state['retriesRemaining'] = max(0, int(self.resolve(cfg.get('retryCount', cfg.get('retries', 3)), ctx) or 0))
+            state['retriesRemaining'] = max(0, self._group_number(group, 'retry count', cfg.get('retryCount', cfg.get('retries', 3)), ctx, 0))
             self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), 1)
             self._set_group_variable(state, ctx, 'currentIndex', 1)
         elif kind == 'critical_section':
@@ -757,8 +784,8 @@ class WorkflowRuntime(DataFormats):
         snapshot['_shadowedTaskVariables'] = shadowed_task_variables(ctx)
         resources, properties, project = ctx['resources'], ctx['properties'], ctx.get('project')
         logs = None if kind == 'async' else ctx['logs']
-        timeout = float(self.resolve(cfg.get('routeTimeoutSeconds', 0), ctx))
-        if not math.isfinite(timeout) or timeout < 0:
+        timeout = self._group_number(group, 'route timeout', cfg.get('routeTimeoutSeconds', 0), ctx, 0, integer=False)
+        if timeout < 0:
             raise MinaFault(f'{group.name}: route timeout must be finite and nonnegative', fault_type='GROUP_VALIDATION')
 
         async def run_route(entry, body, payload, index, item=False):
@@ -793,7 +820,7 @@ class WorkflowRuntime(DataFormats):
             fault = result.task_outputs.get(process.id, {}).get('error') or {'message': 'Route failed'}
             return {'route': index + 1, 'error': fault}, result
 
-        concurrency = int(self.resolve(cfg.get('maxConcurrency', 4), ctx))
+        concurrency = self._group_number(group, 'maximum concurrency', cfg.get('maxConcurrency', 4), ctx, 4)
         if not 1 <= concurrency <= 64:
             raise MinaFault(f'{group.name}: maximum concurrency must be between 1 and 64', fault_type='GROUP_VALIDATION')
         if kind == 'async':
@@ -822,8 +849,9 @@ class WorkflowRuntime(DataFormats):
 
         if kind == 'parallel_for_each':
             source = self.resolve(cfg.get('collection', cfg.get('source')), ctx)
-            items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx))
-            limit = int(self.resolve(cfg.get('maxIterations', 10000), ctx))
+            try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx))
+            except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
+            limit = self._group_number(group, 'maximum iterations', cfg.get('maxIterations', 10000), ctx, 10000)
             if limit < 1 or len(items) > limit:
                 raise MinaFault(f'{group.name} exceeded its iteration limit', fault_type='GROUP_ITERATION_LIMIT')
             entry, body = route_processes[0]
@@ -905,7 +933,7 @@ class WorkflowRuntime(DataFormats):
                     if group.type in ('for_each', 'iterate', 'repeat'):
                         self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), state['iteration'] + 1)
                         self._set_group_variable(state, ctx, 'currentIndex', state['iteration'] + 1)
-                    maximum = max(1, int(self.resolve(cfg.get('maxIterations', 10000), ctx) or 10000))
+                    maximum = max(1, self._group_number(group, 'maximum iterations', cfg.get('maxIterations', 10000), ctx, 10000) or 10000)
                     if state['iteration'] >= maximum: raise MinaFault(f'{group.name} exceeded maxIterations={maximum}', fault_type='GROUP_ITERATION_LIMIT')
                     for activity in plan['members']:
                         self.forget_activity_output(activity, ctx)
@@ -952,7 +980,10 @@ class WorkflowRuntime(DataFormats):
         self._publish_group_context(state, group, ctx)
         for activity_id in plan['members']:
             self.forget_activity_output(activity_id, ctx)
-        delay = float(self.resolve(state['config'].get('retryIntervalSeconds', state['config'].get('retryDelaySeconds', 0)), ctx) or 0)
+        delay = self._group_number(plan['group'], 'retry interval', state['config'].get('retryIntervalSeconds', state['config'].get('retryDelaySeconds', 0)),
+                                   ctx, 0, integer=False)
+        if delay < 0:
+            raise MinaFault(f'{plan["group"].name}: retry interval cannot be negative', fault_type='GROUP_VALIDATION')
         self.log(ctx['logs'], 'WARN', f'Group retry: {group.name}; {state["retriesRemaining"]} retries remain', kind='group', groupId=state['id'], iteration=state['iteration'])
         if delay: await asyncio.sleep(delay)
         return plan['entry']
@@ -1938,17 +1969,16 @@ class WorkflowRuntime(DataFormats):
                 except (ValueError, LookupError, TypeError, OverflowError) as exc:
                     raise MinaFault(str(exc), fault_type='InvalidInputException') from exc
                 try:
-                    process = await asyncio.create_subprocess_exec(*arguments, cwd=cfg.get('workingDirectory') or None, env=process_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    # Own process group on POSIX so a timeout can stop the whole tree.
+                    process = await asyncio.create_subprocess_exec(*arguments, cwd=cfg.get('workingDirectory') or None, env=process_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                                   **({} if os.name == 'nt' else {'start_new_session': True}))
                 except (OSError, ValueError) as exc:
                     raise MinaFault(str(exc), fault_type='CommandExecutionError') from exc
                 try:
                     stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout=timeout)
                 except (asyncio.CancelledError, asyncio.TimeoutError) as exc:
                     if process.returncode is None:
-                        try:
-                            process.kill()
-                        except ProcessLookupError:
-                            pass
+                        await self._kill_process_tree(process)
                     await process.wait()
                     if isinstance(exc, asyncio.CancelledError):
                         raise
@@ -2349,6 +2379,34 @@ class WorkflowRuntime(DataFormats):
         if activity.type == 'java': return await self.java_worker(cfg, ctx['last'])
         if activity.type == 'python': return await self.python_worker(cfg, ctx['last'])
         raise RuntimeError(f'Unsupported activity type {activity.type}')
+
+    @staticmethod
+    async def _kill_process_tree(process):
+        """Stop an External Command and every process it started.
+
+        Killing only the direct child leaves grandchildren (for example the
+        program a cmd.exe or shell wrapper started) running after a timeout or
+        Stop, holding the output pipes open."""
+        if os.name == 'nt':
+            taskkill = os.path.join(os.environ.get('SystemRoot') or r'C:\Windows', 'System32', 'taskkill.exe')
+            try:
+                killer = await asyncio.create_subprocess_exec(taskkill, '/F', '/T', '/PID', str(process.pid),
+                                                              stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                                                              stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(asyncio.shield(killer.wait()), timeout=10)
+            except (OSError, ValueError, asyncio.TimeoutError):
+                logging.getLogger(__name__).warning('Could not stop the process tree of External Command %s', process.pid)
+        else:
+            import signal
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
 
     def _jms_reply_handle(self, technology, resource, cfg, ctx):
         # Only a delivery owned by this job (including synchronous child tasks)

@@ -197,10 +197,10 @@ body[data-theme="contrast"]{--shell:#000;--panel:#050505;--panel2:#090909;--surf
 }
 
 
-@media (max-width: 680px) {
-  .app .menu-bar { overflow-x: auto; overflow-y: hidden; }
-  .app .menu-bar > :not(.menu-spacer) { flex-shrink: 0; }
-}
+/* Narrow windows and larger screen fonts: scroll the menu bar instead of clipping
+   Screen font and Theme off the edge. Menus are portalled, so nothing is clipped. */
+.app .menu-bar { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.app .menu-bar > :not(.menu-spacer) { flex-shrink: 0; }
 
 @media (max-width: 720px) {
   .schema-studio:has(> header > .editor-navigation) {

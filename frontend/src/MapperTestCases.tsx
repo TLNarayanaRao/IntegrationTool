@@ -116,7 +116,7 @@ export default function MapperTestCases({ scope, sample, expected, execute, onCl
       }
     } finally { if (request.current === controller) { request.current = null; setBusy(false); } }
   };
-  return <ModalLayer><div className="runtime-modal workspace-modal mapping-test-cases" role="dialog" aria-modal="true" aria-label="Mapping test cases">
+  return <ModalLayer onEscape={onClose}><div className="runtime-modal workspace-modal mapping-test-cases" role="dialog" aria-modal="true" aria-label="Mapping test cases">
     <header><b>Mapping test cases</b><button type="button" onClick={onClose} aria-label="Close mapping test cases">×</button></header>
     <main>
       <p>Use synthetic samples. Cases are saved locally for this activity.</p>

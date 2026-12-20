@@ -17,7 +17,13 @@ Delivery semantics:
   a re-sent finished command only re-posts its stored result.
 * **Lease.** A delivered command without a result after its lease
   (timeout + 2 minutes) becomes ``UNKNOWN``: the job may or may not have run,
-  so it is never re-run automatically.
+  so it is never re-run automatically. While the agent keeps polling (and is
+  sent the command again) the lease is renewed: the agent runs at most a few
+  jobs at a time, so a delivered command can wait there before it starts.
+  Renewal is capped (``MAX_DELIVERY_BATCH`` timeouts after delivery). A real
+  result that arrives after the lease ended still replaces ``UNKNOWN``.
+* **Undeployed.** Queued commands of a deployment that was undeployed are
+  cancelled instead of delivered.
 
 Command inputs (job payloads) are encrypted at rest with the Control Plane
 key and only sent to the owning agent.
@@ -125,8 +131,13 @@ def finish(command_id: str, status: str, result: dict[str, Any], *, plane_id: st
         command = next((value for value in values if value.get("id") == command_id), None)
         if command is None or (plane_id is not None and command.get("dataPlaneId") != plane_id):
             raise HTTPException(404, "Command not found")
-        if command["status"] in FINAL:
+        late = (command["status"] == "UNKNOWN" and command.get("leaseExpired") and plane_id is not None
+                and status in {"SUCCEEDED", "FAILED"})
+        if command["status"] in FINAL and not late:
             return public(command)
+        if late:  # the agent was cut off longer than the lease; its real outcome wins
+            command.pop("leaseExpired", None)
+            result = {**result, "lateResult": True}
         command.update(status=status, completedAt=pc.utcnow().isoformat(), result=result)
         command.pop("sealedInput", None)  # the job input is not kept after the command finished
         oc.save(COMMANDS_FILE, values)
@@ -146,7 +157,7 @@ def expire() -> int:
                     "message": "The data plane agent did not collect the command before it expired "
                                "(agent offline, or an agent version without runtime operations)."})
             elif command["status"] == "DELIVERED" and (pc.parse_time(command.get("leaseUntil")) or now) <= now:
-                command.update(status="UNKNOWN", completedAt=now.isoformat(), result={
+                command.update(status="UNKNOWN", completedAt=now.isoformat(), leaseExpired=True, result={
                     "message": "No result was reported before the lease ended; the job may or may not have run. "
                                "It is not re-run automatically."})
             else:
@@ -164,25 +175,56 @@ def deliver(plane_id: str) -> list[dict[str, Any]]:
     """Commands for an agent: newly queued ones become DELIVERED; delivered ones are re-sent until a result arrives."""
     expire()
     now = pc.utcnow()
-    output = []
+    output, cancelled = [], []
     with oc.lock():
         values = commands()
         changed = False
+        active = None
         for command in values:
             if command.get("dataPlaneId") != plane_id or command["status"] not in {"QUEUED", "DELIVERED"}:
                 continue
             if len(output) >= MAX_DELIVERY_BATCH:
                 break
             if command["status"] == "QUEUED":
+                if active is None:
+                    active = {item["id"] for item in pc.deployments()}
+                if command["deploymentId"] not in active:  # undeployed (or removed) since it was queued
+                    command.update(status="CANCELLED", completedAt=now.isoformat(),
+                                   result={"message": "The deployment was undeployed before the agent collected the command"})
+                    command.pop("sealedInput", None)
+                    cancelled.append(command)
+                    changed = True
+                    continue
                 command.update(status="DELIVERED", deliveredAt=now.isoformat(), attempts=int(command.get("attempts") or 0) + 1,
                                leaseUntil=(now + timedelta(seconds=command["timeoutSeconds"] + LEASE_GRACE_SECONDS)).isoformat())
                 changed = True
+            else:
+                changed = _renew_lease(command, now) or changed
             output.append({"id": command["id"], "type": command["type"], "deploymentId": command["deploymentId"],
                            "timeoutSeconds": command["timeoutSeconds"],
                            "job": {**command["spec"], "input": oc.unseal(command.get("sealedInput"))}})
         if changed:
             oc.save(COMMANDS_FILE, values)
+    for command in cancelled:
+        _notify(command)
     return output
+
+
+def _renew_lease(command: dict[str, Any], now) -> bool:
+    """Keep the lease of a re-sent command alive while its agent polls (bounded).
+
+    Written only when less than half the grace period is left, so a polling
+    agent does not rewrite the command file on every poll."""
+    lease = pc.parse_time(command.get("leaseUntil"))
+    delivered = pc.parse_time(command.get("deliveredAt"))
+    if lease is None or delivered is None or (lease - now).total_seconds() > LEASE_GRACE_SECONDS / 2:
+        return False
+    cap = delivered + timedelta(seconds=int(command["timeoutSeconds"]) * MAX_DELIVERY_BATCH + LEASE_GRACE_SECONDS)
+    renewed = min(now + timedelta(seconds=LEASE_GRACE_SECONDS), cap)
+    if renewed <= lease:
+        return False
+    command["leaseUntil"] = renewed.isoformat()
+    return True
 
 
 def cancel(command_id: str, request: Request) -> dict[str, Any]:

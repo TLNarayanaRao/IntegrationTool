@@ -648,7 +648,7 @@ Type check, lint (0 errors) and the production build also pass.
 - Retained Debug memory levels off at about 10 MB for a 12,000-iteration loop.
 - Logs and trace stay within their limits.
 
-**Open:** `run_deployment.py`, the Studio-format worker that the Control Plane runs, still cancels immediately on SIGTERM. It does not yet drain running jobs the way the exported engine does.
+**Fixed in the final review (20 December):** `run_deployment.py`, the Studio-format worker that the Control Plane runs, now drains running jobs on SIGTERM / Ctrl+Break like the exported engine, and the Control Plane and both agents ask workers to drain before force-killing them.
 
 ### Control Plane audit (39 fixes)
 **Security:**
@@ -690,12 +690,9 @@ Alert evaluation now loads inventories once per pass instead of once per rule.
 
 **Test isolation:** the tests were writing a duplicate alert rule into the real `administrator/data/alerts.json` on every run. That is fixed; the 89 rules already written have not been deleted.
 
-**Still open:**
+**Still open** (three earlier items were closed in the final review, below):
 - `GET /api/deployments` takes about 200 ms at 3,000 deployments.
-- Every heartbeat rewrites `machines.json`.
-- The agent zip is rebuilt on every download.
-- The Linux agent does not restart crashed workers.
-- A FAILED state reported by an agent becomes the desired state.
+- A FAILED state reported by an agent becomes the desired state (product decision).
 
 ### New Control Plane features: Production → Runtime operations
 - **Failed jobs, replay and dead letters:**
@@ -802,6 +799,9 @@ New features:
   - sample tasks that need a real server are not run there; `test_new_activity_samples` runs them against fakes.
 
 ### Verification
+- **Full backend: 2,048 tests (27 skipped).** One failure: the DataCompose lookup-table speed-up added a `_lookupTables` key to the caller's process data.
+  - It now caches on a shallow copy.
+  - Reran `test_input_loop_tree` plus all `test_datacompose_*`, lookup, parity and isolation modules: 226 OK.
 - Administrator: 198 tests pass.
 - Administrator console: 39/39.
 - Scripts: 26 pass.
@@ -811,6 +811,59 @@ New features:
 - The production build passes, including its docs check.
 - The product naming check passes.
 - Python 3.11 compiles everything.
+
+## Final full-product review (20 December 2026)
+
+Six parallel reviews of the whole product. Every fix has a test; most were seen failing before the fix.
+
+### Runtime, connectors and activities
+- Group settings that are not numbers (`count`, `retryCount`, For Each start/end, `maxIterations`, `maxConcurrency`, timeouts, retry intervals) raised a raw `ValueError`; they now raise `GROUP_VALIDATION` naming the setting. Parallel For Each collection and batch-size errors are wrapped the same way.
+- GraphQL Invoke: a 4xx answer carrying a GraphQL `errors` body (Apollo and other spec-compliant servers) now raises `GRAPHQL_ERROR` with the server's messages and `details.statusCode`, instead of a bare `HTTP_CLIENT_ERROR`. 429, 5xx and non-GraphQL errors keep their `HTTP_*` faults.
+- External Command now stops the whole process tree on timeout or Stop, so child programs cannot keep running and holding pipes.
+- Data Mask: a cleared Redaction text or Token prefix uses the documented default instead of an empty string.
+- Validate Document: `maxErrors` 0 or a fraction is refused with `VALIDATION_CONFIGURATION` (it was silently 100 or truncated).
+
+### Studio API, security and desktop app
+- Header and listener-message quoting, Connection Test errors returned as `ok:false`, corrupt project descriptors recovered, project backups pruned to 10 (`MINA_PROJECT_BACKUP_LIMIT`), over-long identifiers refused with 400.
+- The packaged runtime now stops when the desktop app goes away (stdin lifeline), the app stops the runtime gracefully on quit, its log is bounded, and browser permission requests are denied.
+- Starting Debug again now stops the project's earlier, abandoned paused session, so paused sessions no longer pile up holding job context, transactions and unacknowledged deliveries.
+
+### Studio interface
+- About 15 dialogs now close on Escape (only the topmost layer; dialogs with unsaved work still don't). The Saved projects search box, the task canvas at 1024×600 and the screen-font control at 150% font all stay in view.
+
+### Run, Debug, exported engine and deployment
+- The deployment worker drains running jobs on shutdown, answers new HTTP requests with 503 + Retry-After while draining, and flushes responses.
+- Debug actions reject invalid paths strictly; exported-engine change detection also uses size and inode.
+
+### AI Build and DataCompose
+- **Delivery package leaked credentials:** secret-named string properties and literal secrets in settings and headers are now scrubbed before anything is zipped (nested `.mpkg` included).
+- A secret could reuse a plain-text property; it is now converted to a password property.
+- Everything sent to the AI model is redacted, including fenced samples, design context and Jira text.
+- `count()` of a single text occurrence returned its length; it now returns 1, matching XSLT.
+- The quality gate now checks enrichment clauses, so a build that drops a lookup is no longer "ready to deploy".
+
+### Control Plane and agents
+- Waiting commands keep their lease while the agent is polling; late agent results replace a lease-expired UNKNOWN; commands of undeployed deployments are cancelled; run-now honours its expiry; replay and run-now inputs are size-limited; a bulk replay that hits the queue limit stays consistent; delivery managers can't unlink runbook alert rules; three console display bugs.
+- Capacity report 134–159 ms → 47 ms; agent runtime-ops sync 196 → 10 ms at 200 deployments.
+- **Closed open items:** the Linux agent restarts crashed workers with back-off; the agent zip is cached (198 → 9 ms); `machines.json` is no longer rewritten on every heartbeat.
+- **Graceful stop:** the Control Plane and both agents ask workers to drain (Ctrl+Break through a console helper on Windows, SIGTERM to the process group on POSIX), wait the worker's grace period plus 5 s, then kill the whole tree. Workers stop in parallel: 8 workers drain in 1.3 s.
+
+### Test hygiene
+- Backend tests no longer write project logs into the real `backend/data/logs` (they had added about 290 MB); a guard module redirects them to a temporary folder.
+
+### Verification
+- Full backend: 2,103 tests (26 skipped). One failure: an LDAP sample test assumed an entry order that LDAP does not guarantee. The test now compares by id and passes under six hash seeds. The run added no files to the real `backend/data/logs`.
+- Administrator 229, console 42/42, scripts 35, frontend 437/437, Control Plane desktop 8/8.
+- Type check and lint (0 errors), production build with its docs check, product naming check and the Python 3.11 compile (464 files) all pass.
+
+### Still open after the final review
+- Faults raised while leaving a group or choosing a transition (JDBC transaction commit at group exit, While/Repeat condition errors, `GROUP_ITERATION_LIMIT`, transition condition errors) bypass Catch; fixing this needs a coordinated Run, Debug and export change.
+- JDBC: the activity timeout has no effect on MySQL/MariaDB; `JDBCConnectionException` offered by Build Catch never reaches a Catch.
+- Cron with both day-of-month and day-of-week restricted uses AND, while standard cron uses OR (product decision).
+- Normal `.mpkg` exports still keep values of secret-named string properties (the AI delivery package is safe).
+- AI language gaps: "write them as a CSV file to …", "read all rows from the Postgres table …", S3 listing and "enrich them by calling https://…" are not recognised yet; the quality gate marks these builds not ready.
+- Kubernetes pods use a 30 s termination grace, equal to the worker's default drain time.
+- `job_runner` timeouts kill only the direct child.
 
 ## Automated checks (original baseline, 18 December)
 

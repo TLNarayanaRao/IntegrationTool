@@ -4802,8 +4802,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
                 <LibraryBig/> Libraries <small>{project.libraries?.length || 0}</small>
               </button>
               {open.Libraries && <>
-                <button type="button" className="tree-row indent3" onClick={() => openLibraries("install")}>
-                  <Download/> Import Integration Library
+                <button type="button" className="tree-row indent3" title="Import Integration Library" onClick={() => openLibraries("install")}>
+                  <Download/><span className="explorer-item-name">Import Integration Library</span>
                 </button>
                 {project.libraries?.map(pin => (
                   <button type="button" key={pin.alias} className="tree-row indent3"
@@ -5273,7 +5273,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           title={executionPanelOpen ? "Drag to resize execution and logs" : "Drag up or down to resize configuration"}
           onPointerDown={(event) => {
             event.preventDefault();
-            configSplit.current = { y: event.clientY, height: configHeight };
+            // Start from the rendered height: short windows cap the panel below the saved height.
+            const rendered = event.currentTarget.nextElementSibling?.getBoundingClientRect().height;
+            configSplit.current = { y: event.clientY, height: rendered ? Math.round(rendered) : configHeight };
           }}
         ><span /></div>
         {executionPanelOpen ? executionConsole : <section className="config" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
@@ -7281,7 +7283,7 @@ function OpenProjectSourceDialog({ onClose, onFile, onFolder, title = "Open MINA
     ["folder", "Structured project folder", "Folder containing project.json and project content"],
   ];
   if (!exportMode) choices.splice(2, 0, ["bwp", "Legacy process file", "Import compatible activity bindings as DataCompose tasks"], ["legacy", "Legacy MINA packages", ".ifproject and .ifpackage remain importable"]);
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal" role="dialog" aria-modal="true" aria-labelledby="open-project-title">
+  return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal" role="dialog" aria-modal="true" aria-labelledby="open-project-title">
     <header><b id="open-project-title">{title}</b><button onClick={onClose} aria-label="Close">×</button></header>
     <main><p>Select the project format, then browse for the matching file or folder.</p><div className="open-project-source-options">{choices.map(([value, label, detail]) => <label key={value}><input type="radio" name={exportMode ? "export-source" : "project-source"} checked={source === value} onChange={() => setSource(value)}/><span><b>{label}</b><small>{detail}</small></span></label>)}</div></main>
     <footer><button onClick={onClose}>Cancel</button><button className="primary" onClick={() => source === "folder" ? onFolder() : onFile(source)}>{source === "folder" ? "Browse folder" : `${actionLabel} file`}</button></footer>
@@ -7587,7 +7589,7 @@ function focusStudioPanel(selector: string) {
   window.setTimeout(() => element.classList.remove("menu-focus-flash"), 700);
 }
 function HelpDialog({ mode, onClose }: any) {
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal help-dialog"><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span>{Object.entries(debugShortcuts).map(([key, command]) => <React.Fragment key={key}><kbd>{key}</kbd><span>{command.label} while paused</span></React.Fragment>)}<kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
+  return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal help-dialog" role="dialog" aria-modal="true" aria-label={mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}><header><b>{mode === "shortcuts" ? "Keyboard Shortcuts" : "About MINA"}</b><button type="button" aria-label="Close" onClick={onClose}>×</button></header><main>{mode === "shortcuts" ? <div className="shortcut-grid"><kbd>Ctrl+Shift+P</kbd><span>Search Studio commands</span><kbd>Ctrl+Shift+F</kbd><span>Search project objects</span><kbd>Ctrl+Z</kbd><span>Undo Studio change (100 levels)</span><kbd>Ctrl+Y</kbd><span>Redo Studio change</span><kbd>Ctrl+Shift+Z</kbd><span>Redo Studio change</span><kbd>Delete</kbd><span>Delete selected activity or transition</span><kbd>Ctrl+S</kbd><span>Save project</span><kbd>F5</kbd><span>Run active starter task</span><kbd>F6</kbd><span>Start debugging</span>{Object.entries(debugShortcuts).map(([key, command]) => <React.Fragment key={key}><kbd>{key}</kbd><span>{command.label} while paused</span></React.Fragment>)}<kbd>Right-click</kbd><span>Open context commands or activity search</span><kbd>Drag</kbd><span>Move activities on the canvas</span></div> : <AboutMina/>}</main><footer><button className="primary" onClick={onClose}>Close</button></footer></div></ModalLayer>;
 }
 function FileMenu({
   dismiss,
@@ -7949,7 +7951,7 @@ function ProjectWelcome({ createProject, buildProject, importProject, importFrom
       onImport={importProject}
       onTryTool={onTryTool}
     />}
-    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
+    {createOpen && <ModalLayer className="modal-backdrop home-create-backdrop" onEscape={() => setCreateOpen(false)} onMouseDown={(event) => event.target === event.currentTarget && setCreateOpen(false)}><form className="home-create-dialog" onSubmit={submitCreate}><header><span><IntegrationApplicationIcon/><b>Create MINA project</b></span><button type="button" aria-label="Close create project" onClick={() => setCreateOpen(false)}>×</button></header><main><div className="create-project-mark"><IntegrationApplicationIcon/><span><b>New application</b><small>A clean integration workspace with enterprise defaults</small></span></div><label>Application name<input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="Customer Order Integration" required/></label><section><b>Project Explorer will include</b><div><span><Network aria-hidden="true"/>Tasks</span><span><Boxes/>Resources</span><span><Package/>Packaging</span><span><CodeXml/>Schemas</span><span><PropertiesIcon aria-hidden="true"/>Properties</span></div></section></main><footer><button type="button" onClick={() => setCreateOpen(false)}>Cancel</button><button className="primary" type="submit" disabled={!name.trim()}><IntegrationApplicationIcon/> Create project</button></footer></form></ModalLayer>}
   </div>;
 }
 function Context({
@@ -8140,7 +8142,7 @@ function TaskDialog({ kind, packages, initialPackage, validateName, resources, s
     onCreate(studioObjectName(name), kind, event, taskPackage, config);
   };
   return (
-    <ModalLayer className="modal-backdrop">
+    <ModalLayer className="modal-backdrop" onEscape={onClose}>
       <div className={`runtime-modal ${needsEndpoint ? "endpoint-setup-dialog" : ""}`} role="dialog" aria-modal="true" aria-labelledby="create-task-title" inert={connectionOpen}>
         <header>
           <b id="create-task-title">Create {kind === "starter" ? "Starter Task" : "Sub Task"}</b>
@@ -9201,7 +9203,7 @@ function SavedProjects({ open, focusOpen, onClose }: {
     finally { if (!requests.signal.aborted) setBusy(false); }
   };
   const filtered = projects?.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
-  return <ModalLayer><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Saved projects">
+  return <ModalLayer onEscape={onClose}><div className="runtime-modal workspace-modal" role="dialog" aria-modal="true" aria-label="Saved projects">
     <header><b>Saved projects</b><button type="button" aria-label="Close saved projects" onClick={onClose}>×</button></header>
     <main><label>Find a project<input value={filter} onChange={event => setFilter(event.target.value)} autoFocus/></label>
       {error && <p role="alert">{error}</p>}

@@ -86,7 +86,7 @@ export default function DeploymentExplorer({ onClose }: { onClose: () => void })
   const environments = [...new Set(rows?.flatMap(row => row.environment ? [row.environment] : []) || [])].sort();
   const visible = rows?.filter(row => (!environment || row.environment === environment) &&
     [row.application, row.packageId, row.state, row.dataPlaneId, row.namespace].some(value => String(value || "").toLowerCase().includes(query.trim().toLowerCase())));
-  return <ModalLayer><div className="runtime-modal workspace-modal deployment-explorer" role="dialog" aria-modal="true" aria-label="Deployment Explorer">
+  return <ModalLayer onEscape={onClose}><div className="runtime-modal workspace-modal deployment-explorer" role="dialog" aria-modal="true" aria-label="Deployment Explorer">
     <header><b>Deployment Explorer</b><button type="button" aria-label="Close Deployment Explorer" onClick={onClose}>×</button></header>
     <main>
       <form id={form} className="deployment-connection" onSubmit={load}>

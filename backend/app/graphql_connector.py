@@ -12,7 +12,7 @@ import re
 
 from .faults import RuntimeFault
 from .json_exact import loads_exact
-from .http_transport import request as http_request
+from .http_transport import http_status_fault, request as http_request
 
 _OPERATION_NAME = re.compile(r'^[_A-Za-z][_0-9A-Za-z]*$')
 # Activity keys that belong to GraphQL or to HTTP features that cannot apply.
@@ -78,8 +78,15 @@ def invoke(cfg, resource_type=None, connection=None):
     headers = {key: value for key, value in headers.items() if str(key).lower() not in ('content-type', 'accept')}
     settings.update(operation='request', method='POST', body=body, bodyType='json', headers=headers,
                     contentType='application/json', accept='application/graphql-response+json, application/json;q=0.9',
-                    raiseForStatus=True)
+                    raiseForStatus=False)
+    # GraphQL-over-HTTP servers answer request errors (parse, validation) with
+    # HTTP 4xx and a GraphQL errors body. Read that body first so the fault
+    # carries the server's messages; other failures keep their HTTP_* fault.
     response = http_request(settings, connection)
+    status = response.get('statusCode')
+    succeeded = isinstance(status, int) and 200 <= status <= 299
+    if not succeeded and (not isinstance(status, int) or status == 429 or status >= 500):
+        raise http_status_fault(status, response.get('headers') or {})
     payload = response.get('body')
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode('utf-8', 'replace')
@@ -90,6 +97,8 @@ def invoke(cfg, resource_type=None, connection=None):
             payload = loads_exact(payload)
         except ValueError:
             payload = None
+    if not succeeded and not (isinstance(payload, dict) and payload.get('errors')):
+        raise http_status_fault(status, response.get('headers') or {})
     if not isinstance(payload, dict) or not ({'data', 'errors'} & payload.keys()):
         raise RuntimeFault('The endpoint did not return a GraphQL response', fault_type='GRAPHQL_ERROR',
                            code='INVALID_RESPONSE', details={'statusCode': response.get('statusCode')})
@@ -99,7 +108,7 @@ def invoke(cfg, resource_type=None, connection=None):
     data = payload.get('data')
     result = {'data': data, 'errors': errors, 'hasErrors': bool(errors), 'extensions': payload.get('extensions') or {},
               'statusCode': response.get('statusCode')}
-    if errors and not (partial and data is not None):
+    if errors and not (partial and data is not None and succeeded):
         first = errors[0] if isinstance(errors[0], dict) else {'message': str(errors[0])}
         extensions = first.get('extensions') if isinstance(first.get('extensions'), dict) else {}
         message = str(first.get('message') or 'GraphQL error')[:500]

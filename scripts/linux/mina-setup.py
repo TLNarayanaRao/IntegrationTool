@@ -421,6 +421,9 @@ def verify_control_plane(api, local_runtime, log):
         ):
             raise ValueError('Control Plane is online but its local Integration Runtime target is unavailable')
 
+AGENT_STOP_WAIT_SECONDS = 320  # administrator/app/worker_shutdown.py: 300 s grace cap + margin + kill wait
+
+
 def plane_alive(pid_file, agent, config_file):
     try:
         pid = int(pid_file.read_text().strip())
@@ -441,7 +444,11 @@ def data_plane(config, config_file, action, root, source, env):
     if action in ('stop', 'restart'):
         if pid:
             os.kill(pid, signal.SIGTERM)
-            for _ in range(30):
+            # The agent lets every worker drain its in-flight jobs for the
+            # worker's grace period (MINA_SHUTDOWN_GRACE_SECONDS, default 30,
+            # at most 300) plus 10 s of margin and kill time; 30 s was too short.
+            print('Stopping the Data Plane agent; running jobs may take up to the workers\' grace period to finish...', flush=True)
+            for _ in range(AGENT_STOP_WAIT_SECONDS):
                 if not plane_alive(pid_file, agent, installed_ini):
                     break
                 time.sleep(1)

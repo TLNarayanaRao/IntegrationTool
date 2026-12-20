@@ -5,7 +5,7 @@ import re
 
 _SECRET_SETTING = re.compile(
     r'''(?P<key>\b(?:client[_ ]?secret|password|passwd|pwd|secret|api[_ -]?key|access[_ -]?key|private[_ -]?key|token|bearer(?:\s+token)?|'''
-    r'''auth(?:orization)?)\b\s*(?:[:=]|\bis\b)\s*)(?P<value>"[^"\n]*"|'[^'\n]*'|[^\s,;]+)''', re.I)
+    r'''auth(?:orization)?)\b["']?\s*(?:[:=]|\bis\b)\s*)(?P<value>"[^"\n]*"|'[^'\n]*'|[^\s,;]+)''', re.I)
 _BEARER = re.compile(r'\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}', re.I)
 _URL_USER = re.compile(r'(?P<scheme>\b[a-z][a-z0-9+.-]*://)(?P<user>[^/\s:@]+)(?::(?P<password>[^/\s@]*))?@', re.I)
 _KEY_LIKE = re.compile(r'\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}\b|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|'

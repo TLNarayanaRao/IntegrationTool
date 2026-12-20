@@ -42,6 +42,7 @@ class ReasonRequest(BaseModel):
 class RunNowRequest(ReasonRequest):
     input: Any = None
     timeoutSeconds: int | None = Field(default=None, ge=5, le=runtime_commands.MAX_TIMEOUT_SECONDS)
+    expiresInSeconds: int | None = Field(default=None, ge=30, le=runtime_commands.MAX_EXPIRY_SECONDS)
 
 
 class SettingsRequest(BaseModel):
@@ -213,12 +214,13 @@ def register(router: APIRouter) -> None:
     @router.get("/schedules")
     def schedules_overview(request: Request):
         output = []
-        for item in pc.visible_deployments(request):
-            if not oc.is_python_runtime(item):
-                continue
-            value = view(item)
-            if value["timers"]:
-                output.append(value)
+        with oc.read_pass():  # schedule documents and the package inventory are read once
+            for item in pc.visible_deployments(request):
+                if not oc.is_python_runtime(item):
+                    continue
+                value = view(item)
+                if value["timers"]:
+                    output.append(value)
         return output
 
     @router.get("/schedules/{deployment_id}")
@@ -254,12 +256,13 @@ def register(router: APIRouter) -> None:
         reason = oc.require_reason(payload.reason)
         if item.get("state") != "RUNNING":
             raise HTTPException(409, "Start the deployment before running a job")
-        job_input = payload.input if payload.input is not None else {
+        job_input = oc.require_input_size(payload.input) if payload.input is not None else {
             "manualRun": True, "firedAt": pc.utcnow().isoformat(), "requestedBy": pc.actor(identity)["name"]}
         event = starter["eventActivityId"] if starter["kind"] == "timer" else None
         spec = {"taskId": task_id, "entryActivityId": event, "mode": "event" if event else "task", "inputEncoding": "json"}
         command = runtime_commands.enqueue(item, spec, job_input, identity=identity, reason=reason,
-                                           origin={"kind": "run-now", "id": task_id}, timeout=payload.timeoutSeconds)
+                                           origin={"kind": "run-now", "id": task_id}, timeout=payload.timeoutSeconds,
+                                           expires_in=payload.expiresInSeconds)
         pc.audit("schedule.run-now", deployment_id, f"{task_id}: {reason}", identity=identity, team_id=item.get("teamId"))
         return {"command": runtime_commands.public(command), "agentLastSeenSeconds": oc.agent_age(pc.plane_of(item))}
 

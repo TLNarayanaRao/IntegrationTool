@@ -100,7 +100,24 @@ def backup_project(project_id: str) -> Path | None:
     target = PROJECTS_DIR.parent / 'backups' / 'projects' / f'{name}-{stamp}'
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, target)
+    _prune_project_backups(target.parent, name)
     return target
+
+
+def _backup_limit() -> int:
+    try:
+        return max(1, int(os.environ.get('MINA_PROJECT_BACKUP_LIMIT', '10')))
+    except ValueError:
+        return 10
+
+
+def _prune_project_backups(folder: Path, name: str) -> None:
+    """Keep the newest backups of one project so repeated imports cannot fill the disk."""
+    pattern = re.compile(re.escape(name) + r'-\d{8}T\d{12}Z')
+    backups = sorted((entry for entry in folder.iterdir() if entry.is_dir() and pattern.fullmatch(entry.name)),
+                     key=lambda entry: entry.name)
+    for stale in backups[:-_backup_limit()]:
+        shutil.rmtree(stale, ignore_errors=True)
 
 def _project_id_conflict(folder: Path, project_id: str) -> str | None:
     # Studio tabs are case-insensitive even on case-sensitive filesystems.
@@ -134,6 +151,19 @@ def _replace_bytes(path, encoded):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+_WINDOWS_MAX_PATH = 260
+# _replace_bytes writes "<file>.<32 hex>.tmp" next to the target first.
+_TEMPORARY_SUFFIX = 38
+
+
+def _path_too_long(error: OSError, targets) -> bool:
+    """True when a save failed because a workspace path exceeds the OS limit."""
+    import errno
+    if getattr(error, 'winerror', None) == 206 or error.errno == errno.ENAMETOOLONG:
+        return True
+    return os.name == 'nt' and any(len(str(path)) + _TEMPORARY_SUFFIX >= _WINDOWS_MAX_PATH for path in targets)
+
 
 def supports_outbound_retry(activity) -> bool:
     return outbound_activity(activity.type, str(activity.config.get('operation') or ''))
@@ -192,6 +222,13 @@ def save_project(project: Project, *, enforce_names: bool = False, expected_revi
         previous = json.loads(descriptor.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         previous = {}
+    except (ValueError, RecursionError):
+        # A damaged descriptor cannot be opened, so the only recovery is to
+        # save or import a good copy over it. The folder already has this
+        # project's exact id (checked above), so nothing else is replaced.
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
     if previous.get('id', project.id) != project.id:
         raise ValueError('Saved project ID does not match the requested project.')
     previous_properties = previous.get('properties', {})
@@ -233,6 +270,11 @@ def save_project(project: Project, *, enforce_names: bool = False, expected_revi
                 failures.append(path.name)
         if failures:
             raise OSError('Save failed and could not restore: ' + ', '.join(failures)) from error
+        targets = [descriptor, *(tasks_dir / f'{item.id}.json' for item in project.tasks),
+                   *(resources_dir / f'{item.id}.json' for item in project.resources)]
+        if isinstance(error, OSError) and _path_too_long(error, targets):
+            raise ValueError('A project, task or connection identifier is too long for a Windows file path. '
+                             'Use a shorter identifier.') from error
         raise
     return project
 

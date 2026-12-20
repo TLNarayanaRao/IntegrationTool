@@ -77,8 +77,31 @@ def host_trend(plane_id: str) -> list[dict[str, Any]]:
             for sample in samples[::step]][-TREND_POINTS:]
 
 
-def queue_picture(deployments: list[dict[str, Any]]) -> dict[str, Any]:
-    in_flight = waiting = open_failed = 0
+def pending_commands() -> dict[str, int]:
+    """Pending (queued or delivered) runtime commands per deployment, from one read of the queue."""
+    output: dict[str, int] = {}
+    for command in runtime_commands.commands():
+        if command.get("status") in {"QUEUED", "DELIVERED"}:
+            output[command["deploymentId"]] = output.get(command["deploymentId"], 0) + 1
+    return output
+
+
+def open_failed_jobs(deployments: list[dict[str, Any]]) -> dict[str, int]:
+    """Open failed jobs per deployment; only deployments that have a failed-job store are read."""
+    directory = pc.data_path(oc.name("failed-jobs"))
+    stored = {path.name for path in directory.glob("*.json")} if directory.is_dir() else set()
+    output: dict[str, int] = {}
+    for item in deployments:
+        if f"{pc.core().safe(item['id'])}.json" in stored:
+            output[item["id"]] = sum(1 for job in failed_jobs.jobs(item["id"]) if job.get("status") in failed_jobs.OPEN)
+    return output
+
+
+def queue_picture(deployments: list[dict[str, Any]], pending: dict[str, int] | None = None,
+                  open_failed: dict[str, int] | None = None) -> dict[str, Any]:
+    pending = pending_commands() if pending is None else pending
+    open_failed = open_failed_jobs(deployments) if open_failed is None else open_failed
+    in_flight = waiting = 0
     breakers_open: list[str] = []
     for item in deployments:
         for task_id, status in oc.merged_starter_status(item["id"]).items():
@@ -86,12 +109,9 @@ def queue_picture(deployments: list[dict[str, Any]]) -> dict[str, Any]:
             waiting += 1 if status.get("waitingFor") else 0
             if status.get("breaker") == "OPEN":
                 breakers_open.append(f"{item.get('application')} / {task_id}")
-        open_failed += sum(1 for job in failed_jobs.jobs(item["id"]) if job.get("status") in failed_jobs.OPEN)
-    ids = {item["id"] for item in deployments}
-    pending = sum(1 for command in runtime_commands.commands() if command["deploymentId"] in ids
-                  and command["status"] in {"QUEUED", "DELIVERED"})
-    return {"inFlight": in_flight, "startersWaiting": waiting, "openFailedJobs": open_failed, "pendingCommands": pending,
-            "breakersOpen": breakers_open[:20]}
+    return {"inFlight": in_flight, "startersWaiting": waiting,
+            "openFailedJobs": sum(open_failed.get(item["id"], 0) for item in deployments),
+            "pendingCommands": sum(pending.get(item["id"], 0) for item in deployments), "breakersOpen": breakers_open[:20]}
 
 
 def report(request: Request, window: str) -> dict[str, Any]:
@@ -106,6 +126,9 @@ def report(request: Request, window: str) -> dict[str, Any]:
     by_deployment: dict[str, list[tuple]] = {}
     for row in rows:
         by_deployment.setdefault(row[0], []).append(row)
+    # Shared state is read once per report, not once per deployment and plane.
+    pending, open_failed = pending_commands(), open_failed_jobs(deployments)
+    enabled = pc.metrics_enabled_deployments() if deployments else set()
     planes = {plane["id"]: plane for plane in pc.core().data_plane_inventory()}
     plane_ids = sorted({pc.plane_of(item) for item in deployments} | (set(planes) if technology else set()))
     output_planes = []
@@ -115,7 +138,7 @@ def report(request: Request, window: str) -> dict[str, Any]:
         plane_rows = [row for item in hosted for row in by_deployment.get(item["id"], [])]
         entry = {"id": plane_id, "name": plane.get("name") or plane_id, "status": plane.get("status"),
                  "deployments": len(hosted), "running": sum(1 for item in hosted if item.get("state") == "RUNNING"),
-                 "jobs": summarize(plane_rows), "trend": trend(plane_rows, since, seconds), "queue": queue_picture(hosted),
+                 "jobs": summarize(plane_rows), "trend": trend(plane_rows, since, seconds), "queue": queue_picture(hosted, pending, open_failed),
                  "agentLastSeenSeconds": oc.agent_age(plane_id), "agentMode": oc.agent_mode(plane_id)}
         if technology:
             system = (plane.get("telemetry") or {}).get("system") or {}
@@ -131,8 +154,9 @@ def report(request: Request, window: str) -> dict[str, Any]:
         output_deployments.append({"id": item["id"], "application": item.get("application"), "environment": item.get("environment"),
                                    "dataPlaneId": pc.plane_of(item), "state": item.get("state"),
                                    "instances": int(item.get("desiredInstances") or 1),
-                                   "metricsEnabled": pc.metrics_enabled(item["id"]),
-                                   "jobs": summarize(by_deployment.get(item["id"], [])), "queue": queue_picture([item])})
+                                   "metricsEnabled": item["id"] in enabled,
+                                   "jobs": summarize(by_deployment.get(item["id"], [])),
+                                   "queue": queue_picture([item], pending, open_failed)})
     return {"window": window, "since": since.isoformat(), "time": pc.stamp(), "planes": output_planes,
             "deployments": output_deployments, "hostMetrics": technology}
 

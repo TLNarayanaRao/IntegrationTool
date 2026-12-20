@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE.parent.parent))
 from administrator.app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from administrator.app.compat import worker_environment
 from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat
+from administrator.app import worker_shutdown
 
 CONFIG = Path(os.environ.get("MINA_CONFIG_FILE", HERE / "mina-control-plane.ini"))
 cfg = configparser.ConfigParser(interpolation=None); cfg.read(CONFIG, encoding='utf-8-sig')
@@ -56,6 +57,22 @@ DEFAULT_JAVA_BRIDGE_HOME = INSTALL_ROOT / "java-bridge" / "build"
 DEFAULT_DRIVER_HOME = INSTALL_ROOT / "drivers"
 workers = {}
 _cpu_sample = None
+
+# A worker that exits is restarted with exponential backoff (2, 4, 8 ... s, at
+# most MAX_RESTART_DELAY_SECONDS), like the Python agent. After
+# MAX_CRASH_RESTARTS consecutive crashes the deployment is reported FAILED and
+# that generation is not started again; an operator start (new generation or
+# package) gets a new budget. A worker that ran STABLE_WORKER_SECONDS resets it.
+try:
+    MAX_CRASH_RESTARTS = max(1, int(os.environ.get("MINA_AGENT_MAX_RESTARTS", dp.get("max_restarts", "5")) or 5))
+except ValueError:
+    MAX_CRASH_RESTARTS = 5
+MAX_RESTART_DELAY_SECONDS = 300
+STABLE_WORKER_SECONDS = 300
+crashes = {}      # deployment id -> consecutive crashes
+restart_at = {}   # deployment id -> monotonic time of the scheduled restart
+gave_up = {}      # deployment id -> ((generation, package revision), message)
+_monotonic = time.monotonic
 
 # Telemetry must never compete with the runtime for memory.  Runtime logs can
 # grow indefinitely, so do not use Path.read_text() and then slice the result:
@@ -189,50 +206,53 @@ def safe_zip_extract(blob, destination):
             if destination.resolve() not in target.parents and target != destination.resolve(): raise RuntimeError("Unsafe package path")
         archive.extractall(destination)
 
-STOP_GRACE_SECONDS = 8.0
-
 def signal_worker(worker, force=False):
-    # The runtime starts Java/JCo bridge children. Terminating only
-    # the Python parent leaves those children orphaned and the SAP
-    # Program ID remains owned after an application stop. Every
-    # worker is started in its own process group so the full runtime
-    # tree can be cleaned up safely.
+    """SIGTERM (drain) or SIGKILL to the worker's process group; whether it was sent.
+
+    The runtime starts Java/JCo bridge children. Terminating only the Python
+    parent leaves those children orphaned and the SAP Program ID remains owned
+    after an application stop. Every worker is started in its own process group
+    so the full runtime tree can be cleaned up safely."""
     try:
         if os.name == "posix":
             os.killpg(worker.pid, signal.SIGKILL if force else signal.SIGTERM)
         else:
             worker.kill() if force else worker.terminate()
-    except (ProcessLookupError, OSError):
-        pass
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return True
 
-def stop_processes(processes, force=False):
-    """Signal every worker first, then wait once for all of them.
+class AgentWorkerStop(worker_shutdown.WorkerStop):
+    """A worker stop whose signals go through signal_worker."""
+    def interrupt(self):
+        self.snapshot()
+        return signal_worker(self.process, False) is not False
+    def kill(self):
+        self.forced = True
+        signal_worker(self.process, True)
 
-    Stopping one worker at a time took up to 13 s each, so the setup script's
-    30 s stop wait failed with a few workers; a worker that ignored SIGKILL
-    also raised and left the remaining workers running."""
-    running = [worker for worker in processes if worker.poll() is None]
-    for worker in running:
-        signal_worker(worker, force)
-    deadline = time.monotonic() + STOP_GRACE_SECONDS
-    for worker in running:
-        try: worker.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            signal_worker(worker, True)
-    deadline = time.monotonic() + 5
-    for worker in running:
-        try: worker.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            print(f"Runtime worker {worker.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
+def stop_many(requests):
+    """Stop the workers of several deployments ({id: force}) in parallel.
+
+    Workers drain on SIGTERM: in-flight jobs get MINA_SHUTDOWN_GRACE_SECONDS
+    (default 30) to finish; the group is killed after that grace period plus a
+    margin (administrator/app/worker_shutdown.py). This used to send SIGKILL
+    after 8 s. A worker that ignores SIGKILL is reported, never raised."""
+    graceful, forced = [], []
+    for deployment_id, force in requests.items():
+        state = workers.pop(deployment_id, None)
+        if state:
+            (forced if force else graceful).extend(AgentWorkerStop(worker, state.get("grace")) for worker in state["processes"])
+    for stuck in worker_shutdown.stop_workers(forced, True) + worker_shutdown.stop_workers(graceful):
+        print(f"Runtime worker {stuck.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
 
 def stop(deployment_id, force=False):
-    state = workers.pop(deployment_id, None)
-    if not state: return
-    stop_processes(state["processes"], force)
+    stop_many({deployment_id: force})
 
 def stop_all():
-    processes = [worker for deployment_id in list(workers) for worker in workers.pop(deployment_id)["processes"]]
-    stop_processes(processes)
+    stop_many({deployment_id: False for deployment_id in list(workers)})
 
 def is_raw_python_package(package_dir):
     """Return true for an Engine Python archive exported by Studio.
@@ -315,7 +335,7 @@ def _start_instances(deployment):
     processes = []
     enabled = json.dumps([key for key, value in (deployment.get("starterStates") or {}).items() if value != "STOPPED"])
     workers[deployment_id] = {"processes": processes, "package": package_dir, "generation": deployment.get("runtimeGeneration"),
-                              "packageRevision": expected_revision}
+                              "packageRevision": expected_revision, "startedAt": _monotonic()}
     for ordinal in range(int(deployment.get("desiredInstances", 1))):
         instance_id = f"{deployment_id[:8]}-{ordinal + 1}"; log = LOG_ROOT / f"{instance_id}.log"
         environment = deployment.get("environment", "local")
@@ -333,6 +353,7 @@ def _start_instances(deployment):
             env["MINA_DRIVER_HOME"] = str(DEFAULT_DRIVER_HOME)
         env.update({str(k): str(v) for k, v in (deployment.get("secrets") or {}).items()})
         env.update(prepare_worker_heartbeat(log))
+        workers[deployment_id]["grace"] = worker_shutdown.shutdown_grace(env.get(worker_shutdown.GRACE_VARIABLE))
         # Older exported archives still consume the original launch contract.
         for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT', 'ENABLED_STARTERS'):
             env['FABRIC_' + key] = env['MINA_' + key]
@@ -349,12 +370,13 @@ def _start_instances(deployment):
             handle.close()
         processes.append(process)
 
-def report(deployment, error=None):
+def report(deployment, error=None, pending=None):
+    """Report workers to the Control Plane. ``pending`` reports a scheduled crash restart (RUNNING, DEGRADED)."""
     state = workers.get(deployment["id"]); instances=[]; logs=[]; checks=[]
     if state:
         for index, process in enumerate(state["processes"], 1):
             code = process.poll(); alive = code is None; instance_id=f"{deployment['id'][:8]}-{index}"; log=LOG_ROOT / f"{instance_id}.log"
-            if not alive and error is None:
+            if not alive and error is None and pending is None:
                 error = f"Remote runtime instance {instance_id} exited with status {code}"
             checks.append((instance_id, alive, log))
             usage = {}
@@ -370,6 +392,9 @@ def report(deployment, error=None):
             logs.append({"instanceId":instance_id,"lines":tail_log_lines(log, 200, MAX_REPORT_LOG_BYTES)})
     health = check_workers(checks) if state else {"status":"PENDING", "message":"Remote runtime pending"}
     desired = ("FAILED" if health["status"] == "UNHEALTHY" else "RUNNING") if state else deployment.get("state", "DEPLOYED")
+    if pending and not error:
+        desired = "RUNNING"
+        health = {"status": "DEGRADED", "message": pending, "source": "agent-supervisor"}
     if error: desired="FAILED"
     json_call("POST", f"/api/data-planes/{PLANE}/agent/deployments/{deployment['id']}/report", {"state":desired,"runtimeGeneration":deployment.get("runtimeGeneration"),"instances":instances,"message":error or health["message"],"lastError":error,"health":health,"logs":logs})
 
@@ -404,6 +429,40 @@ def report_transient(deployment, exc):
               {"message": message, "runtimeGeneration": deployment.get("runtimeGeneration"),
                "health": {"status": "DEGRADED", "message": message, "source": "agent-reconcile"}})
 
+def forget_crashes(deployment_id):
+    crashes.pop(deployment_id, None); restart_at.pop(deployment_id, None); gave_up.pop(deployment_id, None)
+
+def supervise_crash(deployment):
+    """A worker of a running deployment exited: restart it after a backoff.
+
+    Returns the message to report while the restart waits, None once the
+    workers were restarted. Raises RuntimeError after MAX_CRASH_RESTARTS
+    consecutive crashes (the workers are stopped and the generation is not
+    started again until the Control Plane sends a new one)."""
+    deployment_id = deployment["id"]
+    state = workers[deployment_id]
+    clock = _monotonic()
+    if deployment_id not in restart_at:
+        stable = clock - state.get("startedAt", clock) >= STABLE_WORKER_SECONDS
+        count = 1 if stable else crashes.get(deployment_id, 0) + 1
+        crashes[deployment_id] = count
+        if count > MAX_CRASH_RESTARTS:
+            codes = [process.poll() for process in state["processes"] if process.poll() is not None]
+            stop(deployment_id)
+            message = (f"Workers crashed {count} times in a row (exit codes {codes}); automatic restarts stopped. "
+                       "Fix the application and start it again.")
+            forget_crashes(deployment_id)
+            gave_up[deployment_id] = ((deployment.get("runtimeGeneration"), deployment.get("packageRevision")), message)
+            raise RuntimeError(message)
+        restart_at[deployment_id] = clock + min(MAX_RESTART_DELAY_SECONDS, 2 ** count)
+    if clock < restart_at[deployment_id]:
+        wait = int(restart_at[deployment_id] - clock + 0.999)
+        return f"Worker exited; restart {crashes[deployment_id]} of {MAX_CRASH_RESTARTS} in {wait} s"
+    restart_at.pop(deployment_id, None)
+    print(f"Restarting crashed workers of {deployment_id} (restart {crashes[deployment_id]} of {MAX_CRASH_RESTARTS})", flush=True)
+    start(deployment)  # the installed package is current: no download
+    return None
+
 def reconcile(deployments):
     # The listing decides which workers live. A body that is not a list of
     # identified deployments (proxy page, error object) must never be read as
@@ -412,20 +471,33 @@ def reconcile(deployments):
             isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] for item in deployments):
         raise ValueError("The Control Plane returned an invalid desired-state listing; keeping current workloads")
     wanted={item["id"]:item for item in deployments}
+    stopping = {}
     for deployment_id in list(workers):
         desired = wanted.get(deployment_id, {})
         if not desired or desired.get("state") in {"STOPPED", "UNDEPLOYED"}:
-            stop(deployment_id, bool(desired.get("forceStop")))
+            stopping[deployment_id] = bool(desired.get("forceStop"))
+            forget_crashes(deployment_id)
+    if stopping:
+        stop_many(stopping)  # workers drain in parallel, not one deployment after another
     for deployment in deployments:
         try:
             state = workers.get(deployment["id"])
+            pending = None
             if deployment.get("state") == "RUNNING" and (
                 not state or state["generation"] != deployment.get("runtimeGeneration")
                 or state.get("packageRevision") != deployment.get("packageRevision")
             ):
+                marker = (deployment.get("runtimeGeneration"), deployment.get("packageRevision"))
+                if deployment["id"] in gave_up and gave_up[deployment["id"]][0] == marker:
+                    raise RuntimeError(gave_up[deployment["id"]][1])  # same generation: stays FAILED
+                forget_crashes(deployment["id"])  # new configuration or operator start: new crash budget
                 start(deployment)
-            if deployment.get("state") in {"STOPPED","UNDEPLOYED"}: stop(deployment["id"], bool(deployment.get("forceStop")))
-            report(deployment)
+            elif deployment.get("state") == "RUNNING" and any(process.poll() is not None for process in state["processes"]):
+                pending = supervise_crash(deployment)
+            if deployment.get("state") in {"STOPPED","UNDEPLOYED"}:
+                stop(deployment["id"], bool(deployment.get("forceStop")))
+                forget_crashes(deployment["id"])
+            report(deployment, pending=pending)
         except Exception as exc:
             if is_transient(exc):
                 report_transient(deployment, exc)
@@ -435,6 +507,30 @@ def reconcile(deployments):
             ship_activity_metrics(deployment)
         except (OSError, ValueError, KeyError) as exc:
             print(f"Activity metrics upload failed for {deployment['id']}: {exc}", file=sys.stderr, flush=True)
+
+OPS_SYNC = {"supported": True}
+UNSUPPORTED_COMMAND = ("The standalone Linux data-plane agent does not run runtime commands (replay, run now) or apply intake "
+                       "controls. Run the MINA Python data-plane agent on this host for runtime operations.")
+
+def runtime_ops_sync():
+    """Announce this agent as 'standalone' to the Control Plane runtime operations.
+
+    The console then marks its deployments as unsupported, and commands queued
+    for them fail at once with a clear message instead of expiring later. An
+    older Control Plane without runtime operations (404) is not asked again."""
+    if not OPS_SYNC["supported"]:
+        return
+    try:
+        document = json_call("GET", f"/api/data-planes/{PLANE}/agent/ops/sync?mode=standalone")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            OPS_SYNC["supported"] = False
+            return
+        raise
+    for command in (document.get("commands") or []) if isinstance(document, dict) else []:
+        if isinstance(command, dict) and isinstance(command.get("id"), str) and command["id"]:
+            json_call("POST", f"/api/data-planes/{PLANE}/agent/ops/commands/{command['id']}/result",
+                      {"status": "FAILED", "message": UNSUPPORTED_COMMAND})
 
 def main():
     global KEY
@@ -466,6 +562,8 @@ def main():
             deployments = json_call("GET", f"/api/data-planes/{PLANE}/agent/deployments")
             stage = "deployment reconciliation"
             reconcile(deployments)
+            stage = "runtime operations"
+            runtime_ops_sync()
         except Exception as exc:
             # Some network exceptions have an empty str(), which previously
             # produced an unhelpful "agent cycle failed:" line. Include the

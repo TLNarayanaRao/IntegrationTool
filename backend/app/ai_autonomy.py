@@ -244,8 +244,15 @@ def _properties_root(project: dict) -> dict:
 def ensure_property(project: dict, key: str, *, data_type='string', value='') -> str:
     """Add an environment property to every environment (value empty unless stated). Return its reference."""
     for rows in _properties_root(project).values():
-        if isinstance(rows, list) and not any(isinstance(r, dict) and r.get('key') == key for r in rows):
+        if not isinstance(rows, list):
+            continue
+        existing = [r for r in rows if isinstance(r, dict) and r.get('key') == key]
+        if not existing:
             rows.append({'key': key, 'value': value, 'data_type': data_type})
+        elif data_type == 'password':
+            # A secret is always a password property, even when the open project had the key as plain text.
+            for row in existing:
+                row['data_type'] = 'password'
     return '${properties.' + key + '}'
 
 
@@ -825,6 +832,17 @@ def requirement_coverage(understood: dict | None, project: dict, requirement: st
             found = sorted(wanted & kinds)
             rows.append({'clause': f'{role}: {item.get("label") or item["system"]}', 'covered': bool(found),
                          'evidence': ', '.join(found) or 'no matching activity'})
+    # A lookup or enrichment call ("look up the customer in SQL Server") must appear as a called activity,
+    # never as the event source; the literal parser can drop it without a trace.
+    from .ai_build_transports import starter_operation
+    called = {a['type'] for a in activities
+              if not starter_operation((a['type'], (a.get('config') or {}).get('operation', '')))}
+    for item in understood.get('enrichment') or []:
+        if not isinstance(item, dict) or not item.get('system'):
+            continue
+        found = sorted(SYSTEM_KINDS.get(item['system'], {'http', 'rest', 'basic'}) & called)
+        rows.append({'clause': f'Enrichment: {item.get("label") or item["system"]}', 'covered': bool(found),
+                     'evidence': ', '.join(found) or 'no matching activity'})
     trigger = understood.get('trigger') or {}
     if trigger.get('cron'):
         covered = trigger['cron'].lower() in texts
@@ -950,12 +968,64 @@ def test_report_markdown(report: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
+_SECRET_NAME = re.compile(r'password|passwd|secret|token|private.?key|credential|service.?account|api.?key|access.?key',
+                          re.I)
+_AUTH_HEADER = re.compile(r'(?:proxy-)?authorization|(?:x[-_])?api[-_]?key|x-auth-token', re.I)
+# Settings named like a secret that hold a location or a choice, not a credential (tokenUrl, secretName …).
+_NOT_SECRET_SUFFIX = ('url', 'uri', 'endpoint', 'file', 'path', 'type', 'mode', 'name', 'header', 'enabled', 'field',
+                      'location', 'property', 'format', 'algorithm', 'seconds', 'ttl', 'expiry')
+
+
+def _secret_setting(record: dict, key) -> bool:
+    name = str(key)
+    if _AUTH_HEADER.fullmatch(name.strip()):
+        return True
+    if name.lower() in ('value', 'headervalue'):
+        header = record.get('headerName', record.get('name'))
+        return isinstance(header, str) and bool(_AUTH_HEADER.fullmatch(header.strip()))
+    return bool(_SECRET_NAME.search(name)) and not name.lower().endswith(_NOT_SECRET_SUFFIX)
+
+
+def _scrub_settings(value):
+    """Blank literal credential values; keep ``${…}`` references (properties, input, activities)."""
+    if isinstance(value, list):
+        return [_scrub_settings(child) for child in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for key, child in value.items():
+        if isinstance(child, str) and child and '${' not in child and _secret_setting(value, key):
+            out[key] = ''
+        else:
+            out[key] = _scrub_settings(child)
+    return out
+
+
+def scrub_credentials(project: dict) -> dict:
+    """A copy of the project with no credential value: secret properties and literal secrets in settings are empty."""
+    clean = deepcopy(project)
+    for rows in (clean.get('properties') or {}).values():
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            if row.get('data_type', row.get('dataType')) == 'password' or (
+                    isinstance(row.get('value'), str) and _secret_setting({}, row.get('key', ''))):
+                row['value'] = ''
+    for section in ('resources', 'tasks'):
+        if isinstance(clean.get(section), list):
+            clean[section] = _scrub_settings(clean[section])
+    if isinstance(clean.get('process'), dict):
+        clean['process'] = _scrub_settings(clean['process'])
+    return clean
+
+
 def delivery_package(project: dict, result: dict) -> tuple[bytes, dict]:
     """Zip the deployment artifacts and documents of a finished run. Never contains a credential value."""
     from .main import build_deployment_archive
     from .models import Project
     from .raw_python import validate_export_support
     report = result['report']
+    project = scrub_credentials(project)
     item = Project.model_validate({**project, 'id': project.get('id') or 'ai-developer',
                                    'name': project.get('name') or 'Integration'})
     for rows in item.properties.values():

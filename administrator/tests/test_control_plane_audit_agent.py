@@ -148,7 +148,12 @@ class AgentLifecycleTests(unittest.TestCase):
             process.wait.side_effect = subprocess.TimeoutExpired("x", 1)
             processes.append(process)
         agent.processes = {f"d{index}": [process] for index, process in enumerate(processes)}
-        with patch.object(agent_module, "SHUTDOWN_GRACE_SECONDS", 0.05):
+        # Final review (19 December 2026): the wait is the workers' grace period
+        # (capped by SHUTDOWN_GRACE_SECONDS) plus worker_shutdown's margin and kill wait.
+        from administrator.app import worker_shutdown
+        with patch.object(agent_module, "SHUTDOWN_GRACE_SECONDS", 0.05), \
+                patch.object(worker_shutdown, "STOP_MARGIN_SECONDS", 0.05), \
+                patch.object(worker_shutdown, "FORCE_WAIT_SECONDS", 0.2):
             started = time.monotonic()
             agent._stop_all()
         self.assertLess(time.monotonic() - started, 2)

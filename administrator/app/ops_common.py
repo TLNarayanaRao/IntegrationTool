@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -34,12 +35,44 @@ def name(value: str) -> str:
     return f"{STATE_PREFIX}/{value}"
 
 
+# Agents poll the intake control documents of every deployment of their plane.
+# Inside a read pass each state document and the package inventory are read
+# once instead of once per deployment (3 documents and the package store per
+# deployment before). Saves inside a pass update the cached copy.
+_PASS = threading.local()
+
+
+@contextmanager
+def read_pass():
+    if getattr(_PASS, "cache", None) is not None:  # nested: reuse the outer pass
+        yield
+        return
+    _PASS.cache = {}
+    try:
+        yield
+    finally:
+        _PASS.cache = None
+
+
+def _pass_cache() -> dict | None:
+    return getattr(_PASS, "cache", None)
+
+
 def load(value: str, default: Any) -> Any:
-    return pc.load(name(value), default)
+    cache = _pass_cache()
+    if cache is None:
+        return pc.load(name(value), default)
+    key = ("load", value)
+    if key not in cache:
+        cache[key] = pc.load(name(value), default)
+    return cache[key]
 
 
 def save(value: str, data: Any) -> None:
     pc.save(name(value), data)
+    cache = _pass_cache()
+    if cache is not None:
+        cache[("load", value)] = data
 
 
 def lock():
@@ -70,6 +103,20 @@ def visible_ids(request: Request) -> set[str]:
     return {item["id"] for item in pc.visible_deployments(request)}
 
 
+MAX_JOB_INPUT_CHARS = 400_000  # 256 KiB of input as base64 or JSON text, the same cap as captured inputs
+
+
+def require_input_size(value: Any) -> Any:
+    """Operator-supplied job inputs (edited replay, run now) get the cap of captured inputs."""
+    try:
+        size = len(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "The job input must be JSON") from None
+    if size > MAX_JOB_INPUT_CHARS:
+        raise HTTPException(413, f"The job input is {size} characters as JSON; at most {MAX_JOB_INPUT_CHARS} are allowed")
+    return value
+
+
 def require_reason(reason: str | None, minimum: int = 3) -> str:
     text = pc.text(reason, 500)
     if len(text) < minimum:
@@ -96,17 +143,7 @@ def starters(item: dict[str, Any]) -> list[dict[str, Any]]:
     plain Start; its type decides the kind (timer, http, message
     consumer/listener, direct). The engine's own status report, when present,
     names the exact event type."""
-    core = pc.core()
-    package = core.deployment_package(item) or {}
-    starter_ids = list(package.get("starterTaskIds") or [])
-    try:
-        inventory = core.package_task_inventory(package) if package else []
-    except HTTPException:
-        inventory = []
-    by_id = {str(task.get("id")): task for task in inventory if isinstance(task, dict)}
-    for task in inventory:
-        if isinstance(task, dict) and (task.get("starter") or task.get("kind") == "starter") and task.get("id") not in starter_ids:
-            starter_ids.append(str(task.get("id")))
+    starter_ids, by_id = _package_tasks(item)
     states = item.get("starterStates") or {}
     output = []
     for task_id in starter_ids[:200]:
@@ -120,6 +157,35 @@ def starters(item: dict[str, Any]) -> list[dict[str, Any]]:
                        "eventType": event.get("type") if event else None,
                        "state": states.get(task_id, "STARTED")})
     return output
+
+
+def _package_tasks(item: dict[str, Any]) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Starter Task ids and tasks by id of a deployment's package (cached per package inside a read pass)."""
+    core = pc.core()
+    cache = _pass_cache()
+    team = item.get("teamId", core.TECHNOLOGY_TEAM_ID)
+    key = ("tasks", team, item.get("packageId"))
+    if cache is not None and key in cache:
+        return cache[key]
+    if cache is None:
+        package = core.deployment_package(item) or {}
+    else:
+        if ("packages",) not in cache:
+            cache[("packages",)] = core.package_inventory()
+        package = next((value for value in cache[("packages",)] if value.get("packageId") == item.get("packageId")
+                        and value.get("teamId", core.TECHNOLOGY_TEAM_ID) == team), None) or {}
+    starter_ids = list(package.get("starterTaskIds") or [])
+    try:
+        inventory = core.package_task_inventory(package) if package else []
+    except HTTPException:
+        inventory = []
+    by_id = {str(task.get("id")): task for task in inventory if isinstance(task, dict)}
+    for task in inventory:
+        if isinstance(task, dict) and (task.get("starter") or task.get("kind") == "starter") and task.get("id") not in starter_ids:
+            starter_ids.append(str(task.get("id")))
+    if cache is not None:
+        cache[key] = (starter_ids, by_id)
+    return starter_ids, by_id
 
 
 def starter(item: dict[str, Any], task_id: str) -> dict[str, Any]:
@@ -171,12 +237,17 @@ def clear_status() -> None:
 
 
 _AGENT_MODE: dict[str, str] = {}
+# local: Python agent with host workers (full support); kubernetes: Python agent
+# on Kubernetes; standalone: scripts/linux/remote-data-plane-agent.py. Only
+# local agents (and the Control Plane's own localhost plane) apply intake
+# controls and run commands.
+AGENT_MODES = {"local", "kubernetes", "standalone"}
 
 
 def agent_seen(plane_id: str, mode: str | None = None) -> None:
     with _STATUS_LOCK:
         _AGENT_SEEN[plane_id] = time.monotonic()
-        if mode in {"local", "kubernetes"}:
+        if mode in AGENT_MODES:
             _AGENT_MODE[plane_id] = mode
 
 

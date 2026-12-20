@@ -123,7 +123,7 @@ export default function HttpEndpointSetup({ label, onClose, onCreate, connection
     onCreate(config);
   };
   return (
-    <ModalLayer>
+    <ModalLayer onEscape={onClose}>
       <div className="runtime-modal endpoint-setup-dialog" role="dialog" aria-modal="true" aria-labelledby="endpoint-setup-title" inert={connectionOpen}>
         <header><b id="endpoint-setup-title">Set up {label}</b><button aria-label="Close endpoint setup" onClick={onClose}>×</button></header>
         <main>

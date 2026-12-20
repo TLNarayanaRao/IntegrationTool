@@ -14,7 +14,7 @@ export default function DebugJobData({ state, tasks, onClose }: any) {
   const activity = task?.activities.find((item: any) => item.id === selection.activityId);
   const start = task?.activities.find((item: any) => item.type === "start");
   const input = selection.activityId ? selected?.input : selected?.input ?? (start ? taskRecord?.activities?.[start.id]?.input : undefined);
-  return <ModalLayer className="modal-backdrop" onMouseDown={event => event.target === event.currentTarget && onClose()}>
+  return <ModalLayer className="modal-backdrop" onEscape={onClose} onMouseDown={event => event.target === event.currentTarget && onClose()}>
     <div className="runtime-modal debug-job-data-dialog">
       <header><span><Database/><span><b>Debug Job Data</b><small>Expand task calls to inspect nested activity inputs and outputs</small></span></span><button aria-label="Close job data" onClick={onClose}>×</button></header>
       <main>

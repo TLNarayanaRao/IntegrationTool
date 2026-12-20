@@ -1,9 +1,10 @@
-/* Keep every editor inside the workspace, including short windows and Debug. */
+/* Keep every editor inside the workspace, including short windows and Debug.
+   Short windows keep at least 120px of task canvas above the configuration. */
 .app > main {
-  grid-template-rows: 34px 38px minmax(0, 1fr) 8px minmax(0, min(var(--config-height, 285px), 65%));
+  grid-template-rows: 34px 38px minmax(0, 1fr) 8px minmax(0, min(var(--config-height, 285px), 65%, calc(100% - 200px)));
 }
 .app > main:has(.debug-bar) {
-  grid-template-rows: 34px 38px 37px minmax(0, 1fr) 8px minmax(0, min(var(--config-height, 285px), 65%)) !important;
+  grid-template-rows: 34px 38px 37px minmax(0, 1fr) 8px minmax(0, min(var(--config-height, 285px), 65%, calc(100% - 237px))) !important;
 }
 
 .config {

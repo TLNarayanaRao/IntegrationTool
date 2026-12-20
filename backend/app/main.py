@@ -172,8 +172,12 @@ async def _cancel_and_wait(task: asyncio.Task | None, timeout: float = 3.0) -> N
         # remains a lifecycle operation and must not be blocked by them.
         pass
 
-async def _stop_debug_session(session_id: str) -> dict:
-    """Stop every task owned by a debug session, then rollback its resources."""
+async def _stop_debug_session(session_id: str, *, release_listener: bool = True) -> dict:
+    """Stop every task owned by a debug session, then rollback its resources.
+
+    ``release_listener=False`` leaves the project's active run alone: an abandoned
+    non-listener session does not own it, and it may be another execution's listener.
+    """
     state = debugger.sessions.get(session_id)
     if not state: raise ValueError('Debug session not found')
     lock = state.get('_stopLock')
@@ -189,7 +193,7 @@ async def _stop_debug_session(session_id: str) -> dict:
         from .debug_http import finish_request
         finish_request(state,'HTTP debug session stopped')
         debug_task = debug_runs.pop(session_id, None)
-        listener_task = active_runs.pop(state.get('_executionKey', project.id), None)
+        listener_task = active_runs.pop(state.get('_executionKey', project.id), None) if release_listener else None
         await asyncio.gather(
             _cancel_and_wait(debug_task),
             _cancel_and_wait(listener_task),
@@ -1598,7 +1602,10 @@ def project_json(project_id: str):
     item = get_project(project_id, reveal_passwords=False)
     if not item: raise HTTPException(404, 'Project not found')
     filename = re.sub(r'[^A-Za-z0-9_.-]+','-',item.name).strip('-') or item.id
-    return Response(json.dumps(libraries.studio_project(item, workspace=True), indent=2), media_type='application/json', headers={'Content-Disposition':f'attachment; filename="{filename}.json"','X-Project-Storage':str(project_dir(project_id))})
+    # HTTP header values are Latin-1. Percent-encode the folder so a Windows
+    # profile such as C:\Users\李雷 does not turn the download into a 500.
+    storage = quote(str(project_dir(project_id)), safe=':/\\ ._-~')
+    return Response(json.dumps(libraries.studio_project(item, workspace=True), indent=2), media_type='application/json', headers={'Content-Disposition':f'attachment; filename="{filename}.json"','X-Project-Storage':storage})
 
 @app.post('/api/projects/{project_id}/tasks/{task_id}/test-input')
 def validate_subtask_test_input(project_id: str, task_id: str, request: SubtaskInputRequest):
@@ -3181,8 +3188,13 @@ async def test_connection(resource: SharedResource):
         except Exception as exc: return {'ok':False,'message':str(exc)}
     if resource.type == 'sap_tid' and cfg.get('mode','none') == 'none': return {'ok':True,'message':'SAP TID duplicate management is disabled'}
     if resource.type == 'sap_tid' and cfg.get('driver','sqlite') == 'sqlite':
-        import sqlite3
-        conn = sqlite3.connect(cfg.get('url','sap-tid.db')); conn.execute('CREATE TABLE IF NOT EXISTS sap_tid (tid TEXT PRIMARY KEY, state TEXT, updated_at TEXT)'); conn.close(); return {'ok':True,'message':'SAP TID Manager database is ready'}
+        from contextlib import closing
+        try:
+            with closing(sqlite3.connect(str(cfg.get('url') or 'sap-tid.db'))) as conn:
+                conn.execute('CREATE TABLE IF NOT EXISTS sap_tid (tid TEXT PRIMARY KEY, state TEXT, updated_at TEXT)')
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            return {'ok':False,'message':f'SAP TID Manager database is not usable: {exc}'}
+        return {'ok':True,'message':'SAP TID Manager database is ready'}
     if resource.type == 'http':
         from .http_transport import request as send_http, tls_context
         from .http_server import listener_config, server_tls
@@ -3265,7 +3277,11 @@ async def test_connection(resource: SharedResource):
     host = cfg.get('host') or cfg.get('bootstrapServers','').split(',')[0].split(':')[0] or cfg.get('emulatorHost','').split(':')[0]
     port = cfg.get('port') or (cfg.get('bootstrapServers','').split(',')[0].split(':')[1] if ':' in cfg.get('bootstrapServers','') else None) or (cfg.get('emulatorHost','').split(':')[1] if ':' in cfg.get('emulatorHost','') else None)
     if host and port:
-        await __import__('asyncio').to_thread(lambda: socket.create_connection((host, int(port)), timeout=float(cfg.get('timeout',5))).close())
+        # A refused, unreachable or malformed endpoint is a failed test, not a server error.
+        try:
+            await asyncio.to_thread(lambda: socket.create_connection((str(host), int(port)), timeout=float(cfg.get('timeout') or 5)).close())
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            return {'ok':False,'message':f'Could not connect to {host}:{port}: {exc}'}
         return {'ok':True,'message':f'Connected to {host}:{port}'}
     return {'ok':False,'message':'Save the required host/URL fields before testing'}
 
@@ -3603,8 +3619,16 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
     require_library_bindings(item, request.environment, request.task_id or item.active_task_id)
     require_configured_transports(item, request.task_id or item.active_task_id, request.environment)
     for session_id,state in list(debugger.sessions.items()):
-        if state['project'].id == project_id and state.get('_executionKey', project_id) == key and state.get('httpHandler') and not state.get('stopRequested'):
+        if state['project'].id != project_id or state.get('_executionKey', project_id) != key or state.get('stopRequested'):
+            continue
+        # Studio shows one debug session per project and replaces it on a new start. An
+        # earlier session left paused would otherwise keep its job context, open JDBC
+        # transactions and unacknowledged deliveries until the runtime restarts.
+        abandoned = key == project_id and state.get('status') not in ('completed', 'failed', 'stopped', 'stopping')
+        if state.get('httpHandler'):
             await _stop_debug_session(session_id)
+        elif abandoned:
+            await _stop_debug_session(session_id, release_listener=bool(state.get('listenerMode')))
     task_id = request.task_id or item.active_task_id
     properties = {prop.key: prop.value for prop in item.properties.get(request.environment, [])}
     try:
@@ -3890,7 +3914,7 @@ def _configured_http_methods(activity) -> set[str]:
 
 async def invoke_listener(project_id: str, listener_path: str, request: Request, environment: str = 'local'):
     if _batch_active(project_id):
-        raise HTTPException(409, 'Open the active taskâ€™s preview URL from Execution task.')
+        raise HTTPException(409, "Open the active task's preview URL from Execution task.")
     return await _invoke_listener(project_id, listener_path, request, environment)
 
 
@@ -4069,6 +4093,29 @@ def _soap_preview_response(request: Request, output) -> Response:
         for item in value if isinstance(value, list) else [value]:
             response.headers.append(str(key), str(item))
     return response
+
+STUDIO_MEDIA_TYPES = {
+    '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+    '.map': 'application/json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png',
+    '.wasm': 'application/wasm', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
+    '.html': 'text/html', '.txt': 'text/plain', '.webmanifest': 'application/manifest+json',
+}
+
+
+def register_studio_media_types() -> None:
+    """Serve Studio assets with fixed media types.
+
+    On Windows, Python's ``mimetypes`` reads HKEY_CLASSES_ROOT and lets it
+    override the built-in table. Editors and older tools often register
+    ``.js`` as ``text/plain``; Chromium then refuses the Studio's module
+    scripts and the packaged app opens on a blank page.
+    """
+    import mimetypes
+    for extension, media_type in STUDIO_MEDIA_TYPES.items():
+        mimetypes.add_type(media_type, extension)
+
+
+register_studio_media_types()
 
 static_candidates = [
     Path(os.environ['MINA_STATIC_DIR']).expanduser() if os.environ.get('MINA_STATIC_DIR') else None,

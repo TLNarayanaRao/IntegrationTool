@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useLayoutEffect, useRef, type HTMLAttributes } from "react";
+import { useLayoutEffect, useRef, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./modal-layer.css";
 
 const focusSelector = 'button, input:not([type="hidden"]), select, textarea, a[href], summary, [contenteditable="true"], [tabindex]';
@@ -9,8 +9,10 @@ const topLayer = () => {
   return layers[layers.length - 1];
 };
 
-/** Keep full-screen dialogs outside panel clipping and stacking contexts. */
-export default function ModalLayer({ className = "modal-backdrop", ...props }: HTMLAttributes<HTMLDivElement>) {
+/** Keep full-screen dialogs outside panel clipping and stacking contexts.
+ * `onEscape` closes the dialog when Escape reaches the topmost layer, so a
+ * nested dialog never closes its parent. */
+export default function ModalLayer({ className = "modal-backdrop", onEscape, onKeyDown, ...props }: HTMLAttributes<HTMLDivElement> & { onEscape?: () => void }) {
   const layer = useRef<HTMLDivElement>(null);
   const returnTo = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useLayoutEffect(() => {
@@ -47,5 +49,12 @@ export default function ModalLayer({ className = "modal-backdrop", ...props }: H
       });
     };
   }, []);
-  return createPortal(<div {...props} ref={layer} tabIndex={-1} className={`${className} viewport-modal-layer`}/>, document.body);
+  const keyDown = onEscape ? (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    onKeyDown?.(event);
+    if (event.key !== "Escape" || event.defaultPrevented || event.isPropagationStopped() || event.nativeEvent.isComposing) return;
+    if (topLayer() !== layer.current) return;
+    event.stopPropagation();
+    onEscape();
+  } : onKeyDown;
+  return createPortal(<div {...props} onKeyDown={keyDown} ref={layer} tabIndex={-1} className={`${className} viewport-modal-layer`}/>, document.body);
 }

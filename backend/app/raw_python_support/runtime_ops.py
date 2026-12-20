@@ -120,10 +120,13 @@ class RuntimeOps:
             return self._control
         self._control_checked = current
         try:
-            mtime = self.control_path.stat().st_mtime
+            stat = self.control_path.stat()
         except OSError:
             self._control, self._control_mtime = {}, None
             return self._control
+        # mtime alone can miss a change on coarse-timestamp file systems; an
+        # atomic replace also changes the file identity, a rewrite its size.
+        mtime = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
         if mtime != self._control_mtime:
             try:
                 value = json.loads(self.control_path.read_text(encoding='utf-8'))

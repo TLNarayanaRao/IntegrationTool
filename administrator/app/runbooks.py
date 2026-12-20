@@ -253,6 +253,8 @@ def register(router: APIRouter) -> None:
                 raise HTTPException(404, "Runbook not found")
             if runbook.get("automatic") and not pc.is_technology(identity):
                 raise HTTPException(403, "Automatic runbooks are managed by the Technology Team")
+            if runbook.get("ruleIds") and not pc.is_technology(identity):  # same rule as delete
+                raise HTTPException(403, "Runbooks linked to alert rules are managed by the Technology Team")
             runbook.update(validated(payload, request), owner=owner(identity), updatedAt=pc.utcnow().isoformat(),
                            updatedBy=pc.actor(identity)["name"])
             oc.save(RUNBOOKS_FILE, values)

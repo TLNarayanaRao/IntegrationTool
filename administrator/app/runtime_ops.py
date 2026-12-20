@@ -157,10 +157,11 @@ def install(app: FastAPI, core: Any) -> None:
     def overview(request: Request):
         deployments = [item for item in pc.visible_deployments(request) if oc.is_python_runtime(item)]
         ids = {item["id"] for item in deployments}
-        open_jobs = sum(1 for item in deployments for job in failed_jobs.jobs(item["id"]) if job.get("status") in failed_jobs.OPEN)
+        open_jobs = sum(capacity.open_failed_jobs(deployments).values())
         pending = [command for command in runtime_commands.commands() if command["deploymentId"] in ids
                    and command["status"] in {"QUEUED", "DELIVERED"}]
-        paused = sum(1 for item in deployments for value in intake_controls.effective_document(item)["starters"].values() if value.get("paused"))
+        paused = sum(1 for document in intake_controls.effective_documents(deployments).values()
+                     for value in document["starters"].values() if value.get("paused"))
         breakers = sum(1 for item in deployments for value in oc.merged_starter_status(item["id"]).values() if value.get("breaker") == "OPEN")
         return {"time": pc.stamp(), "deployments": len(deployments), "openFailedJobs": open_jobs, "pendingCommands": len(pending),
                 "pausedStarters": paused, "openBreakers": breakers,
@@ -177,7 +178,7 @@ def install(app: FastAPI, core: Any) -> None:
         core.require_runtime_agent(request, plane_id)
         oc.agent_seen(plane_id, mode)
         return {"serverTime": pc.utcnow().isoformat(), "commands": runtime_commands.deliver(plane_id),
-                "controls": intake_controls.plane_documents(plane_id) if mode != "kubernetes" else {}}
+                "controls": intake_controls.plane_documents(plane_id) if mode not in {"kubernetes", "standalone"} else {}}
 
     @agent_router.post("/deployments/{deployment_id}/status")
     def agent_status(plane_id: str, deployment_id: str, payload: StatusRequest, request: Request):

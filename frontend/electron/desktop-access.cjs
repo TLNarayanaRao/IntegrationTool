@@ -104,4 +104,63 @@ function isTrustedSender(event, window, allowedOrigins, allowedUrls = []) {
   return !!origin && origin !== 'null' && allowedOrigins().has(origin);
 }
 
-module.exports = { header, waitForPort, protectStudioRequests, isExternalWebUrl, guardWebContents, guardNavigation, isTrustedSender };
+// Ask the runtime to shut down by closing its standard input (the runtime's
+// lifeline, see backend/run_sidecar.py), so it stops listeners, JVM bridges and
+// SAP sessions itself. A runtime that has not exited after graceMs is killed.
+function stopRuntime(child, graceMs = 8000) {
+  return new Promise((resolve) => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      resolve('exited');
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* Already gone. */ }
+      resolve('killed');
+    }, graceMs);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve('exited');
+    });
+    try {
+      if (child.stdin && !child.stdin.destroyed) child.stdin.end();
+      else child.kill();
+    } catch {
+      try { child.kill(); } catch { /* Already gone. */ }
+    }
+  });
+}
+
+// Appends runtime output to the startup log without letting a long session
+// (for example a connector library that logs every few seconds while a broker
+// is down) grow it without bound. The previous part is kept as <file>.1.
+function appendBoundedLog(fileSystem, filePath, text, maxBytes = 5 * 1024 * 1024) {
+  try {
+    let size = 0;
+    try { size = fileSystem.statSync(filePath).size; } catch { size = 0; }
+    if (size && size + Buffer.byteLength(String(text)) > maxBytes) {
+      fileSystem.renameSync(filePath, `${filePath}.1`);
+    }
+    fileSystem.appendFileSync(filePath, text);
+  } catch { /* Logging must never stop Studio. */ }
+}
+
+// Studio needs clipboard access and file pickers. Camera, microphone,
+// location, notifications, HID/serial/USB and the like are refused, and no
+// permission is granted to a page outside the Studio origins.
+const studioPermissions = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fileSystem', 'fullscreen']);
+function guardPermissions(session, allowedOrigins) {
+  const allowed = (permission, url) => {
+    const origin = originOf(url);
+    return studioPermissions.has(permission) && !!origin && origin !== 'null' && allowedOrigins().has(origin);
+  };
+  session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(allowed(permission, details?.requestingUrl || contents?.getURL?.()));
+  });
+  session.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
+    allowed(permission, details?.requestingUrl || requestingOrigin));
+}
+
+module.exports = {
+  header, waitForPort, protectStudioRequests, isExternalWebUrl, guardWebContents, guardNavigation, isTrustedSender,
+  stopRuntime, appendBoundedLog, guardPermissions,
+};

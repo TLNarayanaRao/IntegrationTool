@@ -63,6 +63,8 @@ class PythonAgentTests(unittest.TestCase):
                 first.poll.return_value = second.poll.return_value = None
                 with patch.object(subprocess, 'Popen', side_effect=[first, second]) as launch, \
                         patch.dict(agent, {'json_call': Mock()}), patch('os.killpg', create=True) as kill_group:
+                    # The stopped worker exits once signalled (a stop now polls for the exit).
+                    first.poll.side_effect = lambda: 0 if (first.terminate.called or kill_group.called) else None
                     agent['reconcile']([deployment])
                     self.assertEqual(launch.call_args.args[0], [str(root / 'runtime/mina-runtime'),
                         '--application', str(application), '--environment', 'qa'])
@@ -84,8 +86,12 @@ class PythonAgentTests(unittest.TestCase):
                         first.terminate.assert_called_once()
                     second.poll.return_value = 1
                     agent['reconcile']([{**deployment, 'runtimeGeneration': 'two'}])
-                    self.assertEqual(agent['json_call'].call_args.args[2]['state'], 'FAILED')
-                    self.assertEqual(agent['json_call'].call_args.args[2]['runtimeGeneration'], 'two')
+                    # A crashed worker is restarted after a backoff (final review, 19 December 2026);
+                    # it is FAILED only after MAX_CRASH_RESTARTS (scripts/tests/test_final_linux_agent.py).
+                    crashed = agent['json_call'].call_args.args[2]
+                    self.assertEqual((crashed['state'], crashed['health']['status']), ('RUNNING', 'DEGRADED'))
+                    self.assertIn('restart 1 of', crashed['message'])
+                    self.assertEqual(crashed['runtimeGeneration'], 'two')
 
     def test_control_plane_ignores_agent_reports_for_previous_generation(self):
         current = {'id': 'deployment', 'dataPlaneId': 'qa', 'state': 'RUNNING', 'runtimeGeneration': 'two'}
@@ -136,8 +142,10 @@ class PythonAgentTests(unittest.TestCase):
         class Process:
             pid = 12345
             returncode = None
-            def poll(self): return None
+            # A stop polls for the exit (final review, 19 December 2026: graceful drain).
+            def poll(self): return self.returncode
             def terminate(self): self.returncode = 0
+            def kill(self): self.returncode = -9
             def wait(self, timeout=None): return 0
         with tempfile.TemporaryDirectory() as folder:
             settings = Settings('https://control.example', 'agent-key', 'remote-host', state_dir=Path(folder))

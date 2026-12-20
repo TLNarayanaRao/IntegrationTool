@@ -59,23 +59,10 @@ def process_usage(process, *, threads=False, thread_limit=128, include_children=
     return output
 
 
-def stop_recovered_worker(process, force):
-    try:
-        workers = [process, *reversed(process.children(recursive=True))]
-        for worker in workers:
-            try:
-                worker.kill() if force else worker.terminate()
-            except psutil.NoSuchProcess:
-                pass
-        _, remaining = psutil.wait_procs(workers, timeout=4)
-        for worker in remaining:
-            try:
-                if worker.status() != psutil.STATUS_ZOMBIE:
-                    worker.kill()
-            except psutil.NoSuchProcess:
-                continue
-        _, remaining = psutil.wait_procs(remaining, timeout=4)
-        if any(worker.is_running() and worker.status() != psutil.STATUS_ZOMBIE for worker in remaining):
-            raise TimeoutError("The managed worker did not exit")
-    except psutil.NoSuchProcess:
-        pass
+def stop_recovered_worker(process, force, grace=None):
+    """Stop a worker started by an earlier run like an owned one: drain request,
+    its grace period plus a margin, then kill the tree (see worker_shutdown).
+    It used to get 4 s, and TerminateProcess on Windows (no drain at all)."""
+    from .worker_shutdown import WorkerStop, stop_workers
+    if stop_workers([WorkerStop(process, grace)], force):
+        raise TimeoutError("The managed worker did not exit")

@@ -73,6 +73,9 @@ def safe_member(name: str) -> bool:
 def write_backup(destination: Path | io.BytesIO, include_packages: bool, actor: str) -> dict[str, Any]:
     core = pc.core()
     with core.STATE_LOCK:  # a consistent snapshot of the state files
+        flush = getattr(core, "flush_heartbeats", None)
+        if flush is not None:
+            flush()  # heartbeats kept in memory belong in the backup
         files = members(include_packages)
         digests: dict[str, str] = {}
         with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:

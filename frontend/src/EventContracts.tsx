@@ -50,7 +50,7 @@ export default function EventContracts({onClose, onDownload, onApply}: {
     }
   }
 
-  return <ModalLayer><section className="integration-libraries" role="dialog" aria-modal="true" aria-labelledby="event-contract-title"
+  return <ModalLayer onEscape={onClose}><section className="integration-libraries" role="dialog" aria-modal="true" aria-labelledby="event-contract-title"
     style={{gridTemplateRows: "auto minmax(0, 1fr) auto"}}>
     <header><h2 id="event-contract-title">Event Contracts</h2><button autoFocus type="button" aria-label="Close Event Contracts" onClick={onClose}>×</button></header>
     <main>

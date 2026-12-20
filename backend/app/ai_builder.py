@@ -786,10 +786,13 @@ async def generate(
         if scope == 'task':
             instructions += (' Generate exactly one replacement task. When a current task outline is present, use it as design data '
                              'and keep the entry activity type unless the requirement changes the trigger.')
-    model_input = json.dumps({'story': requirement, 'flow': flow_metadata}) if source_is_story else requirement
+    # Inline secrets (also inside fenced samples and design files) never reach the provider.
+    from .ai_redaction import redact, redact_value
+    model_input = (json.dumps({'story': redact(requirement), 'flow': redact_value(flow_metadata)}) if source_is_story
+                   else redact(requirement))
     if not source_is_story and scope == 'task' and current_task:
-        model_input = json.dumps({'requirement': requirement, 'current_task': _task_outline(current_task)})
-    payload = {'model':model,'instructions':f'{instructions}\n{design_context}','input':model_input,'text':{'format':{'type':'json_schema','name':'mina_design','strict':False,'schema':_schema()}}}
+        model_input = json.dumps({'requirement': redact(requirement), 'current_task': redact_value(_task_outline(current_task))})
+    payload = {'model':model,'instructions':f'{instructions}\n{redact(design_context)}','input':model_input,'text':{'format':{'type':'json_schema','name':'mina_design','strict':False,'schema':_schema()}}}
     headers = {'authorization': f'Bearer {key}', 'content-type': 'application/json'}
     async with httpx.AsyncClient(timeout=90) as client:
         for attempt in range(2):

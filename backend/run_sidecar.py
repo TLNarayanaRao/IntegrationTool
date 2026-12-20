@@ -43,6 +43,34 @@ class DesktopAccess:
                 scope = {**scope, 'headers': [(key, value) for key, value in scope['headers'] if key != self.header]}
         await self.app(scope, receive, send)
 
+def watch_parent_lifeline(server, stream, *, grace_seconds=5.0, force_exit=os._exit, sleep=None):
+    """Stop the runtime when the desktop shell closes its standard input.
+
+    Studio keeps a pipe open to this process. A normal quit closes it, and so
+    does the operating system when the shell crashes or is killed. Uvicorn then
+    runs its shutdown handlers (listeners, JVM bridges, SAP sessions, logs)
+    instead of being terminated or left running as an orphan that still holds
+    listener ports and consumes messages. A hung shutdown is ended after
+    ``grace_seconds``.
+    """
+    import threading
+    import time
+
+    def wait():
+        try:
+            while stream.read(65536):
+                pass
+        except (OSError, ValueError):
+            pass
+        server.should_exit = True
+        (sleep or time.sleep)(grace_seconds)
+        force_exit(0)
+
+    thread = threading.Thread(target=wait, name='mina-parent-lifeline', daemon=True)
+    thread.start()
+    return thread
+
+
 if __name__ == '__main__':
     port = int(os.environ.get('MINA_PORT', '8787'))
     token = os.environ.pop('MINA_DESKTOP_TOKEN', '')
@@ -52,8 +80,12 @@ if __name__ == '__main__':
     config = uvicorn.Config(sidecar, host='127.0.0.1', port=port, proxy_headers=not token,
                             log_level=os.environ.get('MINA_LOG_LEVEL', 'warning'), access_log=not token,
                             timeout_keep_alive=30 if token else 5)
+    server = uvicorn.Server(config)
+    lifeline = os.environ.pop('MINA_PARENT_LIFELINE', '') == 'stdin'
+    if lifeline and sys.stdin is not None:
+        watch_parent_lifeline(server, sys.stdin.buffer)
     if port:
-        uvicorn.Server(config).run()
+        server.run()
     else:
         # Keep ownership from selection through Uvicorn startup. Closing and
         # reopening a selected port races other logons on the same host.
@@ -62,4 +94,4 @@ if __name__ == '__main__':
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             listener.bind(('127.0.0.1', 0))
             print(f'MINA_DESKTOP_PORT={listener.getsockname()[1]}', flush=True)
-            uvicorn.Server(config).run(sockets=[listener])
+            server.run(sockets=[listener])

@@ -6,7 +6,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { header, waitForPort, protectStudioRequests, isExternalWebUrl, guardWebContents, guardNavigation, isTrustedSender } = require('./desktop-access.cjs');
+const {
+  header, waitForPort, protectStudioRequests, isExternalWebUrl, guardWebContents, guardNavigation, isTrustedSender,
+  stopRuntime, appendBoundedLog, guardPermissions,
+} = require('./desktop-access.cjs');
 const { registerExportSave } = require('./save-export.cjs');
 
 const desktopStarted = performance.now();
@@ -176,6 +179,9 @@ function startRuntime(port, token) {
     MINA_LOG_LEVEL: process.env.MINA_LOG_LEVEL || 'warning',
     MINA_BUILD_VERSION: app.getVersion(),
     PYTHONUTF8: '1',
+    // The runtime stops itself when this process closes its standard input,
+    // including when Studio crashes, so it never outlives the desktop shell.
+    MINA_PARENT_LIFELINE: 'stdin',
   };
   if (token) environment.MINA_DESKTOP_TOKEN = token;
   else delete environment.MINA_DESKTOP_TOKEN;
@@ -195,10 +201,12 @@ function startRuntime(port, token) {
   }
   if (!fs.existsSync(executable)) throw new Error(`The packaged runtime executable is missing: ${executable}`);
   fs.writeFileSync(runtimeLogPath, `[${new Date().toISOString()}] Starting ${executable}\nWorking directory: ${cwd}\nPort: ${port || 'assigned by operating system'}\n`, 'utf8');
-  runtimeProcess = spawn(executable, args, { cwd, env: environment, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  runtimeProcess = spawn(executable, args, { cwd, env: environment, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  // Nothing is written to the lifeline; a broken pipe only means the runtime exited.
+  runtimeProcess.stdin?.on('error', () => {});
   const record = (stream, value) => {
     const line = `[${new Date().toISOString()}] [${stream}] ${value}`;
-    fs.appendFileSync(runtimeLogPath, line);
+    appendBoundedLog(fs, runtimeLogPath, line);
     if (stream === 'stdout') process.stdout.write(`[runtime] ${value}`);
     else process.stderr.write(`[runtime] ${value}`);
   };
@@ -242,6 +250,7 @@ async function createWindow() {
       sandbox: true,
     },
   });
+  guardPermissions(mainWindow.webContents.session, allowedOrigins);
   let splashLoadedAt;
   const splash = mainWindow.loadFile(path.join(__dirname, 'startup.html')).then(() => {
     splashLoadedAt = performance.now();
@@ -732,5 +741,18 @@ app.on('before-quit', (event) => {
   }
   app.isQuitting = true;
   startup.abort();
-  if (runtimeProcess && !runtimeProcess.killed) runtimeProcess.kill();
+});
+// Let the runtime shut down cleanly (it closes listeners, JVM bridges and SAP
+// sessions) before the app exits; stopRuntime kills it if it does not exit.
+let runtimeStopped = false;
+let runtimeStopping = false;
+app.on('will-quit', (event) => {
+  if (runtimeStopped || !runtimeProcess || runtimeProcess.exitCode !== null || runtimeProcess.signalCode !== null) return;
+  event.preventDefault();
+  if (runtimeStopping) return;
+  runtimeStopping = true;
+  stopRuntime(runtimeProcess, 8000).finally(() => {
+    runtimeStopped = true;
+    app.quit();
+  });
 });

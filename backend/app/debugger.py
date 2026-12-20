@@ -240,6 +240,49 @@ class DebugManager:
         self._configure_breakpoint_rules(self.sessions[session_id], breakpoint_rules or [])
         return self.view(self.sessions[session_id])
 
+    _PATH_SEGMENT = re.compile(r'([^.\[\]]+)((?:\[-?\d+\])*)')
+
+    @classmethod
+    def _set_path(cls, target: dict, child: str, value, path: str):
+        """Assign ``value`` at a dotted path with ``[index]`` steps, e.g. ``items[0].sku``.
+
+        Missing object keys are created; list indexes must exist (or equal the
+        length, which appends). A malformed path, or one that would replace a
+        scalar or traverse a list by name, is rejected instead of silently
+        writing a literal ``items[0]`` key or discarding a value.
+        """
+        steps = []
+        for segment in child.split('.'):
+            match = cls._PATH_SEGMENT.fullmatch(segment)
+            if not match:
+                raise ValueError(f'Invalid path {path!r}')
+            steps.append(match[1])
+            steps.extend(int(index) for index in re.findall(r'\[(-?\d+)\]', match[2]))
+        current = target
+        for position, step in enumerate(steps):
+            last = position == len(steps) - 1
+            if isinstance(step, int):
+                if not isinstance(current, list):
+                    raise ValueError(f'{path}: [{step}] applies only to a list')
+                if step == len(current) and last:
+                    current.append(value)
+                    return
+                if not -len(current) <= step < len(current):
+                    raise ValueError(f'{path}: index {step} is outside the list of {len(current)} item(s)')
+                if last:
+                    current[step] = value
+                    return
+                current = current[step]
+                continue
+            if not isinstance(current, dict):
+                raise ValueError(f'{path}: {step!r} cannot be set on a {type(current).__name__} value')
+            if last:
+                current[step] = value
+                return
+            if current.get(step) is None:  # missing or null: create the container
+                current[step] = [] if isinstance(steps[position + 1], int) else {}
+            current = current[step]
+
     _PREDICATE = re.compile(r'\s(?:==|!=|<=|>=|<|>|=|and|or)\s', re.I)
 
     def _evaluate(self, expression: str, ctx: dict):
@@ -512,8 +555,11 @@ class DebugManager:
             try:
                 result['resolvedInputs'] = self.runtime.resolve_activity_config(activity, ctx)
                 if action == 'test_activity':
+                    # Validate the timeout before creating the coroutine so a bad
+                    # value cannot leave an un-awaited execution behind.
+                    timeout = float(options.get('timeout_seconds', 10))
                     result['output'] = await asyncio.wait_for(self.runtime.execute_with_policy(activity, ctx),
-                        timeout=float(options.get('timeout_seconds', 10)))
+                        timeout=timeout)
                     result['status'] = 'passed'
                     if options.get('assertion'):
                         ctx['last'] = result['output']
@@ -574,13 +620,15 @@ class DebugManager:
                 if names and (not child or child.split('.', 1)[0].split('[', 1)[0] in names):
                     raise ValueError('Use Assign to update a declared Task Variable')
             value = deepcopy(options.get('value'))
+            if not child and path != root:
+                raise ValueError(f'Invalid path {path!r}')
             if not child:
                 if root == 'vars' and not isinstance(value, dict): raise ValueError('vars must be a JSON object')
                 frame['context'][root] = value
             else:
                 target = deepcopy(frame['context'].get(root, {}))
                 if not isinstance(target, dict): raise ValueError(f'{root} is not an object; replace the entire {root} value instead')
-                self.runtime.assign_path(target, child, value)
+                self._set_path(target, child, value, path)
                 frame['context'][root] = target
             state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'debug', 'message': f'Debug value changed: {path}', 'sessionId': session_id})
             return self.view(state)

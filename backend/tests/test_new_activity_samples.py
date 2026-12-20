@@ -323,7 +323,8 @@ class DirectorySyncTests(SampleTestCase):
         live = {'directory.useSampleEntries': False, 'ldap.bindPassword': TEST_PASSWORD}
         output = self.completed(run(project, 'Sync-Directory', {'department': 'Sales'}, **live))
         self.assertFalse(output['usedSampleEntries'])
-        self.assertEqual([(item['id'], item['email']) for item in output['contacts']],
+        # LDAP does not promise an entry order (ldap3's mock directory varies between processes).
+        self.assertEqual(sorted((item['id'], item['email']) for item in output['contacts']),
                          [('dlee', 'dlee@example.com'), ('emoss', 'emoss@example.com')])
         finance = self.completed(run(project, 'Sync-Directory', {'department': 'Finance'}, **live))
         self.assertEqual((finance['cacheKey'], [item['id'] for item in finance['contacts']]), ('contacts:Finance', ['fkhan']))
@@ -332,7 +333,7 @@ class DirectorySyncTests(SampleTestCase):
         self.assertEqual((updated['updated'], updated['dn'], updated['cacheInvalidated']),
                          (True, 'uid=dlee,ou=People,dc=example,dc=com', True))
         resynced = self.completed(run(project, 'Sync-Directory', {}, **live))
-        self.assertEqual(resynced['contacts'][0]['title'], 'Lead Analyst')
+        self.assertEqual({item['id']: item['title'] for item in resynced['contacts']}['dlee'], 'Lead Analyst')
         failed = self.completed(run(project, 'Sync-Directory', {}, **{**live, 'ldap.bindPassword': 'wrong'}))
         self.assertEqual((failed['status'], failed['faultType']), ('failed', 'LDAP_AUTHENTICATION'))
         missing = self.completed(run(project, 'Update-Contact-Title', {'uid': 'ghost'}, **live))

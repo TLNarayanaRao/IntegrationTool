@@ -1069,8 +1069,9 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         except (ValueError, AttributeError, IndexError): return -1
     if key == 'count':
         if value is None and not args: return 0
-        # An object is one item: XML-to-JSON gives a single <line> as an object, not a one-item array.
-        return len(value) if isinstance(value, (list, tuple, set, str)) and not args else len(args) + 1
+        # An object or a text is one item: XML-to-JSON gives a single <line> as an object or text, not a
+        # one-item array (as first/last, and fn:count in the XSLT export).
+        return len(value) if isinstance(value, (list, tuple, set)) and not args else len(args) + 1
     if key in ('min','max','sum','average','avg'):
         values = value if not args and isinstance(value, (list, tuple, set)) else [value, *args]
         numeric = _numeric_values(values)

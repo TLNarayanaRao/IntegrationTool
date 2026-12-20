@@ -273,8 +273,10 @@ class _Masker:
         self.character = str(config.get('maskCharacter') or '*')
         if len(self.character) != 1:
             raise MinaFault('maskCharacter must be one character', fault_type=MASK_CONFIGURATION)
-        self.redaction = '[REDACTED]' if config.get('redactionText') is None else str(config.get('redactionText'))
-        self.prefix = str(config.get('tokenPrefix') if config.get('tokenPrefix') is not None else 'tok_')
+        # A cleared editor field saves "": blank means the documented default.
+        redaction, prefix = config.get('redactionText'), config.get('tokenPrefix')
+        self.redaction = '[REDACTED]' if redaction is None or not str(redaction).strip() else str(redaction)
+        self.prefix = 'tok_' if prefix is None or not str(prefix).strip() else str(prefix)
         secret = config.get('maskSecret')
         self.secret = secret if isinstance(secret, bytes) else str(secret or '').encode('utf-8')
         if self.mode in ('hash', 'tokenize') and len(self.secret) < 16:
@@ -589,9 +591,19 @@ def validate_document(config, payload, schemas=()):
     mode = str(config.get('validationMode') or 'fail').strip().lower()
     if mode not in ('fail', 'report'):
         raise _config_fault('validationMode must be fail or report')
+    # Blank uses the default of 100. 0 is refused rather than silently becoming 100.
+    raw_limit = config.get('maxErrors')
     try:
-        limit = int(config.get('maxErrors') or 100)
-    except (TypeError, ValueError):
+        if isinstance(raw_limit, bool):
+            raise ValueError(raw_limit)
+        if raw_limit is None or (isinstance(raw_limit, str) and not raw_limit.strip()):
+            limit = 100
+        else:
+            number = Decimal(str(raw_limit).strip())
+            if not number.is_finite() or number != number.to_integral_value():
+                raise ValueError(raw_limit)
+            limit = int(number)
+    except (TypeError, ValueError, InvalidOperation):
         raise _config_fault('maxErrors must be a whole number') from None
     if not 1 <= limit <= 1000:
         raise _config_fault('maxErrors must be between 1 and 1000')

@@ -546,7 +546,7 @@ S3 Write Object accepts bytes, text, JSON or explicitly mapped Base64. Enable **
 
 Get Process Context exposes a correlation ID in Run and Debug. An incoming correlationId or correlation_id takes precedence. A called task inherits its caller's ID when the mapped request omits both fields. Each Debug listener event without an ID gets its own. Checkpoint with process state enabled snapshots the current output, variables and context in memory for the execution.
 
-External Command accepts UTF-8 standard input or raw bytes. Output encoding applies to stdout, stderr and the output file. Specify a positive timeout in seconds (default 300), supply environment variables as an object or comma-separated NAME=value pairs, and provide a nonempty token for token splitting. Invalid settings are checked before the process starts.
+External Command accepts UTF-8 standard input or raw bytes. Output encoding applies to stdout, stderr and the output file. Specify a positive timeout in seconds (default 300), supply environment variables as an object or comma-separated NAME=value pairs, and provide a nonempty token for token splitting. Invalid settings are checked before the process starts. When the timeout expires or the job is stopped, the command and every process it started are stopped.
 
 ### Data lifetime between jobs
 

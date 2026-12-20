@@ -93,7 +93,7 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
     } catch (error: any) { setToolError(error.message || "Check the activity test inputs."); }
   };
   const formatted = (value: any) => value === undefined ? "(not available)" : JSON.stringify(value, null, 2);
-  return <ModalLayer className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div ref={dialogRef} role="dialog" aria-modal="true" aria-label={offline ? "Debug Breakpoints" : "Debug and Activity Testing"} className={`runtime-modal debug-tools-dialog${offline ? ' debug-settings-only' : ''}`}>
+  return <ModalLayer className="modal-backdrop" onEscape={onClose} onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div ref={dialogRef} role="dialog" aria-modal="true" aria-label={offline ? "Debug Breakpoints" : "Debug and Activity Testing"} className={`runtime-modal debug-tools-dialog${offline ? ' debug-settings-only' : ''}`}>
     <header><span><Bug/><span><b>{offline ? "Debug Breakpoints" : "Debug & Activity Testing"}</b>{!offline && <small>Preview mapped inputs, test one activity, or supply a mock result</small>}</span></span><button aria-label="Close debug tools" onClick={onClose}>×</button></header>
     <main>
       <section className="debug-tool-section"><h3>BREAKPOINTS AND LOGPOINTS</h3>

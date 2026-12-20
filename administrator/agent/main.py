@@ -26,6 +26,7 @@ from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 from ..app.worker_process import process_usage, psutil
+from ..app.worker_shutdown import GRACE_VARIABLE, WorkerStop, shutdown_grace, stop_workers
 
 LOG = logging.getLogger('mina.agent')
 
@@ -113,6 +114,7 @@ class PythonAgent:
         self.crashes: dict[str, int] = {}
         self.restart_at: dict[str, float] = {}
         self.started_at: dict[str, float] = {}
+        self.shutdown_grace: dict[str, float] = {}  # deployment id -> the workers' drain period
         self._clock = time.monotonic
         self._k8s = None
         self.ops = AgentRuntimeOps(self)
@@ -122,23 +124,11 @@ class PythonAgent:
         self._stop_all()
 
     def _stop_all(self):
-        """Graceful shutdown: ask every worker to stop, then wait once for all of
-        them (in-flight jobs drain) and kill what is left after the deadline."""
-        processes = [(deployment_id, process) for deployment_id, values in self.processes.items() for process in values]
-        for _, process in processes:
-            if process.poll() is None:
-                try: process.terminate()
-                except OSError: pass
-        deadline = time.monotonic() + SHUTDOWN_GRACE_SECONDS
-        for _, process in processes:
-            try: process.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                try: process.kill(); process.wait(timeout=5)
-                except (OSError, subprocess.TimeoutExpired): LOG.warning('Worker %s did not exit', process.pid)
-        for deployment_id in list(self.processes):
-            self.processes.pop(deployment_id, None)
-            self.local_revisions.pop(deployment_id, None)
-            self._forget_workers(deployment_id)
+        """Agent shutdown: every worker drains in parallel (see _stop_many).
+
+        MINA_AGENT_SHUTDOWN_SECONDS caps the drain here, so a service manager's
+        stop timeout can be met; the workers' own grace period applies below it."""
+        self._stop_many({deployment_id: False for deployment_id in list(self.processes)}, cap=SHUTDOWN_GRACE_SECONDS)
 
     def _endpoint(self, suffix: str) -> str:
         return f'/api/data-planes/{self.settings.plane_id}{suffix}'
@@ -226,14 +216,30 @@ class PythonAgent:
         return directory
 
     def _stop_local(self, deployment_id: str, force=False):
-        self.local_revisions.pop(deployment_id, None)
-        for process in self.processes.pop(deployment_id, []):
-            if process.poll() is None:
-                process.kill() if force else process.terminate()
-                try: process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill(); process.wait(timeout=5)
-        self._stop_recorded_workers(deployment_id, force)
+        self._stop_many({deployment_id: force})
+
+    def _stop_many(self, requests: dict[str, bool], cap: float | None = None) -> None:
+        """Stop the workers of several deployments ({id: force}) in parallel.
+
+        A stop request (SIGTERM / Ctrl+Break) lets each worker drain its
+        in-flight jobs for its grace period plus a margin before the process
+        tree is killed (worker_shutdown); force kills at once. This used to be
+        TerminateProcess on Windows and a 10 s wait, one deployment at a time."""
+        graceful, forced = [], []
+        for deployment_id, force in requests.items():
+            self.local_revisions.pop(deployment_id, None)
+            grace = self.shutdown_grace.pop(deployment_id, None)
+            if cap is not None:
+                grace = min(cap, shutdown_grace(grace))
+            processes = self.processes.pop(deployment_id, [])
+            stops = [WorkerStop(process, grace) for process in processes]
+            stops += self._recorded_stops(deployment_id, cap, {process.pid for process in processes})
+            (forced if force else graceful).extend(stops)
+        stuck = stop_workers(forced, True) + stop_workers(graceful)
+        for stop in stuck:
+            LOG.warning('Worker %s did not exit after being killed', stop.pid)
+        for deployment_id in requests:
+            self._forget_workers(deployment_id)
 
     def _workers_file(self, deployment_id: str) -> Path:
         return self._deployment_dir(deployment_id) / 'workers.json'
@@ -241,8 +247,10 @@ class PythonAgent:
     def _record_workers(self, deployment_id: str, processes: list) -> None:
         """Persist worker pids so a restarted agent can stop workers it no longer tracks."""
         rows = []
+        grace = self.shutdown_grace.get(deployment_id)
         for process in processes:
-            try: rows.append({'pid': process.pid, 'created': psutil.Process(process.pid).create_time()})
+            try: rows.append({'pid': process.pid, 'created': psutil.Process(process.pid).create_time(),
+                              'grace': grace, 'group': True})
             except (psutil.Error, OSError, TypeError, ValueError): continue
         path = self._workers_file(deployment_id)
         temporary = path.with_suffix('.tmp')
@@ -253,42 +261,35 @@ class PythonAgent:
         try: self._workers_file(deployment_id).unlink(missing_ok=True)
         except (OSError, ValueError): pass
 
-    def _stop_recorded_workers(self, deployment_id: str, force=False) -> None:
-        """Stop workers started by a previous agent process (they outlive it on POSIX
+    def _recorded_stops(self, deployment_id: str, cap: float | None = None, tracked: set | None = None) -> list:
+        """Workers started by a previous agent process (they outlive it on POSIX
         and Windows), matching pid *and* creation time so a reused pid is never hit."""
         try: path = self._workers_file(deployment_id)
-        except ValueError: return
+        except ValueError: return []
         try: rows = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError): rows = []
-        tracked = {process.pid for process in self.processes.get(deployment_id, [])}
-        victims = []
+        tracked = tracked or set()
+        stops = []
         for row in rows if isinstance(rows, list) else []:
             try:
                 if row.get('pid') in tracked: continue
                 process = psutil.Process(int(row['pid']))
                 if abs(process.create_time() - float(row['created'])) > 0.01: continue
-                victims.extend([*reversed(process.children(recursive=True)), process])
+                grace = shutdown_grace(row.get('grace'))
+                # Rows written before workers led their own process group carry no 'group'.
+                stops.append(WorkerStop(process, grace if cap is None else min(cap, grace), group=bool(row.get('group'))))
             except (psutil.Error, OSError, KeyError, TypeError, ValueError, AttributeError):
                 continue
-        for process in victims:
-            try: process.kill() if force else process.terminate()
-            except psutil.Error: pass
-        if victims:
-            LOG.warning('Stopping %s orphaned worker process(es) of deployment %s', len(victims), deployment_id)
-            _, remaining = psutil.wait_procs(victims, timeout=10)
-            for process in remaining:
-                try: process.kill()
-                except psutil.Error: pass
-        if not tracked:
-            path.unlink(missing_ok=True)
+        if stops:
+            LOG.warning('Stopping %s orphaned worker process(es) of deployment %s', len(stops), deployment_id)
+        return stops
 
     def _stop_orphans(self, keep: set[str]) -> None:
         """Stop recorded workers of deployments that are no longer listed for this agent."""
-        for path in self.settings.state_dir.glob('*/workers.json'):
-            deployment_id = path.parent.name
-            if deployment_id in keep or deployment_id in self.processes: continue
-            try: self._stop_recorded_workers(deployment_id)
-            except ValueError: continue
+        orphaned = {path.parent.name: False for path in self.settings.state_dir.glob('*/workers.json')
+                    if path.parent.name not in keep and path.parent.name not in self.processes}
+        if orphaned:
+            self._stop_many(orphaned)
 
     def _rotate_log(self, path: Path) -> None:
         """Keep one previous log; called before a worker opens the file."""
@@ -442,6 +443,7 @@ class PythonAgent:
         python = env_value('MINA_PYTHON_EXECUTABLE') or sys.executable
         instances = []
         self.processes[deployment_id] = instances
+        self.shutdown_grace[deployment_id] = shutdown_grace(environment.get(GRACE_VARIABLE))
         try:
             for index in range(max(1, int(item.get('desiredInstances') or 1))):
                 log_file = directory / f'instance-{index+1}.log'
@@ -449,10 +451,12 @@ class PythonAgent:
                 worker_env = {**environment, **prepare_worker_heartbeat(log_file),
                               **self.ops.worker_environment(directory, index + 1)}
                 with log_file.open('ab') as handle:
-                    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' and hasattr(subprocess, 'CREATE_NO_WINDOW') else 0
+                    # Each worker leads its own process group so a stop request
+                    # (Ctrl+Break / SIGTERM) reaches it and its children only.
+                    flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
                     instances.append(subprocess.Popen([python, '-m', 'application.main', '--environment', item['environment']],
                                                       cwd=work, env=worker_env, stdout=handle, stderr=subprocess.STDOUT,
-                                                      creationflags=flags))
+                                                      creationflags=flags, start_new_session=os.name == 'posix'))
         except OSError as error:
             self._stop_local(deployment_id)
             raise DeploymentFailure(f'Python runtime could not be started: {error}') from error
@@ -690,6 +694,14 @@ class PythonAgent:
         self.desired = {item['id']: item for item in deployments
                         if (item.get('pythonSource') or {}).get('entrypoint') == 'application/main.py'}
         seen = set()
+        if self.settings.mode == 'local':
+            # Workers drain on stop (up to their grace period): stop every
+            # deployment that is no longer RUNNING together, not one by one.
+            stopping = {item['id']: bool(item.get('forceStop')) for item in deployments
+                        if item['id'] in self.processes and item.get('state') != 'RUNNING'
+                        and (item.get('pythonSource') or {}).get('entrypoint') == 'application/main.py'}
+            if len(stopping) > 1:
+                self._stop_many(stopping)
         for item in deployments:
             if (item.get('pythonSource') or {}).get('entrypoint') != 'application/main.py': continue
             seen.add(item['id'])
@@ -712,7 +724,8 @@ class PythonAgent:
                 except Exception:
                     LOG.exception('Activity metrics upload failed for %s', item.get('id'))
         if self.settings.mode == 'local':
-            for deployment_id in set(self.processes) - seen: self._stop_local(deployment_id)
+            unlisted = set(self.processes) - seen
+            if unlisted: self._stop_many({deployment_id: False for deployment_id in sorted(unlisted)})
             try:
                 self._stop_orphans(keep=seen)  # workers left by an earlier agent process
             except OSError:

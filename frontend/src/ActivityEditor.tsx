@@ -1974,9 +1974,9 @@ export function activityContract(n: any): Contract {
       d(`${prefix}attachments.disposition`, "Attachment disposition"), d(`${prefix}attachments.contentId`, "Attachment Content-ID"), d(`${prefix}attachments.contentBase64`, "Attachment content (Base64)", "base64"),
       d(`${prefix}attachments.omitted`, "Attachment content omitted", "boolean"), d(`${prefix}attachmentCount`, "Attachment count", "integer"), d(`${prefix}sizeBytes`, "Message bytes", "integer")];
     const graphqlErrors = [{type:"VALIDATION", description:"The query, variables, operation name or headers are invalid."},
-      {type:"GRAPHQL_ERROR", description:"The response contained GraphQL errors (details.errors), or was not a GraphQL response. With partial data allowed, errors are returned when data is present."},
+      {type:"GRAPHQL_ERROR", description:"The response contained GraphQL errors (details.errors), including a 4xx answer whose body carries GraphQL errors (details.statusCode), or was not a GraphQL response. With partial data allowed on a 2xx answer, errors are returned when data is present. 429, 5xx and non-GraphQL error responses keep their HTTP_* faults."},
       ...["HTTP_CONFIGURATION:The URL, connection or HTTP settings are invalid.", "HTTP_CONNECTIVITY:The endpoint could not be reached.", "HTTP_TIMEOUT:The endpoint did not respond in time.",
-        "HTTP_CLIENT_ERROR:The endpoint returned a 4xx status.", "HTTP_SERVER_ERROR:The endpoint returned a 5xx status.", "HTTP_BAD_RESPONSE:The response body was invalid or too large."]
+        "HTTP_CLIENT_ERROR:The endpoint returned a 4xx status without a GraphQL errors body, or 429.", "HTTP_SERVER_ERROR:The endpoint returned a 5xx status.", "HTTP_BAD_RESPONSE:The response body was invalid or too large.", "HTTP_CIRCUIT_OPEN:The endpoint circuit breaker is open after repeated failures."]
         .map(item => ({type:item.split(":")[0], description:item.slice(item.indexOf(":") + 1)}))];
     const ldapErrors = [{type:"VALIDATION", description:"A DN, filter, attribute name, change or value is invalid, or the connection is not ldaps:// or StartTLS."},
       {type:"LDAP_AUTHENTICATION", description:"The directory rejected the bind DN or password."},
@@ -2055,7 +2055,7 @@ export function activityContract(n: any): Contract {
               {...f("jwksCaFile", "JWKS CA bundle (PEM)", "text", "Optional runtime path to extra trusted CA certificates for the JWKS host."), when: jwks},
               {...f("jwksCacheSeconds", "JWKS cache (seconds)", "number", "How long fetched keys are reused. Defaults to 300."), when: jwks},
               {...f("jwksRefreshSeconds", "JWKS refresh cooldown (seconds)", "number", "Minimum time between refreshes triggered by an unknown kid. Defaults to 10."), when: jwks},
-              f("audience", "Expected audience", "text", "Comma-separated accepted aud values. Tokens with an aud claim are rejected when this is blank."),
+              f("audience", "Expected audience", "text", "Accepted aud values, separated by commas or spaces. Tokens with an aud claim are rejected when this is blank."),
               f("issuer", "Expected issuer", "text", "Required iss value. Blank skips the issuer check."),
               f("leewaySeconds", "Clock leeway (seconds)", "number", "Tolerance for exp, nbf and iat checks, from 0 to 3600."),
               f("requiredClaims", "Required claims", "text", "Comma-separated claims that must be present, such as sub,jti."),
@@ -2119,9 +2119,9 @@ export function activityContract(n: any): Contract {
               {...f("maskMode", "Mask mode", "select", "mask keeps the last characters, redact replaces, remove drops the field, hash is salted SHA-256 and tokenize is a deterministic HMAC token."), options:["mask","redact","remove","hash","tokenize"]},
               {...f("keepLast", "Keep last characters", "number", "Letters and digits left visible in mask mode. Defaults to 4."), when: (config: any) => (config.maskMode || "mask") === "mask"},
               {...f("maskCharacter", "Mask character", "text", "Single replacement character. Defaults to *."), when: (config: any) => (config.maskMode || "mask") === "mask"},
-              {...f("redactionText", "Redaction text", "text", "Replacement text in redact mode. Defaults to [REDACTED]."), when: (config: any) => config.maskMode === "redact"},
+              {...f("redactionText", "Redaction text", "text", "Replacement text in redact mode. Leave blank to use [REDACTED]."), when: (config: any) => config.maskMode === "redact"},
               secret("maskSecret", "Hash salt or token key", "Secret of at least 16 bytes for hash and tokenize modes.", (config: any) => ["hash","tokenize"].includes(config.maskMode)),
-              {...f("tokenPrefix", "Token prefix", "text", "Prefix for tokenize output. Defaults to tok_."), when: (config: any) => config.maskMode === "tokenize"}],
+              {...f("tokenPrefix", "Token prefix", "text", "Prefix for tokenize output. Leave blank to use tok_."), when: (config: any) => config.maskMode === "tokenize"}],
             input: [d("payload", "Payload to mask", "any", false, "JSON value or text. Defaults to the previous activity output. The input is never modified.")],
             output: [d("payload", "Masked payload", "any", false, "Copy of the payload with masked values. Numbers outside masked paths, including exact decimals, are unchanged."),
               d("report", "Masking report", "object", false, "Counts only. It never contains original values."), d("report.total", "Values masked", "integer", false, "Total masked values and matches."),
@@ -2134,7 +2134,7 @@ export function activityContract(n: any): Contract {
               f("schemaText", "Inline schema", "textarea", "JSON Schema or XSD used when no project schema is selected. Leave blank to run only business rules."),
               f("rules", "Business rules (JSON)", "textarea", "Array of rules for JSON documents: required, pattern, range (min/max), allowed (values) and compare (operator, otherPath). Each has a path and optional message."),
               {...f("validationMode", "Validation mode", "select", "fail raises VALIDATION with every error in details. report returns valid and errors with the unchanged payload."), options:["fail","report"]},
-              f("maxErrors", "Maximum errors", "number", "Errors collected before stopping, from 1 to 1000. Defaults to 100.")],
+              f("maxErrors", "Maximum errors", "number", "Errors collected before stopping: a whole number from 1 to 1000. Leave blank to use 100; 0 is refused.")],
             input: [d("document", "Document", "any", false, "JSON value, JSON text or XML text. Defaults to the previous activity output.")],
             output: [d("valid", "Document valid", "boolean", false, "True when no schema or rule errors were found."), d("errors", "Validation errors", "object[]", false, "Every error found, up to Maximum errors."),
               d("errors.path", "Error path", "string", false, "JSON path such as $.items[0].qty, or the XML element path."), d("errors.message", "Error message", "string", false, "What failed."),

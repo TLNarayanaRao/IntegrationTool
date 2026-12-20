@@ -24,7 +24,8 @@ import threading
 import time
 import zipfile
 import zlib
-from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -41,6 +42,7 @@ from .compat import env_value, application_environment, worker_environment
 from . import activity_metric_wire, activity_metrics, library_catalog
 from .deployment_health import check_workers, prepare_worker_heartbeat
 from .worker_process import owned_worker, process_usage, psutil, stop_recovered_worker
+from .worker_shutdown import GRACE_VARIABLE, WorkerStop, shutdown_grace, stop_workers
 
 def administrator_version() -> str:
     override = env_value("MINA_ADMIN_VERSION", "").strip()
@@ -121,6 +123,14 @@ def state_backup_path(path: Path) -> Path:
 
 def read_json(path: Path, default: Any) -> Any:
     with STATE_LOCK:
+        value = read_json_file(path, default)
+        if path == MACHINES_FILE and isinstance(value, list):
+            merge_pending_heartbeats(path, value)
+        return value
+
+
+def read_json_file(path: Path, default: Any) -> Any:
+    with STATE_LOCK:
         if not path.exists():
             return default
         try:
@@ -176,6 +186,80 @@ def write_json(path: Path, value: Any) -> None:
             path.chmod(0o600)
         except OSError:
             pass
+        if path == MACHINES_FILE:
+            forget_written_heartbeats(path, value)
+
+
+# ------------------------------------------------------------ heartbeat state
+# Agents send a heartbeat every few seconds. Rewriting (and fsyncing) the whole
+# machines.json for each one serialized every API call behind STATE_LOCK.
+# Liveness and telemetry that changed nothing else are kept in memory
+# (HEARTBEAT_STATE) and merged into every read of machines.json; the file is
+# written when something meaningful changes (status, versions, capacity ...),
+# at least every HEARTBEAT_PERSIST_SECONDS per plane, by any other inventory
+# write, before a state backup and at shutdown.
+HEARTBEAT_PERSIST_SECONDS = max(0, int(env_value("MINA_ADMIN_HEARTBEAT_PERSIST_SECONDS", "60") or 60))
+VOLATILE_MACHINE_FIELDS = frozenset({"lastHeartbeat", "telemetry", "cpuPercent", "memoryPercent", "memoryUsedBytes",
+                                     "memoryAvailableBytes", "memoryTotalBytes", "diskPercent", "diskFreeBytes",
+                                     "loadAverage", "processCount"})
+HEARTBEAT_STATE: dict[str, Any] = {}
+
+
+def heartbeat_state(path: Path, create: bool = False) -> dict[str, Any] | None:
+    """Pending heartbeats of the inventory at ``path`` (another data folder never sees them)."""
+    if HEARTBEAT_STATE.get("path") != str(path):
+        if not create:
+            return None
+        HEARTBEAT_STATE.clear()
+        HEARTBEAT_STATE.update(path=str(path), pending={}, persisted={})
+    return HEARTBEAT_STATE
+
+
+def merge_pending_heartbeats(path: Path, machines: list) -> None:
+    state = heartbeat_state(path)
+    if not state or not state["pending"]:
+        return
+    for machine in machines:
+        if isinstance(machine, dict) and machine.get("id") in state["pending"]:
+            machine.update(copy.deepcopy(state["pending"][machine["id"]]))
+
+
+def forget_written_heartbeats(path: Path, machines: Any) -> None:
+    state = heartbeat_state(path)
+    if not state or not isinstance(machines, list):
+        return
+    written = {machine.get("id"): machine for machine in machines if isinstance(machine, dict)}
+    for plane_id, fields in list(state["pending"].items()):
+        machine = written.get(plane_id)
+        if machine is None or all(machine.get(key) == value for key, value in fields.items()):
+            state["pending"].pop(plane_id, None)
+
+
+def flush_heartbeats() -> None:
+    """Write heartbeats kept in memory (shutdown, state backup)."""
+    with STATE_LOCK:
+        state = heartbeat_state(MACHINES_FILE)
+        if state and state["pending"]:
+            write_json(MACHINES_FILE, read_json(MACHINES_FILE, []))
+
+
+def persist_heartbeat(plane_id: str, before: dict | None, after: dict) -> bool:
+    """True when the heartbeat changed more than liveness/telemetry or the persist interval elapsed."""
+    state = heartbeat_state(MACHINES_FILE, create=True)
+    if before is None or any(before.get(key) != after.get(key) for key in set(before) | set(after)
+                             if key not in VOLATILE_MACHINE_FIELDS):
+        return True
+    written = state["persisted"].get(plane_id)
+    return written is None or time.monotonic() - written >= HEARTBEAT_PERSIST_SECONDS
+
+
+def record_heartbeat_write(plane_id: str, persisted: bool, machine: dict) -> None:
+    state = heartbeat_state(MACHINES_FILE, create=True)
+    if persisted:
+        state["persisted"][plane_id] = time.monotonic()
+        state["pending"].pop(plane_id, None)
+    else:
+        state["pending"][plane_id] = copy.deepcopy({key: machine[key] for key in VOLATILE_MACHINE_FIELDS if key in machine})
 
 
 def remove_stale_temporary_files() -> None:
@@ -1014,6 +1098,10 @@ async def stop_monitoring():
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    try:
+        flush_heartbeats()  # liveness and telemetry kept in memory survive a restart
+    except OSError:
+        logging.getLogger(__name__).exception("Could not write the machine inventory at shutdown")
 
 
 @app.get("/api/health")
@@ -1168,15 +1256,74 @@ def agent_package(plane_id: str, deployment_id: str, request: Request):
     if item.get("state") == "UNDEPLOYED": raise HTTPException(404, "Deployment is undeployed")
     root = deployment_package_path(item)
     if not root.exists(): raise HTTPException(404, "Deployment package is not available")
+    body, digest = agent_package_archive(root, item.get("packageRevision"))
+    return Response(body, media_type="application/zip", headers={"Content-Disposition": f"attachment; filename={safe(item.get('id', deployment_id))}.zip", "x-mina-package-sha256": digest,
+                                                                 "x-mina-package-revision": item.get("packageRevision") or ""})
+
+
+# Agents download the same package zip for every worker restart and every
+# agent that hosts it. Building it deflates every file again; cache the zip per
+# package directory, keyed by the package revision and the name, size and
+# modification time of every input file, so any change rebuilds it.
+AGENT_PACKAGE_CACHE: "OrderedDict[str, tuple[tuple, bytes, str]]" = OrderedDict()
+AGENT_PACKAGE_CACHE_ENTRIES = 16
+AGENT_PACKAGE_CACHE_BYTES = 256 * 1024 * 1024
+AGENT_PACKAGE_CACHE_LOCK = threading.Lock()
+
+
+def agent_package_inputs(root: Path) -> list[tuple[str, Path, int, int]]:
+    """(archive name, path, size, mtime_ns) of every regular file below ``root``.
+
+    os.scandir returns the size and modification time with the directory
+    listing on Windows, so checking a cached archive costs no stat per file."""
+    files = []
+    pending = [(root, "")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                name = f"{prefix}{entry.name}"
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((Path(entry.path), f"{name}/"))
+                elif entry.is_file(follow_symlinks=False) and name.casefold() != "deployment-state.json":
+                    status = entry.stat(follow_symlinks=False)
+                    files.append((name, Path(entry.path), status.st_size, status.st_mtime_ns))
+    return sorted(files)
+
+
+def build_agent_package_archive(root: Path, files: list[tuple[str, Path, int, int]]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in root.rglob("*"):
-            name = path.relative_to(root).as_posix()
-            if not path.is_symlink() and path.is_file() and name.casefold() != "deployment-state.json":
-                archive.write(path, name)
-    body = buffer.getvalue()
-    return Response(body, media_type="application/zip", headers={"Content-Disposition": f"attachment; filename={safe(item.get('id', deployment_id))}.zip", "x-mina-package-sha256": hashlib.sha256(body).hexdigest(),
-                                                                 "x-mina-package-revision": item.get("packageRevision") or ""})
+        for name, path, _size, _modified in files:
+            archive.write(path, name)
+    return buffer.getvalue()
+
+
+def remember_agent_package(key: str, fingerprint: tuple, body: bytes, digest: str) -> None:
+    with AGENT_PACKAGE_CACHE_LOCK:
+        AGENT_PACKAGE_CACHE[key] = (fingerprint, body, digest)
+        AGENT_PACKAGE_CACHE.move_to_end(key)
+        while len(AGENT_PACKAGE_CACHE) > AGENT_PACKAGE_CACHE_ENTRIES or (
+                len(AGENT_PACKAGE_CACHE) > 1 and sum(len(value[1]) for value in AGENT_PACKAGE_CACHE.values()) > AGENT_PACKAGE_CACHE_BYTES):
+            AGENT_PACKAGE_CACHE.popitem(last=False)
+
+
+def agent_package_archive(root: Path, revision: str | None = None) -> tuple[bytes, str]:
+    """The deployment package as a zip and its SHA-256, rebuilt only when an input changed."""
+    files = agent_package_inputs(root)
+    fingerprint = (revision or "", *((name, size, modified) for name, _path, size, modified in files))
+    key = str(root.resolve())
+    with AGENT_PACKAGE_CACHE_LOCK:
+        cached = AGENT_PACKAGE_CACHE.get(key)
+        if cached is not None and cached[0] == fingerprint:
+            AGENT_PACKAGE_CACHE.move_to_end(key)
+            return cached[1], cached[2]
+    body = build_agent_package_archive(root, files)
+    digest = hashlib.sha256(body).hexdigest()
+    remember_agent_package(key, fingerprint, body, digest)
+    return body, digest
 
 
 @app.post("/api/data-planes/{plane_id}/agent/deployments/{deployment_id}/report")
@@ -1575,7 +1722,8 @@ def apply_data_plane_heartbeat(plane_id: str, request: Request, payload: dict[st
         if not isinstance(telemetry, dict) or any(not isinstance(telemetry.get(key, {}), dict) for key in ("system", "execution")):
             raise HTTPException(422, "Telemetry system and execution fields must be objects")
     machines = read_json(MACHINES_FILE, [])
-    item = record_machine_heartbeat(plane_id, machines)  # written once, below
+    before = copy.deepcopy(next((value for value in machines if value.get("id") == plane_id), None))
+    item = record_machine_heartbeat(plane_id, machines)  # written at most once, below
     # Agents may report host capacity and execution counters in addition to
     # their liveness signal. Keep the telemetry document so the operator
     # console can show what the runtime is actually consuming, normalized to
@@ -1589,7 +1737,11 @@ def apply_data_plane_heartbeat(plane_id: str, request: Request, payload: dict[st
         if key in payload: item[key] = reported_number(payload[key])
     if "telemetry" in payload: item["telemetry"] = reported_telemetry(payload["telemetry"])
     payload = {**payload, **({"telemetry": item["telemetry"]} if "telemetry" in payload else {})}
-    stored = item; write_json(MACHINES_FILE, machines)
+    stored = item
+    persisted = persist_heartbeat(plane_id, before, item)
+    if persisted:
+        write_json(MACHINES_FILE, machines)
+    record_heartbeat_write(plane_id, persisted, item)
     if any(key in payload for key in ("cpuPercent", "memoryPercent", "diskPercent", "processCount", "telemetry")):
         system = payload.get("telemetry", {}).get("system", {}) if isinstance(payload.get("telemetry"), dict) else {}
         sample = {"time": now(), **{key: reported_number(system.get(key, payload.get(key)))
@@ -2584,7 +2736,9 @@ def start_instance(item: dict, ordinal: int) -> dict:
         created = None
     return {"id": instance_id, "deploymentId": item["id"], "ordinal": ordinal, "pid": process.pid,
             "processCreatedAt": created, "ownerRunId": RUN_ID, "state": "RUNNING", "startedAt": now(),
-            "stoppedAt": None, "log": str(log_path)}
+            "stoppedAt": None, "log": str(log_path),
+            # The worker drains for this long on a stop request (its own reading of the variable).
+            "shutdownGraceSeconds": shutdown_grace(environment.get(GRACE_VARIABLE))}
 
 
 def start_instances(item: dict) -> None:
@@ -2658,44 +2812,50 @@ def roll_local_workers(item, previous, old_secrets):
     return True
 
 
+def instance_shutdown_grace(instance: dict, process=None) -> float:
+    """How long the worker drains on a stop request: recorded at start, else read
+    from a recovered worker's environment, else the worker default (30 s)."""
+    if instance.get("shutdownGraceSeconds") is not None:
+        return shutdown_grace(instance["shutdownGraceSeconds"])
+    if process is not None and hasattr(process, "environ"):
+        try:
+            return shutdown_grace(process.environ().get(GRACE_VARIABLE))
+        except (psutil.Error, OSError):
+            pass
+    return shutdown_grace(None)
+
+
 def terminate_instance(instance: dict, force: bool = False) -> None:
-    instance_id = instance.get("id", "")
-    if instance.get('ownerRunId') != RUN_ID:
-        recovered = owned_worker(instance)
-        if recovered:
-            stop_recovered_worker(recovered, force)
-        instance.update(state="STOPPED", stoppedAt=now())
-        return
-    process = PROCESS_HANDLES.get(instance_id)
-    if process is not None and process.poll() is None:
-        if os.name == 'nt':
-            # Python launchers and connector workers can keep the log and port
-            # open after only the immediate subprocess is terminated.
-            taskkill = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'taskkill.exe'
-            subprocess.run([str(taskkill), '/PID', str(process.pid), '/T', '/F'],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=5, check=False)
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=5)
-        else:
-            try:
-                os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=5)
-            except ProcessLookupError:
-                process.wait(timeout=5)
-    if PROCESS_HANDLES.get(instance_id) is process:
-        PROCESS_HANDLES.pop(instance_id, None)
-    instance.update(state="STOPPED", stoppedAt=now())
+    terminate_instances({"instances": [instance]}, force)
 
 
 def terminate_instances(item: dict, force: bool = False) -> None:
+    """Stop the workers of ``item`` in parallel and mark them STOPPED.
+
+    A stop request lets each worker drain its in-flight jobs (its grace period
+    plus a margin) before the process tree is killed; ``force`` kills at once.
+    See worker_shutdown. The old Windows path was taskkill /F (no drain) and
+    POSIX sent SIGKILL 5 s after SIGTERM."""
+    stops, owned = [], []
     for instance in item.get("instances", []):
-        terminate_instance(instance, force)
+        if instance.get("ownerRunId") != RUN_ID:
+            recovered = owned_worker(instance)
+            if recovered:
+                stops.append(WorkerStop(recovered, instance_shutdown_grace(instance, recovered), label=instance.get("id", "")))
+            continue
+        process = PROCESS_HANDLES.get(instance.get("id", ""))
+        if process is not None:
+            owned.append((instance, process))
+            stops.append(WorkerStop(process, instance_shutdown_grace(instance), label=instance.get("id", "")))
+    stuck = {stop.label for stop in stop_workers(stops, force)}
+    for instance, process in owned:
+        if instance.get("id") not in stuck and PROCESS_HANDLES.get(instance.get("id", "")) is process:
+            PROCESS_HANDLES.pop(instance.get("id", ""), None)
+    for instance in item.get("instances", []):
+        if instance.get("id") not in stuck:
+            instance.update(state="STOPPED", stoppedAt=now())
+    if stuck:
+        raise TimeoutError(f"Runtime worker(s) {', '.join(sorted(stuck))} did not exit after being killed")
 
 
 def instance_running(instance: dict) -> bool:
@@ -3655,14 +3815,23 @@ def bulk_deployment_action(payload: dict[str, Any], request: Request):
     # One request ran an unbounded list, and a repeated id ran the action twice.
     ids = list(dict.fromkeys(str(value) for value in ids))
     if len(ids) > BULK_LIMIT: raise HTTPException(422, f"At most {BULK_LIMIT} deployments per bulk action")
-    results = []
-    for deployment_id in ids:
-        try: results.append(lifecycle(str(deployment_id), action, request))
-        except HTTPException as error: results.append({"id":deployment_id, "error":error.detail})
+
+    def run(deployment_id):
+        try: return lifecycle(str(deployment_id), action, request)
+        except HTTPException as error: return {"id":deployment_id, "error":error.detail}
+    # Stopping a deployment waits for its workers to drain (up to their grace
+    # period); one after the other a bulk stop took the sum. Each lifecycle
+    # call claims its own deployment, so stops run side by side. Starts and
+    # restarts stay sequential: each checks machine slots against the
+    # committed state of the previous one.
+    parallel = BULK_PARALLEL if action in {"stop", "undeploy"} else 1
+    with ThreadPoolExecutor(max_workers=max(1, min(parallel, len(ids)))) as pool:
+        results = list(pool.map(run, ids))
     return {"action":action, "results":results}
 
 
 BULK_LIMIT = 500
+BULK_PARALLEL = 16
 
 
 @app.get("/api/deployments/{deployment_id}/compare")

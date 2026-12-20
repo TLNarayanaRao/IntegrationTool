@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
 import hashlib
 import importlib.util
 import json
@@ -163,6 +164,7 @@ async def run_deployment(application: Path, environment: str) -> None:
                 print(lines, flush=True)
 
     runtime_api.append_project_logs = record_logs
+    track_runtime_jobs(runtime)
     resources = {resource.id: resource for resource in project.resources}
     tasks = [task for task in project.tasks if task.kind == "starter"]
     enabled = os.environ.get("MINA_ENABLED_STARTERS", "").strip()
@@ -213,13 +215,7 @@ async def run_deployment(application: Path, environment: str) -> None:
         else:
             other_tasks.append((task, event))
 
-    async def handle_http(metadata, payload):
-        task, event = metadata
-        result = await runtime.run(task, payload, resources, properties, event.id, project, environment=environment)
-        await runtime_api._write_runtime_logs(project, environment, result.logs)
-        if result.status != 'completed':
-            raise RuntimeError('HTTP integration failed')
-        return result.output
+    handle_http = http_handler(runtime, project, environment, resources, properties, runtime_api._write_runtime_logs)
 
     async with asyncio.TaskGroup() as jobs:
         for task, event in other_tasks:
@@ -230,19 +226,154 @@ async def run_deployment(application: Path, environment: str) -> None:
     await asyncio.Event().wait()
 
 
-async def run_until_stopped(application: Path, environment: str) -> None:
-    if os.name == 'nt':
-        await run_deployment(application, environment)
-        return
-    loop = asyncio.get_running_loop()
-    worker = asyncio.current_task()
-    loop.add_signal_handler(signal.SIGTERM, worker.cancel)
+# Graceful shutdown, matching the exported engine (raw_python_support/engine_main.py).
+# SIGTERM, SIGINT and SIGBREAK (Windows Ctrl+Break) stop intake; jobs already
+# running finish within MINA_SHUTDOWN_GRACE_SECONDS (default 30) before anything
+# is cancelled. HTTP requests arriving while stopping get 503 + Retry-After, and
+# a message received while stopping is released (redelivered) instead of run.
+_STOP: asyncio.Event | None = None
+_IN_FLIGHT: set = set()
+_IN_JOB: contextvars.ContextVar[bool] = contextvars.ContextVar('mina_worker_in_job', default=False)
+_RESPONSE_FLUSH_SECONDS = 0.5
+
+
+def _stopping() -> bool:
+    return _STOP is not None and _STOP.is_set()
+
+
+def _grace_seconds() -> float:
     try:
-        await run_deployment(application, environment)
+        return max(0.0, float(os.environ.get('MINA_SHUTDOWN_GRACE_SECONDS') or 30))
+    except ValueError:
+        return 30.0
+
+
+def _lifecycle(message: str, level: str = 'INFO') -> None:
+    print(json.dumps({'level': level, 'kind': 'lifecycle', 'message': message}, ensure_ascii=False), flush=True)
+
+
+async def _job(work):
+    """Run one job so a shutdown request lets it finish instead of cancelling it."""
+    job = asyncio.ensure_future(work)
+    _IN_FLIGHT.add(job)
+    job.add_done_callback(_IN_FLIGHT.discard)
+    try:
+        return await asyncio.shield(job)
     except asyncio.CancelledError:
-        pass
+        if not job.done() and not _stopping():
+            job.cancel()  # an ordinary cancellation still cancels the job
+            await asyncio.gather(job, return_exceptions=True)
+        raise
+
+
+def track_runtime_jobs(runtime) -> None:
+    """Make every top-level ``runtime.run`` an in-flight job the shutdown drains.
+
+    The Studio listener loops in ``app.main`` call ``runtime.run`` directly, so
+    the job boundary is drawn here. Nested runs (Call Task) execute inside the
+    job's context and pass straight through.
+    """
+    original = runtime.run
+    if getattr(original, '_mina_tracked', False):
+        return
+
+    async def run(*args, **kwargs):
+        if _IN_JOB.get():
+            return await original(*args, **kwargs)
+        if _stopping():
+            # Intake is stopped: listener loops release the received message.
+            raise asyncio.CancelledError()
+        return await _as_job(original, *args, **kwargs)
+
+    run._mina_tracked = True
+    runtime.run = run
+
+
+async def _as_job(function, *args, **kwargs):
+    async def job():
+        _IN_JOB.set(True)  # only this job's task context (and its children)
+        return await function(*args, **kwargs)
+    return await _job(job())
+
+
+def http_handler(runtime, project, environment, resources, properties, write_logs):
+    async def respond(task, event, payload):
+        result = await runtime.run(task, payload, resources, properties, event.id, project, environment=environment)
+        await write_logs(project, environment, result.logs)
+        if result.status != 'completed':
+            raise RuntimeError('HTTP integration failed')
+        return result.output
+
+    async def handle_http(metadata, payload):
+        task, event = metadata
+        if _stopping():
+            from app.http_transport import HTTPFault
+            error = HTTPFault('Service is shutting down', 'HTTP_CAPACITY', 503)
+            error.headers = {'Retry-After': '5', 'Connection': 'close'}
+            raise error
+        # The whole request (job and its log write) is one in-flight job, so a
+        # shutdown waits until the response is ready to be sent.
+        return await _as_job(respond, task, event, payload)
+    return handle_http
+
+
+async def run_until_stopped(application: Path, environment: str) -> None:
+    global _STOP
+    loop = asyncio.get_running_loop()
+    _STOP = stop = asyncio.Event()
+
+    def request_stop():
+        if stop.is_set():  # a second signal does not wait for the grace period
+            _lifecycle(f'Second stop signal: cancelling {len(_IN_FLIGHT)} in-flight job(s)', 'WARNING')
+            for job in list(_IN_FLIGHT):
+                job.cancel()
+        stop.set()
+
+    restore = []
+    for name in ('SIGTERM', 'SIGINT', 'SIGBREAK'):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            loop.add_signal_handler(number, request_stop)
+            restore.append(lambda number=number: loop.remove_signal_handler(number))
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:  # Windows event loops have no add_signal_handler
+                previous = signal.signal(number, lambda *_: loop.call_soon_threadsafe(request_stop))
+                restore.append(lambda number=number, previous=previous: signal.signal(number, previous))
+            except (OSError, ValueError):
+                pass
+    main = asyncio.ensure_future(run_deployment(application, environment))
+    stopped = asyncio.ensure_future(stop.wait())
+    try:
+        await asyncio.wait({main, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        if main.done():
+            return main.result()
+        grace = _grace_seconds()
+        _lifecycle(f'Shutdown requested: intake stopped; waiting up to {grace:g}s for {len(_IN_FLIGHT)} in-flight job(s)')
+        if _IN_FLIGHT:
+            _done, pending = await asyncio.wait(set(_IN_FLIGHT), timeout=grace)
+            for job in pending:
+                job.cancel()
+            if pending:
+                _lifecycle(f'Cancelled {len(pending)} job(s) still running after the {grace:g}s shutdown grace period', 'WARNING')
+                await asyncio.gather(*pending, return_exceptions=True)
+            # Let HTTP listeners write the responses of the drained jobs
+            # before the server is cancelled.
+            await asyncio.sleep(_RESPONSE_FLUSH_SECONDS)
+        main.cancel()
+        await asyncio.gather(main, return_exceptions=True)
+        _lifecycle('Shutdown complete')
+        return None
     finally:
-        loop.remove_signal_handler(signal.SIGTERM)
+        stopped.cancel()
+        if not main.done():
+            main.cancel()
+            await asyncio.gather(main, return_exceptions=True)
+        for undo in restore:
+            try: undo()
+            except Exception: pass
+        _STOP = None
 
 
 def main() -> int:

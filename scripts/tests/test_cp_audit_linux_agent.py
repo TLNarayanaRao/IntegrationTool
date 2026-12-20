@@ -101,14 +101,20 @@ class LinuxAgentProtocolTests(unittest.TestCase):
         stuck, healthy = worker(1, stuck=True), worker(2)
         self.running("qa-1", processes=[stuck])
         self.running("qa-2", processes=[healthy])
-        self.ns["STOP_GRACE_SECONDS"] = 0.05
+        # Final review (19 December 2026): workers drain for their grace period
+        # (MINA_SHUTDOWN_GRACE_SECONDS) plus a margin; shortened here.
+        self.ns["workers"]["qa-1"]["grace"] = self.ns["workers"]["qa-2"]["grace"] = 0.05
+        healthy.poll.side_effect = lambda: 0 if (healthy, False) in [call.args for call in self.signals.call_args_list] else None
+        shutdown = self.ns["worker_shutdown"]
         started = time.monotonic()
-        self.ns["stop_all"]()  # must not raise for the worker that ignores SIGKILL
+        with patch.object(shutdown, "STOP_MARGIN_SECONDS", 0.05), patch.object(shutdown, "FORCE_WAIT_SECONDS", 0.2):
+            self.ns["stop_all"]()  # must not raise for the worker that ignores SIGKILL
         self.assertLess(time.monotonic() - started, 2)
         signalled = [call.args for call in self.signals.call_args_list]
         self.assertIn((stuck, False), signalled)
         self.assertIn((healthy, False), signalled)
         self.assertIn((stuck, True), signalled)
+        self.assertNotIn((healthy, True), signalled, "a worker that drained in time was killed")
         self.assertEqual(self.ns["workers"], {})
 
 

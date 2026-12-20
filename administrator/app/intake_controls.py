@@ -98,8 +98,7 @@ def change(item: dict[str, Any], identity: dict[str, Any], reason: str, mutate, 
         return current
 
 
-def effective_document(item: dict[str, Any]) -> dict[str, Any]:
-    """Control document for the engine (operator settings + schedule pauses), with a stable revision."""
+def _effective_starters(item: dict[str, Any]) -> tuple[dict[str, Any], str]:
     starters: dict[str, Any] = {}
     for task_id, value in (desired(item["id"]).get("starters") or {}).items():
         entry = {key: value[key] for key in ("paused", "maxConcurrent", "ratePerMinute", "breaker") if key in value}
@@ -108,26 +107,44 @@ def effective_document(item: dict[str, Any]) -> dict[str, Any]:
         starters[task_id] = entry
     for task_id, reason in schedules.paused_reasons(item).items():
         starters.setdefault(task_id, {}).update(paused=True, reason=reason)
-    digest = hashlib.sha256(json.dumps(starters, sort_keys=True).encode()).hexdigest()
+    return starters, hashlib.sha256(json.dumps(starters, sort_keys=True).encode()).hexdigest()
+
+
+def _revisions(items: list[dict[str, Any]], digests: dict[str, str]) -> dict[str, int]:
+    """Stable revision per deployment: bumped when its effective document changed. One write at most."""
     with oc.lock():
-        values = oc.load(EFFECTIVE_FILE, {})
-        stored = values.get(item["id"]) if isinstance(values.get(item["id"]), dict) else {"revision": 0}
-        if stored.get("digest") != digest:
-            stored = {"revision": int(stored.get("revision", 0)) + 1, "digest": digest}
-            values[item["id"]] = stored
+        values = pc.load(oc.name(EFFECTIVE_FILE), {})  # fresh under the lock, never a read-pass copy
+        changed = False
+        for item in items:
+            stored = values.get(item["id"]) if isinstance(values.get(item["id"]), dict) else {"revision": 0}
+            if stored.get("digest") != digests[item["id"]]:
+                values[item["id"]] = {"revision": int(stored.get("revision", 0)) + 1, "digest": digests[item["id"]]}
+                changed = True
+        if changed:
             known = {value["id"] for value in pc.deployments()}
             oc.save(EFFECTIVE_FILE, {key: value for key, value in values.items() if key in known})
-    return {"revision": stored["revision"], "deploymentId": item["id"], "starters": starters}
+        return {item["id"]: int(values[item["id"]]["revision"]) for item in items}
+
+
+def effective_documents(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Control documents for the engines (operator settings + schedule pauses), with stable revisions."""
+    with oc.read_pass():
+        computed = {item["id"]: _effective_starters(item) for item in items}
+        revisions = _revisions(items, {key: value[1] for key, value in computed.items()})
+    return {key: {"revision": revisions[key], "deploymentId": key, "starters": value[0]} for key, value in computed.items()}
+
+
+def effective_document(item: dict[str, Any]) -> dict[str, Any]:
+    return effective_documents([item])[item["id"]]
 
 
 def plane_documents(plane_id: str) -> dict[str, dict[str, Any]]:
-    return {item["id"]: effective_document(item) for item in pc.deployments()
-            if pc.plane_of(item) == plane_id and oc.is_python_runtime(item)}
+    return effective_documents([item for item in pc.deployments() if pc.plane_of(item) == plane_id and oc.is_python_runtime(item)])
 
 
-def view(item: dict[str, Any]) -> dict[str, Any]:
+def view(item: dict[str, Any], effective: dict[str, Any] | None = None) -> dict[str, Any]:
     doc = desired(item["id"])
-    effective = effective_document(item)
+    effective = effective or effective_document(item)
     status = oc.status_of(item["id"]) or {}
     live = oc.merged_starter_status(item["id"])
     revisions = [instance.get("controlRevision") for instance in status.get("instances") or []]
@@ -148,7 +165,10 @@ def view(item: dict[str, Any]) -> dict[str, Any]:
 def register(router: APIRouter) -> None:
     @router.get("/intake")
     def intake_overview(request: Request):
-        return [view(item) for item in pc.visible_deployments(request) if oc.is_python_runtime(item)]
+        with oc.read_pass():
+            items = [item for item in pc.visible_deployments(request) if oc.is_python_runtime(item)]
+            effective = effective_documents(items)
+            return [view(item, effective[item["id"]]) for item in items]
 
     @router.get("/intake/{deployment_id}")
     def intake_detail(deployment_id: str, request: Request):

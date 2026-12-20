@@ -88,7 +88,7 @@ export default function DebugTraceDialog({ sessionId, live, activeThreadId, task
     if (faultsOnly) exportQuery.set("faults_only", "true");
   }
 
-  return <ModalLayer className="modal-backdrop"><div className="runtime-modal debug-trace-dialog" role="dialog" aria-modal="true" aria-labelledby="debug-trace-title">
+  return <ModalLayer className="modal-backdrop" onEscape={onClose}><div className="runtime-modal debug-trace-dialog" role="dialog" aria-modal="true" aria-labelledby="debug-trace-title">
     <header><b id="debug-trace-title">Debug Trace & Metrics</b><button type="button" onClick={onClose} aria-label="Close trace">×</button></header>
     <main>
       <nav className="debug-trace-tabs" aria-label="Debug report views">

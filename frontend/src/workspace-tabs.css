@@ -17,7 +17,8 @@
 .workspace-dirty,.workspace-tab small { color:var(--accent); }
 .workspace-home-actions { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:7px; }
 .workspace-modal { width:min(640px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); display:flex; flex-direction:column; }
-.workspace-modal > main { display:block; overflow:auto; min-width:0; min-height:0; padding:16px; }
+/* Outrank the two-column `.runtime-modal main` grid whatever the stylesheet order. */
+.workspace-modal > main, .runtime-modal.workspace-modal > main { display:block; overflow:auto; min-width:0; min-height:0; padding:16px; }
 .workspace-modal > header,.workspace-modal > footer { flex:none; flex-wrap:wrap; }
 .workspace-close-dialog > main { overflow-wrap:anywhere; }
 .workspace-close-count { color:var(--muted); margin:0 0 6px; }
