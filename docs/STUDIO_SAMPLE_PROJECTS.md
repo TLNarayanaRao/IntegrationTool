@@ -25,6 +25,8 @@ Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose 
 | Run a local API or configure secure HTTP | Open the **HTTP & REST / Hosting** or client samples under **Projects**. For certificates and the local server, use **API setup guide** and **Download API helper kit** at the bottom of Samples. See [HTTP and REST capabilities](HTTP_REST_CAPABILITIES.md). |
 | Run database and messaging examples | Use the [database and transfer guide](FILE_TRANSFER_DATABASE_READINESS.md), [SAP guide](SAP_INTEGRATION.md), [Kafka publishing guide](KAFKA_PUBLISHING.md) or the RabbitMQ-to-EMS walkthrough below. |
 | Test deployment recovery | Export the **Deployment Recovery** sample and follow the [rolling deployment and worker recovery guide](DEPLOYMENT_RECOVERY.md) in a QA Control Plane. |
+| Secure partner traffic, sign and encrypt documents | Run **Secure Partner API** and **Signed Document Exchange**. See [Security, email, directory and pattern samples](#security-email-directory-and-pattern-samples) below. |
+| Process email, sync a directory or use integration patterns | Run **Email Order Intake**, **Directory Sync with Cache** and **High-Volume Integration Patterns**. See the section below for the server-backed tasks. |
 
 ## Router–Main Integration Template
 
@@ -101,3 +103,25 @@ To run **Receive-Live-RabbitMQ** against real brokers:
 Import [DataCompose Map & Test](../frontend/public/samples/datacompose-map-and-test.json) and run **Run-Sample**. The supplied order produces `{"reference":"SO-1001","customer":"ADA","amount":25}`.
 
 Open **Build-Invoice → DataCompose → Input → Map & Test** and click **Run mapping test** to preview the same mapping with the prefilled JSON. Expand **Saved transformation tests** and click **Run saved suite** to check the standard order, a zero-quantity order, and a missing order ID. The third case passes when validation reports the required `reference` field.
+
+## Security, email, directory and pattern samples
+
+These five samples use the email, GraphQL, LDAP, Excel write, security, data-quality and integration-pattern activities. The task that opens first runs in **local** without any server. Tasks that need a server are separate and say so in their description. They end at a fault End with the fault type when the server is unavailable.
+
+The **local** profile contains demo secrets marked `not-for-production`. Replace them with your own protected properties in every other environment. Key, secret and salt fields accept only `${properties.name}` bindings. Hosts use `example.com` placeholders.
+
+| Sample | Task that runs offline | Expected result |
+| --- | --- | --- |
+| [Secure Partner API](../frontend/public/samples/secure-partner-api.json) | **Run-Offline-Demo** | `status: accepted`. The card shows as `**** **** **** 1111`, and the email and phone are masked. `partnerView` is the decrypted copy of `maskedOrder`. Supply `{"order": {...}}` with an invalid order to reach **End-Invalid-Order** with each error path. |
+| [Signed Document Exchange](../frontend/public/samples/signed-document-exchange.json) | **Exchange-Invoice**, **Detect-Tampering** | Exchange returns `signatureValid` and `schemaValid` true. The schema is the project asset *partner-invoice.schema.json*. Detect-Tampering returns `tamperedSignatureValid: false` and `DECRYPTION_FAILED`. |
+| [Email Order Intake](../frontend/public/samples/email-order-intake.json) | **Process-Sample-Email** | Parses the embedded email and writes `PO-2001.json` and `PO-2001.xlsx` with three order lines to `intake.outputDirectory`. The default is `~/.mina-samples/email-order-intake`. |
+| [Directory Sync with Cache](../frontend/public/samples/directory-sync.json) | **Sync-Directory**, **Lookup-Cached-Contacts**, **Invalidate-Cache** | Sync caches three Sales contacts for 15 minutes. Lookup then reports `cacheHit: true`, and Invalidate deletes the entry. The cache is shared by the tasks of the project in one runtime. |
+| [High-Volume Integration Patterns](../frontend/public/samples/high-volume-patterns.json) | All three tasks | Claim Check stores a 120-shipment batch in `patterns.claimDirectory`, passes only the ticket, then retrieves and deletes it. Rate-Limit-Burst raises `RATE_LIMITED` on the third call with a 5000 ms retry delay. Resequence releases events 1–3 in order, buffers 5 and flushes it, and reports 4 as skipped. |
+
+To run the server-backed tasks:
+
+1. **Call-Partner-GraphQL**: set `partner.graphqlUrl` to the partner endpoint. The flow sends the masked order as the `SubmitOrder` mutation with the signed JWT as a Bearer token. Replace `partner.jwtSecret` with the secret agreed with the partner.
+2. **Receive-And-Confirm**: set the `mail.imap*` and `mail.smtp*` properties, including the passwords, and `mail.fromAddress`. Send a message whose subject contains *Purchase order*, with a JSON order like the embedded sample attached. The task reads one unseen message and marks it seen. It replies to the sender with the order lines as an Excel attachment. With no new message it ends at **End-No-Mail**.
+3. **Sync-Directory** against LDAP: set `directory.useSampleEntries` to false and set `ldap.url` (`ldaps://`), `ldap.bindDn`, `ldap.bindPassword` and `ldap.peopleDn`. Pass `{"department": "Finance"}` to read another department. Filter values are escaped. **Update-Contact-Title** needs a bind account with write access. It replaces the title of `{"uid": "...", "title": "..."}` and invalidates the cached Sales contacts.
+
+Use the **redis** cache or rate-limit store when several runtimes must share state. Use a shared folder or S3 for claim checks that another application retrieves.

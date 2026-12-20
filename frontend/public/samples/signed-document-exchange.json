@@ -1,0 +1,541 @@
+{
+  "id": "sample-signed-document-exchange",
+  "name": "Signed Document Exchange",
+  "description": "Sign an invoice, encrypt it with its signature, then decrypt, verify and validate it as the receiver. A second task shows how a changed total and a wrong decryption context are detected. Runs offline.",
+  "active_environment": "local",
+  "active_task_id": "Exchange-Invoice",
+  "properties": {
+    "local": [
+      {
+        "key": "exchange.signingSecret",
+        "value": "demo-only-not-for-production-exchange-signing-secret",
+        "data_type": "password"
+      },
+      {
+        "key": "exchange.encryptionKey",
+        "value": "REVNTy1LRVktTk9ULUZPUi1QUk9EVUNUSU9OLVVTRSE=",
+        "data_type": "password"
+      }
+    ]
+  },
+  "schemas": [
+    {
+      "id": "partner-invoice-schema",
+      "name": "partner-invoice.schema.json",
+      "content": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"Partner invoice\",\n  \"type\": \"object\",\n  \"required\": [\n    \"invoiceId\",\n    \"issuer\",\n    \"buyer\",\n    \"currency\",\n    \"lines\",\n    \"total\"\n  ],\n  \"properties\": {\n    \"invoiceId\": {\n      \"type\": \"string\",\n      \"pattern\": \"^INV-[0-9]{4}-[0-9]{4}$\"\n    },\n    \"issuer\": {\n      \"type\": \"string\"\n    },\n    \"buyer\": {\n      \"type\": \"string\"\n    },\n    \"currency\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"EUR\",\n        \"GBP\",\n        \"USD\"\n      ]\n    },\n    \"issueDate\": {\n      \"type\": \"string\"\n    },\n    \"dueDate\": {\n      \"type\": \"string\"\n    },\n    \"lines\": {\n      \"type\": \"array\",\n      \"minItems\": 1,\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"sku\",\n          \"quantity\",\n          \"amount\"\n        ],\n        \"properties\": {\n          \"sku\": {\n            \"type\": \"string\"\n          },\n          \"quantity\": {\n            \"type\": \"integer\",\n            \"minimum\": 1\n          },\n          \"unitPrice\": {\n            \"type\": \"number\"\n          },\n          \"amount\": {\n            \"type\": \"number\",\n            \"minimum\": 0\n          }\n        }\n      }\n    },\n    \"total\": {\n      \"type\": \"number\",\n      \"minimum\": 0\n    }\n  }\n}",
+      "source_path": "schemas/partner-invoice.schema.json",
+      "package_path": "Signed-Document-Exchange"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "Exchange-Invoice",
+      "name": "Exchange-Invoice",
+      "kind": "starter",
+      "package_path": "Signed-Document-Exchange",
+      "description": "Sender signs the invoice with HMAC-SHA256 and encrypts invoice and signature with AES-256-GCM, bound to the invoice ID. Receiver decrypts, verifies the detached signature and validates the invoice against the project schema. Supply {\"invoice\": {...}} to exchange your own invoice.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "invoice": {
+            "type": "object"
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "invoice",
+          "data_type": "object",
+          "value": {
+            "invoiceId": "INV-2026-0042",
+            "issuer": "Example Supplies GmbH",
+            "buyer": "Example Retail Ltd",
+            "currency": "EUR",
+            "issueDate": "2026-12-18",
+            "dueDate": "2027-01-17",
+            "lines": [
+              {
+                "sku": "WIDGET-7",
+                "quantity": 12,
+                "unitPrice": 12.5,
+                "amount": 150.0
+              },
+              {
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "unitPrice": 40.0,
+                "amount": 120.0
+              }
+            ],
+            "total": 270.0
+          }
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Load-Invoice",
+          "name": "Load-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "invoice",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/invoice\", ${vars.invoice})"
+            }
+          }
+        },
+        {
+          "id": "Sign-Invoice",
+          "name": "Sign-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "sign_payload",
+            "signatureAlgorithm": "HMAC-SHA256",
+            "signingSecret": "${properties.exchange.signingSecret}",
+            "keyId": "exchange-demo-2026",
+            "signatureEncoding": "base64url",
+            "inputMappings": {
+              "payload": "${vars.invoice}"
+            }
+          }
+        },
+        {
+          "id": "Encrypt-Signed-Invoice",
+          "name": "Encrypt-Signed-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "encrypt_payload",
+            "encryptionMode": "AES-256-GCM",
+            "envelopeFormat": "json",
+            "encryptionSecret": "${properties.exchange.encryptionKey}",
+            "keyId": "exchange-demo-2026",
+            "inputMappings": {
+              "aad": "concat(\"invoice:\", ${vars.invoice.invoiceId})",
+              "payload": {
+                "invoice": "${vars.invoice}",
+                "signature": "${activities.Sign-Invoice.output.signature}",
+                "keyId": "${activities.Sign-Invoice.output.keyId}"
+              }
+            }
+          }
+        },
+        {
+          "id": "Decrypt-As-Receiver",
+          "name": "Decrypt-As-Receiver",
+          "type": "basic",
+          "position": {
+            "x": 825,
+            "y": 160
+          },
+          "config": {
+            "operation": "decrypt_payload",
+            "encryptionSecret": "${properties.exchange.encryptionKey}",
+            "keyId": "exchange-demo-2026",
+            "inputMappings": {
+              "aad": "concat(\"invoice:\", ${vars.invoice.invoiceId})",
+              "envelope": "${activities.Encrypt-Signed-Invoice.output.envelope}"
+            }
+          }
+        },
+        {
+          "id": "Verify-Invoice-Signature",
+          "name": "Verify-Invoice-Signature",
+          "type": "basic",
+          "position": {
+            "x": 1035,
+            "y": 160
+          },
+          "config": {
+            "operation": "verify_signature",
+            "signatureAlgorithm": "HMAC-SHA256",
+            "signingSecret": "${properties.exchange.signingSecret}",
+            "keyId": "exchange-demo-2026",
+            "signatureEncoding": "base64url",
+            "failOnInvalid": true,
+            "inputMappings": {
+              "payload": "${activities.Decrypt-As-Receiver.output.payload.invoice}",
+              "signature": "${activities.Decrypt-As-Receiver.output.payload.signature}"
+            }
+          }
+        },
+        {
+          "id": "Validate-Invoice",
+          "name": "Validate-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 1245,
+            "y": 160
+          },
+          "config": {
+            "operation": "validate_document",
+            "schemaId": "partner-invoice-schema",
+            "validationMode": "report",
+            "documentType": "json",
+            "rules": "[\n  {\n    \"rule\": \"compare\",\n    \"path\": \"dueDate\",\n    \"operator\": \">=\",\n    \"otherPath\": \"issueDate\",\n    \"message\": \"Due date must not be before the issue date\"\n  }\n]",
+            "maxErrors": 20,
+            "inputMappings": {
+              "document": "${activities.Verify-Invoice-Signature.output.payload}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1455,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "invoiceId": "${activities.Validate-Invoice.output.payload.invoiceId}",
+              "signatureValid": "${activities.Verify-Invoice-Signature.output.valid}",
+              "contentDigest": "${activities.Sign-Invoice.output.contentDigest}",
+              "envelopeAlgorithm": "${activities.Encrypt-Signed-Invoice.output.algorithm}",
+              "schemaValid": "${activities.Validate-Invoice.output.valid}",
+              "validationErrors": "${activities.Validate-Invoice.output.errors}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Exchange-Fault",
+          "name": "Catch-Exchange-Fault",
+          "type": "catch",
+          "position": {
+            "x": 825,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Exchange-Fault",
+          "name": "End-Exchange-Fault",
+          "type": "end",
+          "position": {
+            "x": 1035,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"rejected\"",
+              "faultType": "${Catch-Exchange-Fault.type}",
+              "reason": "${Catch-Exchange-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Load-Invoice",
+          "source": "Start",
+          "target": "Load-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Load-Invoice-to-Sign-Invoice",
+          "source": "Load-Invoice",
+          "target": "Sign-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Sign-Invoice-to-Encrypt-Signed-Invoice",
+          "source": "Sign-Invoice",
+          "target": "Encrypt-Signed-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Encrypt-Signed-Invoice-to-Decrypt-As-Receiver",
+          "source": "Encrypt-Signed-Invoice",
+          "target": "Decrypt-As-Receiver",
+          "type": "success"
+        },
+        {
+          "id": "Decrypt-As-Receiver-to-Verify-Invoice-Signature",
+          "source": "Decrypt-As-Receiver",
+          "target": "Verify-Invoice-Signature",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Invoice-Signature-to-Validate-Invoice",
+          "source": "Verify-Invoice-Signature",
+          "target": "Validate-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Validate-Invoice-to-End",
+          "source": "Validate-Invoice",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Exchange-Fault-to-End-Exchange-Fault",
+          "source": "Catch-Exchange-Fault",
+          "target": "End-Exchange-Fault",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Detect-Tampering",
+      "name": "Detect-Tampering",
+      "kind": "starter",
+      "package_path": "Signed-Document-Exchange",
+      "description": "Changes the signed total and checks the signature without failing, then decrypts with the wrong invoice ID as associated data. Ends at End-Tampering-Detected with valid false and DECRYPTION_FAILED.",
+      "task_variables": [
+        {
+          "name": "invoice",
+          "data_type": "object",
+          "value": {
+            "invoiceId": "INV-2026-0042",
+            "issuer": "Example Supplies GmbH",
+            "buyer": "Example Retail Ltd",
+            "currency": "EUR",
+            "issueDate": "2026-12-18",
+            "dueDate": "2027-01-17",
+            "lines": [
+              {
+                "sku": "WIDGET-7",
+                "quantity": 12,
+                "unitPrice": 12.5,
+                "amount": 150.0
+              },
+              {
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "unitPrice": 40.0,
+                "amount": 120.0
+              }
+            ],
+            "total": 270.0
+          }
+        },
+        {
+          "name": "tampered",
+          "data_type": "object",
+          "value": {}
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Sign-Invoice",
+          "name": "Sign-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "sign_payload",
+            "signatureAlgorithm": "HMAC-SHA256",
+            "signingSecret": "${properties.exchange.signingSecret}",
+            "keyId": "exchange-demo-2026",
+            "signatureEncoding": "base64url",
+            "inputMappings": {
+              "payload": "${vars.invoice}"
+            }
+          }
+        },
+        {
+          "id": "Change-Invoice-Total",
+          "name": "Change-Invoice-Total",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "tampered",
+            "inputMappings": {
+              "value": "jsonMergePatch(${vars.invoice}, jsonParse(\"{\\\"total\\\": 2700.00}\"))"
+            }
+          }
+        },
+        {
+          "id": "Verify-Tampered-Invoice",
+          "name": "Verify-Tampered-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "verify_signature",
+            "signatureAlgorithm": "HMAC-SHA256",
+            "signingSecret": "${properties.exchange.signingSecret}",
+            "keyId": "exchange-demo-2026",
+            "signatureEncoding": "base64url",
+            "failOnInvalid": false,
+            "inputMappings": {
+              "payload": "${vars.tampered}",
+              "signature": "${activities.Sign-Invoice.output.signature}"
+            }
+          }
+        },
+        {
+          "id": "Encrypt-Invoice",
+          "name": "Encrypt-Invoice",
+          "type": "basic",
+          "position": {
+            "x": 805,
+            "y": 160
+          },
+          "config": {
+            "operation": "encrypt_payload",
+            "encryptionMode": "AES-256-GCM",
+            "envelopeFormat": "compact",
+            "encryptionSecret": "${properties.exchange.encryptionKey}",
+            "keyId": "exchange-demo-2026",
+            "inputMappings": {
+              "aad": "\"invoice:INV-2026-0042\"",
+              "payload": "${vars.invoice}"
+            }
+          }
+        },
+        {
+          "id": "Decrypt-With-Wrong-Context",
+          "name": "Decrypt-With-Wrong-Context",
+          "type": "basic",
+          "position": {
+            "x": 995,
+            "y": 160
+          },
+          "config": {
+            "operation": "decrypt_payload",
+            "encryptionSecret": "${properties.exchange.encryptionKey}",
+            "keyId": "exchange-demo-2026",
+            "inputMappings": {
+              "aad": "\"invoice:INV-2026-9999\"",
+              "envelope": "${activities.Encrypt-Invoice.output.envelope}"
+            }
+          }
+        },
+        {
+          "id": "End-Not-Detected",
+          "name": "End-Not-Detected",
+          "type": "end",
+          "position": {
+            "x": 1185,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"unexpected: tampering was not detected\""
+            }
+          }
+        },
+        {
+          "id": "Catch-Decryption-Failed",
+          "name": "Catch-Decryption-Failed",
+          "type": "catch",
+          "position": {
+            "x": 995,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": false,
+            "errorType": "DECRYPTION_FAILED"
+          }
+        },
+        {
+          "id": "End-Tampering-Detected",
+          "name": "End-Tampering-Detected",
+          "type": "end",
+          "position": {
+            "x": 1185,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "tamperedSignatureValid": "${activities.Verify-Tampered-Invoice.output.valid}",
+              "originalDigest": "${activities.Sign-Invoice.output.contentDigest}",
+              "tamperedDigest": "${activities.Verify-Tampered-Invoice.output.contentDigest}",
+              "decryptionFault": "${Catch-Decryption-Failed.type}",
+              "decryptionMessage": "${Catch-Decryption-Failed.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Sign-Invoice",
+          "source": "Start",
+          "target": "Sign-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Sign-Invoice-to-Change-Invoice-Total",
+          "source": "Sign-Invoice",
+          "target": "Change-Invoice-Total",
+          "type": "success"
+        },
+        {
+          "id": "Change-Invoice-Total-to-Verify-Tampered-Invoice",
+          "source": "Change-Invoice-Total",
+          "target": "Verify-Tampered-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Tampered-Invoice-to-Encrypt-Invoice",
+          "source": "Verify-Tampered-Invoice",
+          "target": "Encrypt-Invoice",
+          "type": "success"
+        },
+        {
+          "id": "Encrypt-Invoice-to-Decrypt-With-Wrong-Context",
+          "source": "Encrypt-Invoice",
+          "target": "Decrypt-With-Wrong-Context",
+          "type": "success"
+        },
+        {
+          "id": "Decrypt-With-Wrong-Context-to-End-Not-Detected",
+          "source": "Decrypt-With-Wrong-Context",
+          "target": "End-Not-Detected",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Decryption-Failed-to-End-Tampering-Detected",
+          "source": "Catch-Decryption-Failed",
+          "target": "End-Tampering-Detected",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

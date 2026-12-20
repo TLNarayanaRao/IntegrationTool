@@ -1,3 +1,25 @@
+type PathIndex = { prefixes: Set<string>; parents: Set<string>; roots: Map<string, number> };
+const pathIndexes = new WeakMap<readonly string[], PathIndex>();
+/** Every dotted prefix of the known paths, built once per paths array: a 2,000-field schema
+ *  validates each mapping in constant time instead of scanning every path. */
+function pathIndex(paths: readonly string[]): PathIndex {
+  let index = pathIndexes.get(paths);
+  if (!index) {
+    index = { prefixes: new Set(), parents: new Set(), roots: new Map() };
+    for (const candidate of paths) {
+      const parts = candidate.split(".");
+      index.roots.set(parts[0], (index.roots.get(parts[0]) || 0) + 1);
+      for (let count = 1; count <= parts.length; count++) {
+        const prefix = parts.slice(0, count).join(".");
+        index.prefixes.add(prefix);
+        if (count < parts.length) index.parents.add(prefix);
+      }
+    }
+    pathIndexes.set(paths, index);
+  }
+  return index;
+}
+
 /** Design-time checks only; dynamic expression results are checked at runtime. */
 export function validateMapping(value: unknown, fieldType: string, paths: string[] = []): string {
   const text = String(value ?? "").trim();
@@ -25,16 +47,17 @@ export function validateMapping(value: unknown, fieldType: string, paths: string
     if (!/^[\p{L}\p{N}_@#%~:-]+(?:\.[\p{L}\p{N}_@#%~:-]+|\[-?\d+\])*$/u.test(path)) return "Enter a valid source field path inside ${…}.";
     const root = path.split(/[.[]/)[0];
     if (["properties", "vars", "context", "tasks"].includes(root)) continue;
+    // A known path equals the field or descends from it exactly when the field is one of the dotted prefixes.
+    const index = pathIndex(paths);
     if (root === "activities") {
       const activityRoot = path.split('.').slice(0, 3).join('.');
-      const fields = paths.filter(candidate => candidate.startsWith(`${activityRoot}.`));
-      if (fields.length && !fields.some(candidate => candidate === path || candidate.startsWith(`${path}.`))) return `Source field not found: ${path}.`;
+      if (index.parents.has(activityRoot) && !index.prefixes.has(path)) return `Source field not found: ${path}.`;
       continue;
     }
     const normalized = path.replace(/\[-?\d+\]/g, "").replace(/\.\d+(?=\.|$)/g, "");
-    const candidates = paths.filter(candidate => candidate === root || candidate.startsWith(`${root}.`));
-    if (!candidates.length) return `Unknown mapping source: ${root}.`;
-    if (candidates.length > 1 && !candidates.some(candidate => candidate === normalized || candidate.startsWith(`${normalized}.`))) return `Source field not found: ${path}.`;
+    const candidates = index.roots.get(root) || 0;
+    if (!candidates) return `Unknown mapping source: ${root}.`;
+    if (candidates > 1 && !index.prefixes.has(normalized)) return `Source field not found: ${path}.`;
   }
   if (/^\.\.?(?:\/[\w@#%~.:-]+(?:\[\d+\])*)*$/.test(text)) return "";
   if (unquoted.includes("${") || /[\w:-]+\s*\(/.test(unquoted)) return "";

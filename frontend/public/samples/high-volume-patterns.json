@@ -1,0 +1,1858 @@
+{
+  "id": "sample-high-volume-patterns",
+  "name": "High-Volume Integration Patterns",
+  "description": "Throttle calls with Rate Limit, pass a large shipment batch by Claim Check ticket and restore event order with Resequence. Every task runs locally with in-process and folder stores.",
+  "active_environment": "local",
+  "active_task_id": "Claim-Check-Large-Batch",
+  "properties": {
+    "local": [
+      {
+        "key": "patterns.claimDirectory",
+        "value": "~/.mina-samples/high-volume-patterns/claims"
+      },
+      {
+        "key": "patterns.stateFile",
+        "value": "~/.mina-samples/high-volume-patterns/resequence.sqlite3"
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "Claim-Check-Large-Batch",
+      "name": "Claim-Check-Large-Batch",
+      "kind": "starter",
+      "package_path": "High-Volume-Patterns",
+      "description": "Waits for a rate-limit token, stores a 120-shipment batch in the claim folder, passes only the ticket on, then retrieves and verifies the claim and deletes it.",
+      "task_variables": [
+        {
+          "name": "shipmentBatch",
+          "data_type": "object",
+          "value": {
+            "batchId": "SHIP-2026-12-19",
+            "carrier": "Example Freight",
+            "shipments": [
+              {
+                "shipmentId": "SHP-0001",
+                "orderId": "PO-3001",
+                "sku": "GADGET-3",
+                "quantity": 2,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10037"
+                }
+              },
+              {
+                "shipmentId": "SHP-0002",
+                "orderId": "PO-3002",
+                "sku": "CABLE-1M",
+                "quantity": 3,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10074"
+                }
+              },
+              {
+                "shipmentId": "SHP-0003",
+                "orderId": "PO-3003",
+                "sku": "ADAPTER-USB",
+                "quantity": 4,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10111"
+                }
+              },
+              {
+                "shipmentId": "SHP-0004",
+                "orderId": "PO-3004",
+                "sku": "BRACKET-L",
+                "quantity": 5,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "10148"
+                }
+              },
+              {
+                "shipmentId": "SHP-0005",
+                "orderId": "PO-3005",
+                "sku": "WIDGET-7",
+                "quantity": 6,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10185"
+                }
+              },
+              {
+                "shipmentId": "SHP-0006",
+                "orderId": "PO-3006",
+                "sku": "GADGET-3",
+                "quantity": 7,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10222"
+                }
+              },
+              {
+                "shipmentId": "SHP-0007",
+                "orderId": "PO-3007",
+                "sku": "CABLE-1M",
+                "quantity": 1,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10259"
+                }
+              },
+              {
+                "shipmentId": "SHP-0008",
+                "orderId": "PO-3008",
+                "sku": "ADAPTER-USB",
+                "quantity": 2,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "10296"
+                }
+              },
+              {
+                "shipmentId": "SHP-0009",
+                "orderId": "PO-3009",
+                "sku": "BRACKET-L",
+                "quantity": 3,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10333"
+                }
+              },
+              {
+                "shipmentId": "SHP-0010",
+                "orderId": "PO-3010",
+                "sku": "WIDGET-7",
+                "quantity": 4,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10370"
+                }
+              },
+              {
+                "shipmentId": "SHP-0011",
+                "orderId": "PO-3011",
+                "sku": "GADGET-3",
+                "quantity": 5,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10407"
+                }
+              },
+              {
+                "shipmentId": "SHP-0012",
+                "orderId": "PO-3012",
+                "sku": "CABLE-1M",
+                "quantity": 6,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "10444"
+                }
+              },
+              {
+                "shipmentId": "SHP-0013",
+                "orderId": "PO-3013",
+                "sku": "ADAPTER-USB",
+                "quantity": 7,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10481"
+                }
+              },
+              {
+                "shipmentId": "SHP-0014",
+                "orderId": "PO-3014",
+                "sku": "BRACKET-L",
+                "quantity": 1,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10518"
+                }
+              },
+              {
+                "shipmentId": "SHP-0015",
+                "orderId": "PO-3015",
+                "sku": "WIDGET-7",
+                "quantity": 2,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10555"
+                }
+              },
+              {
+                "shipmentId": "SHP-0016",
+                "orderId": "PO-3016",
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "10592"
+                }
+              },
+              {
+                "shipmentId": "SHP-0017",
+                "orderId": "PO-3017",
+                "sku": "CABLE-1M",
+                "quantity": 4,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10629"
+                }
+              },
+              {
+                "shipmentId": "SHP-0018",
+                "orderId": "PO-3018",
+                "sku": "ADAPTER-USB",
+                "quantity": 5,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10666"
+                }
+              },
+              {
+                "shipmentId": "SHP-0019",
+                "orderId": "PO-3019",
+                "sku": "BRACKET-L",
+                "quantity": 6,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10703"
+                }
+              },
+              {
+                "shipmentId": "SHP-0020",
+                "orderId": "PO-3020",
+                "sku": "WIDGET-7",
+                "quantity": 7,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "10740"
+                }
+              },
+              {
+                "shipmentId": "SHP-0021",
+                "orderId": "PO-3021",
+                "sku": "GADGET-3",
+                "quantity": 1,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10777"
+                }
+              },
+              {
+                "shipmentId": "SHP-0022",
+                "orderId": "PO-3022",
+                "sku": "CABLE-1M",
+                "quantity": 2,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10814"
+                }
+              },
+              {
+                "shipmentId": "SHP-0023",
+                "orderId": "PO-3023",
+                "sku": "ADAPTER-USB",
+                "quantity": 3,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10851"
+                }
+              },
+              {
+                "shipmentId": "SHP-0024",
+                "orderId": "PO-3024",
+                "sku": "BRACKET-L",
+                "quantity": 4,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "10888"
+                }
+              },
+              {
+                "shipmentId": "SHP-0025",
+                "orderId": "PO-3025",
+                "sku": "WIDGET-7",
+                "quantity": 5,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "10925"
+                }
+              },
+              {
+                "shipmentId": "SHP-0026",
+                "orderId": "PO-3026",
+                "sku": "GADGET-3",
+                "quantity": 6,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "10962"
+                }
+              },
+              {
+                "shipmentId": "SHP-0027",
+                "orderId": "PO-3027",
+                "sku": "CABLE-1M",
+                "quantity": 7,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "10999"
+                }
+              },
+              {
+                "shipmentId": "SHP-0028",
+                "orderId": "PO-3028",
+                "sku": "ADAPTER-USB",
+                "quantity": 1,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11036"
+                }
+              },
+              {
+                "shipmentId": "SHP-0029",
+                "orderId": "PO-3029",
+                "sku": "BRACKET-L",
+                "quantity": 2,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11073"
+                }
+              },
+              {
+                "shipmentId": "SHP-0030",
+                "orderId": "PO-3030",
+                "sku": "WIDGET-7",
+                "quantity": 3,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11110"
+                }
+              },
+              {
+                "shipmentId": "SHP-0031",
+                "orderId": "PO-3031",
+                "sku": "GADGET-3",
+                "quantity": 4,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "11147"
+                }
+              },
+              {
+                "shipmentId": "SHP-0032",
+                "orderId": "PO-3032",
+                "sku": "CABLE-1M",
+                "quantity": 5,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11184"
+                }
+              },
+              {
+                "shipmentId": "SHP-0033",
+                "orderId": "PO-3033",
+                "sku": "ADAPTER-USB",
+                "quantity": 6,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11221"
+                }
+              },
+              {
+                "shipmentId": "SHP-0034",
+                "orderId": "PO-3034",
+                "sku": "BRACKET-L",
+                "quantity": 7,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11258"
+                }
+              },
+              {
+                "shipmentId": "SHP-0035",
+                "orderId": "PO-3035",
+                "sku": "WIDGET-7",
+                "quantity": 1,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "11295"
+                }
+              },
+              {
+                "shipmentId": "SHP-0036",
+                "orderId": "PO-3036",
+                "sku": "GADGET-3",
+                "quantity": 2,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11332"
+                }
+              },
+              {
+                "shipmentId": "SHP-0037",
+                "orderId": "PO-3037",
+                "sku": "CABLE-1M",
+                "quantity": 3,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11369"
+                }
+              },
+              {
+                "shipmentId": "SHP-0038",
+                "orderId": "PO-3038",
+                "sku": "ADAPTER-USB",
+                "quantity": 4,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11406"
+                }
+              },
+              {
+                "shipmentId": "SHP-0039",
+                "orderId": "PO-3039",
+                "sku": "BRACKET-L",
+                "quantity": 5,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "11443"
+                }
+              },
+              {
+                "shipmentId": "SHP-0040",
+                "orderId": "PO-3040",
+                "sku": "WIDGET-7",
+                "quantity": 6,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11480"
+                }
+              },
+              {
+                "shipmentId": "SHP-0041",
+                "orderId": "PO-3041",
+                "sku": "GADGET-3",
+                "quantity": 7,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11517"
+                }
+              },
+              {
+                "shipmentId": "SHP-0042",
+                "orderId": "PO-3042",
+                "sku": "CABLE-1M",
+                "quantity": 1,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11554"
+                }
+              },
+              {
+                "shipmentId": "SHP-0043",
+                "orderId": "PO-3043",
+                "sku": "ADAPTER-USB",
+                "quantity": 2,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "11591"
+                }
+              },
+              {
+                "shipmentId": "SHP-0044",
+                "orderId": "PO-3044",
+                "sku": "BRACKET-L",
+                "quantity": 3,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11628"
+                }
+              },
+              {
+                "shipmentId": "SHP-0045",
+                "orderId": "PO-3045",
+                "sku": "WIDGET-7",
+                "quantity": 4,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11665"
+                }
+              },
+              {
+                "shipmentId": "SHP-0046",
+                "orderId": "PO-3046",
+                "sku": "GADGET-3",
+                "quantity": 5,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11702"
+                }
+              },
+              {
+                "shipmentId": "SHP-0047",
+                "orderId": "PO-3047",
+                "sku": "CABLE-1M",
+                "quantity": 6,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "11739"
+                }
+              },
+              {
+                "shipmentId": "SHP-0048",
+                "orderId": "PO-3048",
+                "sku": "ADAPTER-USB",
+                "quantity": 7,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11776"
+                }
+              },
+              {
+                "shipmentId": "SHP-0049",
+                "orderId": "PO-3049",
+                "sku": "BRACKET-L",
+                "quantity": 1,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11813"
+                }
+              },
+              {
+                "shipmentId": "SHP-0050",
+                "orderId": "PO-3050",
+                "sku": "WIDGET-7",
+                "quantity": 2,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11850"
+                }
+              },
+              {
+                "shipmentId": "SHP-0051",
+                "orderId": "PO-3051",
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "11887"
+                }
+              },
+              {
+                "shipmentId": "SHP-0052",
+                "orderId": "PO-3052",
+                "sku": "CABLE-1M",
+                "quantity": 4,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "11924"
+                }
+              },
+              {
+                "shipmentId": "SHP-0053",
+                "orderId": "PO-3053",
+                "sku": "ADAPTER-USB",
+                "quantity": 5,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "11961"
+                }
+              },
+              {
+                "shipmentId": "SHP-0054",
+                "orderId": "PO-3054",
+                "sku": "BRACKET-L",
+                "quantity": 6,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "11998"
+                }
+              },
+              {
+                "shipmentId": "SHP-0055",
+                "orderId": "PO-3055",
+                "sku": "WIDGET-7",
+                "quantity": 7,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12035"
+                }
+              },
+              {
+                "shipmentId": "SHP-0056",
+                "orderId": "PO-3056",
+                "sku": "GADGET-3",
+                "quantity": 1,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12072"
+                }
+              },
+              {
+                "shipmentId": "SHP-0057",
+                "orderId": "PO-3057",
+                "sku": "CABLE-1M",
+                "quantity": 2,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12109"
+                }
+              },
+              {
+                "shipmentId": "SHP-0058",
+                "orderId": "PO-3058",
+                "sku": "ADAPTER-USB",
+                "quantity": 3,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "12146"
+                }
+              },
+              {
+                "shipmentId": "SHP-0059",
+                "orderId": "PO-3059",
+                "sku": "BRACKET-L",
+                "quantity": 4,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12183"
+                }
+              },
+              {
+                "shipmentId": "SHP-0060",
+                "orderId": "PO-3060",
+                "sku": "WIDGET-7",
+                "quantity": 5,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12220"
+                }
+              },
+              {
+                "shipmentId": "SHP-0061",
+                "orderId": "PO-3061",
+                "sku": "GADGET-3",
+                "quantity": 6,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12257"
+                }
+              },
+              {
+                "shipmentId": "SHP-0062",
+                "orderId": "PO-3062",
+                "sku": "CABLE-1M",
+                "quantity": 7,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "12294"
+                }
+              },
+              {
+                "shipmentId": "SHP-0063",
+                "orderId": "PO-3063",
+                "sku": "ADAPTER-USB",
+                "quantity": 1,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12331"
+                }
+              },
+              {
+                "shipmentId": "SHP-0064",
+                "orderId": "PO-3064",
+                "sku": "BRACKET-L",
+                "quantity": 2,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12368"
+                }
+              },
+              {
+                "shipmentId": "SHP-0065",
+                "orderId": "PO-3065",
+                "sku": "WIDGET-7",
+                "quantity": 3,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12405"
+                }
+              },
+              {
+                "shipmentId": "SHP-0066",
+                "orderId": "PO-3066",
+                "sku": "GADGET-3",
+                "quantity": 4,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "12442"
+                }
+              },
+              {
+                "shipmentId": "SHP-0067",
+                "orderId": "PO-3067",
+                "sku": "CABLE-1M",
+                "quantity": 5,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12479"
+                }
+              },
+              {
+                "shipmentId": "SHP-0068",
+                "orderId": "PO-3068",
+                "sku": "ADAPTER-USB",
+                "quantity": 6,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12516"
+                }
+              },
+              {
+                "shipmentId": "SHP-0069",
+                "orderId": "PO-3069",
+                "sku": "BRACKET-L",
+                "quantity": 7,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12553"
+                }
+              },
+              {
+                "shipmentId": "SHP-0070",
+                "orderId": "PO-3070",
+                "sku": "WIDGET-7",
+                "quantity": 1,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "12590"
+                }
+              },
+              {
+                "shipmentId": "SHP-0071",
+                "orderId": "PO-3071",
+                "sku": "GADGET-3",
+                "quantity": 2,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12627"
+                }
+              },
+              {
+                "shipmentId": "SHP-0072",
+                "orderId": "PO-3072",
+                "sku": "CABLE-1M",
+                "quantity": 3,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12664"
+                }
+              },
+              {
+                "shipmentId": "SHP-0073",
+                "orderId": "PO-3073",
+                "sku": "ADAPTER-USB",
+                "quantity": 4,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12701"
+                }
+              },
+              {
+                "shipmentId": "SHP-0074",
+                "orderId": "PO-3074",
+                "sku": "BRACKET-L",
+                "quantity": 5,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "12738"
+                }
+              },
+              {
+                "shipmentId": "SHP-0075",
+                "orderId": "PO-3075",
+                "sku": "WIDGET-7",
+                "quantity": 6,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12775"
+                }
+              },
+              {
+                "shipmentId": "SHP-0076",
+                "orderId": "PO-3076",
+                "sku": "GADGET-3",
+                "quantity": 7,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12812"
+                }
+              },
+              {
+                "shipmentId": "SHP-0077",
+                "orderId": "PO-3077",
+                "sku": "CABLE-1M",
+                "quantity": 1,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12849"
+                }
+              },
+              {
+                "shipmentId": "SHP-0078",
+                "orderId": "PO-3078",
+                "sku": "ADAPTER-USB",
+                "quantity": 2,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "12886"
+                }
+              },
+              {
+                "shipmentId": "SHP-0079",
+                "orderId": "PO-3079",
+                "sku": "BRACKET-L",
+                "quantity": 3,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "12923"
+                }
+              },
+              {
+                "shipmentId": "SHP-0080",
+                "orderId": "PO-3080",
+                "sku": "WIDGET-7",
+                "quantity": 4,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "12960"
+                }
+              },
+              {
+                "shipmentId": "SHP-0081",
+                "orderId": "PO-3081",
+                "sku": "GADGET-3",
+                "quantity": 5,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "12997"
+                }
+              },
+              {
+                "shipmentId": "SHP-0082",
+                "orderId": "PO-3082",
+                "sku": "CABLE-1M",
+                "quantity": 6,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13034"
+                }
+              },
+              {
+                "shipmentId": "SHP-0083",
+                "orderId": "PO-3083",
+                "sku": "ADAPTER-USB",
+                "quantity": 7,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13071"
+                }
+              },
+              {
+                "shipmentId": "SHP-0084",
+                "orderId": "PO-3084",
+                "sku": "BRACKET-L",
+                "quantity": 1,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13108"
+                }
+              },
+              {
+                "shipmentId": "SHP-0085",
+                "orderId": "PO-3085",
+                "sku": "WIDGET-7",
+                "quantity": 2,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "13145"
+                }
+              },
+              {
+                "shipmentId": "SHP-0086",
+                "orderId": "PO-3086",
+                "sku": "GADGET-3",
+                "quantity": 3,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13182"
+                }
+              },
+              {
+                "shipmentId": "SHP-0087",
+                "orderId": "PO-3087",
+                "sku": "CABLE-1M",
+                "quantity": 4,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13219"
+                }
+              },
+              {
+                "shipmentId": "SHP-0088",
+                "orderId": "PO-3088",
+                "sku": "ADAPTER-USB",
+                "quantity": 5,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13256"
+                }
+              },
+              {
+                "shipmentId": "SHP-0089",
+                "orderId": "PO-3089",
+                "sku": "BRACKET-L",
+                "quantity": 6,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "13293"
+                }
+              },
+              {
+                "shipmentId": "SHP-0090",
+                "orderId": "PO-3090",
+                "sku": "WIDGET-7",
+                "quantity": 7,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13330"
+                }
+              },
+              {
+                "shipmentId": "SHP-0091",
+                "orderId": "PO-3091",
+                "sku": "GADGET-3",
+                "quantity": 1,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13367"
+                }
+              },
+              {
+                "shipmentId": "SHP-0092",
+                "orderId": "PO-3092",
+                "sku": "CABLE-1M",
+                "quantity": 2,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13404"
+                }
+              },
+              {
+                "shipmentId": "SHP-0093",
+                "orderId": "PO-3093",
+                "sku": "ADAPTER-USB",
+                "quantity": 3,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "13441"
+                }
+              },
+              {
+                "shipmentId": "SHP-0094",
+                "orderId": "PO-3094",
+                "sku": "BRACKET-L",
+                "quantity": 4,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13478"
+                }
+              },
+              {
+                "shipmentId": "SHP-0095",
+                "orderId": "PO-3095",
+                "sku": "WIDGET-7",
+                "quantity": 5,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13515"
+                }
+              },
+              {
+                "shipmentId": "SHP-0096",
+                "orderId": "PO-3096",
+                "sku": "GADGET-3",
+                "quantity": 6,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13552"
+                }
+              },
+              {
+                "shipmentId": "SHP-0097",
+                "orderId": "PO-3097",
+                "sku": "CABLE-1M",
+                "quantity": 7,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "13589"
+                }
+              },
+              {
+                "shipmentId": "SHP-0098",
+                "orderId": "PO-3098",
+                "sku": "ADAPTER-USB",
+                "quantity": 1,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13626"
+                }
+              },
+              {
+                "shipmentId": "SHP-0099",
+                "orderId": "PO-3099",
+                "sku": "BRACKET-L",
+                "quantity": 2,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13663"
+                }
+              },
+              {
+                "shipmentId": "SHP-0100",
+                "orderId": "PO-3100",
+                "sku": "WIDGET-7",
+                "quantity": 3,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13700"
+                }
+              },
+              {
+                "shipmentId": "SHP-0101",
+                "orderId": "PO-3101",
+                "sku": "GADGET-3",
+                "quantity": 4,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "13737"
+                }
+              },
+              {
+                "shipmentId": "SHP-0102",
+                "orderId": "PO-3102",
+                "sku": "CABLE-1M",
+                "quantity": 5,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13774"
+                }
+              },
+              {
+                "shipmentId": "SHP-0103",
+                "orderId": "PO-3103",
+                "sku": "ADAPTER-USB",
+                "quantity": 6,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13811"
+                }
+              },
+              {
+                "shipmentId": "SHP-0104",
+                "orderId": "PO-3104",
+                "sku": "BRACKET-L",
+                "quantity": 7,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13848"
+                }
+              },
+              {
+                "shipmentId": "SHP-0105",
+                "orderId": "PO-3105",
+                "sku": "WIDGET-7",
+                "quantity": 1,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "13885"
+                }
+              },
+              {
+                "shipmentId": "SHP-0106",
+                "orderId": "PO-3106",
+                "sku": "GADGET-3",
+                "quantity": 2,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "13922"
+                }
+              },
+              {
+                "shipmentId": "SHP-0107",
+                "orderId": "PO-3107",
+                "sku": "CABLE-1M",
+                "quantity": 3,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "13959"
+                }
+              },
+              {
+                "shipmentId": "SHP-0108",
+                "orderId": "PO-3108",
+                "sku": "ADAPTER-USB",
+                "quantity": 4,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "13996"
+                }
+              },
+              {
+                "shipmentId": "SHP-0109",
+                "orderId": "PO-3109",
+                "sku": "BRACKET-L",
+                "quantity": 5,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "14033"
+                }
+              },
+              {
+                "shipmentId": "SHP-0110",
+                "orderId": "PO-3110",
+                "sku": "WIDGET-7",
+                "quantity": 6,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "14070"
+                }
+              },
+              {
+                "shipmentId": "SHP-0111",
+                "orderId": "PO-3111",
+                "sku": "GADGET-3",
+                "quantity": 7,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "14107"
+                }
+              },
+              {
+                "shipmentId": "SHP-0112",
+                "orderId": "PO-3112",
+                "sku": "CABLE-1M",
+                "quantity": 1,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "14144"
+                }
+              },
+              {
+                "shipmentId": "SHP-0113",
+                "orderId": "PO-3113",
+                "sku": "ADAPTER-USB",
+                "quantity": 2,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "14181"
+                }
+              },
+              {
+                "shipmentId": "SHP-0114",
+                "orderId": "PO-3114",
+                "sku": "BRACKET-L",
+                "quantity": 3,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "14218"
+                }
+              },
+              {
+                "shipmentId": "SHP-0115",
+                "orderId": "PO-3115",
+                "sku": "WIDGET-7",
+                "quantity": 4,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "14255"
+                }
+              },
+              {
+                "shipmentId": "SHP-0116",
+                "orderId": "PO-3116",
+                "sku": "GADGET-3",
+                "quantity": 5,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "14292"
+                }
+              },
+              {
+                "shipmentId": "SHP-0117",
+                "orderId": "PO-3117",
+                "sku": "CABLE-1M",
+                "quantity": 6,
+                "destination": {
+                  "city": "Lyon",
+                  "postcode": "14329"
+                }
+              },
+              {
+                "shipmentId": "SHP-0118",
+                "orderId": "PO-3118",
+                "sku": "ADAPTER-USB",
+                "quantity": 7,
+                "destination": {
+                  "city": "Leeds",
+                  "postcode": "14366"
+                }
+              },
+              {
+                "shipmentId": "SHP-0119",
+                "orderId": "PO-3119",
+                "sku": "BRACKET-L",
+                "quantity": 1,
+                "destination": {
+                  "city": "Porto",
+                  "postcode": "14403"
+                }
+              },
+              {
+                "shipmentId": "SHP-0120",
+                "orderId": "PO-3120",
+                "sku": "WIDGET-7",
+                "quantity": 2,
+                "destination": {
+                  "city": "Berlin",
+                  "postcode": "14440"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Throttle-Partner-Calls",
+          "name": "Throttle-Partner-Calls",
+          "type": "basic",
+          "position": {
+            "x": 245,
+            "y": 160
+          },
+          "config": {
+            "operation": "rate_limit",
+            "rateLimitKey": "partner-shipments-api",
+            "ratePerSecond": 5,
+            "burst": 5,
+            "cost": 1,
+            "rateLimitMode": "wait",
+            "maxWaitSeconds": 30,
+            "rateLimitStore": "memory"
+          }
+        },
+        {
+          "id": "Store-Batch-Claim",
+          "name": "Store-Batch-Claim",
+          "type": "basic",
+          "position": {
+            "x": 455,
+            "y": 160
+          },
+          "config": {
+            "operation": "claim_check_store",
+            "claimStore": "directory",
+            "ttlSeconds": 3600,
+            "contentType": "application/json",
+            "maxBytes": 16777216,
+            "inputMappings": {
+              "claimDirectory": "${properties.patterns.claimDirectory}",
+              "payload": "${vars.shipmentBatch}"
+            }
+          }
+        },
+        {
+          "id": "Log-Ticket",
+          "name": "Log-Ticket",
+          "type": "log",
+          "position": {
+            "x": 665,
+            "y": 160
+          },
+          "config": {
+            "level": "INFO",
+            "message": "Claim ticket ${activities.Store-Batch-Claim.output.id} stands in for ${activities.Store-Batch-Claim.output.ticket.size} bytes",
+            "includePayload": false
+          }
+        },
+        {
+          "id": "Retrieve-Batch-Claim",
+          "name": "Retrieve-Batch-Claim",
+          "type": "basic",
+          "position": {
+            "x": 875,
+            "y": 160
+          },
+          "config": {
+            "operation": "claim_check_retrieve",
+            "deleteOnRetrieve": false,
+            "inputMappings": {
+              "claimDirectory": "${properties.patterns.claimDirectory}",
+              "ticket": "${activities.Store-Batch-Claim.output.ticket}"
+            }
+          }
+        },
+        {
+          "id": "Delete-Batch-Claim",
+          "name": "Delete-Batch-Claim",
+          "type": "basic",
+          "position": {
+            "x": 1085,
+            "y": 160
+          },
+          "config": {
+            "operation": "claim_check_delete",
+            "inputMappings": {
+              "claimDirectory": "${properties.patterns.claimDirectory}",
+              "ticket": "${activities.Store-Batch-Claim.output.ticket}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1295,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "ticket": "${activities.Store-Batch-Claim.output.ticket}",
+              "retrievedShipments": "count(${activities.Retrieve-Batch-Claim.output.payload.shipments})",
+              "retrievedBytes": "${activities.Retrieve-Batch-Claim.output.size}",
+              "claimDeleted": "${activities.Delete-Batch-Claim.output.deleted}",
+              "waitedMilliseconds": "${activities.Throttle-Partner-Calls.output.waitedMilliseconds}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Claim-Fault",
+          "name": "Catch-Claim-Fault",
+          "type": "catch",
+          "position": {
+            "x": 665,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Claim-Fault",
+          "name": "End-Claim-Fault",
+          "type": "end",
+          "position": {
+            "x": 875,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Claim-Fault.type}",
+              "reason": "${Catch-Claim-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Throttle-Partner-Calls",
+          "source": "Start",
+          "target": "Throttle-Partner-Calls",
+          "type": "success"
+        },
+        {
+          "id": "Throttle-Partner-Calls-to-Store-Batch-Claim",
+          "source": "Throttle-Partner-Calls",
+          "target": "Store-Batch-Claim",
+          "type": "success"
+        },
+        {
+          "id": "Store-Batch-Claim-to-Log-Ticket",
+          "source": "Store-Batch-Claim",
+          "target": "Log-Ticket",
+          "type": "success"
+        },
+        {
+          "id": "Log-Ticket-to-Retrieve-Batch-Claim",
+          "source": "Log-Ticket",
+          "target": "Retrieve-Batch-Claim",
+          "type": "success"
+        },
+        {
+          "id": "Retrieve-Batch-Claim-to-Delete-Batch-Claim",
+          "source": "Retrieve-Batch-Claim",
+          "target": "Delete-Batch-Claim",
+          "type": "success"
+        },
+        {
+          "id": "Delete-Batch-Claim-to-End",
+          "source": "Delete-Batch-Claim",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Claim-Fault-to-End-Claim-Fault",
+          "source": "Catch-Claim-Fault",
+          "target": "End-Claim-Fault",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Rate-Limit-Burst",
+      "name": "Rate-Limit-Burst",
+      "kind": "starter",
+      "package_path": "High-Volume-Patterns",
+      "description": "Makes three calls against a fresh bucket of two tokens in reject mode. The third call raises RATE_LIMITED, and the Catch returns the retry delay.",
+      "task_variables": [
+        {
+          "name": "runKey",
+          "data_type": "string",
+          "value": ""
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "New-Run-Key",
+          "name": "New-Run-Key",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "runKey",
+            "inputMappings": {
+              "value": "uuid()"
+            }
+          }
+        },
+        {
+          "id": "Call-1",
+          "name": "Call-1",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "rate_limit",
+            "ratePerSecond": 0.2,
+            "burst": 2,
+            "cost": 1,
+            "rateLimitMode": "reject",
+            "rateLimitStore": "memory",
+            "inputMappings": {
+              "rateLimitKey": "concat(\"burst-demo-\", ${vars.runKey})"
+            }
+          }
+        },
+        {
+          "id": "Call-2",
+          "name": "Call-2",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "rate_limit",
+            "ratePerSecond": 0.2,
+            "burst": 2,
+            "cost": 1,
+            "rateLimitMode": "reject",
+            "rateLimitStore": "memory",
+            "inputMappings": {
+              "rateLimitKey": "concat(\"burst-demo-\", ${vars.runKey})"
+            }
+          }
+        },
+        {
+          "id": "Call-3",
+          "name": "Call-3",
+          "type": "basic",
+          "position": {
+            "x": 805,
+            "y": 160
+          },
+          "config": {
+            "operation": "rate_limit",
+            "ratePerSecond": 0.2,
+            "burst": 2,
+            "cost": 1,
+            "rateLimitMode": "reject",
+            "rateLimitStore": "memory",
+            "inputMappings": {
+              "rateLimitKey": "concat(\"burst-demo-\", ${vars.runKey})"
+            }
+          }
+        },
+        {
+          "id": "End-Not-Limited",
+          "name": "End-Not-Limited",
+          "type": "end",
+          "position": {
+            "x": 1045,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "limited": "false()"
+            }
+          }
+        },
+        {
+          "id": "Catch-Rate-Limited",
+          "name": "Catch-Rate-Limited",
+          "type": "catch",
+          "position": {
+            "x": 615,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": false,
+            "errorType": "RATE_LIMITED"
+          }
+        },
+        {
+          "id": "End-Rate-Limited",
+          "name": "End-Rate-Limited",
+          "type": "end",
+          "position": {
+            "x": 835,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "limited": "true()",
+              "secondCallAllowed": "${activities.Call-2.output.allowed}",
+              "faultType": "${Catch-Rate-Limited.type}",
+              "retryAfterMilliseconds": "${Catch-Rate-Limited.details.retryAfterMilliseconds}",
+              "reason": "${Catch-Rate-Limited.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-New-Run-Key",
+          "source": "Start",
+          "target": "New-Run-Key",
+          "type": "success"
+        },
+        {
+          "id": "New-Run-Key-to-Call-1",
+          "source": "New-Run-Key",
+          "target": "Call-1",
+          "type": "success"
+        },
+        {
+          "id": "Call-1-to-Call-2",
+          "source": "Call-1",
+          "target": "Call-2",
+          "type": "success"
+        },
+        {
+          "id": "Call-2-to-Call-3",
+          "source": "Call-2",
+          "target": "Call-3",
+          "type": "success"
+        },
+        {
+          "id": "Call-3-to-End-Not-Limited",
+          "source": "Call-3",
+          "target": "End-Not-Limited",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Rate-Limited-to-End-Rate-Limited",
+          "source": "Catch-Rate-Limited",
+          "target": "End-Rate-Limited",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Resequence-Order-Events",
+      "name": "Resequence-Order-Events",
+      "kind": "starter",
+      "package_path": "High-Volume-Patterns",
+      "description": "Submits status events 2, 3, 1 and 5 for one order. Events 1-3 are released in order once 1 arrives; 5 waits for the missing 4 until Flush skips the gap.",
+      "task_variables": [
+        {
+          "name": "events",
+          "data_type": "array",
+          "value": [
+            {
+              "sequence": 2,
+              "orderId": "PO-4100",
+              "status": "PACKED"
+            },
+            {
+              "sequence": 3,
+              "orderId": "PO-4100",
+              "status": "SHIPPED"
+            },
+            {
+              "sequence": 1,
+              "orderId": "PO-4100",
+              "status": "CREATED"
+            },
+            {
+              "sequence": 5,
+              "orderId": "PO-4100",
+              "status": "DELIVERED"
+            }
+          ]
+        },
+        {
+          "name": "orderKey",
+          "data_type": "string",
+          "value": ""
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "New-Order-Key",
+          "name": "New-Order-Key",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "orderKey",
+            "inputMappings": {
+              "value": "concat(\"PO-4100/\", uuid())"
+            }
+          }
+        },
+        {
+          "id": "Receive-Event-2",
+          "name": "Receive-Event-2",
+          "type": "basic",
+          "position": {
+            "x": 425,
+            "y": 160
+          },
+          "config": {
+            "operation": "resequence",
+            "action": "submit",
+            "namespace": "order-status",
+            "firstSequence": 1,
+            "maxBuffered": 100,
+            "gapTimeoutSeconds": 300,
+            "inputMappings": {
+              "stateFile": "${properties.patterns.stateFile}",
+              "correlationKey": "${vars.orderKey}",
+              "sequenceNumber": "jsonPointer(${vars.events}, \"/0/sequence\")",
+              "payload": "jsonPointer(${vars.events}, \"/0\")"
+            }
+          }
+        },
+        {
+          "id": "Receive-Event-3",
+          "name": "Receive-Event-3",
+          "type": "basic",
+          "position": {
+            "x": 615,
+            "y": 160
+          },
+          "config": {
+            "operation": "resequence",
+            "action": "submit",
+            "namespace": "order-status",
+            "firstSequence": 1,
+            "maxBuffered": 100,
+            "gapTimeoutSeconds": 300,
+            "inputMappings": {
+              "stateFile": "${properties.patterns.stateFile}",
+              "correlationKey": "${vars.orderKey}",
+              "sequenceNumber": "jsonPointer(${vars.events}, \"/1/sequence\")",
+              "payload": "jsonPointer(${vars.events}, \"/1\")"
+            }
+          }
+        },
+        {
+          "id": "Receive-Event-1",
+          "name": "Receive-Event-1",
+          "type": "basic",
+          "position": {
+            "x": 805,
+            "y": 160
+          },
+          "config": {
+            "operation": "resequence",
+            "action": "submit",
+            "namespace": "order-status",
+            "firstSequence": 1,
+            "maxBuffered": 100,
+            "gapTimeoutSeconds": 300,
+            "inputMappings": {
+              "stateFile": "${properties.patterns.stateFile}",
+              "correlationKey": "${vars.orderKey}",
+              "sequenceNumber": "jsonPointer(${vars.events}, \"/2/sequence\")",
+              "payload": "jsonPointer(${vars.events}, \"/2\")"
+            }
+          }
+        },
+        {
+          "id": "Receive-Event-5",
+          "name": "Receive-Event-5",
+          "type": "basic",
+          "position": {
+            "x": 995,
+            "y": 160
+          },
+          "config": {
+            "operation": "resequence",
+            "action": "submit",
+            "namespace": "order-status",
+            "firstSequence": 1,
+            "maxBuffered": 100,
+            "gapTimeoutSeconds": 300,
+            "inputMappings": {
+              "stateFile": "${properties.patterns.stateFile}",
+              "correlationKey": "${vars.orderKey}",
+              "sequenceNumber": "jsonPointer(${vars.events}, \"/3/sequence\")",
+              "payload": "jsonPointer(${vars.events}, \"/3\")"
+            }
+          }
+        },
+        {
+          "id": "Flush-After-Gap",
+          "name": "Flush-After-Gap",
+          "type": "basic",
+          "position": {
+            "x": 1185,
+            "y": 160
+          },
+          "config": {
+            "operation": "resequence",
+            "action": "flush",
+            "namespace": "order-status",
+            "firstSequence": 1,
+            "inputMappings": {
+              "stateFile": "${properties.patterns.stateFile}",
+              "correlationKey": "${vars.orderKey}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1375,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "releasedAfterEvent2": "${activities.Receive-Event-2.output.count}",
+              "releasedAfterEvent3": "${activities.Receive-Event-3.output.count}",
+              "releasedAfterEvent1": "${activities.Receive-Event-1.output.records}",
+              "bufferedAfterEvent5": "${activities.Receive-Event-5.output.buffered}",
+              "flushed": "${activities.Flush-After-Gap.output.records}",
+              "skipped": "${activities.Flush-After-Gap.output.skipped}",
+              "nextSequence": "${activities.Flush-After-Gap.output.nextSequence}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-New-Order-Key",
+          "source": "Start",
+          "target": "New-Order-Key",
+          "type": "success"
+        },
+        {
+          "id": "New-Order-Key-to-Receive-Event-2",
+          "source": "New-Order-Key",
+          "target": "Receive-Event-2",
+          "type": "success"
+        },
+        {
+          "id": "Receive-Event-2-to-Receive-Event-3",
+          "source": "Receive-Event-2",
+          "target": "Receive-Event-3",
+          "type": "success"
+        },
+        {
+          "id": "Receive-Event-3-to-Receive-Event-1",
+          "source": "Receive-Event-3",
+          "target": "Receive-Event-1",
+          "type": "success"
+        },
+        {
+          "id": "Receive-Event-1-to-Receive-Event-5",
+          "source": "Receive-Event-1",
+          "target": "Receive-Event-5",
+          "type": "success"
+        },
+        {
+          "id": "Receive-Event-5-to-Flush-After-Gap",
+          "source": "Receive-Event-5",
+          "target": "Flush-After-Gap",
+          "type": "success"
+        },
+        {
+          "id": "Flush-After-Gap-to-End",
+          "source": "Flush-After-Gap",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

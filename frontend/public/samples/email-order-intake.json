@@ -1,0 +1,500 @@
+{
+  "id": "sample-email-order-intake",
+  "name": "Email Order Intake",
+  "description": "Parse a purchase-order email, archive its JSON attachment and write the order lines to an Excel workbook. Receive-And-Confirm reads the order from IMAP and replies over SMTP with the workbook attached.",
+  "active_environment": "local",
+  "active_task_id": "Process-Sample-Email",
+  "properties": {
+    "local": [
+      {
+        "key": "intake.outputDirectory",
+        "value": "~/.mina-samples/email-order-intake"
+      },
+      {
+        "key": "mail.imapHost",
+        "value": "mail.example.com"
+      },
+      {
+        "key": "mail.imapPort",
+        "value": 993,
+        "data_type": "integer"
+      },
+      {
+        "key": "mail.imapUsername",
+        "value": ""
+      },
+      {
+        "key": "mail.imapPassword",
+        "value": "",
+        "data_type": "password"
+      },
+      {
+        "key": "mail.smtpHost",
+        "value": "mail.example.com"
+      },
+      {
+        "key": "mail.smtpPort",
+        "value": 587,
+        "data_type": "integer"
+      },
+      {
+        "key": "mail.smtpSecurity",
+        "value": "starttls"
+      },
+      {
+        "key": "mail.smtpUsername",
+        "value": ""
+      },
+      {
+        "key": "mail.smtpPassword",
+        "value": "",
+        "data_type": "password"
+      },
+      {
+        "key": "mail.fromAddress",
+        "value": "Order Desk <orders@example.com>"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "id": "imap-orders",
+      "type": "imap",
+      "name": "Orders-Mailbox",
+      "package_path": "Email-Order-Intake",
+      "config": {
+        "host": "${properties.mail.imapHost}",
+        "port": "${properties.mail.imapPort}",
+        "security": "ssl",
+        "username": "${properties.mail.imapUsername}",
+        "password": "${properties.mail.imapPassword}",
+        "timeoutSeconds": 30
+      }
+    },
+    {
+      "id": "smtp-orders",
+      "type": "smtp",
+      "name": "Orders-Outbound-Mail",
+      "package_path": "Email-Order-Intake",
+      "config": {
+        "host": "${properties.mail.smtpHost}",
+        "port": "${properties.mail.smtpPort}",
+        "security": "${properties.mail.smtpSecurity}",
+        "username": "${properties.mail.smtpUsername}",
+        "password": "${properties.mail.smtpPassword}",
+        "fromAddress": "${properties.mail.fromAddress}",
+        "timeoutSeconds": 30
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "Process-Sample-Email",
+      "name": "Process-Sample-Email",
+      "kind": "starter",
+      "package_path": "Email-Order-Intake",
+      "description": "Runs without a mail server. Parses the embedded purchase-order email, reads its JSON attachment, archives it and writes PO-2001.xlsx to intake.outputDirectory.",
+      "task_variables": [
+        {
+          "name": "sampleEmail",
+          "data_type": "string",
+          "value": "From: Bea Buyer <buyer@example.com>\nTo: Order Desk <orders@example.com>\nSubject: Purchase order PO-2001\nDate: Mon, 14 Dec 2026 09:30:00 +0000\nMessage-ID: <po-2001.sample@example.com>\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"===============4049349539624652716==\"\n\n--===============4049349539624652716==\nContent-Type: text/plain; charset=\"utf-8\"\nContent-Transfer-Encoding: 7bit\n\nHello Order Desk,\n\nPlease process the attached purchase order PO-2001.\n\nKind regards,\nBea Buyer\n\n--===============4049349539624652716==\nContent-Type: application/json\nContent-Transfer-Encoding: base64\nContent-Disposition: attachment; filename=\"order-PO-2001.json\"\nMIME-Version: 1.0\n\newogICJvcmRlcklkIjogIlBPLTIwMDEiLAogICJjdXN0b21lciI6ICJFeGFtcGxlIFJldGFpbCBM\ndGQiLAogICJyZXF1ZXN0ZWREZWxpdmVyeSI6ICIyMDI3LTAxLTE1IiwKICAibGluZXMiOiBbCiAg\nICB7CiAgICAgICJsaW5lIjogMSwKICAgICAgInNrdSI6ICJXSURHRVQtNyIsCiAgICAgICJkZXNj\ncmlwdGlvbiI6ICJXaWRnZXQsIGJsdWUiLAogICAgICAicXVhbnRpdHkiOiAxMiwKICAgICAgInVu\naXRQcmljZSI6IDEyLjUKICAgIH0sCiAgICB7CiAgICAgICJsaW5lIjogMiwKICAgICAgInNrdSI6\nICJHQURHRVQtMyIsCiAgICAgICJkZXNjcmlwdGlvbiI6ICJHYWRnZXQgc3RhcnRlciBraXQiLAog\nICAgICAicXVhbnRpdHkiOiAzLAogICAgICAidW5pdFByaWNlIjogNDAKICAgIH0sCiAgICB7CiAg\nICAgICJsaW5lIjogMywKICAgICAgInNrdSI6ICJDQUJMRS0xTSIsCiAgICAgICJkZXNjcmlwdGlv\nbiI6ICJDYWJsZSwgMSBtIiwKICAgICAgInF1YW50aXR5IjogMjUsCiAgICAgICJ1bml0UHJpY2Ui\nOiAyLjc1CiAgICB9CiAgXQp9\n\n--===============4049349539624652716==--\n"
+        },
+        {
+          "name": "order",
+          "data_type": "object",
+          "value": {}
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Parse-Order-Email",
+          "name": "Parse-Order-Email",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "email_parse",
+            "includeAttachmentContent": true,
+            "inputMappings": {
+              "payload": "${vars.sampleEmail}"
+            }
+          }
+        },
+        {
+          "id": "Read-Order",
+          "name": "Read-Order",
+          "type": "basic",
+          "position": {
+            "x": 435,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "order",
+            "inputMappings": {
+              "value": "jsonParse(base64decode(jsonPointer(${activities.Parse-Order-Email.output}, \"/attachments/0/contentBase64\")))"
+            }
+          }
+        },
+        {
+          "id": "Archive-Order-Json",
+          "name": "Archive-Order-Json",
+          "type": "file",
+          "position": {
+            "x": 635,
+            "y": 160
+          },
+          "config": {
+            "operation": "write",
+            "createDirectories": true,
+            "overwrite": true,
+            "inputMappings": {
+              "path": "concat(${properties.intake.outputDirectory}, \"/\", ${vars.order.orderId}, \".json\")",
+              "textContent": "${vars.order}"
+            }
+          }
+        },
+        {
+          "id": "Write-Order-Workbook",
+          "name": "Write-Order-Workbook",
+          "type": "excel",
+          "position": {
+            "x": 835,
+            "y": 160
+          },
+          "config": {
+            "operation": "write",
+            "outputMode": "file",
+            "overwrite": true,
+            "sheetName": "Order-Lines",
+            "columns": "line,sku,description,quantity,unitPrice",
+            "includeHeader": true,
+            "flattenNested": true,
+            "typedDates": true,
+            "inputMappings": {
+              "filePath": "concat(${properties.intake.outputDirectory}, \"/\", ${vars.order.orderId}, \".xlsx\")",
+              "records": "${vars.order.lines}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1045,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "orderId": "${vars.order.orderId}",
+              "from": "${activities.Parse-Order-Email.output.from.address}",
+              "subject": "${activities.Parse-Order-Email.output.subject}",
+              "attachment": "jsonPointer(${activities.Parse-Order-Email.output}, \"/attachments/0/name\")",
+              "lineCount": "count(${vars.order.lines})",
+              "workbook": "${activities.Write-Order-Workbook.output}",
+              "archivedJson": "${activities.Archive-Order-Json.output.path}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Intake-Fault",
+          "name": "Catch-Intake-Fault",
+          "type": "catch",
+          "position": {
+            "x": 435,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Intake-Fault",
+          "name": "End-Intake-Fault",
+          "type": "end",
+          "position": {
+            "x": 655,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Intake-Fault.type}",
+              "code": "${Catch-Intake-Fault.code}",
+              "reason": "${Catch-Intake-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Parse-Order-Email",
+          "source": "Start",
+          "target": "Parse-Order-Email",
+          "type": "success"
+        },
+        {
+          "id": "Parse-Order-Email-to-Read-Order",
+          "source": "Parse-Order-Email",
+          "target": "Read-Order",
+          "type": "success"
+        },
+        {
+          "id": "Read-Order-to-Archive-Order-Json",
+          "source": "Read-Order",
+          "target": "Archive-Order-Json",
+          "type": "success"
+        },
+        {
+          "id": "Archive-Order-Json-to-Write-Order-Workbook",
+          "source": "Archive-Order-Json",
+          "target": "Write-Order-Workbook",
+          "type": "success"
+        },
+        {
+          "id": "Write-Order-Workbook-to-End",
+          "source": "Write-Order-Workbook",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Intake-Fault-to-End-Intake-Fault",
+          "source": "Catch-Intake-Fault",
+          "target": "End-Intake-Fault",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Receive-And-Confirm",
+      "name": "Receive-And-Confirm",
+      "kind": "starter",
+      "package_path": "Email-Order-Intake",
+      "description": "Needs IMAP and SMTP servers. Set the mail.* properties, then send the sample email to the mailbox. Reads one unseen \"Purchase order\" message, marks it seen and replies with the order lines as a workbook.",
+      "task_variables": [
+        {
+          "name": "order",
+          "data_type": "object",
+          "value": {}
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Receive-Order-Emails",
+          "name": "Receive-Order-Emails",
+          "type": "basic",
+          "position": {
+            "x": 235,
+            "y": 160
+          },
+          "config": {
+            "operation": "email_receive",
+            "resourceId": "imap-orders",
+            "mailbox": "INBOX",
+            "subjectFilter": "Purchase order",
+            "unseenOnly": true,
+            "maxMessages": 1,
+            "postAction": "mark_seen",
+            "includeAttachmentContent": true,
+            "maxMessageBytes": 10485760
+          }
+        },
+        {
+          "id": "Read-Order",
+          "name": "Read-Order",
+          "type": "basic",
+          "position": {
+            "x": 455,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "order",
+            "inputMappings": {
+              "value": "jsonParse(base64decode(jsonPointer(jsonPointer(${activities.Receive-Order-Emails.output}, \"/messages/0\"), \"/attachments/0/contentBase64\")))"
+            }
+          }
+        },
+        {
+          "id": "Write-Order-Workbook",
+          "name": "Write-Order-Workbook",
+          "type": "excel",
+          "position": {
+            "x": 655,
+            "y": 160
+          },
+          "config": {
+            "operation": "write",
+            "outputMode": "base64",
+            "sheetName": "Order-Lines",
+            "columns": "line,sku,description,quantity,unitPrice",
+            "includeHeader": true,
+            "inputMappings": {
+              "records": "${vars.order.lines}"
+            }
+          }
+        },
+        {
+          "id": "Send-Confirmation",
+          "name": "Send-Confirmation",
+          "type": "basic",
+          "position": {
+            "x": 855,
+            "y": 160
+          },
+          "config": {
+            "operation": "email_send",
+            "resourceId": "smtp-orders",
+            "headers": {
+              "X-Sample": "email-order-intake"
+            },
+            "inputMappings": {
+              "to": "jsonPointer(${activities.Receive-Order-Emails.output}, \"/messages/0/from/address\")",
+              "subject": "concat(\"Order \", ${vars.order.orderId}, \" received\")",
+              "textBody": "concat(\"Thank you. We received order \", ${vars.order.orderId}, \" with \", count(${vars.order.lines}), \" lines. The attached workbook lists them.\")",
+              "attachments": [
+                {
+                  "name": "concat(${vars.order.orderId}, \"-lines.xlsx\")",
+                  "contentType": "\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\"",
+                  "contentBase64": "${activities.Write-Order-Workbook.output.contentBase64}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1065,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"confirmed\"",
+              "orderId": "${vars.order.orderId}",
+              "repliedTo": "${activities.Send-Confirmation.output.accepted}",
+              "messageId": "${activities.Send-Confirmation.output.messageId}"
+            }
+          }
+        },
+        {
+          "id": "End-No-Mail",
+          "name": "End-No-Mail",
+          "type": "end",
+          "position": {
+            "x": 455,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"no-new-orders\"",
+              "available": "${activities.Receive-Order-Emails.output.available}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Mail-Fault",
+          "name": "Catch-Mail-Fault",
+          "type": "catch",
+          "position": {
+            "x": 655,
+            "y": 520
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Mail-Fault",
+          "name": "End-Mail-Fault",
+          "type": "end",
+          "position": {
+            "x": 875,
+            "y": 520
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Mail-Fault.type}",
+              "code": "${Catch-Mail-Fault.code}",
+              "reason": "${Catch-Mail-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Receive-Order-Emails",
+          "source": "Start",
+          "target": "Receive-Order-Emails",
+          "type": "success"
+        },
+        {
+          "id": "Receive-Order-Emails-to-Read-Order",
+          "source": "Receive-Order-Emails",
+          "target": "Read-Order",
+          "type": "success_condition",
+          "condition": "${activities.Receive-Order-Emails.output.count} > 0"
+        },
+        {
+          "id": "Receive-Order-Emails-to-End-No-Mail",
+          "source": "Receive-Order-Emails",
+          "target": "End-No-Mail",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Read-Order-to-Write-Order-Workbook",
+          "source": "Read-Order",
+          "target": "Write-Order-Workbook",
+          "type": "success"
+        },
+        {
+          "id": "Write-Order-Workbook-to-Send-Confirmation",
+          "source": "Write-Order-Workbook",
+          "target": "Send-Confirmation",
+          "type": "success"
+        },
+        {
+          "id": "Send-Confirmation-to-End",
+          "source": "Send-Confirmation",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Mail-Fault-to-End-Mail-Fault",
+          "source": "Catch-Mail-Fault",
+          "target": "End-Mail-Fault",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

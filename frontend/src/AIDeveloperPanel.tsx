@@ -1,11 +1,13 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useReducer, useRef, useState } from "react";
 import { Bot, CheckCircle2, CircleAlert, CircleDashed, CircleSlash, LoaderCircle, Square } from "lucide-react";
 import { readJsonBody } from "./aiRequestErrors";
 import {
-  developerErrorMessage, developerReducer, developerRequestBody, developerTimeline, initialDeveloperState,
-  outcomeLabel, pollDelay, terminalJobStatus, type DeveloperMode, type DeveloperView, type TimelineStatus,
+  defaultHardening, developerErrorMessage, developerReducer, developerRequestBody, developerTimeline, HARDENING_OPTIONS,
+  initialDeveloperState, outcomeLabel, pollDelay, terminalJobStatus, type DeveloperMode, type DeveloperView, type TimelineStatus,
 } from "./aiDeveloper";
 import "./ai-developer.css";
+
+const AIDeveloperAutonomy = lazy(() => import("./AIDeveloperAutonomy"));
 
 type Props = {
   mode: DeveloperMode;
@@ -34,6 +36,8 @@ const modeText: Record<DeveloperMode, string> = {
 export default function AIDeveloperPanel({ mode, requirement, project, projectId, taskId, disabled, collectInputs, onBusyChange, onApply }: Props) {
   const [state, dispatch] = useReducer(developerReducer, initialDeveloperState);
   const [applyError, setApplyError] = useState("");
+  const [hardening, setHardening] = useState(defaultHardening);
+  const [overrides, setOverrides] = useState<Record<string, string> | undefined>();
   const run = useRef<{ jobId: string; mode: DeveloperMode; base: unknown; controller: AbortController } | null>(null);
   const busy = state.phase === "starting" || state.phase === "running" || state.phase === "stopping";
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
@@ -63,17 +67,20 @@ export default function AIDeveloperPanel({ mode, requirement, project, projectId
     }
   };
 
-  const start = async () => {
+  /** `answers` replays the run with the user's answers to the assumption ledger. */
+  const start = async (answers?: Record<string, string>) => {
     if (busy || disabled) return;
     const controller = new AbortController();
     run.current = { jobId: "", mode, base: project, controller };
     setApplyError("");
+    setOverrides(answers);
     dispatch({ type: "start" });
     try {
       const inputs = await collectInputs();
       const response = await fetch("/api/ai/develop", {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify(developerRequestBody(mode, requirement, { project: mode === "new" ? undefined : project, projectId, taskId, inputs })),
+        body: JSON.stringify(developerRequestBody(mode, requirement, {
+          project: mode === "new" ? undefined : project, projectId, taskId, inputs, overrides: answers, hardening })),
       });
       const body = await readJsonBody(response);
       if (!response.ok || !body?.jobId) throw new Error(developerErrorMessage(response.status, body, "Could not start the autonomous developer."));
@@ -144,6 +151,14 @@ export default function AIDeveloperPanel({ mode, requirement, project, projectId
       </>}
       {(busy || state.elapsedMs > 0) && <small>{(state.elapsedMs / 1000).toFixed(1)} s</small>}
     </div>
+    {!busy && <details className="ai-developer-hardening-options">
+      <summary>Production hardening · {HARDENING_OPTIONS.filter(option => hardening[option.key]).length} of {HARDENING_OPTIONS.length} on</summary>
+      {HARDENING_OPTIONS.map(option => <label key={option.key}>
+        <input type="checkbox" checked={hardening[option.key]}
+          onChange={event => setHardening({ ...hardening, [option.key]: event.target.checked })}/> {option.label}
+      </label>)}
+      <small className="ai-developer-safety">A step is kept only when every generated test still passes with it.</small>
+    </details>}
     {(state.error || applyError) && <p className="ai-builder-error" role="alert">{applyError || state.error}</p>}
     {state.phase !== "idle" && <ol className="ai-developer-timeline" aria-label="Developer progress">
       {timeline.map(item => {
@@ -165,13 +180,18 @@ export default function AIDeveloperPanel({ mode, requirement, project, projectId
             </details>}
             {!!item.repairs.length && <details open>
               <summary>{item.repairs.length} {item.repairs.length === 1 ? "repair" : "repairs"}</summary>
-              <ul>{item.repairs.map((repair, index) => <li key={index}><code>{repair.strategy}</code> {repair.change}</li>)}</ul>
+              <ul>{item.repairs.map((repair, index) => <li key={index} title={repair.why || undefined}>
+                <code>{repair.pattern ?? repair.strategy}</code> {repair.change}</li>)}</ul>
             </details>}
           </div>
         </li>;
       })}
     </ol>}
     {report && <section className="ai-developer-report" aria-label="Developer report">
+      {!!(report.quality || report.ledger?.length) && !!state.jobId && <Suspense fallback={<small>Loading the quality report…</small>}>
+        <AIDeveloperAutonomy key={state.jobId} jobId={state.jobId} report={report} hasDraft={!!result?.proposal}
+          previous={overrides} busy={busy || !!disabled} onReplay={answers => void start(answers)}/>
+      </Suspense>}
       {tests && tests.total > 0 && <details open>
         <summary>Final tests · {tests.passed} of {tests.total} passed in Run and Debug</summary>
         <ul>{tests.suites.map(suite => <li key={suite.suite}>{suite.suite} · {suite.passed}/{suite.total}</li>)}</ul>

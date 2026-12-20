@@ -286,6 +286,46 @@ and mapped records default to a 1 MB output limit. Use a smaller batch if the
 batch quota is exceeded. Output written before an error remains written; stage
 the output before publishing if all-or-nothing delivery is needed.
 
+### Function behaviour on XML-shaped and edge data (December 2026)
+
+DataCompose, activity Input mappings, Run, Debug and the exported Python engine
+share these rules:
+
+- **Numeric text compares as a number.** `greaterThan`, `lessThan`,
+  `greaterOrEqual`, `lessOrEqual`, `equal` and `notEqual` compare numeric text
+  (typical for XML and CSV) with a number numerically, the same as conditions do.
+  So `greaterThan("10", 9)` is true and `equal("200", 200)` is true. Text compared
+  with text is still compared as text, and `deepEqual` is unchanged.
+- **One XML occurrence is one item.** When an element occurs once, XML-to-JSON
+  produces an object rather than a one-item array. `count` of such an object is
+  1 (it used to be the object's number of fields), and `first`/`last` return the
+  object (they used to fail). `first`/`last` of a single text value return the
+  whole text: `first("Ada")` is `"Ada"`, not `"A"`.
+- **`substring` uses XPath positions.** Fractional positions round half up
+  (`substring("hello", 1.5, 2)` is `"el"`), numeric text is accepted as a position,
+  and a start of 0 or less still uses up the length (`substring("hello", 0, 3)` is
+  `"he"`, as in `fn:substring`).
+- **Text arguments.** `prefix`, `suffix`, `contains`, `startsWith`, `endsWith` and
+  `compare` treat a null argument as `""` and booleans as `true`/`false`, the same
+  as `concat`. They used to produce `None`/`True`.
+- **More than two operands.** `add(a, b, c)` and `multiply(a, b, c)` combine every
+  operand; the extra operands used to be ignored. `subtract` and `divide` with more
+  than two operands are now an error.
+- **Exactness.** `clamp` keeps large integers and exact decimals, and `average` of
+  integers larger than 2^53 is exact. Integer results are limited to 4,096 digits.
+- **Daylight saving.** `parseDate` with a time zone moves a local time that a
+  spring-forward change skips (02:30 in New York on 8 March 2026) to the valid
+  time with its real offset (`03:30-04:00`). An ambiguous autumn time takes the
+  first occurrence.
+- **Clear failures.** `inf`, `nan` or out-of-range numeric text in arithmetic
+  is an error instead of a NaN result. Overflow in `power`, `sqrt`, `round...` and
+  similar functions names the function. JSON nested too deeply for `jsonParse`
+  stops the transformation as an execution limit, even with **Skip field**.
+- **Input mappings.** A function argument whose path crosses an array, such as
+  `join(${input.orders.id}, "|")` or `sum(${input.orders.amount})`, is the sequence
+  of values, as in DataCompose; it used to be `""`. A missing field used as a
+  function argument is null.
+
 ## Durable message activities
 
 Use an explicit **Message namespace** for each integration and the same

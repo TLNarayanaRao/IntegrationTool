@@ -78,6 +78,18 @@ test('text codecs round-trip UTF-8 and report malformed input', () => {
   assert.throws(() => decodeText('abc', 'hex'), /complete pairs/);
 });
 
+test('quoted-printable follows RFC 2045 for UTF-8 email bodies', () => {
+  assert.equal(decodeText(encodeText('Café & <tag> 😀 a=b\nline two ', 'quoted-printable'), 'quoted-printable'), 'Café & <tag> 😀 a=b\nline two ');
+  assert.equal(encodeText('Grüße = 100 €', 'quoted-printable'), 'Gr=C3=BC=C3=9Fe =3D 100 =E2=82=AC');
+  assert.equal(encodeText('trailing space \nnext', 'quoted-printable'), 'trailing space=20\nnext', 'whitespace at a line end is encoded');
+  const long = encodeText('x'.repeat(200), 'quoted-printable');
+  assert.ok(long.split('\n').every(line => line.length <= 76), 'soft line breaks keep lines within 76 characters');
+  assert.equal(decodeText(long, 'quoted-printable'), 'x'.repeat(200));
+  assert.equal(decodeText('soft=\r\nbreak=20  \r\nnext', 'quoted-printable'), 'softbreak \nnext', 'CRLF soft breaks join and transport padding is dropped');
+  assert.throws(() => decodeText('bad =ZZ', 'quoted-printable'), /quoted-printable/);
+  assert.throws(() => decodeText('=FF', 'quoted-printable'), /not valid UTF-8/);
+});
+
 test('hash and HMAC match Node crypto for every algorithm and key encoding', async () => {
   for (const [algorithm, node] of [['SHA-1', 'sha1'], ['SHA-256', 'sha256'], ['SHA-384', 'sha384'], ['SHA-512', 'sha512']]) {
     const digest = await hashText('payload é', algorithm);
@@ -120,6 +132,18 @@ test('timestamps convert between epoch units, ISO and time zones', () => {
   assert.equal(zoneOffset(Date.parse('2026-01-15T12:00:00Z'), 'America/New_York'), '-05:00');
 });
 
+test('compact SAP timestamps and ISO basic times are not misread as epoch milliseconds', () => {
+  assert.equal(parseInstant('20261209143000'), Date.parse('2026-12-09T14:30:00Z'), 'SAP yyyyMMddHHmmss is UTC');
+  assert.equal(parseInstant('20261209T143000+0100'), Date.parse('2026-12-09T13:30:00Z'));
+  assert.equal(parseInstant('20261209T143000.5Z'), Date.parse('2026-12-09T14:30:00.500Z'));
+  assert.equal(parseInstant('20261209T143000'), Date.parse('2026-12-09T14:30:00Z'));
+  assert.equal(parseInstant('20261209143000', 'milliseconds'), 20261209143000, 'an explicit unit keeps the epoch reading');
+  assert.equal(parseInstant('99999999999999'), 99999999999999, 'a 14-digit number that is not a date stays epoch milliseconds');
+  assert.equal(parseInstant('20260231143000'), 20260231143000, 'an impossible date stays epoch milliseconds');
+  assert.throws(() => parseInstant('20260231T143000Z'), /not a valid date/);
+  assert.throws(() => parseInstant('20261209T250000Z'), /not a valid date/);
+});
+
 test('cron explanations follow the MINA scheduler syntax', () => {
   const weekdays = explainCron('0 9 * * 1-5');
   assert.equal(weekdays.summary, 'Runs at 09:00 UTC on Monday through Friday.');
@@ -146,6 +170,17 @@ test('XML parsing and JSON conversion follow the attribute and text convention',
   assert.deepEqual(plain(xmlToJson(rendered)).order.item, [{ '@sku': 'A', '#text': '2' }, { '@sku': 'B' }]);
   assert.match(jsonToXml(parseJson('[1,2]'), 'rows'), /<rows>1<\/rows>\n<rows>2<\/rows>/);
   assert.throws(() => jsonToXml(parseJson('{"a b":1}')), /not a valid XML element name/);
+});
+
+test('namespaced XML round-trips through JSON and YAML', () => {
+  const xml = '<ord:order xmlns:ord="urn:example:orders" xmlns="urn:example:default" xml:lang="de" id="1001"><ord:line sku="A-1">2</ord:line></ord:order>';
+  assert.equal(convertDocument(xml, 'xml', 'xml'), '<?xml version="1.0" encoding="UTF-8"?>\n<ord:order xmlns:ord="urn:example:orders" xmlns="urn:example:default" xml:lang="de" id="1001">\n  <ord:line sku="A-1">2</ord:line>\n</ord:order>');
+  const yaml = convertDocument(xml, 'xml', 'yaml');
+  assert.match(yaml, /^ord:order:$/m);
+  assert.deepEqual(plain(parseYaml(yaml)), plain(xmlToJson(xml)), 'keys with a colon parse back from YAML');
+  assert.deepEqual(plain(parseYaml('items:\n  - ns:id: 7\n    url: http://example.test\n  - urn:x:y')), { items: [{ 'ns:id': 7, url: 'http://example.test' }, 'urn:x:y'] });
+  for (const name of ['xmlfoo', 'xmlns']) assert.throws(() => jsonToXml(parseJson(`{"${name}":1}`)), /not a valid XML element name/, 'reserved element names stay rejected');
+  assert.throws(() => jsonToXml(parseJson('{"a":{"@xmlfoo":1}}')), /not a valid XML attribute name/);
 });
 
 test('YAML conversion round-trips JSON values and parses common block YAML', () => {

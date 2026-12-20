@@ -1497,7 +1497,12 @@ class WorkflowRuntime(DataFormats):
     @staticmethod
     def fault_payload(error: Exception, activity_id: str) -> dict:
         stack_trace = WorkflowRuntime.fault_stack_trace(error)
-        return {'type': getattr(error, 'fault_type', error.__class__.__name__), 'code': str(getattr(error, 'code', '') or ''), 'message': WorkflowRuntime.error_text(error),'stackTrace': stack_trace, 'activityId': activity_id, 'details': getattr(error, 'details', {}) or {}, 'cause': getattr(error, 'cause', None)}
+        cause = getattr(error, 'cause', None)
+        # A connector may keep the original exception as the cause. Publish its
+        # text, as Debug and the exported engine do, so Catch output stays JSON.
+        if isinstance(cause, BaseException):
+            cause = str(cause)
+        return {'type': getattr(error, 'fault_type', error.__class__.__name__), 'code': str(getattr(error, 'code', '') or ''), 'message': WorkflowRuntime.error_text(error),'stackTrace': stack_trace, 'activityId': activity_id, 'details': getattr(error, 'details', {}) or {}, 'cause': cause}
 
     def route_catch(self, activities, ctx, fault):
         used = ctx['context'].setdefault('handledCatchIds', [])
@@ -3208,6 +3213,12 @@ class WorkflowRuntime(DataFormats):
 
     def map_input_values(self, mappings: dict, ctx: dict) -> dict:
         if not mappings: return {}
+        # Build the job's lookup tables once; each loop item gets a shallow copy of ctx and would
+        # otherwise rebuild (and deep-copy overrides of) every table per record. The tables live
+        # on a shallow view so mapping never adds keys to the caller's process data.
+        if '_lookupTables' not in ctx:
+            ctx = dict(ctx)
+            self.lookup_scope(ctx)
         cancelled = ctx.get('_mappingCancelled')
         copies = activity_occurrence_rules(mappings)
         if copies or any(isinstance(value, dict) and '$rule' in value and
@@ -3481,7 +3492,22 @@ class WorkflowRuntime(DataFormats):
         if text.lower() in ('false()', 'false'): return False
         if text.lower() in ('null', '()'): return None
         call = re.fullmatch(r'([\w:-]+)\((.*)\)', text, re.S)
-        if not call: return self.resolve(text, ctx)
+        if not call:
+            value = self.resolve(text, ctx)
+            if value == '' and (reference := re.fullmatch(r'\$\{([^.\[\]{}]+(?:\.[^.\[\]{}]+)+)\}', text)):
+                # A function argument whose path crosses an array (join(${input.orders.id}, "|"))
+                # is the XPath sequence of values, as in DataCompose, not an empty string.
+                # A missing field is null there too, so truncate(${input.absent}, 3) gives null in both.
+                path = reference[1]
+                root = path.split('.', 1)[0]
+                if root not in ('input', 'last', 'vars', 'activities', 'tasks', 'context'):
+                    if root not in (ctx.get('activities') or {}): return value
+                    path = 'activities.' + root + '.output' + path[len(root):]
+                sequence = get_path(ctx, path)
+                if isinstance(sequence, list): return sequence
+                missing = object()
+                if get_path(ctx, path, missing) is missing: return None
+            return value
         name = call.group(1)
         arguments = self.split_function_args(call.group(2))
         def evaluate_argument(value):

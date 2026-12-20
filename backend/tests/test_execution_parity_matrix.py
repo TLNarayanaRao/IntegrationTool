@@ -84,6 +84,36 @@ VOLATILE = {'jmsSenderScope', 'debugSessionId', 'durationMs', 'elapsedMs', 'publ
             # A Python traceback names the module path and line of the engine copy that ran it.
             'stackTrace'}
 
+# Sample projects whose outputs legitimately change on every run, by design:
+# AES-GCM draws a fresh nonce (so ciphertext and envelopes differ), JWT claims
+# carry the clock (iat/exp, and the token that embeds them), a token bucket
+# refills with elapsed time, and claim-check expiry times come from the clock.
+# These keys are dropped for that sample only; every other value is compared.
+SAMPLE_VOLATILE = {
+    'secure-partner-api': {'iv', 'ct', 'tag', 'envelope', 'iat', 'exp', 'nbf', 'token', 'jwt', 'signature',
+                           'authorization', 'Authorization', 'expiresAt'},
+    'signed-document-exchange': {'iv', 'ct', 'tag', 'envelope', 'expiresAt'},
+    'high-volume-patterns': {'remainingTokens', 'retryAfterMs', 'retryAfterSeconds', 'expiresAt', 'storedAt'},
+    # The .xlsx zip embeds write times, so its compressed size can vary by a byte.
+    'email-order-intake': {'date', 'Date', 'messageId', 'contentBase64', 'workbookBase64', 'sizeBytes'},
+}
+# Files whose bytes embed the clock (an .xlsx zip records write times) or whose
+# rows hold clock-derived expiry times: compared by presence only.
+SAMPLE_VOLATILE_FILES = {
+    'email-order-intake': ('.xlsx',),
+    'high-volume-patterns': ('claim', 'rate', '.sqlite', '.db'),
+}
+# Sample tasks that need a real mail, directory or GraphQL server. They point at
+# reserved *.example.com placeholders, so the matrix must not run them (it would
+# make real DNS lookups); test_new_activity_samples runs them against local fakes.
+SAMPLE_SERVER_TASKS = {
+    'directory-sync': {'Update-Contact-Title'},
+    'email-order-intake': {'Receive-And-Confirm'},
+    'secure-partner-api': {'Call-Partner-GraphQL'},
+}
+_extra_volatile: set = set()
+_volatile_files: tuple = ()
+
 
 def normalize(value, folder: Path):
     roots = sorted({str(folder), folder.as_posix(), str(folder).replace('\\', '\\\\'),
@@ -91,7 +121,8 @@ def normalize(value, folder: Path):
 
     def walk(item):
         if isinstance(item, dict):
-            return {str(key): walk(child) for key, child in item.items() if key not in VOLATILE}
+            return {str(key): walk(child) for key, child in item.items()
+                    if key not in VOLATILE and key not in _extra_volatile}
         if isinstance(item, (list, tuple)):
             return [walk(child) for child in item]
         if isinstance(item, Decimal):
@@ -170,6 +201,9 @@ def side_effects(folder: Path):
             continue
         if relative.startswith(('data/', 'home/.mina/')) or relative.endswith(('-journal', '-wal', '-shm', '.lock')):
             continue  # engine bookkeeping (message state, watermarks) is compared through outputs
+        if _volatile_files and any(marker in relative for marker in _volatile_files):
+            found[relative] = '<volatile>'
+            continue
         body = path.read_bytes()
         if body.startswith(b'SQLite format 3'):
             connection = sqlite3.connect(path)
@@ -293,7 +327,8 @@ def sample_corpus():
         if not isinstance(data, dict) or 'tasks' not in data or 'id' not in data:
             continue  # catalogs, test suites and API contracts
         project = Project.model_validate(data)
-        cases = [(item.id, {}) for item in project.tasks if not item.library_origin]
+        server_tasks = SAMPLE_SERVER_TASKS.get(path.stem, set())
+        cases = [(item.id, {}) for item in project.tasks if not item.library_origin and item.id not in server_tasks]
         if cases:
             corpus.append((f'sample:{path.stem}', lambda folder, data=data: Project.model_validate(data), cases))
     return corpus
@@ -528,8 +563,15 @@ class SampleParity(unittest.TestCase):
     def test_every_sample_project_agrees_in_every_path(self):
         corpus = sample_corpus()
         self.assertGreaterEqual(len(corpus), 25)
-        for name, build, cases in corpus:
-            matrix(self, name, build, cases)
+        global _extra_volatile, _volatile_files
+        try:
+            for name, build, cases in corpus:
+                stem = name.removeprefix('sample:')
+                _extra_volatile = SAMPLE_VOLATILE.get(stem, set())
+                _volatile_files = SAMPLE_VOLATILE_FILES.get(stem, ())
+                matrix(self, name, build, cases)
+        finally:
+            _extra_volatile, _volatile_files = set(), ()
 
 
 class FamilyParity(unittest.TestCase):
@@ -554,6 +596,20 @@ class FamilyParity(unittest.TestCase):
         dedup = results['dedup:{"key": "k-1"}']['output']
         self.assertEqual((dedup['first']['duplicate'], dedup['second']['duplicate']), (False, True))
         self.assertEqual(effects['out/ünïcødé.txt'], 'Grüße — 東京 ✓')
+
+
+class FaultCauseText(unittest.TestCase):
+    def test_a_connector_exception_cause_is_published_as_text(self):
+        # Run used to publish the raw exception object (e.g. LDAPSocketOpenError)
+        # as the Catch cause; Debug and the exported engine publish its text.
+        from app.faults import RuntimeFault
+        fault = RuntimeFault('The directory server could not be reached', fault_type='LDAP_ERROR',
+                             code='CONNECTION', cause=OSError('invalid server address'))
+        payload = WorkflowRuntime.fault_payload(fault, 'lookup')
+        self.assertEqual(payload['cause'], 'invalid server address')
+        json.dumps(payload)
+        typed = RuntimeFault('bad', fault_type='AVRO_ERROR', cause='ValueError')
+        self.assertEqual(WorkflowRuntime.fault_payload(typed, 'a')['cause'], 'ValueError')
 
 
 class FaultTextParity(unittest.TestCase):

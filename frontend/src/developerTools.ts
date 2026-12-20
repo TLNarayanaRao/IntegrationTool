@@ -195,9 +195,39 @@ export function decodeJwt(token: string, nowSeconds = Date.now() / 1000) {
 
 /* ------------------------------------------------------------------ Encodings */
 
-export type Codec = "base64" | "base64url" | "hex" | "url" | "url-form" | "html";
+export type Codec = "base64" | "base64url" | "hex" | "url" | "url-form" | "html" | "quoted-printable";
 
 const htmlNamed: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", copy: "©", reg: "®" };
+
+/** RFC 2045 quoted-printable over UTF-8 bytes, with soft line breaks after 76 characters. */
+function encodeQuotedPrintable(text: string): string {
+  return text.split(/\r\n|\r|\n/).map(line => {
+    const bytes = new TextEncoder().encode(line);
+    let output = "", current = "";
+    bytes.forEach((byte, position) => {
+      const literal = (byte >= 33 && byte <= 126 && byte !== 61) || ((byte === 32 || byte === 9) && position < bytes.length - 1);
+      const token = literal ? String.fromCharCode(byte) : "=" + byte.toString(16).toUpperCase().padStart(2, "0");
+      if (current.length + token.length > 75) { output += current + "=\n"; current = ""; }
+      current += token;
+    });
+    return output + current;
+  }).join("\n");
+}
+
+function decodeQuotedPrintable(text: string): string {
+  const clean = text.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/=\n/g, "");
+  const bytes: number[] = [];
+  for (let index = 0; index < clean.length; index++) {
+    const char = clean[index];
+    if (char === "=") {
+      const pair = clean.slice(index + 1, index + 3);
+      if (!/^[0-9A-Fa-f]{2}$/.test(pair)) throw new Error("Enter valid quoted-printable text: '=' must start a soft line break or an =XX byte.");
+      bytes.push(parseInt(pair, 16));
+      index += 2;
+    } else bytes.push(...new TextEncoder().encode(char));
+  }
+  return utf8(Uint8Array.from(bytes));
+}
 
 export function encodeText(text: string, codec: Codec): string {
   checkSize(text);
@@ -209,6 +239,7 @@ export function encodeText(text: string, codec: Codec): string {
     case "url": return encodeURIComponent(text).replace(/[!'()*]/g, char => "%" + char.charCodeAt(0).toString(16).toUpperCase());
     case "url-form": return encodeText(text, "url").replace(/%20/g, "+");
     case "html": return text.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] as string);
+    case "quoted-printable": return encodeQuotedPrintable(text);
   }
 }
 
@@ -232,6 +263,7 @@ export function decodeText(text: string, codec: Codec): string {
         }
         return htmlNamed[name.toLowerCase()] ?? entity;
       });
+      case "quoted-printable": return decodeQuotedPrintable(text);
     }
   } catch (reason) {
     if (reason instanceof URIError) throw new Error("The text contains an invalid percent escape.");
@@ -272,6 +304,19 @@ export async function hashText(message: string, algorithm: HashAlgorithm, key?: 
 
 export function parseInstant(input: string, unit: "auto" | "seconds" | "milliseconds" = "auto"): number {
   const value = input.trim();
+  // ISO 8601 basic format (20261209T143000Z) and the compact yyyyMMddHHmmss
+  // timestamps SAP and many EDI systems store in UTC. A bare 14-digit number is
+  // read this way only when detecting the unit and only if it is a real date and
+  // time: as epoch milliseconds it would be a date after the year 2286.
+  const basic = /^(\d{4})(\d{2})(\d{2})(T?)(\d{2})(\d{2})(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})?$/i.exec(value);
+  if (basic && (basic[4] || basic[8] || basic[9] || unit === "auto")) {
+    const [, year, month, day, separator, hour, minute, second, fraction = "", zone = ""] = basic;
+    const bare = !separator && !fraction && !zone;
+    if (Number(hour) < 24 && Number(minute) < 60 && Number(second) < 60) {
+      try { return parseInstant(`${year}-${month}-${day}T${hour}:${minute}:${second}${fraction}${zone}`); }
+      catch (reason) { if (!bare) throw reason; }
+    } else if (!bare) throw new Error("The timestamp is not a valid date.");
+  }
   if (/^-?\d+(\.\d+)?$/.test(value)) {
     const number = Number(value);
     const integerDigits = value.replace(/^-/, "").split(".")[0].length;
@@ -480,7 +525,10 @@ export function xmlToJson(text: string): JsonValue {
   return { [root.name]: convert(root) };
 }
 
-const xmlName = (name: string) => /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/.test(name) && !/^xml/i.test(name) ? name : "";
+// Names starting with "xml" are reserved, except the namespace declarations and
+// xml:* attributes that XML itself defines, so namespaced documents round-trip.
+const xmlName = (name: string, attribute = false) => /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/.test(name) &&
+  (!/^xml/i.test(name) || (attribute && /^(?:xmlns(?::[A-Za-z_][\w.-]*)?|xml:(?:lang|space|base|id))$/.test(name))) ? name : "";
 
 export function jsonToXml(value: JsonValue, rootName = "root"): string {
   const scalar = (item: JsonValue) => item instanceof JsonNumber ? item.text : item === null ? "" : String(item);
@@ -491,7 +539,7 @@ export function jsonToXml(value: JsonValue, rootName = "root"): string {
     if (Array.isArray(item)) return item.map(child => write(name, child, level)).join("");
     if (!isObject(item)) return item === null ? `${pad}<${tag}/>\n` : `${pad}<${tag}>${escapeXml(scalar(item))}</${tag}>\n`;
     const attributes = Object.keys(item).filter(key => key.startsWith("@")).map(key => {
-      const attribute = xmlName(key.slice(1));
+      const attribute = xmlName(key.slice(1), true);
       if (!attribute) throw new Error(`"${key}" is not a valid XML attribute name.`);
       return ` ${attribute}="${escapeXml(scalar(item[key]), true)}"`;
     }).join("");
@@ -615,7 +663,7 @@ export function parseYaml(text: string): JsonValue {
         const line = lines[index];
         const rest = line.text.slice(1).trim();
         index++;
-        if (rest && /^(?:"[^"]*"|'[^']*'|[^"'{[\s][^:]*?):(?:\s|$)/.test(rest)) {
+        if (rest && /^(?:"[^"]*"|'[^']*'|[^"'{[\s](?:[^:]|:(?!\s|$))*?):(?:\s|$)/.test(rest)) {
           // "- key: value" starts a mapping indented under the dash.
           const offset = indent + line.text.length - line.text.slice(1).trimStart().length;
           lines.splice(index, 0, { indent: offset, text: rest, number: line.number });
@@ -628,7 +676,8 @@ export function parseYaml(text: string): JsonValue {
     const map: { [key: string]: JsonValue } = {};
     while (index < lines.length && lines[index].indent === indent) {
       const line = lines[index];
-      const match = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'#][^:]*?)\s*:(?:\s+(.*)|$)/.exec(line.text);
+      // Plain keys may contain a colon that is not followed by a space, such as ns:order.
+      const match = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^"'#](?:[^:]|:(?!\s|$))*?)\s*:(?:\s+(.*)|$)/.exec(line.text);
       if (!match) return fail(line, "expected 'key: value'.");
       const key = match[1].startsWith('"') ? JSON.parse(match[1]) as string : match[1].startsWith("'") ? match[1].slice(1, -1).replace(/''/g, "'") : match[1];
       if (Object.prototype.hasOwnProperty.call(map, key)) fail(line, `duplicate key "${key}".`);

@@ -490,8 +490,11 @@ def _arithmetic_operand(value):
         if math.isfinite(number) and _NUMERIC_TEXT.fullmatch(value.strip()):
             exact = Decimal(value.strip())
             if Decimal(repr(number)) != exact: return exact
-        return number
-    return float(value)
+    else:
+        number = float(value)
+    # "inf", "nan" and "1e999" would otherwise turn into NaN results (mod) or raw overflow errors (floor).
+    if not math.isfinite(number): raise ValueError('Expected a finite number')
+    return number
 
 
 def _exact_number(value: Decimal):
@@ -499,6 +502,26 @@ def _exact_number(value: Decimal):
     if not value.is_finite(): raise ValueError('The mapping produced a non-finite number. JSON requires a finite number.')
     number = float(value)
     return number if math.isfinite(number) and Decimal(repr(number)) == value else value
+
+
+_MAX_INTEGER_BITS = 13_607  # about 4096 decimal digits, the same bound as integer()
+
+
+def _bounded_integer(value):
+    """Exact integer arithmetic is unbounded in Python; keep results serializable (4096 digits)."""
+    if type(value) is int and value.bit_length() > _MAX_INTEGER_BITS:
+        raise ValueError('The result has more than 4096 digits')
+    return value
+
+
+def _position_number(value, label):
+    """A substring position or length: XPath rounds it half up (1.5 -> 2); numeric text is accepted."""
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f'substring {label} must be a number')
+    number = _arithmetic_operand(value)
+    if type(number) is int: return number
+    exact = Decimal(repr(number)) if type(number) is float else number
+    return math.floor(exact + Decimal('0.5'))
 
 
 def _decimal_float(value: Decimal) -> float:
@@ -828,6 +851,13 @@ def apply_function(name: str, value: Any = None, args: list[Any] | None = None, 
         if not text.startswith(('could not convert string to float', 'invalid literal for int()')): raise
         shown = text.partition(': ')[2][:64]
         raise ValueError(f'{name}: expected a number, received text {shown}') from error
+    except RecursionError as error:
+        # Deeply nested data (jsonParse of [[[[...]]]]) must fail as a clear limit, not crash the job.
+        raise MappingExecutionLimit(f'{name}: the value is nested too deeply to process') from error
+    except ArithmeticError as error:
+        if isinstance(error, ZeroDivisionError): raise
+        # math/decimal overflow and invalid-operation errors carry no useful message of their own.
+        raise ValueError(f'{name}: the result is outside the supported numeric range') from error
     except (TypeError, IndexError, KeyError) as error:
         message = str(error)
         if isinstance(error, IndexError) or 'required positional argument' in message:
@@ -965,6 +995,10 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         return result
     if key in ('equal', 'deepequal', 'notequal', 'greaterthan', 'lessthan', 'greaterorequal', 'lessorequal'):
         other = args[0] if args else None
+        if key != 'deepequal':
+            # Same rule as mapping conditions: numeric text from XML/CSV compares as a number
+            # with a number, so greaterThan("10", 9) agrees with the condition "10" > 9.
+            value, other = _numeric_operands(value, other, False, False)
         if key in ('equal', 'deepequal'): return mapping_group_identity(value) == mapping_group_identity(other)
         if key == 'notequal': return mapping_group_identity(value) != mapping_group_identity(other)
         if key == 'greaterthan': return value > other
@@ -972,6 +1006,14 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         if key == 'greaterorequal': return value >= other
         return value <= other
     if key in ('add', 'subtract', 'multiply', 'divide'):
+        if len(args) > 1:
+            # multiply(qty, price, rate) silently ignored rate. Sums and products fold left;
+            # a three-operand subtract or divide is ambiguous, so it is an error.
+            if key in ('subtract', 'divide'):
+                raise ValueError(f'{name} takes exactly two numbers')
+            for operand in args:
+                value = _apply_function(key, value, [operand])
+            return value
         left, right, exact = _decimal_pair(_arithmetic_operand(value), _arithmetic_operand(args[0] if args else None))
         floats = [item for item in (left, right) if type(item) is float]
         if not exact and floats and all(math.isfinite(item) for item in floats):
@@ -993,9 +1035,9 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
                 if key == 'multiply': return _exact_number(left * right)
                 if right.is_zero(): raise ZeroDivisionError('division by zero')
                 return _exact_number(left / right)
-        if key == 'add': return left + right
-        if key == 'subtract': return left - right
-        if key == 'multiply': return left * right
+        if key == 'add': return _bounded_integer(left + right)
+        if key == 'subtract': return _bounded_integer(left - right)
+        if key == 'multiply': return _bounded_integer(left * right)
         return left / right
     if key in ('decimaladd', 'decimalsubtract'):
         if not args: raise ValueError(f'{name} needs two numbers')
@@ -1027,15 +1069,24 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         except (ValueError, AttributeError, IndexError): return -1
     if key == 'count':
         if value is None and not args: return 0
-        return len(value) if isinstance(value, (list, tuple, dict, set, str)) and not args else len(args) + 1
+        # An object is one item: XML-to-JSON gives a single <line> as an object, not a one-item array.
+        return len(value) if isinstance(value, (list, tuple, set, str)) and not args else len(args) + 1
     if key in ('min','max','sum','average','avg'):
         values = value if not args and isinstance(value, (list, tuple, set)) else [value, *args]
         numeric = _numeric_values(values)
         if key == 'min': return min(numeric, default=None)
         if key == 'max': return max(numeric, default=None)
         if not numeric: return 0
+        if all(type(item) is int for item in numeric):
+            if key == 'sum': return _bounded_integer(sum(numeric))
+            if any(abs(item) >= 2 ** 53 for item in numeric):
+                # A float cannot hold the average of large identifiers or amounts in minor units.
+                total = _bounded_integer(sum(numeric))
+                with localcontext() as context:
+                    context.prec = len(str(abs(total))) + 34  # every integer digit plus 34 fraction digits
+                    average = Decimal(total) / len(numeric)
+                return int(average) if average == average.to_integral_value() else _exact_number(average)
         exact = isinstance(numeric[0], Decimal)
-        if key == 'sum' and all(type(item) is int for item in numeric): return sum(numeric)
         # Add decimals as written (0.1 + 0.2 = 0.3) and round once, like sumBy.
         with localcontext() as context:
             context.prec = 4096
@@ -1046,6 +1097,9 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
             average = total / len(numeric)
         return _exact_number(average) if exact else _finite_number(average)
     if key == 'flatten': return [item for group in (value or []) for item in (group if isinstance(group, list) else [group])]
+    # A single XML occurrence (an object or one text value) is a one-item sequence:
+    # first("Ada") is "Ada", not "A", and first({...}) is the object.
+    if key in ('first', 'last') and not isinstance(value, (list, tuple)): return value
     if key == 'first': return value[0] if value else None
     if key == 'last': return value[-1] if value else None
     if key == 'reverse' and isinstance(value, (list, tuple)): return list(reversed(value))
@@ -1082,8 +1136,13 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         return '-'.join(parts)
     if key == 'stringlength': return len(text)
     if key == 'substring':
-        start = max(0, int(args[0]) - 1) if args else 0; end = start + max(0, int(args[1])) if len(args) > 1 else None
-        return text[start:end]
+        # XPath fn:substring: characters at positions p with round(start) <= p < round(start) + round(length).
+        # A start of 0 or less still counts toward the length: substring("hello", 0, 3) is "he".
+        first = _position_number(args[0], 'start') if args else 1
+        if len(args) > 1:
+            end = first + _position_number(args[1], 'length')
+            return text[max(first, 1) - 1:max(end, 1) - 1]
+        return text[max(first, 1) - 1:]
     if key in ('substringbefore', 'substringafter'):
         if not args: return ''
         delimiter = str(args[0])
@@ -1092,10 +1151,11 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         return (before if key == 'substringbefore' else after) if found else ''
     if key in ('replace','matches','tokenize','split'): return _pattern_function(key, text, args)
     if key == 'join': return _text(args[0] if args else ',').join(map(_text, value or []))
-    if key == 'startswith': return text.startswith(str(args[0] if args else ''))
-    if key == 'endswith': return text.endswith(str(args[0] if args else ''))
-    if key == 'contains': return str(args[0] if args else '') in text
-    if key == 'compare': return (text > str(args[0])) - (text < str(args[0])) if args else 0
+    # Arguments use the same text form as the value: null is "", true is "true" (never "None"/"True").
+    if key == 'startswith': return text.startswith(_text(args[0] if args else ''))
+    if key == 'endswith': return text.endswith(_text(args[0] if args else ''))
+    if key == 'contains': return _text(args[0] if args else '') in text
+    if key == 'compare': return (text > _text(args[0])) - (text < _text(args[0])) if args else 0
     if key == 'translate':
         if len(args) < 2: return text
         table, replacements = {}, str(args[1])
@@ -1109,8 +1169,8 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
         if not fill: raise ValueError(f'{name} needs a fill character, for example " " or "0"')
         return (text.rjust if key == 'padleft' else text.ljust)(width, fill[:1])
     if key == 'capitalize': return text.capitalize()
-    if key == 'prefix': return str(args[0] if args else '') + text
-    if key == 'suffix': return text + str(args[0] if args else '')
+    if key == 'prefix': return _text(args[0] if args else '') + text
+    if key == 'suffix': return text + _text(args[0] if args else '')
     if key in ('string','tostring'): return text
     if key in ('number','decimal'):
         if isinstance(value, Decimal): return _exact_number(value)
@@ -1172,7 +1232,13 @@ def _apply_function(name: str, value: Any = None, args: list[Any] | None = None,
             remainder = left % right  # Decimal keeps the dividend's sign; match float/int floor semantics
             if remainder and (remainder < 0) != (right < 0): remainder += right
             return _exact_number(remainder)
-    if key == 'clamp': return max(float(args[0]), min(float(args[1]), float(value)))
+    if key == 'clamp':
+        if len(args) < 2: raise ValueError('clamp needs a value, a minimum and a maximum')
+        low, high, number = (_arithmetic_operand(item) for item in (args[0], args[1], value))
+        result = max(low, min(high, number))
+        # Float as before, unless a float would round the value (large integers, exact decimals).
+        if isinstance(result, Decimal): return _exact_number(result)
+        return float(result) if type(result) is float or abs(result) < 2 ** 53 else result
     now = datetime.now(timezone.utc)
     if key == 'currentdate': return now.date().isoformat()
     if key == 'currenttime': return now.time().isoformat(timespec='seconds')
@@ -1752,6 +1818,31 @@ def _function_call(text: str):
 
 
 _cached_function_call = lru_cache(maxsize=1024)(_function_call)
+
+_NUMBER_LITERAL = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?')
+_REFERENCE = re.compile(r'\$\{[^}]+\}')
+
+
+def _literal(text: str):
+    """Classify a mapping literal: ('value', v) for an immutable constant, ('eval', None) for a
+    quoted literal that must be evaluated each time (it may build a mutable value), else ('', None)."""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+        try: value = ast.literal_eval(text)
+        except (SyntaxError, ValueError): return 'value', text[1:-1]
+        return ('value', value) if isinstance(value, str) else ('eval', None)
+    lowered = text.lower()
+    if lowered in ('true', 'true()'): return 'value', True
+    if lowered in ('false', 'false()'): return 'value', False
+    if lowered in ('null', '()'): return 'value', None
+    if _NUMBER_LITERAL.fullmatch(text):
+        # Identifiers such as 007 or 00012345 keep their leading zeros as text.
+        if re.match(r'[+-]?0\d', text): return 'value', text
+        # A literal no float can hold (1.123456789012345678901) stays an exact Decimal.
+        return 'value', _exact_json_float(text) if any(char in text for char in '.eE') else int(text)
+    return '', None
+
+
+_cached_literal = lru_cache(maxsize=4096)(_literal)
 
 
 def rewrite_references(expression: str, rewrite) -> str:
@@ -2375,17 +2466,12 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             if focused: return value
             if grouping_key and depth == 0 and re.fullmatch(r'[\w@#-]+', text):
                 return get_path(scope, text)
-            if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+            # Literals are parsed once per distinct text, not once per record.
+            kind, literal = (_cached_literal if len(text) <= 256 else _literal)(text)
+            if kind == 'value': return literal
+            if kind == 'eval':
                 try: return ast.literal_eval(text)
                 except (SyntaxError, ValueError): return text[1:-1]
-            if text.lower() in ('true', 'true()'): return True
-            if text.lower() in ('false', 'false()'): return False
-            if text.lower() in ('null', '()'): return None
-            if re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', text):
-                # Identifiers such as 007 or 00012345 keep their leading zeros as text.
-                if re.match(r'[+-]?0\d', text): return text
-                # A literal no float can hold (1.123456789012345678901) stays an exact Decimal.
-                return _exact_json_float(text) if any(char in text for char in '.eE') else int(text)
             if text.startswith(('{', '[')):
                 try: return json.loads(text, parse_float=_exact_json_float)
                 except ValueError: pass
@@ -2442,14 +2528,14 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
                     if name in frame[6]:
                         return get_path(frame[6][name], path)
             if (depth == 0 and '${' in text and (options.get('inputMappingSemantics') or rule.get('inputTemplate'))
-                    and not re.fullmatch(r'\$\{[^}]+\}', text)):
+                    and not _REFERENCE.fullmatch(text)):
                 # Resolve each reference in the current loop frame. Single references
                 # retain their native types and quoted literals were handled above.
                 return re.sub(r'\$\{[^}]+\}', lambda match: str(evaluate_source(match[0], bindings)), expression)
             relative = _relative_path(source_path, scope_source) if scope is not _OMIT else None
             # Only a direct field can be omitted. A nested function must see a
             # normal null so default(), exists() and strings never see _OMIT.
-            missing = _OMIT if depth == 0 and rule.get('omitMissing') and re.fullmatch(r'\$\{[^}]+\}', text) else None
+            missing = _OMIT if depth == 0 and rule.get('omitMissing') and _REFERENCE.fullmatch(text) else None
             if relative is not None:
                 return typed_source(source_path, lookup(scope, relative, missing))
             for outer_item, _, _, _, _, outer_source, _ in reversed(loop_contexts):
@@ -2467,7 +2553,7 @@ def execute(document: Any, mappings: Any, options: dict | None = None) -> dict:
             # A sibling function can switch an activity input to this
             # evaluator. Keep the same absent-field fallback as plain inputs.
             if (options.get('inputMappingSemantics') and missing is None and depth == 0
-                    and not loop_contexts and re.fullmatch(r'\$\{[^}]+\}', text)
+                    and not loop_contexts and _REFERENCE.fullmatch(text)
                     and (source_path.partition('.')[0] in ('input', 'last', 'activities')
                          or source_path.partition('.')[0] in document.get('activities', {}))):
                 absent = object()

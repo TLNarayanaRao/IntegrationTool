@@ -1,0 +1,708 @@
+{
+  "id": "sample-directory-sync",
+  "name": "Directory Sync with Cache",
+  "description": "Search a directory for one department, map entries to contacts and cache them for fast lookups. Uses built-in sample entries until directory.useSampleEntries is false and the ldap.* properties are set.",
+  "active_environment": "local",
+  "active_task_id": "Sync-Directory",
+  "properties": {
+    "local": [
+      {
+        "key": "directory.useSampleEntries",
+        "value": true,
+        "data_type": "boolean"
+      },
+      {
+        "key": "ldap.url",
+        "value": "ldaps://ldap.example.com:636"
+      },
+      {
+        "key": "ldap.bindDn",
+        "value": "cn=mina-reader,ou=Services,dc=example,dc=com"
+      },
+      {
+        "key": "ldap.bindPassword",
+        "value": "",
+        "data_type": "password"
+      },
+      {
+        "key": "ldap.peopleDn",
+        "value": "ou=People,dc=example,dc=com"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "id": "ldap-directory",
+      "type": "ldap",
+      "name": "Corporate-Directory",
+      "package_path": "Directory-Sync",
+      "config": {
+        "url": "${properties.ldap.url}",
+        "bindDn": "${properties.ldap.bindDn}",
+        "bindPassword": "${properties.ldap.bindPassword}",
+        "baseDn": "${properties.ldap.peopleDn}",
+        "timeoutSeconds": 15
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "Sync-Directory",
+      "name": "Sync-Directory",
+      "kind": "starter",
+      "package_path": "Directory-Sync",
+      "description": "Reads the Sales department (or {\"department\": \"...\"}) from the sample entries or, when directory.useSampleEntries is false, from LDAP. Maps each entry to a flat contact and caches the list for 15 minutes.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "department": {
+            "type": "string"
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "sampleEntries",
+          "data_type": "array",
+          "value": [
+            {
+              "dn": "uid=asmith,ou=People,dc=example,dc=com",
+              "attributes": {
+                "uid": [
+                  "asmith"
+                ],
+                "cn": [
+                  "Alex Smith"
+                ],
+                "mail": [
+                  "alex.smith@example.com"
+                ],
+                "title": [
+                  "Account Executive"
+                ],
+                "telephoneNumber": [
+                  "+1 555 0100"
+                ],
+                "departmentNumber": [
+                  "Sales"
+                ]
+              }
+            },
+            {
+              "dn": "uid=bjones,ou=People,dc=example,dc=com",
+              "attributes": {
+                "uid": [
+                  "bjones"
+                ],
+                "cn": [
+                  "Blair Jones"
+                ],
+                "mail": [
+                  "blair.jones@example.com"
+                ],
+                "title": [
+                  "Sales Manager"
+                ],
+                "telephoneNumber": [
+                  "+1 555 0101"
+                ],
+                "departmentNumber": [
+                  "Sales"
+                ]
+              }
+            },
+            {
+              "dn": "uid=cwu,ou=People,dc=example,dc=com",
+              "attributes": {
+                "uid": [
+                  "cwu"
+                ],
+                "cn": [
+                  "Casey Wu"
+                ],
+                "mail": [
+                  "casey.wu@example.com"
+                ],
+                "title": [
+                  "Sales Engineer"
+                ],
+                "telephoneNumber": [
+                  "+1 555 0102"
+                ],
+                "departmentNumber": [
+                  "Sales"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "entries",
+          "data_type": "array",
+          "value": []
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 200
+          },
+          "config": {}
+        },
+        {
+          "id": "Use-Sample-Entries",
+          "name": "Use-Sample-Entries",
+          "type": "basic",
+          "position": {
+            "x": 255,
+            "y": 90
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "entries",
+            "inputMappings": {
+              "value": "${vars.sampleEntries}"
+            }
+          }
+        },
+        {
+          "id": "Search-Directory",
+          "name": "Search-Directory",
+          "type": "basic",
+          "position": {
+            "x": 255,
+            "y": 320
+          },
+          "config": {
+            "operation": "ldap_search",
+            "resourceId": "ldap-directory",
+            "baseDn": "${properties.ldap.peopleDn}",
+            "filter": "(&(objectClass=inetOrgPerson)(departmentNumber={department}))",
+            "scope": "subtree",
+            "attributes": "uid,cn,mail,title,telephoneNumber,departmentNumber",
+            "sizeLimit": 1000,
+            "pageSize": 200,
+            "inputMappings": {
+              "filterParameters": {
+                "department": "coalesce(jsonPointer(${input}, \"/department\", \"\"), \"Sales\")"
+              }
+            }
+          }
+        },
+        {
+          "id": "Use-Directory-Entries",
+          "name": "Use-Directory-Entries",
+          "type": "basic",
+          "position": {
+            "x": 470,
+            "y": 320
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "entries",
+            "inputMappings": {
+              "value": "${activities.Search-Directory.output.entries}"
+            }
+          }
+        },
+        {
+          "id": "Map-Contacts",
+          "name": "Map-Contacts",
+          "type": "script_transform",
+          "position": {
+            "x": 690,
+            "y": 200
+          },
+          "config": {
+            "operation": "transform",
+            "inputMimeType": "application/json",
+            "outputMimeType": "application/json",
+            "payload": "${vars.entries}",
+            "script": "%mina 2.0\noutput application/json\nfun first(values) = if (values == null or sizeOf(values) == 0) null else values[0]\n---\npayload map (person) -> {\n  id: first(person.attributes.uid),\n  name: first(person.attributes.cn),\n  email: lower(first(person.attributes.mail) default \"\"),\n  title: first(person.attributes.title),\n  phone: first(person.attributes.telephoneNumber),\n  dn: person.dn\n}"
+          }
+        },
+        {
+          "id": "Cache-Contacts",
+          "name": "Cache-Contacts",
+          "type": "basic",
+          "position": {
+            "x": 900,
+            "y": 200
+          },
+          "config": {
+            "operation": "cache_put",
+            "cacheStore": "memory",
+            "cacheNamespace": "directory-sync",
+            "ttlSeconds": 900,
+            "maxValueBytes": 1048576,
+            "onlyIfAbsent": false,
+            "inputMappings": {
+              "cacheKey": "concat(\"contacts:\", coalesce(jsonPointer(${input}, \"/department\", \"\"), \"Sales\"))",
+              "value": "${activities.Map-Contacts.output}"
+            }
+          }
+        },
+        {
+          "id": "Read-Cached-Contacts",
+          "name": "Read-Cached-Contacts",
+          "type": "basic",
+          "position": {
+            "x": 1110,
+            "y": 200
+          },
+          "config": {
+            "operation": "cache_get",
+            "cacheStore": "memory",
+            "cacheNamespace": "directory-sync",
+            "inputMappings": {
+              "cacheKey": "${activities.Cache-Contacts.output.key}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1320,
+            "y": 200
+          },
+          "config": {
+            "inputMappings": {
+              "usedSampleEntries": "${properties.directory.useSampleEntries}",
+              "contactCount": "count(${activities.Read-Cached-Contacts.output.value})",
+              "cacheHit": "${activities.Read-Cached-Contacts.output.hit}",
+              "cacheKey": "${activities.Read-Cached-Contacts.output.key}",
+              "expiresAt": "${activities.Read-Cached-Contacts.output.expiresAt}",
+              "contacts": "${activities.Read-Cached-Contacts.output.value}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Directory-Fault",
+          "name": "Catch-Directory-Fault",
+          "type": "catch",
+          "position": {
+            "x": 470,
+            "y": 500
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Directory-Fault",
+          "name": "End-Directory-Fault",
+          "type": "end",
+          "position": {
+            "x": 690,
+            "y": 500
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Directory-Fault.type}",
+              "code": "${Catch-Directory-Fault.code}",
+              "reason": "${Catch-Directory-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Use-Sample-Entries",
+          "source": "Start",
+          "target": "Use-Sample-Entries",
+          "type": "success_condition",
+          "condition": "${properties.directory.useSampleEntries} = true()"
+        },
+        {
+          "id": "Start-to-Search-Directory",
+          "source": "Start",
+          "target": "Search-Directory",
+          "type": "success_no_match"
+        },
+        {
+          "id": "Search-Directory-to-Use-Directory-Entries",
+          "source": "Search-Directory",
+          "target": "Use-Directory-Entries",
+          "type": "success"
+        },
+        {
+          "id": "Use-Sample-Entries-to-Map-Contacts",
+          "source": "Use-Sample-Entries",
+          "target": "Map-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Use-Directory-Entries-to-Map-Contacts",
+          "source": "Use-Directory-Entries",
+          "target": "Map-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Map-Contacts-to-Cache-Contacts",
+          "source": "Map-Contacts",
+          "target": "Cache-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Cache-Contacts-to-Read-Cached-Contacts",
+          "source": "Cache-Contacts",
+          "target": "Read-Cached-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Read-Cached-Contacts-to-End",
+          "source": "Read-Cached-Contacts",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Directory-Fault-to-End-Directory-Fault",
+          "source": "Catch-Directory-Fault",
+          "target": "End-Directory-Fault",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Lookup-Cached-Contacts",
+      "name": "Lookup-Cached-Contacts",
+      "kind": "starter",
+      "package_path": "Directory-Sync",
+      "description": "Reads the cached contact list without contacting the directory. Run Sync-Directory first.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "department": {
+            "type": "string"
+          }
+        }
+      },
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Get-Cached-Contacts",
+          "name": "Get-Cached-Contacts",
+          "type": "basic",
+          "position": {
+            "x": 255,
+            "y": 160
+          },
+          "config": {
+            "operation": "cache_get",
+            "cacheStore": "memory",
+            "cacheNamespace": "directory-sync",
+            "inputMappings": {
+              "cacheKey": "concat(\"contacts:\", coalesce(jsonPointer(${input}, \"/department\", \"\"), \"Sales\"))"
+            }
+          }
+        },
+        {
+          "id": "End-Cache-Hit",
+          "name": "End-Cache-Hit",
+          "type": "end",
+          "position": {
+            "x": 475,
+            "y": 80
+          },
+          "config": {
+            "inputMappings": {
+              "cacheHit": "true()",
+              "contactCount": "count(${activities.Get-Cached-Contacts.output.value})",
+              "expiresAt": "${activities.Get-Cached-Contacts.output.expiresAt}"
+            }
+          }
+        },
+        {
+          "id": "End-Cache-Miss",
+          "name": "End-Cache-Miss",
+          "type": "end",
+          "position": {
+            "x": 475,
+            "y": 250
+          },
+          "config": {
+            "inputMappings": {
+              "cacheHit": "false()",
+              "hint": "\"Run Sync-Directory first, then run this task again.\""
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Get-Cached-Contacts",
+          "source": "Start",
+          "target": "Get-Cached-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Get-Cached-Contacts-to-End-Cache-Hit",
+          "source": "Get-Cached-Contacts",
+          "target": "End-Cache-Hit",
+          "type": "success_condition",
+          "condition": "${activities.Get-Cached-Contacts.output.hit} = true()"
+        },
+        {
+          "id": "Get-Cached-Contacts-to-End-Cache-Miss",
+          "source": "Get-Cached-Contacts",
+          "target": "End-Cache-Miss",
+          "type": "success_no_match"
+        }
+      ]
+    },
+    {
+      "id": "Invalidate-Cache",
+      "name": "Invalidate-Cache",
+      "kind": "starter",
+      "package_path": "Directory-Sync",
+      "description": "Deletes the cached contact list and confirms the next read is a miss.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "department": {
+            "type": "string"
+          }
+        }
+      },
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Invalidate-Contacts",
+          "name": "Invalidate-Contacts",
+          "type": "basic",
+          "position": {
+            "x": 255,
+            "y": 160
+          },
+          "config": {
+            "operation": "cache_delete",
+            "cacheStore": "memory",
+            "cacheNamespace": "directory-sync",
+            "inputMappings": {
+              "cacheKey": "concat(\"contacts:\", coalesce(jsonPointer(${input}, \"/department\", \"\"), \"Sales\"))"
+            }
+          }
+        },
+        {
+          "id": "Confirm-Cache-Miss",
+          "name": "Confirm-Cache-Miss",
+          "type": "basic",
+          "position": {
+            "x": 455,
+            "y": 160
+          },
+          "config": {
+            "operation": "cache_get",
+            "cacheStore": "memory",
+            "cacheNamespace": "directory-sync",
+            "inputMappings": {
+              "cacheKey": "${activities.Invalidate-Contacts.output.key}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 655,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "deleted": "${activities.Invalidate-Contacts.output.deleted}",
+              "cacheHitAfterDelete": "${activities.Confirm-Cache-Miss.output.hit}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Invalidate-Contacts",
+          "source": "Start",
+          "target": "Invalidate-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Invalidate-Contacts-to-Confirm-Cache-Miss",
+          "source": "Invalidate-Contacts",
+          "target": "Confirm-Cache-Miss",
+          "type": "success"
+        },
+        {
+          "id": "Confirm-Cache-Miss-to-End",
+          "source": "Confirm-Cache-Miss",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Update-Contact-Title",
+      "name": "Update-Contact-Title",
+      "kind": "starter",
+      "package_path": "Directory-Sync",
+      "description": "Needs an LDAP server and a bind account with write access. Replaces the title of {\"uid\": \"...\", \"title\": \"...\"} and invalidates the cached Sales contacts.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uid": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Update-Contact-Title",
+          "name": "Update-Contact-Title",
+          "type": "basic",
+          "position": {
+            "x": 255,
+            "y": 160
+          },
+          "config": {
+            "operation": "ldap_modify",
+            "resourceId": "ldap-directory",
+            "changeType": "modify",
+            "inputMappings": {
+              "dn": "concat(\"uid=\", jsonPointer(${input}, \"/uid\", \"asmith\"), \",\", ${properties.ldap.peopleDn})",
+              "changes": [
+                {
+                  "attribute": "\"title\"",
+                  "action": "\"replace\"",
+                  "values": "jsonPointer(${input}, \"/title\", \"Senior Account Executive\")"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "Invalidate-Contacts",
+          "name": "Invalidate-Contacts",
+          "type": "basic",
+          "position": {
+            "x": 475,
+            "y": 160
+          },
+          "config": {
+            "operation": "cache_delete",
+            "cacheStore": "memory",
+            "cacheNamespace": "directory-sync",
+            "cacheKey": "contacts:Sales"
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 675,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "updated": "${activities.Update-Contact-Title.output.success}",
+              "dn": "${activities.Update-Contact-Title.output.dn}",
+              "cacheInvalidated": "${activities.Invalidate-Contacts.output.deleted}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Directory-Fault",
+          "name": "Catch-Directory-Fault",
+          "type": "catch",
+          "position": {
+            "x": 255,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Directory-Fault",
+          "name": "End-Directory-Fault",
+          "type": "end",
+          "position": {
+            "x": 475,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Directory-Fault.type}",
+              "code": "${Catch-Directory-Fault.code}",
+              "reason": "${Catch-Directory-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Update-Contact-Title",
+          "source": "Start",
+          "target": "Update-Contact-Title",
+          "type": "success"
+        },
+        {
+          "id": "Update-Contact-Title-to-Invalidate-Contacts",
+          "source": "Update-Contact-Title",
+          "target": "Invalidate-Contacts",
+          "type": "success"
+        },
+        {
+          "id": "Invalidate-Contacts-to-End",
+          "source": "Invalidate-Contacts",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Directory-Fault-to-End-Directory-Fault",
+          "source": "Catch-Directory-Fault",
+          "target": "End-Directory-Fault",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

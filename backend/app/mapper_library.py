@@ -353,7 +353,9 @@ def parse_date_pattern(value, pattern, zone=None):
         naive = datetime(values['y'], values['M'], values['d'], values['H'], values['m'], values['s'], values['S'])
     except ValueError as error:
         raise ValueError(f'parseDate: {text[:64]!r} is not a valid date ({error})') from None
-    return naive.replace(tzinfo=zone_info)
+    # A local time skipped by a daylight-saving change (02:30 on a spring-forward day) moves
+    # forward to the valid wall-clock time with its real offset (03:30-04:00), as in java.time.
+    return naive.replace(tzinfo=zone_info).astimezone(timezone.utc).astimezone(zone_info)
 
 
 def _date_only(value):

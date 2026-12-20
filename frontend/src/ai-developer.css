@@ -36,6 +36,40 @@
 @keyframes ai-developer-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .ai-developer .spin { animation: none; } }
 .ai-scope > .ai-developer-toggle { grid-column: 1 / -1; }
+/* Autonomy results (AIDeveloperAutonomy.tsx, lazily loaded). Content wraps and the preview pane scrolls. */
+.ai-developer-hardening-options { display: grid; gap: 4px; }
+.ai-developer-hardening-options > label { display: inline-flex; align-items: center; gap: 6px; }
+.ai-developer-autonomy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; width: 100%; }
+.ai-developer-autonomy > * { grid-column: 1 / -1; min-width: 0; }
+.ai-developer-autonomy ul { margin: 6px 0 0; padding-left: 18px; }
+.ai-developer-autonomy li { margin-bottom: 4px; }
+.ai-developer-autonomy small { color: var(--muted); }
+.ai-developer-quality { display: grid; gap: 6px; width: auto; max-width: none; margin: 0; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.ai-developer-quality, .ai-developer-ledger-group li { grid-template-columns: minmax(0, 1fr); }
+.ai-developer-quality > *, .ai-developer-ledger-group li > * { grid-column: 1 / -1; min-width: 0; }
+.ai-developer-quality.is-ready { border-color: color-mix(in srgb, #2fbf71 60%, var(--line)); }
+.ai-developer-quality.is-review { border-color: color-mix(in srgb, #d9a21b 60%, var(--line)); }
+.ai-developer-quality > header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0; margin: 0;
+  background: none; border: 0; }
+.ai-developer-quality > header svg { width: 16px; height: 16px; flex: none; }
+.ai-developer-quality.is-ready > header svg { color: #2fbf71; }
+.ai-developer-quality.is-review > header svg { color: #f3c96b; }
+.ai-developer-quality > header > span { margin-left: auto; color: var(--muted); }
+.ai-developer-dimensions { list-style: none; padding: 0 !important; display: grid; gap: 4px; }
+.ai-developer-dimensions > li { display: grid; grid-template-columns: minmax(70px, 150px) minmax(0, 1fr); align-items: center; gap: 2px 8px; margin: 0; }
+.ai-developer-dimensions > li > small { grid-column: 1 / -1; }
+.ai-developer-dimensions meter { width: 100%; min-width: 0; }
+.ai-developer-package { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; }
+.ai-developer-package > a, .ai-developer-ledger > button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 6px 12px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; text-decoration: none; }
+.ai-developer-ledger > button:disabled { opacity: .45; cursor: default; }
+.ai-developer-package > a:focus-visible, .ai-developer-ledger button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai-developer-ledger > p { margin: 4px 0; color: var(--muted); }
+.ai-developer-ledger-group { margin-top: 6px; }
+.ai-developer-ledger-group.is-low > b { color: #f3c96b; }
+.ai-developer-ledger-group li { display: grid; gap: 4px; }
+.ai-developer-ledger-group input { width: 100%; min-width: 0; box-sizing: border-box; }
+.ai-developer-hardening li.is-skipped { color: var(--muted); font-style: italic; }
 
 /* Explain my understanding (AIUnderstandingPanel.tsx). Lives in the AI Build preview pane, which scrolls. */
 .ai-understanding-summary { margin: 0; }

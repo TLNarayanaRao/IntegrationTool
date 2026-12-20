@@ -386,6 +386,51 @@
     "ready": false
   },
   {
+    "id": "secure-partner-api",
+    "name": "Secure Partner API",
+    "category": "Security",
+    "description": "Verify a partner JWT, validate and mask an order, then encrypt it for the partner without a server. A second task sends the masked order to a GraphQL endpoint with the token.",
+    "activities": ["Sign JWT", "Verify JWT", "Validate Document", "Mask Sensitive Data", "Encrypt Payload", "Decrypt Payload", "GraphQL Invoke"],
+    "file": "/samples/secure-partner-api.json",
+    "ready": true
+  },
+  {
+    "id": "signed-document-exchange",
+    "name": "Signed Document Exchange",
+    "category": "Security",
+    "description": "Sign and encrypt an invoice, then decrypt, verify and validate it as the receiver. A second task shows how a changed total and a wrong decryption context are detected.",
+    "activities": ["Sign Payload", "Encrypt Payload", "Decrypt Payload", "Verify Payload Signature", "Validate Document"],
+    "file": "/samples/signed-document-exchange.json",
+    "ready": true
+  },
+  {
+    "id": "email-order-intake",
+    "name": "Email Order Intake",
+    "category": "Email and directory",
+    "description": "Parse a sample purchase-order email and write its lines to an Excel workbook offline. Set the mail properties to receive orders over IMAP and reply over SMTP with the workbook.",
+    "activities": ["Parse Email", "Write File", "Write Excel Workbook", "Receive Email", "Send Email"],
+    "file": "/samples/email-order-intake.json",
+    "ready": true
+  },
+  {
+    "id": "directory-sync",
+    "name": "Directory Sync with Cache",
+    "category": "Email and directory",
+    "description": "Map directory entries to contacts and cache them for lookups. Uses built-in entries until you switch directory.useSampleEntries off and set the LDAP properties.",
+    "activities": ["LDAP Search", "Transform", "Cache Put", "Cache Get", "Cache Delete", "LDAP Modify"],
+    "file": "/samples/directory-sync.json",
+    "ready": true
+  },
+  {
+    "id": "high-volume-patterns",
+    "name": "High-Volume Integration Patterns",
+    "category": "Integration patterns",
+    "description": "Throttle calls, pass a 120-shipment batch by Claim Check ticket and restore the order of status events. Every task runs locally with in-process and folder stores.",
+    "activities": ["Rate Limit", "Claim Check Store", "Claim Check Retrieve", "Claim Check Delete", "Resequence Messages"],
+    "file": "/samples/high-volume-patterns.json",
+    "ready": true
+  },
+  {
     "id": "http-rest-01-host-one-http",
     "name": "01 \u00b7 Host one REST API",
     "category": "HTTP & REST / Hosting",

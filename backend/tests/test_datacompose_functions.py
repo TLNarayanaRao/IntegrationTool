@@ -43,7 +43,8 @@ class CatalogTests(unittest.TestCase):
                  ('add', {'a': 1}, [1], 'add: cannot use object, number here'),
                  ('number', None, [], 'number: expected a number, but a source value is missing or null'),
                  ('number', 'abc', [], "number: expected a number, received text 'abc'"),
-                 ('first', {'a': 1}, [], 'first: expected an array, received object'),
+                 # first({...}) now returns the object: a single XML occurrence is one item
+                 # (test_datacompose_round3_functions.XmlShapedDataTests).
                  ('greaterThan', 'a', [None], 'greaterThan: cannot use text, null here'),
                  ('jsonPointer', {}, [], 'jsonPointer: a required argument is missing')]
         for name, value, args, message in cases:

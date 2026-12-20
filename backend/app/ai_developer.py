@@ -28,12 +28,13 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
-from . import ai_builder
+from . import ai_autonomy, ai_builder
 from .ai_activity_catalog import (CONNECTION_GAP, REPLY_GAP, TRANSPORT_GAP, definition, review_activities,
                                   setup_gaps)
 from .ai_build_service import build_design
 from .ai_build_transports import broker_instructions, broker_name, named_destination, starter_operation, subscriber_topic, transport_intent
 from .ai_language import understand
+from .ai_redaction import redact_value
 from .ai_understanding_build import apply_understanding, render
 from .ai_understanding_features import should_interpret, summary_line
 from .integration_libraries import SECRET, validate_credentials
@@ -70,6 +71,13 @@ class DeveloperRequest(AIBuildInputs):
     # A reviewed interpretation from POST /api/ai/understand. When present the
     # build follows it instead of re-reading the requirement text.
     understanding: dict[str, Any] | None = None
+    # Answers to assumption-ledger entries from an earlier run, keyed by entry id.
+    assumption_overrides: dict[str, str] | None = Field(default=None, max_length=200)
+    # Production hardening steps; each defaults to on (see ai_autonomy.HARDENING_STEPS).
+    hardening: dict[str, bool] | None = Field(default=None, max_length=10)
+    # 'proceed' records safe defaults for missing information; 'ask' stops with questions.
+    assumption_policy: Literal['proceed', 'ask'] = 'proceed'
+    edge_cases: bool = True
 
 
 class DeveloperCancelled(Exception):
@@ -99,6 +107,8 @@ class DeveloperJob:
         self.seq = 0
         self.max_events = max_events
         self.result: dict | None = None
+        # The full verified project for the delivery package (never part of the polled view).
+        self.package_project: dict | None = None
         self.error = ''
         self.started = time.monotonic()
         self.finished: float | None = None
@@ -237,8 +247,9 @@ def _plan_text(requirement):
     return broker_instructions(re.sub(r'```.*?```', ' ', requirement, flags=re.S))
 
 
-def make_plan(request: DeveloperRequest, base: dict | None) -> dict:
+def make_plan(request: DeveloperRequest, base: dict | None, ledger: ai_autonomy.Ledger | None = None) -> dict:
     text = _plan_text(request.requirement)
+    defaulted = None
     model = bool(os.getenv('OPENAI_API_KEY'))
     sources, targets, unresolved = transport_intent(text)
     operations = ai_builder.story_operations(text)
@@ -261,10 +272,26 @@ def make_plan(request: DeveloperRequest, base: dict | None) -> dict:
         understood = None
         blocking.append(str(exc))
     if understood is None and not (operations or sources or targets or unresolved or has_assets or model):
-        # Nothing literal to build from: ask the interpretation's own questions.
-        for question in understand(request.requirement).get('openQuestions') or []:
-            blocking.append(question['question'] + (' Suggested answers: ' + ', '.join(question['suggestions']) + '.'
-                                                    if question.get('suggestions') else ''))
+        reading = understand(request.requirement)
+        if ledger is not None and request.assumption_policy == 'proceed' and request.router_framework \
+                and not (request.mode == 'improve' and request.change == 'replace_task'):
+            # Missing source or destination: record a safe default instead of stopping.
+            defaulted = ai_autonomy.structural_defaults(request.requirement, reading, ledger)
+            if defaulted is not None:
+                from .ai_understanding_api import _check
+                try:
+                    defaulted = _check(defaulted)
+                except Exception:  # an unusable default keeps the question blocking
+                    defaulted = None
+        if defaulted is not None:
+            understood = defaulted
+            sources = [(s['system'], '', s['label']) for s in defaulted['sources']]
+            targets = [(d['system'], '', d['label']) for d in defaulted['destinations']]
+        else:
+            # Nothing literal to build from: ask the interpretation's own questions.
+            for question in reading.get('openQuestions') or []:
+                blocking.append(question['question'] + (' Suggested answers: ' + ', '.join(question['suggestions']) + '.'
+                                                        if question.get('suggestions') else ''))
     if understood is not None:
         # Plain English the literal parser misses: plan from the interpretation.
         unresolved = {}
@@ -315,7 +342,14 @@ def make_plan(request: DeveloperRequest, base: dict | None) -> dict:
                 'Run an offline smoke test of each new task with empty synthetic mocks.']
     if request.mode == 'improve':
         strategy.append('Run the existing MYPYUnit suites before and after the change and report regressions.')
+    if request.edge_cases:
+        strategy.append('Generate edge-case contract tests (empty, nulls, long text, Unicode, decimals) from the accepted case '
+                        'and keep the ones the flow satisfies.')
+    options = ai_autonomy.hardening_options(request.hardening)
+    hardening = [{'step': key, 'title': title, 'enabled': options[key]} for key, title in ai_autonomy.HARDENING_STEPS.items()]
     return {
+        'hardening': hardening,
+        **({'defaultedStructure': True, '_understanding': defaulted} if defaulted is not None else {}),
         'summary': f'{len(operations)} activities, {len(sources)} source and {len(targets)} destination transports recognized.',
         'flows': flows,
         'activities': [step[2] for step in operations],
@@ -388,6 +422,13 @@ class DesignState:
         self.owned_schemas, self.owned_suites = set(owned_schemas), set(owned_suites)
         self.generated = generated
         self.scope = scope
+        self.ledger: ai_autonomy.Ledger | None = None
+
+    def snapshot(self):
+        return deepcopy(self.project), set(self.owned_resources), set(self.owned_suites)
+
+    def restore(self, snapshot):
+        self.project, self.owned_resources, self.owned_suites = deepcopy(snapshot[0]), set(snapshot[1]), set(snapshot[2])
 
     def deliverable(self, proposal):
         project = self.project
@@ -587,7 +628,7 @@ def _failure(kind, message, *, task=None, activity=None, field=None, expected=No
 
 def _field_strategies(item, key):
     """Repairs for an unset required field, most specific first."""
-    strategies = [('requirement-setting', key)]
+    strategies = [('requirement-setting', key), ('assume-default', key)]
     if key == 'source' and item['type'] in ('mapper', 'transform', 'ai_transform') and not item['config'].get('streamEnabled'):
         # The mapper input contract is the arriving document.
         strategies.insert(0, ('bind-document', key))
@@ -997,6 +1038,8 @@ def apply_fix(state: DesignState, failure: dict, strategy: tuple, requirement: s
             return None
         activity['config'][strategy[1]] = value
         return f'Set {where} {strategy[1]} to “{value}” as stated in the requirement.'
+    if name == 'assume-default' and activity and task and state.ledger is not None:
+        return ai_autonomy.assume_field(state, task, activity, strategy[1], requirement, state.ledger, requirement_setting)
     if name == 'bind-document' and activity:
         bindings = activity['config'].setdefault('inputMappings', {})
         if not isinstance(bindings, dict) or bindings.get(strategy[1]):
@@ -1088,7 +1131,7 @@ def deterministic_repairs(state, failures, requirement, tried):
             if change:
                 repairs.append({'failure': failure['id'], 'strategy': strategy[0], 'change': change})
                 break
-    return repairs
+    return ai_autonomy.explain(repairs)
 
 
 def _redact(value, key=''):
@@ -1130,8 +1173,9 @@ async def model_repair(state: DesignState, failures: list[dict], requirement: st
         'schemas': [s for s in data.get('schemas', []) if not s.get('library_origin')],
         'packaging': data.get('packaging', {}),
     }
-    model_input = json.dumps({'requirement': requirement, 'failures': [public_failure(f) for f in failures][:40],
-                              'design': design}, default=str)
+    model_input = json.dumps(redact_value({'requirement': requirement,
+                                           'failures': [public_failure(f) for f in failures][:40], 'design': design}),
+                             default=str)
     if len(model_input.encode('utf-8')) > MAX_MODEL_DESIGN_BYTES:
         raise RepairRejected('The design is too large for a model repair round.')
     instructions = ('Repair this MINA design so that the listed verification failures are resolved. '
@@ -1180,7 +1224,7 @@ async def model_repair(state: DesignState, failures: list[dict], requirement: st
             changed.append(f'connection {resource["id"]}')
     if changed:
         repairs.append({'failure': '*', 'strategy': 'model', 'change': 'Model repair updated ' + ', '.join(changed) + '.'})
-    return repairs
+    return ai_autonomy.explain(repairs)
 
 
 # ---------------------------------------------------------------------------
@@ -1329,6 +1373,191 @@ def _status(blocking, tests, regress, questions, verified_ok):
     return STATUS_PARTIAL
 
 
+async def _build_once(job, request, base, understood, requirement=None, router_framework=None):
+    build = _build_request(request, base)
+    data = build.model_dump()
+    if requirement is not None:
+        data['requirement'] = requirement
+    if router_framework is not None and data.get('scope') == 'project':
+        data['router_framework'] = router_framework
+    rendered = render(understood) if understood is not None else None
+    if rendered:
+        data.update(requirement=rendered['requirement'], design_assets=data['design_assets'] or rendered['designAssets'],
+                    design_file_roles=data['design_file_roles'] or rendered['designFileRoles'])
+    build = AIBuildRequest(**data)
+    proposal = await _wait(job, _in_thread(_run_coroutine, lambda: build_design(build, isolated_checks=False)))
+    if rendered:
+        apply_understanding(proposal, understood, rendered)
+    return proposal
+
+
+# Rejections about phrasing or stage order, which an equivalent request can avoid.
+RECOVERABLE_BUILD = re.compile(r'out of order|on its own line|could not identify any supported activities|'
+                               r'Describe source, enrichment|one clause per line', re.I)
+
+
+async def _build_with_recovery(job, request, base, understood, recovery: list):
+    """Build the design. When AI Build rejects the request, try equivalent requests before asking the user."""
+    try:
+        return await _build_once(job, request, base, understood)
+    except ValueError as exc:
+        first = exc
+    if not RECOVERABLE_BUILD.search(str(first)):
+        # Contradictions, credentials and unsupported requests stay with the user.
+        raise first
+    attempts = []
+    if understood is not None:
+        attempts.append(('literal requirement', dict(understood=None),
+                         'The interpreted requirement was rejected; the literal wording was built instead.'))
+        if understood.get('formats'):
+            attempts.append(('interpretation without a Router parse step', dict(understood={**understood, 'formats': []}),
+                             'A parse step after a scheduled fetch cannot run in the Router stage; the fetched document '
+                             'reaches Transformation as received. Add a parser there if fields must be read.'))
+    elif request.router_framework and not (request.mode == 'improve' and request.change == 'replace_task') \
+            and not os.getenv('OPENAI_API_KEY'):
+        reading = understand(request.requirement)
+        if not reading.get('openQuestions') and (reading.get('sources') or reading.get('destinations')):
+            attempts.append(('interpreted requirement', dict(understood=reading),
+                             'The literal wording was rejected; the plain-English interpretation was built instead.'))
+    for label, text, why in ai_autonomy.recovery_requirements(request.requirement):
+        attempts.append((label, dict(understood=None, requirement=text), why))
+    if request.router_framework and request.change != 'replace_task':
+        attempts.append(('single task', dict(understood=None, router_framework=False),
+                         'The staged Router framework could not express the flow; it was built as one task instead.'))
+    rejected = [str(first)[:300]]
+    for label, options, why in attempts:
+        if job.cancel.is_set():
+            raise DeveloperCancelled
+        try:
+            proposal = await _build_once(job, request, base, options.pop('understood'), **options)
+        except ValueError as exc:
+            rejected.append(str(exc)[:300])
+            continue
+        recovery.extend(ai_autonomy.explain([{
+            'failure': 'build', 'strategy': 'rebuild',
+            'change': f'AI Build rejected the request (“{rejected[0][:160]}”). Built the {label} instead. {why}',
+            'rejected': rejected}]))
+        return proposal
+    raise first
+
+
+async def _coverage_rebuild(job, request, base, proposal, recovery: list):
+    """The literal build dropped requirement clauses (rules, mappings, schedule): build from the plain-English
+    reading instead when it covers more of them and keeps every connector the literal build found."""
+    if os.getenv('OPENAI_API_KEY') or not request.router_framework or request.change == 'replace_task' \
+            or request.design_assets or request.design_file_roles:
+        return proposal, None
+    literal = ai_autonomy.requirement_coverage(None, proposal['project'], request.requirement)
+    if not literal or ai_autonomy.covered_count(literal) == len(literal):
+        return proposal, None
+    reading = understand(request.requirement)
+    if reading.get('openQuestions') or not (reading.get('sources') or reading.get('destinations')):
+        return proposal, None
+    try:
+        alternative = await _build_once(job, request, base, reading)
+    except ValueError:
+        return proposal, None
+    covered = ai_autonomy.requirement_coverage(None, alternative['project'], request.requirement)
+    if ai_autonomy.covered_count(covered) <= ai_autonomy.covered_count(literal) or \
+            not ai_autonomy.connector_kinds(proposal['project']) <= ai_autonomy.connector_kinds(alternative['project']):
+        return proposal, None
+    missing = [row['clause'] for row in literal if not row['covered']]
+    recovery.extend(ai_autonomy.explain([{
+        'failure': 'coverage', 'strategy': 'rebuild',
+        'change': 'The literal build left out ' + '; '.join(missing[:4]) + '. Built the plain-English interpretation, '
+                  f'which covers {ai_autonomy.covered_count(covered)} of {len(covered)} recognised clauses.'}]))
+    return alternative, reading
+
+
+def guarded_hardening(state, requirement, options, ledger, cancel, deadline) -> list[dict]:
+    """Apply hardening, keeping only the steps that leave every passing generated test passing."""
+    if not any(options.values()):
+        return []
+
+    def passing():
+        try:
+            project = Project.model_validate({**state.project, 'id': state.project.get('id') or 'ai-developer'})
+        except ValidationError:
+            return None
+        return ai_autonomy.passing_cases(asyncio.run(run_suites(project, cancel=cancel, deadline=deadline)))
+
+    before = passing()
+    snapshot = state.snapshot()
+    probe = ai_autonomy.Ledger(ledger.overrides)
+    applied = ai_autonomy.harden(state, requirement, options, probe)
+    if not applied:
+        return []
+    after = passing()
+    if before is None or after is None or before <= after:
+        for entry in probe.entries:
+            ledger.entries = [e for e in ledger.entries if e['id'] != entry['id']] + [entry]
+        return applied
+    # Something broke a passing test: keep the steps one by one that do not.
+    state.restore(snapshot)
+    kept = []
+    for step in ai_autonomy.HARDENING_STEPS:
+        if not options.get(step):
+            continue
+        snapshot = state.snapshot()
+        probe = ai_autonomy.Ledger(ledger.overrides)
+        changes = ai_autonomy.harden(state, requirement, {step: True}, probe)
+        if not changes:
+            continue
+        now = passing()
+        if now is not None and before <= now:
+            kept.extend(changes)
+            for entry in probe.entries:
+                ledger.entries = [e for e in ledger.entries if e['id'] != entry['id']] + [entry]
+        else:
+            state.restore(snapshot)
+            broken = sorted(f'{s} / {c} ({m})' for s, c, m in before - (now or set()))[:3]
+            kept.append({'step': step, 'skipped': True, 'task': None, 'activity': None,
+                         'detail': f'{ai_autonomy.HARDENING_STEPS[step]}: skipped because it would break '
+                                   + ', '.join(broken) + '.'})
+    return kept
+
+
+def add_edge_cases(state) -> tuple[int, list[dict]]:
+    """Generate the edge-case contract suite for the tasks this run owns."""
+    if len(state.project.get('test_suites') or {}) >= 32:
+        return 0, []
+    try:
+        project = Project.model_validate({**state.project, 'id': state.project.get('id') or 'ai-developer'})
+    except ValidationError:
+        return 0, []
+    environment, properties = _properties(project)
+    suite, findings = asyncio.run(ai_autonomy.edge_case_suite(project, state.project, state.owned_tasks,
+                                                              environment, properties))
+    if not suite:
+        return 0, findings
+    names = {name.casefold() for name in state.project.get('test_suites') or {}}
+    name = _unique(ai_autonomy.EDGE_SUITE, names)[:120]
+    state.project.setdefault('test_suites', {})[name] = suite
+    state.owned_suites.add(name)
+    return len(suite['cases']), findings
+
+
+def _referenced_properties(state) -> set[str]:
+    owned = [t for t in state.project['tasks'] if t['id'] in state.owned_tasks]
+    owned += [r for r in state.project.get('resources', []) if r['id'] in state.owned_resources]
+    return set(re.findall(r'\$\{properties\.([A-Za-z0-9_.-]+)\}', json.dumps(owned, default=str)))
+
+
+def _sync_generated_properties(state, base):
+    """Properties added during the run must reach an Improve-mode draft too."""
+    if not state.generated.get('baseline'):
+        return
+    known = {(env, row.get('key')) for env, rows in ((base or {}).get('properties') or {}).items() for row in rows or []}
+    generated = state.generated['project']
+    for env, rows in (state.project.get('properties') or {}).items():
+        for row in rows or []:
+            target = (generated.get('properties') or {}).get(env, [])
+            if (env, row.get('key')) not in known and not any(r.get('key') == row.get('key') for r in target):
+                if not isinstance(generated.get('properties'), dict):
+                    generated['properties'] = {}
+                generated['properties'].setdefault(env, []).append(deepcopy(row))
+
+
 async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     begun = time.perf_counter()
     deadline = time.monotonic() + request.time_limit_seconds
@@ -1340,21 +1569,35 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
 
     # 1. Understand
     job.emit('plan', 'started', 'Reading the requirement and the design files')
+    ledger = ai_autonomy.Ledger(request.assumption_overrides)
+    if extra := ai_autonomy.structure_override_text(request.assumption_overrides or {}):
+        # Answers about the source or destination are part of the requirement on a replay.
+        request = request.model_copy(update={'requirement': (request.requirement.rstrip() + ' ' + extra)[:20000]})
+        for ident in ai_autonomy.STRUCTURE_QUESTIONS:
+            if ledger.override('structure:' + ident) is not None:
+                ledger.record('structure:' + ident, 'Source' if ident == 'source' else 'Destination',
+                              'You named the ' + ('source' if ident == 'source' else 'destination') + '; the build replayed with it.',
+                              overridable=True)
     base = await _wait(job, _load_base(request))
-    plan = make_plan(request, base)
+    plan = make_plan(request, base, ledger)
+    defaulted_understanding = plan.pop('_understanding', None)
+    ai_autonomy.plan_assumptions(ledger, plan['assumptions'], request.requirement)
+    options = ai_autonomy.hardening_options(request.hardening)
     timings['planMs'] = round((time.perf_counter() - begun) * 1000)
     job.emit('plan', 'completed', plan['summary'], plan=plan)
     report = {'mode': request.mode, 'change': request.change if request.mode == 'improve' else None,
               'plan': plan, 'assumptions': plan['assumptions'], 'questions': plan['questions'],
               'iterations': [], 'finalTests': _test_summary(None), 'smoke': [], 'regressions': [],
               'remainingIssues': [], 'environmentSetup': [], 'changeSummary': None, 'stopReason': '',
-              'timings': timings,
+              'timings': timings, 'ledger': [], 'buildRecovery': [], 'hardening': [], 'edgeCaseFindings': [],
               'safety': ['Draft only. Nothing was deployed or saved.',
                          'Every connector, parser and listener ran behind a MYPYUnit mock. No real system was contacted.',
                          'No credentials were generated. Supply connection settings as environment properties.']}
 
     def finish(status, proposal=None, reason=''):
         report['stopReason'] = reason or report['stopReason']
+        report['ledger'] = ledger.public()
+        report['ledgerSummary'] = ledger.summary()
         timings['totalMs'] = round((time.perf_counter() - begun) * 1000)
         job.emit('deliver', 'completed', f'Delivered a draft · {status}' if proposal else f'Stopped · {status}', outcome=status)
         return {'status': status, 'draft': True, 'proposal': proposal, 'report': report}
@@ -1382,17 +1625,10 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     job.emit('build', 'started', 'Generating the design with AI Build')
     started = time.perf_counter()
     try:
-        build = _build_request(request, base)
-        understood = understanding_for(request)
-        rendered = render(understood) if understood is not None else None
-        if rendered:
-            data = build.model_dump()
-            data.update(requirement=rendered['requirement'], design_assets=data['design_assets'] or rendered['designAssets'],
-                        design_file_roles=data['design_file_roles'] or rendered['designFileRoles'])
-            build = AIBuildRequest(**data)
-        proposal = await _wait(job, _in_thread(_run_coroutine, lambda: build_design(build, isolated_checks=False)))
-        if rendered:
-            apply_understanding(proposal, understood, rendered)
+        understood = defaulted_understanding if defaulted_understanding is not None else understanding_for(request)
+        proposal = await _build_with_recovery(job, request, base, understood, report['buildRecovery'])
+        if understood is None and not report['buildRecovery']:
+            proposal, understood = await _coverage_rebuild(job, request, base, proposal, report['buildRecovery'])
     except ValueError as exc:
         message = str(exc)[:500]
         report['questions']['blocking'].append(message)
@@ -1401,10 +1637,29 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
         return finish(STATUS_INPUT, reason='needs-input')
     timings['buildMs'] = round((time.perf_counter() - started) * 1000)
     state = compose(request, base, proposal)
+    state.ledger = ledger
     tasks = state.project['tasks']
     job.emit('build', 'completed', f'Generated {len(state.owned_tasks)} tasks and '
              f'{sum(len(t["activities"]) for t in tasks if t["id"] in state.owned_tasks)} activities',
-             provider=proposal.get('provider'), suites=sorted(state.owned_suites))
+             provider=proposal.get('provider'), suites=sorted(state.owned_suites),
+             **({'repairs': report['buildRecovery']} if report['buildRecovery'] else {}))
+    # Production hardening and self-generated edge-case tests, before the first verification.
+    check()
+    started = time.perf_counter()
+    report['hardening'] = await _wait(job, _in_thread(guarded_hardening, state, request.requirement, options, ledger,
+                                                      job.cancel, deadline))
+    if report['hardening']:
+        applied = [h for h in report['hardening'] if not h.get('skipped')]
+        job.emit('build', 'completed', f'Hardening: {_count(len(applied), "change")} applied'
+                 + (f', {len(report["hardening"]) - len(applied)} skipped' if len(applied) < len(report['hardening']) else ''))
+    if request.edge_cases:
+        check()
+        added, findings = await _wait(job, _in_thread(add_edge_cases, state))
+        report['edgeCaseFindings'] = findings
+        if added or findings:
+            job.emit('build', 'completed', f'Edge cases: {_count(added, "contract test")} generated'
+                     + (f', {_count(len(findings), "input")} that fault' if findings else ''))
+    timings['hardenMs'] = round((time.perf_counter() - started) * 1000)
     if base is not None:
         # Pre-existing findings in untouched tasks are reported, not repaired.
         untouched = {t['id'] for t in base['tasks']} - state.owned_tasks
@@ -1418,6 +1673,7 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     verification = None
     current_regressions = []
     verify_ms = repair_ms = 0
+    guard = None  # (snapshot before the last repairs, verification before them, those repairs)
     for iteration in range(1, request.max_iterations + 1):
         check()
         job.iteration = iteration
@@ -1425,6 +1681,22 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
         started = time.perf_counter()
         verification = await _wait(job, _in_thread(verify, state, cancel=job.cancel, deadline=deadline))
         verify_ms += (time.perf_counter() - started) * 1000
+        if guard is not None:
+            # Regression guard: a repair must never break a test that passed before it.
+            snapshot, before, applied = guard
+            broken = ai_autonomy.passing_cases(before['tests']) - ai_autonomy.passing_cases(verification['tests'])
+            guard = None
+            if broken and before['tests'] and verification['tests'] and verification['tests']['complete']:
+                state.restore(snapshot)
+                verification = before
+                names = sorted(f'{s} / {c} ({m})' for s, c, m in broken)[:3]
+                rollback = ai_autonomy.explain([{'failure': r['failure'], 'strategy': 'rollback',
+                                                 'change': f'Undid “{r["change"][:120]}”: it broke {", ".join(names)}.'}
+                                                for r in applied])
+                report['iterations'][-1]['rolledBack'] = rollback
+                job.emit('repair', 'failed', f'Repair {iteration - 1} broke {_count(len(broken), "passing test")}; '
+                         'it was undone.', iteration=iteration - 1, repairs=rollback)
+                previous = None
         current_regressions = regressions(baseline_tests, verification['tests'])
         failures = [f for f in verification['failures'] if f['id'] not in baseline_failures]
         if base is not None:
@@ -1464,6 +1736,7 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
         check()
         job.emit('repair', 'started', f'Repair {iteration}: diagnosing {len(blocking)} failures', iteration=iteration)
         started = time.perf_counter()
+        snapshot = state.snapshot()
         repairs = deterministic_repairs(state, blocking, request.requirement, tried)
         unresolved = [f for f in blocking if f['id'] not in {r['failure'] for r in repairs}]
         # Ask the model only about failures it has not already been shown.
@@ -1491,6 +1764,7 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
         job.emit('repair', 'completed', f'Repair {iteration}: applied ' + _count(len(repairs), 'repair'), iteration=iteration,
                  repairs=repairs)
         previous = ids
+        guard = (snapshot, verification, repairs)
     timings['verifyMs'] = round(verify_ms)
     timings['repairMs'] = round(repair_ms)
 
@@ -1510,9 +1784,22 @@ async def develop(request: DeveloperRequest, job: DeveloperJob) -> dict:
     report['remainingIssues'] = remaining
     report['environmentSetup'] = [f'{f["task"]} / {f["activity"]}: {f["fault"]}' for f in (verification or {}).get('failures', [])
                                   if f['severity'] == 'setup']
+    resource_types = {r['id']: r['type'] for r in state.project.get('resources', [])}
+    for step in report['hardening']:
+        if step['step'] == 'connectionProperties' and not step.get('skipped'):
+            kind = resource_types.get(step['activity'], '').upper()
+            report['environmentSetup'].append(f'Connection {step["activity"]}: {kind} connection settings come from '
+                                              f'properties {", ".join(step.get("properties") or [])}. Supply them per environment.')
+    report['properties'] = ai_autonomy.property_rows(state.project, _referenced_properties(state))
+    _sync_generated_properties(state, base)
     report['changeSummary'] = change_summary(base, state.project, sorted(state.owned_suites))
     deliverable = state.deliverable(proposal)
     status = _status([], tests, current_regressions, questions, not blocking)
+    report['quality'] = ai_autonomy.scorecard(
+        status=status, tests=tests, ledger=ledger, hardening=[h for h in report['hardening'] if not h.get('skipped')],
+        options=options, coverage=ai_autonomy.requirement_coverage(understood, state.project, request.requirement),
+        regressions=current_regressions, remaining=remaining, edge_findings=report['edgeCaseFindings'])
+    job.package_project = deepcopy(state.project)
     deliverable['summary'] = (f'Autonomous developer · {status}. ' + (proposal.get('summary') or '')).strip()
     deliverable.setdefault('planningDecisions', [])
     deliverable['verification'] = {'status': 'isolated checks passed' if status == STATUS_VERIFIED else 'partial',

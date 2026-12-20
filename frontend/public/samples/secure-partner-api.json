@@ -1,0 +1,639 @@
+{
+  "id": "sample-secure-partner-api",
+  "name": "Secure Partner API",
+  "description": "Verify a partner JWT, validate and mask an order, then encrypt it for the partner. Run-Offline-Demo needs no server. Call-Partner-GraphQL posts the masked order to partner.graphqlUrl.",
+  "active_environment": "local",
+  "active_task_id": "Run-Offline-Demo",
+  "properties": {
+    "local": [
+      {
+        "key": "partner.jwtSecret",
+        "value": "demo-only-not-for-production-partner-jwt-secret-2026",
+        "data_type": "password"
+      },
+      {
+        "key": "partner.encryptionKey",
+        "value": "REVNTy1PTkxZLU5PVC1GT1ItUFJPRFVDVElPTi0zMkI=",
+        "data_type": "password"
+      },
+      {
+        "key": "partner.graphqlUrl",
+        "value": "https://api.example.com/graphql"
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "Run-Offline-Demo",
+      "name": "Run-Offline-Demo",
+      "kind": "starter",
+      "package_path": "Secure-Partner-API",
+      "description": "Runs without a server. Issues and verifies a demo partner JWT, validates the order, masks card, email and phone data, encrypts the masked order with AES-256-GCM and decrypts it as the partner would. Supply {\"order\": {...}} to try your own order; an invalid one ends at End-Invalid-Order.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "order": {
+            "type": "object"
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "order",
+          "data_type": "object",
+          "value": {
+            "orderId": "PO-1001",
+            "customer": {
+              "name": "Ada Example",
+              "email": "ada@example.com",
+              "phone": "+44 20 7946 0958"
+            },
+            "payment": {
+              "cardNumber": "4111 1111 1111 1111",
+              "holder": "Ada Example"
+            },
+            "lines": [
+              {
+                "sku": "WIDGET-7",
+                "quantity": 2,
+                "unitPrice": 12.5
+              },
+              {
+                "sku": "GADGET-3",
+                "quantity": 1,
+                "unitPrice": 40
+              }
+            ],
+            "note": "Call +44 20 7946 0958 before delivery"
+          }
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Load-Order",
+          "name": "Load-Order",
+          "type": "basic",
+          "position": {
+            "x": 245,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "order",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/order\", ${vars.order})"
+            }
+          }
+        },
+        {
+          "id": "Issue-Partner-Token",
+          "name": "Issue-Partner-Token",
+          "type": "basic",
+          "position": {
+            "x": 445,
+            "y": 160
+          },
+          "config": {
+            "operation": "jwt_sign",
+            "jwtAlgorithm": "HS256",
+            "jwtSecret": "${properties.partner.jwtSecret}",
+            "issuer": "https://partner-portal.example.com",
+            "subject": "partner-4711",
+            "audience": "orders-api",
+            "expiresInSeconds": 300,
+            "keyId": "partner-demo-2026",
+            "claims": {
+              "scope": "orders:write"
+            }
+          }
+        },
+        {
+          "id": "Verify-Partner-Token",
+          "name": "Verify-Partner-Token",
+          "type": "basic",
+          "position": {
+            "x": 645,
+            "y": 160
+          },
+          "config": {
+            "operation": "jwt_verify",
+            "allowedAlgorithms": "HS256",
+            "jwtSecret": "${properties.partner.jwtSecret}",
+            "issuer": "https://partner-portal.example.com",
+            "audience": "orders-api",
+            "requiredClaims": "sub,scope",
+            "leewaySeconds": 30,
+            "inputMappings": {
+              "token": "${activities.Issue-Partner-Token.output.token}"
+            }
+          }
+        },
+        {
+          "id": "Validate-Order",
+          "name": "Validate-Order",
+          "type": "basic",
+          "position": {
+            "x": 845,
+            "y": 160
+          },
+          "config": {
+            "operation": "validate_document",
+            "validationMode": "fail",
+            "documentType": "json",
+            "schemaText": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"orderId\",\n    \"customer\",\n    \"lines\"\n  ],\n  \"properties\": {\n    \"orderId\": {\n      \"type\": \"string\",\n      \"pattern\": \"^PO-[0-9]{4,}$\"\n    },\n    \"customer\": {\n      \"type\": \"object\",\n      \"required\": [\n        \"email\"\n      ],\n      \"properties\": {\n        \"email\": {\n          \"type\": \"string\"\n        }\n      }\n    },\n    \"lines\": {\n      \"type\": \"array\",\n      \"minItems\": 1,\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"sku\",\n          \"quantity\"\n        ],\n        \"properties\": {\n          \"sku\": {\n            \"type\": \"string\"\n          },\n          \"quantity\": {\n            \"type\": \"integer\",\n            \"minimum\": 1\n          }\n        }\n      }\n    }\n  }\n}",
+            "rules": "[\n  {\n    \"rule\": \"pattern\",\n    \"path\": \"customer.email\",\n    \"pattern\": \"^[^@\\\\s]+@[^@\\\\s]+\\\\.[A-Za-z]{2,}$\",\n    \"message\": \"Customer email is invalid\"\n  },\n  {\n    \"rule\": \"range\",\n    \"path\": \"lines[*].quantity\",\n    \"min\": 1,\n    \"max\": 500\n  }\n]",
+            "maxErrors": 20,
+            "inputMappings": {
+              "document": "${vars.order}"
+            }
+          }
+        },
+        {
+          "id": "Mask-Order",
+          "name": "Mask-Order",
+          "type": "basic",
+          "position": {
+            "x": 1045,
+            "y": 160
+          },
+          "config": {
+            "operation": "data_mask",
+            "detectors": "card,email,phone",
+            "maskPaths": "$.payment.holder",
+            "maskMode": "mask",
+            "keepLast": 4,
+            "inputMappings": {
+              "payload": "${activities.Validate-Order.output.payload}"
+            }
+          }
+        },
+        {
+          "id": "Encrypt-For-Partner",
+          "name": "Encrypt-For-Partner",
+          "type": "basic",
+          "position": {
+            "x": 1245,
+            "y": 160
+          },
+          "config": {
+            "operation": "encrypt_payload",
+            "encryptionMode": "AES-256-GCM",
+            "encryptionSecret": "${properties.partner.encryptionKey}",
+            "keyId": "partner-demo-2026",
+            "envelopeFormat": "compact",
+            "inputMappings": {
+              "payload": "${activities.Mask-Order.output.payload}",
+              "aad": "${activities.Mask-Order.output.payload.orderId}"
+            }
+          }
+        },
+        {
+          "id": "Decrypt-As-Partner",
+          "name": "Decrypt-As-Partner",
+          "type": "basic",
+          "position": {
+            "x": 1445,
+            "y": 160
+          },
+          "config": {
+            "operation": "decrypt_payload",
+            "encryptionSecret": "${properties.partner.encryptionKey}",
+            "keyId": "partner-demo-2026",
+            "inputMappings": {
+              "envelope": "${activities.Encrypt-For-Partner.output.envelope}",
+              "aad": "${activities.Mask-Order.output.payload.orderId}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1655,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"accepted\"",
+              "partner": "${activities.Verify-Partner-Token.output.subject}",
+              "scope": "${activities.Verify-Partner-Token.output.claims.scope}",
+              "maskedOrder": "${activities.Mask-Order.output.payload}",
+              "maskReport": "${activities.Mask-Order.output.report}",
+              "envelope": "${activities.Encrypt-For-Partner.output.envelope}",
+              "partnerView": "${activities.Decrypt-As-Partner.output.payload}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Invalid-Order",
+          "name": "Catch-Invalid-Order",
+          "type": "catch",
+          "position": {
+            "x": 845,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": false,
+            "errorType": "VALIDATION"
+          }
+        },
+        {
+          "id": "End-Invalid-Order",
+          "name": "End-Invalid-Order",
+          "type": "end",
+          "position": {
+            "x": 1065,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"rejected\"",
+              "reason": "${Catch-Invalid-Order.message}",
+              "errors": "${Catch-Invalid-Order.details.errors}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Security-Fault",
+          "name": "Catch-Security-Fault",
+          "type": "catch",
+          "position": {
+            "x": 845,
+            "y": 520
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Security-Fault",
+          "name": "End-Security-Fault",
+          "type": "end",
+          "position": {
+            "x": 1065,
+            "y": 520
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Security-Fault.type}",
+              "reason": "${Catch-Security-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Load-Order",
+          "source": "Start",
+          "target": "Load-Order",
+          "type": "success"
+        },
+        {
+          "id": "Load-Order-to-Issue-Partner-Token",
+          "source": "Load-Order",
+          "target": "Issue-Partner-Token",
+          "type": "success"
+        },
+        {
+          "id": "Issue-Partner-Token-to-Verify-Partner-Token",
+          "source": "Issue-Partner-Token",
+          "target": "Verify-Partner-Token",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Partner-Token-to-Validate-Order",
+          "source": "Verify-Partner-Token",
+          "target": "Validate-Order",
+          "type": "success"
+        },
+        {
+          "id": "Validate-Order-to-Mask-Order",
+          "source": "Validate-Order",
+          "target": "Mask-Order",
+          "type": "success"
+        },
+        {
+          "id": "Mask-Order-to-Encrypt-For-Partner",
+          "source": "Mask-Order",
+          "target": "Encrypt-For-Partner",
+          "type": "success"
+        },
+        {
+          "id": "Encrypt-For-Partner-to-Decrypt-As-Partner",
+          "source": "Encrypt-For-Partner",
+          "target": "Decrypt-As-Partner",
+          "type": "success"
+        },
+        {
+          "id": "Decrypt-As-Partner-to-End",
+          "source": "Decrypt-As-Partner",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Invalid-Order-to-End-Invalid-Order",
+          "source": "Catch-Invalid-Order",
+          "target": "End-Invalid-Order",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Security-Fault-to-End-Security-Fault",
+          "source": "Catch-Security-Fault",
+          "target": "End-Security-Fault",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Call-Partner-GraphQL",
+      "name": "Call-Partner-GraphQL",
+      "kind": "starter",
+      "package_path": "Secure-Partner-API",
+      "description": "Needs a GraphQL server. Set partner.graphqlUrl to your partner endpoint first. Sends the masked order as the SubmitOrder mutation with the signed JWT as a Bearer token.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "order": {
+            "type": "object"
+          }
+        }
+      },
+      "task_variables": [
+        {
+          "name": "order",
+          "data_type": "object",
+          "value": {
+            "orderId": "PO-1001",
+            "customer": {
+              "name": "Ada Example",
+              "email": "ada@example.com",
+              "phone": "+44 20 7946 0958"
+            },
+            "payment": {
+              "cardNumber": "4111 1111 1111 1111",
+              "holder": "Ada Example"
+            },
+            "lines": [
+              {
+                "sku": "WIDGET-7",
+                "quantity": 2,
+                "unitPrice": 12.5
+              },
+              {
+                "sku": "GADGET-3",
+                "quantity": 1,
+                "unitPrice": 40
+              }
+            ],
+            "note": "Call +44 20 7946 0958 before delivery"
+          }
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Load-Order",
+          "name": "Load-Order",
+          "type": "basic",
+          "position": {
+            "x": 245,
+            "y": 160
+          },
+          "config": {
+            "operation": "assign",
+            "variable": "order",
+            "inputMappings": {
+              "value": "jsonPointer(${input}, \"/order\", ${vars.order})"
+            }
+          }
+        },
+        {
+          "id": "Issue-Partner-Token",
+          "name": "Issue-Partner-Token",
+          "type": "basic",
+          "position": {
+            "x": 445,
+            "y": 160
+          },
+          "config": {
+            "operation": "jwt_sign",
+            "jwtAlgorithm": "HS256",
+            "jwtSecret": "${properties.partner.jwtSecret}",
+            "issuer": "https://partner-portal.example.com",
+            "subject": "partner-4711",
+            "audience": "orders-api",
+            "expiresInSeconds": 300,
+            "keyId": "partner-demo-2026",
+            "claims": {
+              "scope": "orders:write"
+            }
+          }
+        },
+        {
+          "id": "Verify-Partner-Token",
+          "name": "Verify-Partner-Token",
+          "type": "basic",
+          "position": {
+            "x": 645,
+            "y": 160
+          },
+          "config": {
+            "operation": "jwt_verify",
+            "allowedAlgorithms": "HS256",
+            "jwtSecret": "${properties.partner.jwtSecret}",
+            "issuer": "https://partner-portal.example.com",
+            "audience": "orders-api",
+            "requiredClaims": "sub,scope",
+            "leewaySeconds": 30,
+            "inputMappings": {
+              "token": "${activities.Issue-Partner-Token.output.token}"
+            }
+          }
+        },
+        {
+          "id": "Validate-Order",
+          "name": "Validate-Order",
+          "type": "basic",
+          "position": {
+            "x": 845,
+            "y": 160
+          },
+          "config": {
+            "operation": "validate_document",
+            "validationMode": "fail",
+            "documentType": "json",
+            "schemaText": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"orderId\",\n    \"customer\",\n    \"lines\"\n  ],\n  \"properties\": {\n    \"orderId\": {\n      \"type\": \"string\",\n      \"pattern\": \"^PO-[0-9]{4,}$\"\n    },\n    \"customer\": {\n      \"type\": \"object\",\n      \"required\": [\n        \"email\"\n      ],\n      \"properties\": {\n        \"email\": {\n          \"type\": \"string\"\n        }\n      }\n    },\n    \"lines\": {\n      \"type\": \"array\",\n      \"minItems\": 1,\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"sku\",\n          \"quantity\"\n        ],\n        \"properties\": {\n          \"sku\": {\n            \"type\": \"string\"\n          },\n          \"quantity\": {\n            \"type\": \"integer\",\n            \"minimum\": 1\n          }\n        }\n      }\n    }\n  }\n}",
+            "rules": "[\n  {\n    \"rule\": \"pattern\",\n    \"path\": \"customer.email\",\n    \"pattern\": \"^[^@\\\\s]+@[^@\\\\s]+\\\\.[A-Za-z]{2,}$\",\n    \"message\": \"Customer email is invalid\"\n  },\n  {\n    \"rule\": \"range\",\n    \"path\": \"lines[*].quantity\",\n    \"min\": 1,\n    \"max\": 500\n  }\n]",
+            "maxErrors": 20,
+            "inputMappings": {
+              "document": "${vars.order}"
+            }
+          }
+        },
+        {
+          "id": "Mask-Order",
+          "name": "Mask-Order",
+          "type": "basic",
+          "position": {
+            "x": 1045,
+            "y": 160
+          },
+          "config": {
+            "operation": "data_mask",
+            "detectors": "card,email,phone",
+            "maskPaths": "$.payment.holder",
+            "maskMode": "mask",
+            "keepLast": 4,
+            "inputMappings": {
+              "payload": "${activities.Validate-Order.output.payload}"
+            }
+          }
+        },
+        {
+          "id": "Submit-Order-GraphQL",
+          "name": "Submit-Order-GraphQL",
+          "type": "basic",
+          "position": {
+            "x": 1245,
+            "y": 160
+          },
+          "config": {
+            "operation": "graphql_invoke",
+            "url": "${properties.partner.graphqlUrl}",
+            "operationName": "SubmitOrder",
+            "query": "mutation SubmitOrder($order: OrderInput!) {\n  submitOrder(order: $order) {\n    orderId\n    status\n  }\n}",
+            "connectionTimeoutMs": 10000,
+            "allowPartialData": false,
+            "inputMappings": {
+              "variables": {
+                "order": "${activities.Mask-Order.output.payload}"
+              },
+              "headers": {
+                "Authorization": "concat(\"Bearer \", ${activities.Issue-Partner-Token.output.token})"
+              }
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 1465,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"submitted\"",
+              "response": "${activities.Submit-Order-GraphQL.output.data}",
+              "statusCode": "${activities.Submit-Order-GraphQL.output.statusCode}"
+            }
+          }
+        },
+        {
+          "id": "Catch-Partner-Fault",
+          "name": "Catch-Partner-Fault",
+          "type": "catch",
+          "position": {
+            "x": 1245,
+            "y": 360
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Partner-Fault",
+          "name": "End-Partner-Fault",
+          "type": "end",
+          "position": {
+            "x": 1465,
+            "y": 360
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"failed\"",
+              "faultType": "${Catch-Partner-Fault.type}",
+              "code": "${Catch-Partner-Fault.code}",
+              "reason": "${Catch-Partner-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Load-Order",
+          "source": "Start",
+          "target": "Load-Order",
+          "type": "success"
+        },
+        {
+          "id": "Load-Order-to-Issue-Partner-Token",
+          "source": "Load-Order",
+          "target": "Issue-Partner-Token",
+          "type": "success"
+        },
+        {
+          "id": "Issue-Partner-Token-to-Verify-Partner-Token",
+          "source": "Issue-Partner-Token",
+          "target": "Verify-Partner-Token",
+          "type": "success"
+        },
+        {
+          "id": "Verify-Partner-Token-to-Validate-Order",
+          "source": "Verify-Partner-Token",
+          "target": "Validate-Order",
+          "type": "success"
+        },
+        {
+          "id": "Validate-Order-to-Mask-Order",
+          "source": "Validate-Order",
+          "target": "Mask-Order",
+          "type": "success"
+        },
+        {
+          "id": "Mask-Order-to-Submit-Order-GraphQL",
+          "source": "Mask-Order",
+          "target": "Submit-Order-GraphQL",
+          "type": "success"
+        },
+        {
+          "id": "Submit-Order-GraphQL-to-End",
+          "source": "Submit-Order-GraphQL",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Partner-Fault-to-End-Partner-Fault",
+          "source": "Catch-Partner-Fault",
+          "target": "End-Partner-Fault",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

@@ -11,18 +11,39 @@ export type DeveloperFailure = {
   id: string; kind: string; severity: string; fault: string; task?: string | null; activity?: string | null;
   field?: string | null; expected?: unknown; actual?: unknown; suite?: string; case?: string; mode?: string;
 };
-export type DeveloperRepair = { failure: string; strategy: string; change: string };
+/** `pattern` and `why` explain which diagnosed failure pattern the repair applied. */
+export type DeveloperRepair = { failure: string; strategy: string; change: string; pattern?: string; why?: string };
+export type DeveloperConfidence = "high" | "medium" | "low";
+export type LedgerEntry = {
+  id: string; topic: string; statement: string; value?: unknown; confidence: DeveloperConfidence; source: string;
+  task?: string | null; activity?: string | null; field?: string | null; overridable: boolean; impact?: string;
+};
+export type LedgerSummary = { total: number; high: number; medium: number; low: number; open: number; overridden: number;
+  unusedOverrides: string[] };
+export type HardeningStep = { step: string; task?: string | null; activity?: string | null; detail: string; skipped?: boolean };
+export type QualityDimension = { name: string; score: number; max: number; detail: string };
+export type QualityCard = { score: number; readyToDeploy: boolean; reasons: string[]; dimensions: QualityDimension[];
+  coverage: { clause: string; covered: boolean; evidence: string }[] };
+export type PropertyRow = { key: string; dataType: string; environments: string[] };
 export type DeveloperTests = { total: number; passed: number; failed: number; complete: boolean };
 export type DeveloperEvent = {
   seq: number; step: DeveloperStepName; status: string; title: string; atMs: number; iteration?: number;
   failures?: DeveloperFailure[]; repairs?: DeveloperRepair[]; tests?: DeveloperTests; outcome?: DeveloperOutcome;
 };
 export type DeveloperReport = {
-  plan?: { summary?: string; flows?: string[]; connections?: string[]; contracts?: string[]; testStrategy?: string[] };
+  plan?: { summary?: string; flows?: string[]; connections?: string[]; contracts?: string[]; testStrategy?: string[];
+    hardening?: { step: string; title: string; enabled: boolean }[]; defaultedStructure?: boolean };
   assumptions?: string[];
   questions?: { blocking: string[]; nonBlocking: string[] };
   iterations?: { number: number; failures: DeveloperFailure[]; repairs: DeveloperRepair[]; result: string;
-    tests: DeveloperTests; modelRepair?: string; warnings?: DeveloperFailure[] }[];
+    tests: DeveloperTests; modelRepair?: string; warnings?: DeveloperFailure[]; rolledBack?: DeveloperRepair[] }[];
+  ledger?: LedgerEntry[];
+  ledgerSummary?: LedgerSummary;
+  hardening?: HardeningStep[];
+  buildRecovery?: DeveloperRepair[];
+  edgeCaseFindings?: { case: string; task: string; detail: string }[];
+  quality?: QualityCard;
+  properties?: PropertyRow[];
   finalTests?: DeveloperTests & { suites: { suite: string; total: number; passed: number }[];
     failures: { suite: string; name: string; mode: string; errors: string[] }[] };
   regressions?: { suite: string; name: string; mode: string; errors: string[] }[];
@@ -170,11 +191,47 @@ export function pollDelay(polls: number): number {
 
 export type DeveloperMode = "new" | "append" | "task" | "project";
 
+/** Production hardening the developer applies by default. Each can be switched off before a run. */
+export const HARDENING_OPTIONS = [
+  { key: "retries", label: "Retries with backoff for transient faults" },
+  { key: "correlationLogging", label: "Transaction-id and fault logging" },
+  { key: "connectionProperties", label: "Connection settings and secrets as environment properties" },
+] as const;
+export type HardeningKey = typeof HARDENING_OPTIONS[number]["key"];
+export type HardeningChoice = Record<HardeningKey, boolean>;
+export const defaultHardening = (): HardeningChoice => ({ retries: true, correlationLogging: true, connectionProperties: true });
+
+/** Answers typed into the ledger become overrides; empty or unchanged answers are dropped. */
+export function overridesFromAnswers(ledger: LedgerEntry[], answers: Record<string, string>, previous: Record<string, string> = {}) {
+  const out: Record<string, string> = {};
+  for (const entry of ledger) {
+    if (!entry.overridable) continue;
+    const answer = (answers[entry.id] ?? "").trim();
+    if (answer && answer !== String(entry.value ?? "")) out[entry.id] = answer.slice(0, 2000);
+    else if (previous[entry.id] && entry.source === "override") out[entry.id] = previous[entry.id];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Order the ledger so low-confidence decisions come first. */
+export function ledgerGroups(ledger: LedgerEntry[] = []) {
+  const order: DeveloperConfidence[] = ["low", "medium", "high"];
+  return order.map(confidence => ({ confidence, entries: ledger.filter(entry => entry.confidence === confidence) }))
+    .filter(group => group.entries.length);
+}
+
+export const packageUrl = (jobId: string) => `/api/ai/develop/${encodeURIComponent(jobId)}/package`;
+
 /** Build the POST /api/ai/develop body for the dialog scope. */
 export function developerRequestBody(mode: DeveloperMode, requirement: string, options: {
   project?: unknown; projectId?: string; taskId?: string; inputs?: Record<string, unknown>;
+  overrides?: Record<string, string>; hardening?: HardeningChoice;
 }) {
-  const base = { requirement: requirement.trim(), ...(options.inputs ?? {}) };
+  const base = {
+    requirement: requirement.trim(), ...(options.inputs ?? {}),
+    ...(options.overrides && Object.keys(options.overrides).length ? { assumption_overrides: options.overrides } : {}),
+    ...(options.hardening && Object.values(options.hardening).some(value => !value) ? { hardening: options.hardening } : {}),
+  };
   if (mode === "new") return { ...base, mode: "new" };
   const change = mode === "append" ? "append" : mode === "task" ? "replace_task" : "replace_project";
   return { ...base, mode: "improve", change, project: options.project, project_id: options.projectId,

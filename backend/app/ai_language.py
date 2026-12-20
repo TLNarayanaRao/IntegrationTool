@@ -29,7 +29,7 @@ SYSTEMS: dict[str, dict] = {
               'source': ('kafka', 'receive'), 'target': ('kafka', 'publish'), 'protocol': 'kafka'},
     'pubsub': {'label': 'Google Pub/Sub', 'aliases': [r'(?:(?:gcp|google(?:\s+cloud)?)\s+)?pub\s*/\s*sub', r'pubsub', r'pub\s+sub'],
                'event': True, 'source': ('pubsub', 'subscribe'), 'target': ('pubsub', 'publish'), 'protocol': 'pub/sub'},
-    'ems': {'label': 'TIBCO EMS', 'aliases': [r'tibco\s+ems', r'ems'], 'event': True,
+    'ems': {'label': 'EMS', 'aliases': [r'ems'], 'event': True,
             'source': ('ems', 'queue_receiver'), 'target': ('ems', 'queue_sender'), 'protocol': 'ems'},
     'jms': {'label': 'JMS / IBM MQ', 'aliases': [r'jms', r'ibm\s+mq', r'websphere\s+mq', r'active\s*mq', r'mq\s*series', r'mq'],
             'event': True, 'source': ('jms', 'receive_message'), 'target': ('jms', 'send_message'), 'protocol': 'jms'},
@@ -47,7 +47,7 @@ SYSTEMS: dict[str, dict] = {
              'source': ('file', 'read'), 'target': ('file', 'write'), 'protocol': 'file'},
     'http': {'label': 'HTTP / REST', 'aliases': [r'(?:get|post|put|patch|delete)\s+/[\w{}./-]+'],
              'weak_aliases': [r'rest(?:ful)?\s+(?:api|endpoint|service)', r'web\s*hooks?', r'apis?', r'endpoints?', r'micro-?services?',
-                              r'https?(?:\s+endpoint)?', r'rest'],
+                              r'https?(?:\s+endpoint)?', r'(?<!the\s)(?<!all\s)rest(?!\s+of\b)'],
              'source': ('rest', 'receiver'), 'target': ('http', 'request'), 'protocol': 'rest'},
     'soap': {'label': 'SOAP', 'aliases': [r'soap'], 'source': ('soap', 'service'), 'target': ('soap', 'request_reply'), 'protocol': 'soap'},
     'graphql': {'label': 'GraphQL', 'aliases': [r'graph\s*ql'], 'source': ('basic', 'graphql_invoke'),
@@ -999,7 +999,10 @@ def parse_schedule(text: str):
             return {'cron': cron}
         if unit == 'hour':
             clock = _time(t)
-            cron = f'{clock[1] if clock and re.search(r"past|at\s+:", t) else 0} {"*" if count == 1 else "*/" + str(count)} * * {dow}'
+            # Python 3.11 (used by the installer build) rejects backslashes inside f-string expressions.
+            minute = clock[1] if clock and re.search(r'past|at\s+:', t) else 0
+            step = '*' if count == 1 else f'*/{count}'
+            cron = f'{minute} {step} * * {dow}'
             if hours_range and count == 1:
                 cron = f'0 {hours_range} * * {dow}'
             return {'cron': cron}

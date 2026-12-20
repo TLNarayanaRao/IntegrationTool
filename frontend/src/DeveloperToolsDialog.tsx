@@ -6,6 +6,7 @@ import {
   inferJsonSchema, parseDocument, parseJson, testRegex,
   type Codec, type DocumentFormat, type HashAlgorithm, type JsonDifference, type KeyEncoding, type RegexMatch,
 } from "./developerTools";
+import { toolkitSamples } from "./developerToolSamples";
 import "./developer-tools.css";
 import "./developer-toolkit.css";
 
@@ -48,7 +49,7 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
     cron: "0 9 * * 1-5", cronCount: "5",
     document: "", from: "json", to: "yaml", rootName: "root",
     schemaInput: "", regex: "(?<key>\\w+)=(\\d+)", flags: "g", regexInput: "a=1, b=22",
-    left: "", right: "",
+    left: "", right: "", diffFormat: "json",
   });
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
@@ -64,6 +65,17 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
   };
   const choose = (next: Tab) => { request.current?.abort(); setTab(next); setResult(undefined); setError(""); setCopied(false); setBusy(false); };
   const active = tabs.find(item => item.id === tab)!;
+  const samples = toolkitSamples[tab];
+  const sampleIndex = samples.findIndex(sample => Object.entries(sample.values).every(([key, text]) => value(key) === text));
+  const loadSample = (index: number) => {
+    const sample = samples[index];
+    if (!sample) return;
+    request.current?.abort();
+    setValues(current => ({ ...current, ...sample.values }));
+    setResult(undefined); setError(""); setCopied(false); setBusy(false);
+  };
+  const diffFormat = value("diffFormat") as DocumentFormat;
+  const diffLabel = diffFormat === "xml" ? "XML" : diffFormat === "yaml" ? "YAML" : "JSON";
 
   async function run() {
     setError(""); setResult(undefined); setCopied(false);
@@ -119,7 +131,7 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
           break;
         }
         case "diff": {
-          const compared = diffJson(parseDocument(value("left"), "json"), parseDocument(value("right"), "json"));
+          const compared = diffJson(parseDocument(value("left"), diffFormat), parseDocument(value("right"), diffFormat));
           setResult({ kind: "diff", ...compared });
           break;
         }
@@ -151,6 +163,11 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
     <form onSubmit={event => { event.preventDefault(); if (!disabled) void run(); }}>
       <main role="tabpanel" aria-label={active.label}>
         <fieldset>
+          <Field label="Example" wide><select value={sampleIndex < 0 ? "" : String(sampleIndex)} onChange={event => loadSample(Number(event.target.value))}>
+            <option value="" disabled>Custom input</option>
+            {samples.map((sample, index) => <option key={sample.label} value={index}>{sample.label}</option>)}
+          </select></Field>
+          {sampleIndex >= 0 && <small><b>Expected result</b> {samples[sampleIndex].expected}</small>}
           {tab === "jwt" && <>
             <Field label="JSON Web Token" wide><textarea autoFocus rows={5} spellCheck={false} value={value("jwt")} onChange={set("jwt")} placeholder={sampleJwt}/></Field>
             <small>Decoded locally. The token is never sent anywhere and its signature is not verified.</small>
@@ -160,6 +177,7 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
             <Field label="Encoding"><select value={value("codec")} onChange={set("codec")}>
               <option value="base64">Base64</option><option value="base64url">Base64URL</option><option value="hex">Hex (UTF-8 bytes)</option>
               <option value="url">URL component (%20)</option><option value="url-form">URL form (+ for spaces)</option><option value="html">HTML entities</option>
+              <option value="quoted-printable">Quoted-printable (email)</option>
             </select></Field>
             <Field label="Direction"><select value={value("direction")} onChange={set("direction")}>
               <option value="encode">Encode text</option><option value="decode">Decode to text</option></select></Field>
@@ -176,9 +194,9 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
           {tab === "time" && <>
             <Field label="Epoch seconds, epoch milliseconds or ISO 8601 time"><input autoFocus spellCheck={false} value={value("time")} onChange={set("time")} placeholder="2026-12-09T09:15:00.250-07:00"/></Field>
             <Field label="Epoch unit"><select value={value("unit")} onChange={set("unit")}>
-              <option value="auto">Detect (up to 11 digits = seconds)</option><option value="seconds">Seconds</option><option value="milliseconds">Milliseconds</option></select></Field>
+              <option value="auto">Detect (up to 11 digits = seconds, 14 = yyyyMMddHHmmss)</option><option value="seconds">Seconds</option><option value="milliseconds">Milliseconds</option></select></Field>
             <Field label="Time zones (one per line)" wide><textarea rows={4} spellCheck={false} value={value("zones")} onChange={set("zones")}/></Field>
-            <small>An ISO time without an offset is read as UTC.</small>
+            <small>An ISO time without an offset is read as UTC. Compact SAP-style yyyyMMddHHmmss and ISO basic times such as 20261209T143000+0100 are accepted.</small>
           </>}
           {tab === "cron" && <>
             <Field label="Cron expression (minute hour day-of-month month day-of-week, UTC)"><input autoFocus spellCheck={false} value={value("cron")} onChange={set("cron")}/></Field>
@@ -202,9 +220,10 @@ export default function DeveloperToolsDialog({ onClose, initialInput }: { onClos
             <small>Patterns run in this browser. Python's re module used by Script and mapping functions differs in some syntax.</small>
           </>}
           {tab === "diff" && <>
-            <Field label="Before (JSON)"><textarea autoFocus rows={8} spellCheck={false} value={value("left")} onChange={set("left")}/></Field>
-            <Field label="After (JSON)"><textarea rows={8} spellCheck={false} value={value("right")} onChange={set("right")}/></Field>
-            <small>Arrays are compared by position. Numbers are compared exactly, so 1 and 1.0 are equal.</small>
+            <Field label="Format" wide><select value={diffFormat} onChange={set("diffFormat")}><option value="json">JSON</option><option value="xml">XML</option><option value="yaml">YAML</option></select></Field>
+            <Field label={`Before (${diffLabel})`}><textarea autoFocus rows={8} spellCheck={false} value={value("left")} onChange={set("left")}/></Field>
+            <Field label={`After (${diffLabel})`}><textarea rows={8} spellCheck={false} value={value("right")} onChange={set("right")}/></Field>
+            <small>Arrays are compared by position. JSON and YAML numbers are compared exactly, so 1 and 1.0 are equal. XML is compared after the JSON / XML / YAML conversion, where values are text.</small>
           </>}
         </fieldset>
         {error && <p role="alert">{error}</p>}

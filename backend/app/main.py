@@ -1207,6 +1207,21 @@ async def ai_develop_cancel(job_id: str):
         raise HTTPException(404, 'This autonomous developer run is unknown or has expired.')
     return {'jobId': job.id, 'status': job.status}
 
+
+@app.get('/api/ai/develop/{job_id}/package')
+async def ai_develop_package(job_id: str):
+    """Delivery package of a finished run: mpackage, Python engine export, runbook and test report. Never deploys."""
+    job = developer_jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, 'This autonomous developer run is unknown or has expired.')
+    if job.result is None or job.package_project is None or not job.result.get('proposal'):
+        raise HTTPException(409, 'The run has not delivered a draft yet.')
+    from .ai_autonomy import delivery_package
+    body, info = await asyncio.to_thread(delivery_package, job.package_project, job.result)
+    return StreamingResponse(io.BytesIO(body), media_type='application/zip',
+                             headers={'Content-Disposition': f'attachment; filename="{info["name"]}"',
+                                      'Cache-Control': 'no-store'})
+
 @app.get('/api/projects')
 def projects(response: Response):
     unavailable = []

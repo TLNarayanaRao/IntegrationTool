@@ -39,7 +39,7 @@
  "expect": {"sources": ["kafka"], "destinations": ["http"], "trigger": {"type": "event"}, "rules": [], "routes": [], "retry": null, "onError": [], "ambiguous": false, "enrichment": ["salesforce"]}},
 {"id": "t020", "styles": ["accent", "typo"], "text": "Kindly do the needful to take orders from kafka and put in oracel db.",
  "expect": {"sources": ["kafka"], "destinations": ["jdbc"], "trigger": {"type": "event"}, "rules": [], "routes": [], "retry": null, "onError": [], "ambiguous": false}},
-{"id": "t021", "styles": ["condition", "vendor", "synonyms"], "text": "Listen on the TIBCO EMS queue trades.in. If priority is HIGH send the trade to the Kafka topic trades.urgent, otherwise send it to the JMS queue TRADES.NORMAL.",
+{"id": "t021", "styles": ["condition", "vendor", "synonyms"], "text": "Listen on the EMS queue trades.in. If priority is HIGH send the trade to the Kafka topic trades.urgent, otherwise send it to the JMS queue TRADES.NORMAL.",
  "expect": {"sources": ["ems"], "destinations": ["kafka", "jms"], "trigger": {"type": "event"}, "rules": [], "routes": [{"field": "priority", "op": "=", "value": "HIGH", "destination": "kafka"}], "retry": null, "onError": [], "ambiguous": false}},
 {"id": "t022", "styles": ["schedule", "vendor"], "text": "Weekdays at 9am, export the open tickets from Zendesk to an Excel workbook.",
  "expect": {"sources": ["zendesk"], "destinations": ["excel"], "trigger": {"type": "schedule", "cron": "0 9 * * 1-5"}, "rules": [], "routes": [], "retry": null, "onError": [], "ambiguous": false, "formats": ["excel"]}},

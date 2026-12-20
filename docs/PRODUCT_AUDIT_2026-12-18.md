@@ -714,6 +714,104 @@ Alert evaluation now loads inventories once per pass instead of once per rule.
 
 **Not yet supported:** Kubernetes deployments and the standalone Linux agent do not run commands or intake controls; the console labels them as unsupported.
 
+## Samples, Developer Toolkit, DataCompose round 3 and autonomous AI Build (19 December 2026)
+
+### Installer build fix
+- **Python 3.11 error:** the installer compiles the backend with Python 3.11, and `ai_language.py` used a backslash inside an f-string expression. Python 3.12+ allows that; 3.11 doesn't, so the build stopped.
+  - Fixed.
+  - All backend, Administrator and scripts Python now compiles under the build's Python 3.11.9 (442 files).
+  - No standard-library APIs newer than 3.11 are used.
+
+### Sample projects for the new activities
+Five samples cover all 23 recent activities. Each opens on an offline task:
+- Secure Partner API
+- Signed Document Exchange
+- Email Order Intake
+- Directory Sync with Cache
+- High-Volume Integration Patterns
+
+Tasks that need a mail, LDAP or GraphQL server are separate and use `*.example.com` placeholders. Demo secrets are not-for-production properties.
+
+`test_new_activity_samples.py` (18 tests) runs every sample, including against local fake servers and through the exported engine.
+
+### Developer Toolkit samples
+All nine tools now have 2–4 samples each (29 in total), chosen from an Example list in the dialog. Each sample's result is checked by a test.
+
+Bugs fixed along the way:
+- namespaced XML would not convert back to XML;
+- YAML keys containing a colon did not parse;
+- SAP `yyyyMMddHHmmss` timestamps were read as the year 2612.
+
+Added:
+- a quoted-printable encoder;
+- a JSON/XML/YAML format choice in the payload diff.
+
+### DataCompose round 3
+**Functions:**
+- **Exact large numbers:** `clamp` and `average` now give exact results for large integers.
+- **Extra operands:** `add` and `multiply` use every operand; `subtract` and `divide` reject extra operands.
+- **inf and NaN:** these are now rejected.
+- **XML-shaped values:**
+  - numeric text compares numerically;
+  - `count`, `first` and `last` work on an element that occurs once;
+  - `first("Ada")` returns the whole text.
+- **Text functions:** they treat null and booleans like `concat` does.
+- **substring:** follows XPath positions.
+- **Dates:** `parseDate` moves times inside a daylight-saving gap forward.
+- **Deep JSON:** deeply nested `jsonParse` input fails cleanly.
+
+**Input mappings:** function arguments that cross arrays now get the same sequence DataCompose uses, and missing fields are null.
+
+**Performance:**
+- Literals are parsed once instead of once per record.
+- Lookup tables are built once per job.
+- Speed-ups: −21% on 10k nested orders and −36% on 500-field mappings.
+- The Studio editor validates 8,000-field schemas in 45 ms (was 3.8 s).
+
+The behaviour changes are documented in `docs/TRANSFORMATION_CAPABILITIES.md`.
+
+A seeded differential test compares Map & Test, the engine, Run and Input mappings over 40 random mappings, plus Debug and the exported engine on 3 of them.
+
+**Note:** the 30 s default execution limit is too short for about 100k records.
+
+### Autonomous AI Build
+Completion with no human input, offline and with no OpenAI key:
+
+| Requirement set | Before | After |
+|---|---|---|
+| Tuning set (22) | 45% | 100% |
+| Held-out set (8) | 38% | 100% |
+
+Every generated test passes.
+
+New features:
+- **Assumption ledger:** safe documented defaults instead of blocking questions, with "Rebuild with my answers".
+- **Build recovery:** a repair pattern library with a regression guard.
+- **Production hardening by default,** with each step switchable:
+  - retries only on transient faults;
+  - transaction logging without payloads;
+  - secrets as password properties.
+- **Generated edge-case tests.**
+- **A quality score** with a "ready to deploy" gate.
+- **A delivery package** (`GET /api/ai/develop/{job}/package`). It never deploys and never contains credential values.
+
+### Run vs Debug vs export
+- **`cause` text:** Run published a connector's raw exception object as the Catch `cause`. It now publishes the text, like Debug and the export. Test: `FaultCauseText`.
+- **Comparison matrix and the new samples:**
+  - values that change on every run by design (AES-GCM nonces, JWT clock claims, rate-limit tokens, `.xlsx` timestamps) are ignored for those samples only;
+  - sample tasks that need a real server are not run there; `test_new_activity_samples` runs them against fakes.
+
+### Verification
+- Administrator: 198 tests pass.
+- Administrator console: 39/39.
+- Scripts: 26 pass.
+- Frontend: 424/424.
+- Control Plane desktop: 8/8.
+- Type check and lint (0 errors) pass.
+- The production build passes, including its docs check.
+- The product naming check passes.
+- Python 3.11 compiles everything.
+
 ## Automated checks (original baseline, 18 December)
 
 | Suite | Result |

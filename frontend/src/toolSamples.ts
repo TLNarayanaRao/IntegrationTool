@@ -32,7 +32,7 @@ export const toolSamples: readonly ToolSample[] = [
     files: [{ name: "order-left.txt", text: "Order 1001\npending\n" }, { name: "order-right.txt", text: "Order 1001\naccepted\n" }] },
   { tool: "csv", name: "CSV Preview", steps: "Paste the input, choose Comma, and preview the records.",
     input: 'id,note\n1001,"red, blue"', expected: "Two records with two columns each. The comma inside the quoted value stays in one field." },
-  { tool: "toolkit", name: "Developer Toolkit", steps: "Paste the token on the JWT tab and decode it. The other tabs cover encodings, hashes, timestamps, cron, document conversion, JSON Schema, regex and payload diff.",
+  { tool: "toolkit", name: "Developer Toolkit", steps: "Paste the token on the JWT tab and decode it. Every tab has an Example list with integration samples: JWTs, Base64, URL, hex and quoted-printable payloads, webhook signatures and checksums, Kafka and SAP timestamps, cron schedules, JSON / XML / YAML documents, JSON Schema, regex patterns and payload diffs.",
     input: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJvcmRlci1zZXJ2aWNlIiwiaWF0IjoxNzk2ODMyOTAwLCJleHAiOjE3OTY4MzY1MDB9.c2lnbmF0dXJl",
     expected: "Algorithm HS256, subject order-service, issued 2026-12-09T16:15:00.000Z and expiring one hour later. The signature is not verified." },
   { tool: "encoding", name: "Encoding Lab", steps: "Convert from UTF-8 text to Base64.",
