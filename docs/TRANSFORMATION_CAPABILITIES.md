@@ -326,6 +326,58 @@ share these rules:
   of values, as in DataCompose; it used to be `""`. A missing field used as a
   function argument is null.
 
+### Integration data rules and record shaping (round 17, December 2026)
+
+Behaviour changes (Map & Test, Input mappings, Run, Debug and the exported engine):
+
+- **One occurrence is a one-item sequence for every sequence and record function.**
+  `join`, `distinctValues`, `sort`, `top`, `flatten`, `subsequence`, `group`/`groupBy`,
+  `filterBy`, `partitionBy`, `sortBy`, `pluck`, `indexBy`, `sumBy`, `orderBy`, `zip`,
+  `minBy`, `maxBy`, `averageBy`, `countBy`, `chunks`, `joinBy`, `partitionRequired`
+  and the JSON record functions treat a single XML element (an object) or a single
+  text as one item, and a missing value as an empty sequence. Before,
+  `join(${Order.Item.Code}, ",")` with one `<Item>` returned `"A,B,C"` for `ABC`,
+  `groupBy` grouped the object's field names, and the record functions failed
+  with "requires an array".
+- **Exact amounts in record functions.** Values that JSON parsing keeps exact
+  (HTTP, Kafka and GraphQL bodies with more digits than a float holds) and NUMERIC
+  database columns are accepted by `sumBy` (exact total), `filterBy`/`partitionBy`/
+  `sortBy` ordering, a loop's **Sort by**, and `aggregateRecords`, `joinRecords`,
+  `deduplicateRecords`, `pivotRecords`, `unpivotRecords`, `reconcileRecords`,
+  `jsonPointer`, `jsonPatch`, `jsonMergePatch`, `jsonDiff` and `redactKeys`. They
+  used to fail with "must be a finite number" or "A JSON value is required".
+- **Boolean text.** XML, CSV and query strings carry booleans as text. A condition
+  `${active} = true` (and `equal`/`notEqual`) now matches the text `true`/`false`
+  (any case) and `1`/`0`, as an XPath 2.0 `xs:boolean` cast does. A quoted literal
+  (`${active} = "true"`) still compares as text.
+- **`renderXml`** writes `true`/`false` and exact decimals, never Python's
+  `True`/`False`.
+- **Large integers.** `add`, `subtract` and `multiply` of an integer beyond 2^53 with
+  a decimal keep every digit (`add(9007199254740993, 0.5)` is
+  `9007199254740993.5`, not `9007199254740994.0`).
+- **Errors name the field.** Run, Debug and the exported engine report the failing
+  target with its loop positions, as Map & Test does:
+  `rows[1].lines[2].qty: Cannot coerce empty text to number. Use default(value, 0)
+  or nullIf(value, "") for blank source values.` The exception class is unchanged,
+  so Catch `cause` matching still works. A blank or non-numeric value for a number
+  or integer target no longer reports Python's "could not convert string to float".
+
+New functions (catalog, help example and **Try it** in the editor; visual mapping
+execution only, so a generated XSLT binding names them as unsupported):
+
+| Function | Use |
+|---|---|
+| `nestRecords(records, keys, childName, childFields?)` | Flat rows (CSV lines, SQL join results) to one header per key with a child array: `nestRecords(${rows}, ["orderId", "customer"], "lines")`. Groups and children keep input order; keys match by value; a missing key groups with null. |
+| `flattenObject(value, separator?, arrays?)` | Nested object to one level of path keys (`customer.name`, `lines[1].sku`) for CSV columns or flat APIs. An array of objects flattens each record. `arrays` is `"index"` (default) or `"keep"`. Two fields that flatten to one key are an error. |
+| `unflattenObject(value, separator?)` | The inverse: path keys to nested objects; one-based `[n]` positions build arrays and positions not given are null. Conflicting keys are an error. |
+| `validateRecords(records, rules, maxErrors?)` | Validate Document rules (`required`, `pattern`, `range`, `allowed`, `compare`) per record. Returns `accepted`, `rejected` (`position`, every `errors` entry with `path`, `rule`, `message`, and the `record`) and `errorCount`. Rules can come from a property as JSON text. |
+
+Measured on 100,000 six-field rows (Windows laptop, one core): `nestRecords` 0.46 s,
+`flattenObject` 0.35 s, `unflattenObject` 1.42 s, `validateRecords` with 3 rules
+0.85 s, `sumBy` over exact amounts 0.08 s. All are linear and bounded to 1,000,000
+records. Validate Document rule paths and patterns are now parsed once per rule
+text instead of once per record.
+
 ## Durable message activities
 
 Use an explicit **Message namespace** for each integration and the same

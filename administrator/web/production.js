@@ -58,7 +58,7 @@ async function prodDownload(url,fallbackName){
 function renderProduction(){
   if(!prodTabs().some(([id])=>id===prod.tab))prod.tab='overview';
   setStats([]);noAction();
-  q('#content').innerHTML=`<div class="prod-tabs" role="tablist" aria-label="Production runtime">${prodTabs().map(([id,label])=>`<button type="button" role="tab" aria-selected="${id===prod.tab}" class="${id===prod.tab?'active':''}" data-prod="tab" data-id="${esc(id)}">${esc(label)}</button>`).join('')}</div><div id="prodPanel"><div class="empty">Loading…</div></div>`;
+  q('#content').innerHTML=`<div class="prod-tabs" role="tablist" aria-label="Rollouts and alerting">${prodTabs().map(([id,label])=>`<button type="button" role="tab" aria-selected="${id===prod.tab}" class="${id===prod.tab?'active':''}" data-prod="tab" data-id="${esc(id)}">${esc(label)}</button>`).join('')}</div><div id="prodPanel"><div class="empty">Loading…</div></div>`;
   prodLoad();
 }
 async function prodLoad(){
@@ -322,6 +322,6 @@ document.addEventListener('submit',event=>{
 // Live tabs refresh while visible; never while a dialog is open.
 prod.timer=setInterval(()=>{if(state.view==='production'&&['overview','rollouts','promotions','alerts','drift'].includes(prod.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))prodLoad()},10000);
 
-pageMeta.production=['PRODUCTION','Production runtime','Staged rollouts, promotions, alerting, SLOs, tracking, maintenance and recovery for integration flows.'];
+pageMeta.production=['RUN & DELIVER','Rollouts & alerting','Staged rollouts, promotions, alerting, SLOs, tracking, maintenance and recovery for integration flows.'];
 const previousProductionRender=render;
 render=function(){return state.view==='production'?renderProduction():previousProductionRender()};

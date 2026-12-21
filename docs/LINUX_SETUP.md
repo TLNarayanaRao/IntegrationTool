@@ -551,7 +551,7 @@ output reported by the agent.
 
 ### Runtime operations: failed jobs, intake, schedules, runbooks and capacity
 
-Open **Production → Runtime operations**. It works for deployments that run a
+Open **Run & deliver → Runtime operations**. It works for deployments that run a
 Python archive (`application/main.py`) on the Control Plane host or on a Python
 Data Plane agent. Delivery teams see and act on their own deployments only;
 Application Viewers can only read. Every action requires a reason, and the
@@ -682,7 +682,7 @@ of state backups.
 
 ### Change control: approvals, freeze calendar, release history and rollback
 
-Open **Production → Change control**. Delivery teams see and change their own
+Open **Run & deliver → Change control**. Delivery teams see and change their own
 deployments only; Application Viewers can only read.
 
 - **Change requests.** **New change** bundles one action on one or more
@@ -855,7 +855,7 @@ API: `GET /api/api-management/catalog`, `/catalog/{id}`, `/catalog/{id}/openapi`
 
 ## Delivery: CI/CD releases, delivery metrics, runtime residue and package retention
 
-**PRODUCTION → Delivery** has five tabs. Delivery teams see their own releases, metrics,
+**Run & deliver → Delivery** has five tabs. Delivery teams see their own releases, metrics,
 findings and packages. Viewers can only read.
 
 ### Releases (CI/CD release API)
@@ -867,7 +867,7 @@ environment:
 
 | Mode | When | What happens |
 |---|---|---|
-| `promotion` | The environment is a stage of the promotion pipeline (**Production runtime → Promotions**). | A promotion request is created with the stage's approvals and checks (for example "this version runs HEALTHY in the previous stage"). After the approvals, the release executes it automatically: a staged rollout with health gates and automatic rollback. It waits while a change freeze is active. |
+| `promotion` | The environment is a stage of the promotion pipeline (**Rollouts & alerting → Promotions**). | A promotion request is created with the stage's approvals and checks (for example "this version runs HEALTHY in the previous stage"). After the approvals, the release executes it automatically: a staged rollout with health gates and automatic rollback. It waits while a change freeze is active. |
 | `rollout` | No pipeline stage covers the environment and the application runs there. | The RUNNING deployments of the application are upgraded with a staged rollout (`strategy`, `bakeSeconds`, `healthTimeoutSeconds`, `autoRollback`, `gates`). |
 | `create` | The application is not deployed in the environment yet and the request has `create`. | The deployment is created on `create.dataPlaneId`/`namespace` with `create.secrets`, started, and the release succeeds when it reports HEALTHY. Into a stage that needs approvals, only the Technology Team can do this first deployment. |
 | `noop` | Every running deployment already runs the version. | Succeeds at once. |
@@ -881,7 +881,7 @@ so retried CI steps are safe. Release records never contain secrets.
 
 Recommended setup for DEV → QA → PRE → PROD:
 
-1. **Production runtime → Promotions → Pipeline**: stages `dev` (0 approvals), `qa`
+1. **Rollouts & alerting → Promotions → Pipeline**: stages `dev` (0 approvals), `qa`
    (0–1), `pre` (1) and `prod` (2, canary with approval between waves), each bound to the
    package environment of the same name.
 2. Deploy the application once per environment (Applications, or a `create` release by the
@@ -942,7 +942,7 @@ are now kept (in memory) and listed after `MINA_ADMIN_RESIDUE_GRACE_SECONDS` (12
 | `stop-unconfirmed` | A remote stop was requested 5+ minutes ago and the machine has not confirmed it (often OFFLINE). | **Force stop** (applied when the agent returns). |
 | `stale-instance-records` (info) | A stopped deployment still lists RUNNING worker records with no live process. | **Clear records**. |
 
-Create an alert rule with the metric `runtime-residue` (**Production runtime → Alerts**) to
+Create an alert rule with the metric `runtime-residue` (**Rollouts & alerting → Alerts**) to
 be notified. Actions are audited as `runtime-residue.*`. This complements the agents'
 own clean-up (the Data Plane agents stop workers left by an earlier agent process); it shows
 what that clean-up did not catch.
@@ -985,6 +985,109 @@ API: `POST /api/releases`, `POST /api/releases/plan`, `GET /api/releases?status=
 `GET|PUT /api/delivery/package-retention`, `POST /api/delivery/package-retention/apply`;
 `GET /api/metrics/prometheus`.
 
+## Reliability: health scorecards, change impact, on-call and status pages
+
+**Run & deliver → Reliability** has four tabs. Delivery teams see their own deployments and
+pages; viewers can only read. All scheduled work (scorecard history, on-call escalation,
+status-page uptime) runs on the production runner's tick, so it stops with the Control
+Plane and with `MINA_ADMIN_PRODUCTION_LOOPS=0`; there are no extra threads.
+`POST /api/reliability/tick` (Technology Team) runs it immediately.
+
+### Health scorecards
+
+One score per running (or FAILED) deployment, 100 = nothing to fix, graded A (≥ 90), B
+(≥ 75), C (≥ 60), D (≥ 40) and F. Each finding shows its penalty and where to fix it:
+
+| Area | Penalty |
+|---|---|
+| Runtime | FAILED −40; UNHEALTHY/UNRESPONSIVE −35; STALE −25; DEGRADED −15 |
+| Alerts | per firing incident: critical −20, warning −10, info −3 (max −40) |
+| SLO | BREACHED −20 each (max −30); error budget below 25 % −8 each (max −16) |
+| Failed jobs | open (waiting for replay or closure): 1+ −5, 10+ −10, 100+ −15 |
+| Runtime residue | −10 |
+| Drift | −5 per finding (max −15) |
+| Certificates & secrets | tracked item of the deployment: expired −20, expiring −5 |
+| Endpoints | unreachable −15 each (max −30); TLS problem −5 each (max −10); server certificate < 14 days −5 |
+| Errors | last-hour activity error rate (20+ events) above 5 % −10, above 20 % −20 |
+
+Stopped deployments are not scored. The lowest and the latest score per day are kept for
+`MINA_ADMIN_SCORECARD_HISTORY_DAYS` (30) days, recorded at most hourly.
+
+### Dependency map and change impact
+
+The dependency map lists the external endpoints (databases, brokers, HTTP services, file
+servers) found in the deployed packages' shared resources (scheme, host and port only,
+never credentials), with every deployment that uses them and the last endpoint-check
+status. **Shared endpoints only** shows the ones used by two or more deployments: when such
+an endpoint is down, all of them break.
+
+**Analyse** (or `POST /api/reliability/impact`, read scope for service accounts) answers
+"what is affected?" before you deploy, stop or undeploy a deployment, release a new
+version (`packageId` + `environment`), lose an endpoint (`endpointId`) or take a machine
+down (`dataPlaneId`, Technology Team). It lists the affected deployments, the endpoints
+they share with other applications, the other running deployments on the same machine,
+attached SLOs and their budget, firing alerts, status-page components, API consumers with
+active keys, active freezes and maintenance windows, and who would be paged, with a risk of
+LOW, MEDIUM or HIGH and the reasons. A CI pipeline can call it before
+`POST /api/releases` and stop on `"risk": "HIGH"`. Delivery teams see other teams'
+deployments as counts only, never by name.
+
+### On-call schedules and escalation (Technology Team)
+
+A **schedule** rotates its members through fixed shifts (`shiftHours`, e.g. 168 weekly or
+24 daily) starting at `startsAt`; **overrides** replace the rotation for a time range
+(holidays, swaps). Each member is paged through a notification channel (Production
+runtime → Notification channels: e-mail, Slack, Teams or a webhook such as a paging
+service). Delivery teams see who is on call in their own and in Technology Team
+schedules, and an Application Manager can **Page now** for their team's schedule.
+
+An **escalation policy** matches firing alert incidents by severity, environment, team and
+alert rule (lowest `priority` first). Level *n* pages its targets (the person on call in a
+schedule, or a channel) `afterMinutes` after the incident started firing; levels stop as
+soon as someone acknowledges the incident (**Rollouts & alerting → Alerts → Acknowledge**)
+or it resolves. `repeatLastLevelMinutes` repeats the last level (at most 20 times). Pages
+reach the person's channel even when that channel's event or minimum-severity filter
+would skip alerts, but never a disabled channel. Maintenance windows that suppress alerts
+suppress pages (recorded as suppressed). Escalation is checked every
+`MINA_ADMIN_ONCALL_INTERVAL_SECONDS` (15). **Test routing** is a dry run. Audit actions:
+`oncall.*`.
+
+### Status pages
+
+A status page shows the components of one environment (a component = one or more
+applications by name, application id or package artifact; leave components blank for one
+per application) for business users. Status is derived from the deployments: RUNNING and
+healthy = operational, DEGRADED = degraded, stopped/failed/unhealthy = outage (partial when
+only some of the component's deployments are down), and under maintenance when an active
+maintenance window covers the deployment. **Post notice** announces an incident or
+maintenance (impact minor/major/critical/maintenance raises the affected components) and
+**Add update** records each step until it is resolved or completed. Uptime is sampled every
+`MINA_ADMIN_STATUS_PAGE_SAMPLE_SECONDS` (60) and kept for 90 days. Application Managers
+create pages for their own team's applications; the Technology Team for any.
+
+**Share link** creates a read-only link, `https://<control-plane>/status/<token>` (HTML) and
+`/status/<token>/json`, that opens without a Control Plane credential. It shows the page
+name, environment, component names, status, 90-day uptime and notices only: never
+deployment ids, machines, teams, hosts or error messages. Only a hash of the token is
+stored; the link is shown once. **Rotate link** replaces it and **Revoke link** disables it
+(audited as `status-page.share`/`status-page.unshare`). The responses send
+`Content-Security-Policy: default-src 'none'`, `Referrer-Policy: no-referrer` and
+`X-Robots-Tag: noindex`. To expose only the status links to the internet, forward
+`/status/` alone at the reverse proxy. `MINA_ADMIN_STATUS_PAGES_PUBLIC=0` turns every
+shared link off.
+
+API: `GET /api/reliability/overview`; `GET /api/reliability/scorecards?environment=&teamId=&grade=`,
+`GET /api/reliability/scorecards/{deploymentId}`; `GET /api/reliability/dependencies?environment=&sharedOnly=`,
+`POST /api/reliability/impact`; `GET /api/reliability/oncall`, `POST /api/reliability/oncall/schedules`,
+`PUT|DELETE /api/reliability/oncall/schedules/{id}`, `GET /api/reliability/oncall/schedules/{id}/timeline?days=`,
+`POST /api/reliability/oncall/schedules/{id}/page`, `POST /api/reliability/oncall/policies`,
+`PUT|DELETE /api/reliability/oncall/policies/{id}`, `POST /api/reliability/oncall/route`,
+`GET /api/reliability/oncall/pages?incidentId=`, `POST /api/reliability/oncall/escalate`;
+`GET|POST /api/reliability/status-pages`, `GET|PUT|DELETE /api/reliability/status-pages/{id}`,
+`POST|DELETE /api/reliability/status-pages/{id}/public-link`, `POST /api/reliability/status-pages/{id}/notices`,
+`POST /api/reliability/status-pages/{id}/notices/{noticeId}/updates`; `POST /api/reliability/tick`;
+public `GET /status/{token}`, `GET /status/{token}/json`.
+
 ## REST API summary
 
 - `GET /api/health`, `/api/control-plane/overview`, `/api/monitoring`, `/api/observability`, `/api/audit`
@@ -1016,6 +1119,7 @@ API: `POST /api/releases`, `POST /api/releases/plan`, `GET /api/releases?status=
 - Security & access (`/api/governance`): `GET|POST /service-accounts`, `PUT|DELETE /service-accounts/{id}`, `POST /service-accounts/{id}/{rotate|revoke}`; `GET /credentials`, `POST /credentials/revoke`, `DELETE /lockouts?address=`; `GET /secrets`, `GET /secrets/{deploymentId}/{key}/versions`, `POST /secrets/rotate`, `POST /secrets/{deploymentId}/{key}/rollback`; `GET /quotas`, `PUT /quotas/{teamId}`; `GET /posture`; `GET|PUT /settings`; `GET /config/export`, `POST /config/import` (`{"document": …, "dryRun": true}`)
 - Change control (`/api/change-control`): `GET /overview`; `GET|PUT /policy`; `GET|POST /freeze-calendar`, `PUT|DELETE /freeze-calendar/{id}`, `GET /freeze-calendar/upcoming?days=`, `GET /freeze-calendar/check?deploymentId=&at=`; `POST /plan` (dry run); `GET|POST /requests`, `GET /requests/{id}`, `GET /requests/{id}/plan`, `POST /requests/{id}/{approve|reject|cancel|execute}` (`execute` accepts `{"emergency": true, "emergencyReason": …}` for Technology Team operators); `GET /releases/{deploymentId}`; `GET /diff/revisions/{deploymentId}?from=&to=current`; `GET /diff/packages?from=&to=&teamId=`; `GET /compare/environments?packageId=&environments=`; `GET /compare/deployments?left=&right=`; `GET /conflicts?dataPlaneId=`; `POST /tick` (Technology Team)
 - Delivery: `POST /api/releases`, `POST /api/releases/plan`, `GET /api/releases`, `GET /api/releases/{id}?waitSeconds=`, `POST /api/releases/{id}/cancel`; `GET /api/delivery/overview`, `/api/delivery/metrics`, `/api/delivery/runtime-residue`, `POST /api/delivery/runtime-residue/{deploymentId}/{force-stop|clear|dismiss|restart}`; `GET|PUT /api/delivery/package-retention`, `POST /api/delivery/package-retention/apply`; `GET /api/metrics/prometheus`
+- Reliability (`/api/reliability`): `GET /overview`; `GET /scorecards`, `GET /scorecards/{deploymentId}`; `GET /dependencies`, `POST /impact`; `GET /oncall`, `POST /oncall/schedules`, `PUT|DELETE /oncall/schedules/{id}`, `GET /oncall/schedules/{id}/timeline`, `POST /oncall/schedules/{id}/page`, `POST /oncall/policies`, `PUT|DELETE /oncall/policies/{id}`, `POST /oncall/route`, `GET /oncall/pages`, `POST /oncall/escalate`; `GET|POST /status-pages`, `GET|PUT|DELETE /status-pages/{id}`, `POST|DELETE /status-pages/{id}/public-link`, `POST /status-pages/{id}/notices`, `POST /status-pages/{id}/notices/{noticeId}/updates`; `POST /tick`. Shared status links: `GET /status/{token}` and `/status/{token}/json` (no credential)
 
 ## Security, recovery, and troubleshooting
 

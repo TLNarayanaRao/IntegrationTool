@@ -89,7 +89,7 @@ test('the runtime operations view wraps the previous renderer',()=>{
   const c=context();c.state.view='applications';
   assert.equal(vm.runInContext('render()',c),'base');
   assert.ok(vm.runInContext('pageMeta.runtimeOps[1]',c).includes('Runtime operations'));
-  assert.ok(vm.runInContext('pageMeta.production[1]',c).includes('Production'));
+  assert.ok(vm.runInContext('pageMeta.production[1]',c).includes('Rollouts'));
 });
 
 test('the console is registered in index.html and visible to delivery teams',()=>{

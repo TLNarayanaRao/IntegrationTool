@@ -323,6 +323,6 @@ document.addEventListener('submit',event=>{
 // Overview and the change list refresh while visible; never while a dialog is open.
 setInterval(()=>{if(state.view==='changeControl'&&['overview','changes','calendar','conflicts'].includes(chg.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))chgLoad()},20000);
 
-pageMeta.changeControl=['PRODUCTION','Change control','Approved, ticketed and scheduled deployment changes, freeze calendar, release history and rollback, and environment comparison.'];
+pageMeta.changeControl=['RUN & DELIVER','Change control','Approved, ticketed and scheduled deployment changes, freeze calendar, release history and rollback, and environment comparison.'];
 const previousChangeControlRender=render;
 render=function(){return state.view==='changeControl'?renderChangeControl():previousChangeControlRender()};

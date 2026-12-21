@@ -320,8 +320,8 @@ def classify(method: str, path: str, body: dict[str, Any]) -> tuple[list[str], b
         return ["deploy"], True
     if parts[:1] == ["runtime-ops"]:
         return ["operate"], True
-    if parts == ["releases", "plan"]:
-        return ["read"], False
+    if parts == ["releases", "plan"] or parts == ["reliability", "impact"] or parts == ["reliability", "oncall", "route"]:
+        return ["read"], False  # dry runs: nothing changes
     if parts[:1] == ["releases"]:
         create = body.get("create") if isinstance(body.get("create"), dict) else {}
         return (["deploy", "secrets"] if create.get("secrets") else ["deploy"]), True

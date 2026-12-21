@@ -1,10 +1,10 @@
 {
   "version": "1.0.3",
-  "fingerprint": "017513c9850cf786cdbe5b024a9770b3505afaff1f1368ebec11f4acf205e8c9",
+  "fingerprint": "83ab159da60894227cf12106834274b362d1e51fe55d2d56271e7503a7d34a3f",
   "counts": {
     "activities": 181,
     "groups": 15,
-    "functions": 158,
+    "functions": 162,
     "connections": 16,
     "pages": 216
   },
@@ -296,7 +296,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -483,7 +483,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -629,7 +629,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -810,7 +810,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -960,7 +960,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -1147,7 +1147,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -1297,7 +1297,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -1484,7 +1484,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -1642,7 +1642,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -1841,7 +1841,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -1991,7 +1991,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -2178,7 +2178,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -2328,7 +2328,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -2515,7 +2515,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -2665,7 +2665,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -2852,7 +2852,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -3002,7 +3002,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -3189,7 +3189,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -3339,7 +3339,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -3526,7 +3526,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -3676,7 +3676,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -3863,7 +3863,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -4013,7 +4013,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -4200,7 +4200,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -4350,7 +4350,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -4537,7 +4537,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -4687,7 +4687,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -4874,7 +4874,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -5024,7 +5024,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -5211,7 +5211,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -5361,7 +5361,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -5548,7 +5548,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -5698,7 +5698,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -5885,7 +5885,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -6035,7 +6035,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -6222,7 +6222,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -6372,7 +6372,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -6559,7 +6559,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -6709,7 +6709,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -6896,7 +6896,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -7046,7 +7046,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -7233,7 +7233,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -7383,7 +7383,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -7570,7 +7570,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -7720,7 +7720,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -7907,7 +7907,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -8057,7 +8057,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -8244,7 +8244,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -8394,7 +8394,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -8581,7 +8581,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -8731,7 +8731,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -8918,7 +8918,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -9068,7 +9068,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -9255,7 +9255,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -9405,7 +9405,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -9592,7 +9592,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -9742,7 +9742,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -9929,7 +9929,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -10079,7 +10079,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -10266,7 +10266,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -10420,7 +10420,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -10613,7 +10613,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -10755,7 +10755,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -10930,7 +10930,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -11072,7 +11072,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -11247,7 +11247,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -11389,7 +11389,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -11564,7 +11564,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -11706,7 +11706,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -11881,7 +11881,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -12027,7 +12027,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -12208,7 +12208,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -12354,7 +12354,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -12535,7 +12535,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -12689,7 +12689,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -12882,7 +12882,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -13032,7 +13032,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -13219,7 +13219,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -13369,7 +13369,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -13556,7 +13556,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -13710,7 +13710,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -13903,7 +13903,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -14057,7 +14057,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -14250,7 +14250,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -14400,7 +14400,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -14587,7 +14587,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -14737,7 +14737,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -14924,7 +14924,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -15074,7 +15074,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -15261,7 +15261,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -15411,7 +15411,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -15598,7 +15598,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -15748,7 +15748,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -15935,7 +15935,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -16085,7 +16085,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -16272,7 +16272,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -16422,7 +16422,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -16609,7 +16609,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -16759,7 +16759,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -16946,7 +16946,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -17096,7 +17096,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -17283,7 +17283,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -17433,7 +17433,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -17620,7 +17620,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -17770,7 +17770,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -17957,7 +17957,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -18107,7 +18107,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -18294,7 +18294,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -18440,7 +18440,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -18621,7 +18621,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -18767,7 +18767,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -18948,7 +18948,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -19094,7 +19094,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -19275,7 +19275,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -19425,7 +19425,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -19612,7 +19612,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -19762,7 +19762,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -19949,7 +19949,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -20103,7 +20103,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -20296,7 +20296,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -20450,7 +20450,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -20643,7 +20643,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -20797,7 +20797,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -20990,7 +20990,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -21144,7 +21144,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -21337,7 +21337,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -21499,7 +21499,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -21704,7 +21704,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -21858,7 +21858,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -22051,7 +22051,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -22205,7 +22205,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -22398,7 +22398,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -22552,7 +22552,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -22745,7 +22745,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -22899,7 +22899,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -23092,7 +23092,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -23254,7 +23254,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -23459,7 +23459,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -23613,7 +23613,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -23806,7 +23806,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -23960,7 +23960,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -24153,7 +24153,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -24307,7 +24307,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -24500,7 +24500,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -24646,7 +24646,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -24827,7 +24827,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -24973,7 +24973,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -25154,7 +25154,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -25300,7 +25300,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -25481,7 +25481,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -25627,7 +25627,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -25808,7 +25808,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -25954,7 +25954,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -26135,7 +26135,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -26281,7 +26281,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -26462,7 +26462,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -26608,7 +26608,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -26789,7 +26789,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -26935,7 +26935,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -27116,7 +27116,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -27262,7 +27262,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -27443,7 +27443,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -27589,7 +27589,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -27770,7 +27770,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -27916,7 +27916,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -28097,7 +28097,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -28243,7 +28243,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -28424,7 +28424,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -28570,7 +28570,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -28751,7 +28751,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -28897,7 +28897,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -29078,7 +29078,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -29228,7 +29228,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -29415,7 +29415,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -29565,7 +29565,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -29752,7 +29752,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -29898,7 +29898,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -30079,7 +30079,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -30229,7 +30229,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -30416,7 +30416,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -30558,7 +30558,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -30733,7 +30733,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -30879,7 +30879,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -31060,7 +31060,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -31202,7 +31202,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -31377,7 +31377,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -31519,7 +31519,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -31694,7 +31694,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -31840,7 +31840,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -32021,7 +32021,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -32167,7 +32167,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -32348,7 +32348,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -32490,7 +32490,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -32665,7 +32665,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -32807,7 +32807,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -32982,7 +32982,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -33128,7 +33128,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -33309,7 +33309,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -33455,7 +33455,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -33636,7 +33636,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -33782,7 +33782,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -33963,7 +33963,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -34109,7 +34109,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -34290,7 +34290,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -34436,7 +34436,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -34617,7 +34617,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -34763,7 +34763,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -34944,7 +34944,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -35090,7 +35090,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -35271,7 +35271,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -35409,11 +35409,11 @@
                 ],
                 [
                   "Schema mapping engine",
-                  "backend/app/mapper.py:2264\ndef execute("
+                  "backend/app/mapper.py:2365\ndef execute("
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -35582,13 +35582,13 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 2264,
+          "line": 2365,
           "symbol": "def execute(",
           "role": "Schema mapping engine"
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -35734,7 +35734,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -35915,7 +35915,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -36061,7 +36061,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -36242,7 +36242,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -36388,7 +36388,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -36569,7 +36569,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -36715,7 +36715,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -36896,7 +36896,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -37042,7 +37042,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -37223,7 +37223,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -37369,7 +37369,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -37550,7 +37550,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -37704,7 +37704,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -37897,7 +37897,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -38043,7 +38043,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -38224,7 +38224,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -38370,7 +38370,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -38551,7 +38551,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -38697,7 +38697,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -38878,7 +38878,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -39024,7 +39024,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -39205,7 +39205,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -39351,7 +39351,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -39532,7 +39532,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -39678,7 +39678,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -39859,7 +39859,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -40005,7 +40005,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -40186,7 +40186,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -40332,7 +40332,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -40513,7 +40513,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -40659,7 +40659,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -40840,7 +40840,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -40986,7 +40986,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -41167,7 +41167,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -41313,7 +41313,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -41494,7 +41494,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -41640,7 +41640,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -41821,7 +41821,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -41967,7 +41967,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -42148,7 +42148,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -42294,7 +42294,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -42475,7 +42475,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -42621,7 +42621,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -42802,7 +42802,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -42948,7 +42948,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -43129,7 +43129,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -43275,7 +43275,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -43456,7 +43456,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -43602,7 +43602,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -43783,7 +43783,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -43929,7 +43929,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -44110,7 +44110,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -44256,7 +44256,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -44437,7 +44437,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -44583,7 +44583,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -44764,7 +44764,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -44910,7 +44910,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -45091,7 +45091,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -45237,7 +45237,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -45418,7 +45418,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -45564,7 +45564,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -45745,7 +45745,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -45891,7 +45891,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -46072,7 +46072,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -46218,7 +46218,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -46399,7 +46399,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -46545,7 +46545,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -46726,7 +46726,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -46872,7 +46872,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -47053,7 +47053,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -47199,7 +47199,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -47380,7 +47380,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -47526,7 +47526,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -47707,7 +47707,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -47853,7 +47853,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -48034,7 +48034,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -48180,7 +48180,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -48361,7 +48361,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -48507,7 +48507,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -48688,7 +48688,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -48834,7 +48834,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -49015,7 +49015,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -49161,7 +49161,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -49342,7 +49342,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -49488,7 +49488,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -49669,7 +49669,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -49815,7 +49815,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -49996,7 +49996,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -50142,7 +50142,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -50323,7 +50323,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -50469,7 +50469,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -50650,7 +50650,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -50796,7 +50796,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -50977,7 +50977,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -51123,7 +51123,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -51304,7 +51304,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -51450,7 +51450,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -51631,7 +51631,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -51777,7 +51777,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -51958,7 +51958,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -52104,7 +52104,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -52285,7 +52285,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -52431,7 +52431,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -52612,7 +52612,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -52758,7 +52758,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -52939,7 +52939,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -53085,7 +53085,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -53266,7 +53266,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -53412,7 +53412,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -53593,7 +53593,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -53739,7 +53739,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -53920,7 +53920,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -54066,7 +54066,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -54247,7 +54247,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -54393,7 +54393,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -54574,7 +54574,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -54720,7 +54720,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -54901,7 +54901,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -55047,7 +55047,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -55228,7 +55228,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -55374,7 +55374,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -55555,7 +55555,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -55701,7 +55701,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -55882,7 +55882,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -56028,7 +56028,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -56209,7 +56209,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -56355,7 +56355,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -56536,7 +56536,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -56682,7 +56682,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -56863,7 +56863,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -57009,7 +57009,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -57190,7 +57190,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -57336,7 +57336,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -57517,7 +57517,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -57663,7 +57663,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -57844,7 +57844,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -57990,7 +57990,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -58171,7 +58171,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -58317,7 +58317,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -58498,7 +58498,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -58644,7 +58644,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -58825,7 +58825,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -58971,7 +58971,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -59152,7 +59152,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -59298,7 +59298,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -59479,7 +59479,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -59625,7 +59625,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -59806,7 +59806,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -59952,7 +59952,7 @@
                 ],
                 [
                   "Engine task generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Export capability selection",
@@ -60133,7 +60133,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine task generation"
         },
@@ -60755,7 +60755,7 @@
                 ],
                 [
                   "Transformation mapping",
-                  "backend/app/mapper.py:2264\ndef execute("
+                  "backend/app/mapper.py:2365\ndef execute("
                 ],
                 [
                   "Map & Test endpoint",
@@ -60851,7 +60851,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 2264,
+          "line": 2365,
           "symbol": "def execute(",
           "role": "Transformation mapping"
         },
@@ -61133,7 +61133,7 @@
                 ],
                 [
                   "Builtin implementation dispatch",
-                  "backend/app/mapper.py:842\ndef apply_function("
+                  "backend/app/mapper.py:873\ndef apply_function("
                 ],
                 [
                   "Function expression evaluation",
@@ -61145,7 +61145,7 @@
                 ],
                 [
                   "Export function usage",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Regression suite: mapper_code_general",
@@ -61189,7 +61189,7 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 842,
+          "line": 873,
           "symbol": "def apply_function(",
           "role": "Builtin implementation dispatch"
         },
@@ -61207,7 +61207,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Export function usage"
         },
@@ -61453,7 +61453,7 @@
                 ],
                 [
                   "Engine group generation",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -61557,7 +61557,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Engine group generation"
         },
@@ -61637,7 +61637,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -61707,7 +61707,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -61787,7 +61787,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -61857,7 +61857,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -61937,7 +61937,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62007,7 +62007,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62087,7 +62087,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62157,7 +62157,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62237,7 +62237,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62307,7 +62307,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62387,7 +62387,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62457,7 +62457,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62537,7 +62537,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62607,7 +62607,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62687,7 +62687,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62757,7 +62757,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62837,7 +62837,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -62907,7 +62907,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -62987,7 +62987,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -63057,7 +63057,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -63137,7 +63137,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -63207,7 +63207,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -63287,7 +63287,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -63357,7 +63357,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -63437,7 +63437,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -63507,7 +63507,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -63587,7 +63587,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -63657,7 +63657,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -63737,7 +63737,7 @@
                 ],
                 [
                   "Export group membership and parent links",
-                  "backend/app/raw_python.py:1121\ndef _engine_task_source("
+                  "backend/app/raw_python.py:1129\ndef _engine_task_source("
                 ],
                 [
                   "Regression suite: groups_runtime",
@@ -63807,7 +63807,7 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1121,
+          "line": 1129,
           "symbol": "def _engine_task_source(",
           "role": "Export group membership and parent links"
         },
@@ -63863,11 +63863,11 @@
                 ],
                 [
                   "Engine archive generation",
-                  "backend/app/raw_python.py:1199\ndef engine_python_files("
+                  "backend/app/raw_python.py:1207\ndef engine_python_files("
                 ],
                 [
                   "Engine module pruning",
-                  "backend/app/raw_python.py:865\ndef _engine_module_files("
+                  "backend/app/raw_python.py:871\ndef _engine_module_files("
                 ],
                 [
                   "Application lifecycle",
@@ -63915,13 +63915,13 @@
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1199,
+          "line": 1207,
           "symbol": "def engine_python_files(",
           "role": "Engine archive generation"
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 865,
+          "line": 871,
           "symbol": "def _engine_module_files(",
           "role": "Engine module pruning"
         },
@@ -63991,11 +63991,11 @@
                 ],
                 [
                   "Cooperative cancellation",
-                  "backend/app/mapper.py:63\nasync def execute_async("
+                  "backend/app/mapper.py:90\nasync def execute_async("
                 ],
                 [
                   "Portable test and JSONL tooling",
-                  "backend/app/raw_python.py:1010\ndef _transformation_tools("
+                  "backend/app/raw_python.py:1018\ndef _transformation_tools("
                 ],
                 [
                   "End-to-end capability regressions",
@@ -64047,13 +64047,13 @@
         },
         {
           "file": "backend/app/mapper.py",
-          "line": 63,
+          "line": 90,
           "symbol": "async def execute_async(",
           "role": "Cooperative cancellation"
         },
         {
           "file": "backend/app/raw_python.py",
-          "line": 1010,
+          "line": 1018,
           "symbol": "def _transformation_tools(",
           "role": "Portable test and JSONL tooling"
         },
@@ -64896,7 +64896,7 @@
               "rows": [
                 [
                   "Implementation/aliases",
-                  "backend/app/mapper.py:842\ndef apply_function("
+                  "backend/app/mapper.py:873\ndef apply_function("
                 ],
                 [
                   "Expression call parsing",
@@ -64961,296 +64961,312 @@
                   "frontend/src/mapper-functions.ts:22\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: aggregateRecords"
                 ],
                 [
+                  "nestRecords\nnestRecords(records, keys, childName, childFields?)",
+                  "frontend/src/mapper-functions.ts:23\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: nestRecords"
+                ],
+                [
+                  "validateRecords\nvalidateRecords(records, rules, maxErrors?)",
+                  "frontend/src/mapper-functions.ts:24\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: validateRecords"
+                ],
+                [
+                  "flattenObject\nflattenObject(value, separator?, arrays?)",
+                  "frontend/src/mapper-functions.ts:25\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flattenObject"
+                ],
+                [
+                  "unflattenObject\nunflattenObject(value, separator?)",
+                  "frontend/src/mapper-functions.ts:26\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: unflattenObject"
+                ],
+                [
                   "jsonPointer\njsonPointer(document, pointer, default?)",
-                  "frontend/src/mapper-functions.ts:23\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonPointer"
+                  "frontend/src/mapper-functions.ts:27\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonPointer"
                 ],
                 [
                   "jsonPatch\njsonPatch(document, operations)",
-                  "frontend/src/mapper-functions.ts:24\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonPatch"
+                  "frontend/src/mapper-functions.ts:28\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonPatch"
                 ],
                 [
                   "jsonMergePatch\njsonMergePatch(document, patch)",
-                  "frontend/src/mapper-functions.ts:25\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonMergePatch"
+                  "frontend/src/mapper-functions.ts:29\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonMergePatch"
                 ],
                 [
                   "jsonDiff\njsonDiff(before, after)",
-                  "frontend/src/mapper-functions.ts:26\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonDiff"
+                  "frontend/src/mapper-functions.ts:30\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonDiff"
                 ],
                 [
                   "joinRecords\njoinRecords(left, right, leftKeys, rightKeys, mode?)",
-                  "frontend/src/mapper-functions.ts:27\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinRecords"
+                  "frontend/src/mapper-functions.ts:31\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinRecords"
                 ],
                 [
                   "deduplicateRecords\ndeduplicateRecords(records, keys, keep?)",
-                  "frontend/src/mapper-functions.ts:28\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deduplicateRecords"
+                  "frontend/src/mapper-functions.ts:32\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deduplicateRecords"
                 ],
                 [
                   "redactKeys\nredactKeys(document, fieldNames, replacement?)",
-                  "frontend/src/mapper-functions.ts:29\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: redactKeys"
+                  "frontend/src/mapper-functions.ts:33\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: redactKeys"
                 ],
                 [
                   "maskText\nmaskText(text, visibleSuffix?, marker?)",
-                  "frontend/src/mapper-functions.ts:30\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: maskText"
+                  "frontend/src/mapper-functions.ts:34\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: maskText"
                 ],
                 [
                   "concat\nconcat(value, …values)",
-                  "frontend/src/mapper-functions.ts:31\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: concat"
+                  "frontend/src/mapper-functions.ts:35\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: concat"
                 ],
                 [
                   "trim\ntrim(value)",
-                  "frontend/src/mapper-functions.ts:32\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: trim"
+                  "frontend/src/mapper-functions.ts:36\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: trim"
                 ],
                 [
                   "normalizeSpace\nnormalizeSpace(value)",
-                  "frontend/src/mapper-functions.ts:33\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: normalizeSpace"
+                  "frontend/src/mapper-functions.ts:37\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: normalizeSpace"
                 ],
                 [
                   "upperCase\nupperCase(value)",
-                  "frontend/src/mapper-functions.ts:34\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: upperCase"
+                  "frontend/src/mapper-functions.ts:38\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: upperCase"
                 ],
                 [
                   "lowerCase\nlowerCase(value)",
-                  "frontend/src/mapper-functions.ts:35\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lowerCase"
+                  "frontend/src/mapper-functions.ts:39\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lowerCase"
                 ],
                 [
                   "capitalize\ncapitalize(value)",
-                  "frontend/src/mapper-functions.ts:36\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: capitalize"
+                  "frontend/src/mapper-functions.ts:40\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: capitalize"
                 ],
                 [
                   "stringLength\nstringLength(value)",
-                  "frontend/src/mapper-functions.ts:37\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: stringLength"
+                  "frontend/src/mapper-functions.ts:41\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: stringLength"
                 ],
                 [
                   "substring\nsubstring(value, start, length?)",
-                  "frontend/src/mapper-functions.ts:38\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: substring"
+                  "frontend/src/mapper-functions.ts:42\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: substring"
                 ],
                 [
                   "substringBefore\nsubstringBefore(value, token)",
-                  "frontend/src/mapper-functions.ts:39\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: substringBefore"
+                  "frontend/src/mapper-functions.ts:43\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: substringBefore"
                 ],
                 [
                   "substringAfter\nsubstringAfter(value, token)",
-                  "frontend/src/mapper-functions.ts:40\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: substringAfter"
+                  "frontend/src/mapper-functions.ts:44\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: substringAfter"
                 ],
                 [
                   "replace\nreplace(value, pattern, replacement)",
-                  "frontend/src/mapper-functions.ts:41\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: replace"
+                  "frontend/src/mapper-functions.ts:45\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: replace"
                 ],
                 [
                   "matches\nmatches(value, pattern)",
-                  "frontend/src/mapper-functions.ts:42\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: matches"
+                  "frontend/src/mapper-functions.ts:46\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: matches"
                 ],
                 [
                   "startsWith\nstartsWith(value, prefix)",
-                  "frontend/src/mapper-functions.ts:43\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: startsWith"
+                  "frontend/src/mapper-functions.ts:47\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: startsWith"
                 ],
                 [
                   "endsWith\nendsWith(value, suffix)",
-                  "frontend/src/mapper-functions.ts:44\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: endsWith"
+                  "frontend/src/mapper-functions.ts:48\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: endsWith"
                 ],
                 [
                   "contains\ncontains(value, token)",
-                  "frontend/src/mapper-functions.ts:45\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: contains"
+                  "frontend/src/mapper-functions.ts:49\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: contains"
                 ],
                 [
                   "compare\ncompare(value, other)",
-                  "frontend/src/mapper-functions.ts:46\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: compare"
+                  "frontend/src/mapper-functions.ts:50\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: compare"
                 ],
                 [
                   "translate\ntranslate(value, from, to)",
-                  "frontend/src/mapper-functions.ts:47\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: translate"
+                  "frontend/src/mapper-functions.ts:51\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: translate"
                 ],
                 [
                   "padLeft\npadLeft(value, width, fill?)",
-                  "frontend/src/mapper-functions.ts:48\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: padLeft"
+                  "frontend/src/mapper-functions.ts:52\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: padLeft"
                 ],
                 [
                   "padRight\npadRight(value, width, fill?)",
-                  "frontend/src/mapper-functions.ts:49\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: padRight"
+                  "frontend/src/mapper-functions.ts:53\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: padRight"
                 ],
                 [
                   "tokenize\ntokenize(value, pattern)",
-                  "frontend/src/mapper-functions.ts:50\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: tokenize"
+                  "frontend/src/mapper-functions.ts:54\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: tokenize"
                 ],
                 [
                   "regexExtract\nregexExtract(value, pattern, group?)",
-                  "frontend/src/mapper-functions.ts:51\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: regexExtract"
+                  "frontend/src/mapper-functions.ts:55\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: regexExtract"
                 ],
                 [
                   "regexExtractAll\nregexExtractAll(value, pattern, group?)",
-                  "frontend/src/mapper-functions.ts:52\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: regexExtractAll"
+                  "frontend/src/mapper-functions.ts:56\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: regexExtractAll"
                 ],
                 [
                   "titleCase\ntitleCase(value)",
-                  "frontend/src/mapper-functions.ts:53\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: titleCase"
+                  "frontend/src/mapper-functions.ts:57\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: titleCase"
                 ],
                 [
                   "camelCase\ncamelCase(value)",
-                  "frontend/src/mapper-functions.ts:54\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: camelCase"
+                  "frontend/src/mapper-functions.ts:58\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: camelCase"
                 ],
                 [
                   "snakeCase\nsnakeCase(value)",
-                  "frontend/src/mapper-functions.ts:55\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: snakeCase"
+                  "frontend/src/mapper-functions.ts:59\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: snakeCase"
                 ],
                 [
                   "kebabCase\nkebabCase(value)",
-                  "frontend/src/mapper-functions.ts:56\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: kebabCase"
+                  "frontend/src/mapper-functions.ts:60\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: kebabCase"
                 ],
                 [
                   "splitTrim\nsplitTrim(value, separator?, keepEmpty?)",
-                  "frontend/src/mapper-functions.ts:57\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: splitTrim"
+                  "frontend/src/mapper-functions.ts:61\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: splitTrim"
                 ],
                 [
                   "stripAccents\nstripAccents(value)",
-                  "frontend/src/mapper-functions.ts:58\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: stripAccents"
+                  "frontend/src/mapper-functions.ts:62\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: stripAccents"
                 ],
                 [
                   "truncate\ntruncate(value, maxLength, suffix?)",
-                  "frontend/src/mapper-functions.ts:59\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: truncate"
+                  "frontend/src/mapper-functions.ts:63\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: truncate"
                 ],
                 [
                   "currentDate\ncurrentDate()",
-                  "frontend/src/mapper-functions.ts:61\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: currentDate"
+                  "frontend/src/mapper-functions.ts:65\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: currentDate"
                 ],
                 [
                   "currentTime\ncurrentTime()",
-                  "frontend/src/mapper-functions.ts:62\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: currentTime"
+                  "frontend/src/mapper-functions.ts:66\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: currentTime"
                 ],
                 [
                   "currentDateTime\ncurrentDateTime()",
-                  "frontend/src/mapper-functions.ts:63\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: currentDateTime"
+                  "frontend/src/mapper-functions.ts:67\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: currentDateTime"
                 ],
                 [
                   "parseDate\nparseDate(value, pattern?, timeZone?)",
-                  "frontend/src/mapper-functions.ts:64\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: parseDate"
+                  "frontend/src/mapper-functions.ts:68\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: parseDate"
                 ],
                 [
                   "formatDate\nformatDate(value, pattern, timeZone?)",
-                  "frontend/src/mapper-functions.ts:65\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: formatDate"
+                  "frontend/src/mapper-functions.ts:69\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: formatDate"
                 ],
                 [
                   "formatDateTime\nformatDateTime(value, pattern, timeZone?)",
-                  "frontend/src/mapper-functions.ts:66\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: formatDateTime"
+                  "frontend/src/mapper-functions.ts:70\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: formatDateTime"
                 ],
                 [
                   "convertTimeZone\nconvertTimeZone(value, timeZone)",
-                  "frontend/src/mapper-functions.ts:67\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: convertTimeZone"
+                  "frontend/src/mapper-functions.ts:71\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: convertTimeZone"
                 ],
                 [
                   "toEpoch\ntoEpoch(value, unit?)",
-                  "frontend/src/mapper-functions.ts:68\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: toEpoch"
+                  "frontend/src/mapper-functions.ts:72\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: toEpoch"
                 ],
                 [
                   "fromEpoch\nfromEpoch(value, unit?)",
-                  "frontend/src/mapper-functions.ts:69\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: fromEpoch"
+                  "frontend/src/mapper-functions.ts:73\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: fromEpoch"
                 ],
                 [
                   "addBusinessDays\naddBusinessDays(value, days, holidays?)",
-                  "frontend/src/mapper-functions.ts:70\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addBusinessDays"
+                  "frontend/src/mapper-functions.ts:74\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addBusinessDays"
                 ],
                 [
                   "businessDaysBetween\nbusinessDaysBetween(from, to, holidays?)",
-                  "frontend/src/mapper-functions.ts:71\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: businessDaysBetween"
+                  "frontend/src/mapper-functions.ts:75\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: businessDaysBetween"
                 ],
                 [
                   "isoWeek\nisoWeek(value)",
-                  "frontend/src/mapper-functions.ts:72\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: isoWeek"
+                  "frontend/src/mapper-functions.ts:76\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: isoWeek"
                 ],
                 [
                   "dayOfWeek\ndayOfWeek(value)",
-                  "frontend/src/mapper-functions.ts:73\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: dayOfWeek"
+                  "frontend/src/mapper-functions.ts:77\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: dayOfWeek"
                 ],
                 [
                   "lastDayOfMonth\nlastDayOfMonth(value)",
-                  "frontend/src/mapper-functions.ts:74\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lastDayOfMonth"
+                  "frontend/src/mapper-functions.ts:78\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lastDayOfMonth"
                 ],
                 [
                   "isDate\nisDate(value, pattern?)",
-                  "frontend/src/mapper-functions.ts:75\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: isDate"
+                  "frontend/src/mapper-functions.ts:79\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: isDate"
                 ],
                 [
                   "addDays\naddDays(value, days)",
-                  "frontend/src/mapper-functions.ts:76\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addDays"
+                  "frontend/src/mapper-functions.ts:80\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addDays"
                 ],
                 [
                   "addMonths\naddMonths(value, months)",
-                  "frontend/src/mapper-functions.ts:77\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addMonths"
+                  "frontend/src/mapper-functions.ts:81\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addMonths"
                 ],
                 [
                   "addHours\naddHours(value, hours)",
-                  "frontend/src/mapper-functions.ts:78\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addHours"
+                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addHours"
                 ],
                 [
                   "addMinutes\naddMinutes(value, minutes)",
-                  "frontend/src/mapper-functions.ts:79\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addMinutes"
+                  "frontend/src/mapper-functions.ts:83\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addMinutes"
                 ],
                 [
                   "addSeconds\naddSeconds(value, seconds)",
-                  "frontend/src/mapper-functions.ts:80\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addSeconds"
+                  "frontend/src/mapper-functions.ts:84\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: addSeconds"
                 ],
                 [
                   "dateDifference\ndateDifference(from, to)",
-                  "frontend/src/mapper-functions.ts:81\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: dateDifference"
+                  "frontend/src/mapper-functions.ts:85\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: dateDifference"
                 ],
                 [
                   "year\nyear(value)",
-                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: year"
+                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: year"
                 ],
                 [
                   "month\nmonth(value)",
-                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: month"
+                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: month"
                 ],
                 [
                   "day\nday(value)",
-                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: day"
+                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: day"
                 ],
                 [
                   "hour\nhour(value)",
-                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hour"
+                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hour"
                 ],
                 [
                   "minute\nminute(value)",
-                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: minute"
+                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: minute"
                 ],
                 [
                   "second\nsecond(value)",
-                  "frontend/src/mapper-functions.ts:82\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: second"
+                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: second"
                 ],
                 [
                   "timezoneFromDateTime\ntimezoneFromDateTime(value)",
-                  "frontend/src/mapper-functions.ts:83\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: timezoneFromDateTime"
+                  "frontend/src/mapper-functions.ts:87\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: timezoneFromDateTime"
                 ],
                 [
                   "equal\nequal(value, other)",
-                  "frontend/src/mapper-functions.ts:85\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: equal"
+                  "frontend/src/mapper-functions.ts:89\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: equal"
                 ],
                 [
                   "notEqual\nnotEqual(value, other)",
-                  "frontend/src/mapper-functions.ts:86\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: notEqual"
+                  "frontend/src/mapper-functions.ts:90\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: notEqual"
                 ],
                 [
                   "greaterThan\ngreaterThan(value, other)",
-                  "frontend/src/mapper-functions.ts:87\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: greaterThan"
+                  "frontend/src/mapper-functions.ts:91\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: greaterThan"
                 ],
                 [
                   "lessThan\nlessThan(value, other)",
-                  "frontend/src/mapper-functions.ts:88\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lessThan"
+                  "frontend/src/mapper-functions.ts:92\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lessThan"
                 ],
                 [
                   "greaterOrEqual\ngreaterOrEqual(value, other)",
-                  "frontend/src/mapper-functions.ts:89\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: greaterOrEqual"
+                  "frontend/src/mapper-functions.ts:93\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: greaterOrEqual"
                 ],
                 [
                   "lessOrEqual\nlessOrEqual(value, other)",
-                  "frontend/src/mapper-functions.ts:90\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lessOrEqual"
+                  "frontend/src/mapper-functions.ts:94\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lessOrEqual"
                 ],
                 [
                   "add\nadd(value, other)",
-                  "frontend/src/mapper-functions.ts:91\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: add"
+                  "frontend/src/mapper-functions.ts:95\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: add"
                 ],
                 [
                   "subtract\nsubtract(value, other)",
-                  "frontend/src/mapper-functions.ts:92\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subtract"
+                  "frontend/src/mapper-functions.ts:96\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subtract"
                 ],
                 [
                   "multiply\nmultiply(value, other)",
@@ -65258,75 +65274,75 @@
                 ],
                 [
                   "divide\ndivide(value, other)",
-                  "frontend/src/mapper-functions.ts:94\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: divide"
+                  "frontend/src/mapper-functions.ts:98\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: divide"
                 ],
                 [
                   "mod\nmod(value, other)",
-                  "frontend/src/mapper-functions.ts:95\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: mod"
+                  "frontend/src/mapper-functions.ts:99\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: mod"
                 ],
                 [
                   "number\nnumber(value)",
-                  "frontend/src/mapper-functions.ts:97\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: number"
+                  "frontend/src/mapper-functions.ts:101\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: number"
                 ],
                 [
                   "integer\ninteger(value)",
-                  "frontend/src/mapper-functions.ts:98\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: integer"
+                  "frontend/src/mapper-functions.ts:102\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: integer"
                 ],
                 [
                   "round\nround(value, precision?)",
-                  "frontend/src/mapper-functions.ts:99\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: round"
+                  "frontend/src/mapper-functions.ts:103\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: round"
                 ],
                 [
                   "roundHalfToEven\nroundHalfToEven(value, precision?)",
-                  "frontend/src/mapper-functions.ts:100\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: roundHalfToEven"
+                  "frontend/src/mapper-functions.ts:104\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: roundHalfToEven"
                 ],
                 [
                   "floor\nfloor(value)",
-                  "frontend/src/mapper-functions.ts:101\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: floor"
+                  "frontend/src/mapper-functions.ts:105\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: floor"
                 ],
                 [
                   "ceiling\nceiling(value)",
-                  "frontend/src/mapper-functions.ts:102\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ceiling"
+                  "frontend/src/mapper-functions.ts:106\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ceiling"
                 ],
                 [
                   "abs\nabs(value)",
-                  "frontend/src/mapper-functions.ts:103\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: abs"
+                  "frontend/src/mapper-functions.ts:107\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: abs"
                 ],
                 [
                   "sqrt\nsqrt(value)",
-                  "frontend/src/mapper-functions.ts:104\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sqrt"
+                  "frontend/src/mapper-functions.ts:108\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sqrt"
                 ],
                 [
                   "power\npower(value, exponent)",
-                  "frontend/src/mapper-functions.ts:105\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: power"
+                  "frontend/src/mapper-functions.ts:109\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: power"
                 ],
                 [
                   "modulo\nmodulo(value, divisor)",
-                  "frontend/src/mapper-functions.ts:106\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: modulo"
+                  "frontend/src/mapper-functions.ts:110\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: modulo"
                 ],
                 [
                   "clamp\nclamp(value, minimum, maximum)",
-                  "frontend/src/mapper-functions.ts:107\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: clamp"
+                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: clamp"
                 ],
                 [
                   "roundDecimal\nroundDecimal(value, scale, mode?)",
-                  "frontend/src/mapper-functions.ts:108\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: roundDecimal"
+                  "frontend/src/mapper-functions.ts:112\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: roundDecimal"
                 ],
                 [
                   "formatNumber\nformatNumber(value, pattern, locale?, mode?)",
-                  "frontend/src/mapper-functions.ts:109\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: formatNumber"
+                  "frontend/src/mapper-functions.ts:113\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: formatNumber"
                 ],
                 [
                   "parseNumber\nparseNumber(value, default?, locale?)",
-                  "frontend/src/mapper-functions.ts:110\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: parseNumber"
+                  "frontend/src/mapper-functions.ts:114\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: parseNumber"
                 ],
                 [
                   "min\nmin(values)",
-                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: min"
+                  "frontend/src/mapper-functions.ts:24\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: min"
                 ],
                 [
                   "max\nmax(values)",
-                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: max"
+                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: max"
                 ],
                 [
                   "sum\nsum(values)",
@@ -65334,223 +65350,223 @@
                 ],
                 [
                   "average\naverage(values)",
-                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: average"
+                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: average"
                 ],
                 [
                   "count\ncount(values)",
-                  "frontend/src/mapper-functions.ts:111\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: count"
+                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: count"
                 ],
                 [
                   "lookup\nlookup(value, table, default?)",
-                  "frontend/src/mapper-functions.ts:113\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookup"
+                  "frontend/src/mapper-functions.ts:117\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookup"
                 ],
                 [
                   "lookupTable\nlookupTable(value, name, default?)",
-                  "frontend/src/mapper-functions.ts:114\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupTable"
+                  "frontend/src/mapper-functions.ts:118\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupTable"
                 ],
                 [
                   "reverseLookup\nreverseLookup(value, name, default?)",
-                  "frontend/src/mapper-functions.ts:115\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverseLookup"
+                  "frontend/src/mapper-functions.ts:119\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverseLookup"
                 ],
                 [
                   "lookupKey\nlookupKey(first, second, ...)",
-                  "frontend/src/mapper-functions.ts:116\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupKey"
+                  "frontend/src/mapper-functions.ts:120\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupKey"
                 ],
                 [
                   "lookupIf\nlookupIf(value, name, condition, default?)",
-                  "frontend/src/mapper-functions.ts:117\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupIf"
+                  "frontend/src/mapper-functions.ts:121\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: lookupIf"
                 ],
                 [
                   "requireLookup\nrequireLookup(value, name)",
-                  "frontend/src/mapper-functions.ts:118\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: requireLookup"
+                  "frontend/src/mapper-functions.ts:122\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: requireLookup"
                 ],
                 [
                   "enrich\nenrich(record, fields)",
-                  "frontend/src/mapper-functions.ts:119\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: enrich"
+                  "frontend/src/mapper-functions.ts:123\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: enrich"
                 ],
                 [
                   "chunks\nchunks(records, size)",
-                  "frontend/src/mapper-functions.ts:120\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: chunks"
+                  "frontend/src/mapper-functions.ts:124\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: chunks"
                 ],
                 [
                   "joinBy\njoinBy(left, right, leftKey, rightKey)",
-                  "frontend/src/mapper-functions.ts:121\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinBy"
+                  "frontend/src/mapper-functions.ts:125\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: joinBy"
                 ],
                 [
                   "indexBy\nindexBy(records, path, duplicates?)",
-                  "frontend/src/mapper-functions.ts:122\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexBy"
+                  "frontend/src/mapper-functions.ts:126\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexBy"
                 ],
                 [
                   "sumBy\nsumBy(records, path)",
-                  "frontend/src/mapper-functions.ts:123\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sumBy"
+                  "frontend/src/mapper-functions.ts:127\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sumBy"
                 ],
                 [
                   "group\ngroup(values, path?)",
-                  "frontend/src/mapper-functions.ts:124\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: group"
+                  "frontend/src/mapper-functions.ts:128\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: group"
                 ],
                 [
                   "top\ntop(values, count?)",
-                  "frontend/src/mapper-functions.ts:125\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: top"
+                  "frontend/src/mapper-functions.ts:129\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: top"
                 ],
                 [
                   "distinctValues\ndistinctValues(values)",
-                  "frontend/src/mapper-functions.ts:126\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: distinctValues"
+                  "frontend/src/mapper-functions.ts:130\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: distinctValues"
                 ],
                 [
                   "sort\nsort(values, descending?)",
-                  "frontend/src/mapper-functions.ts:127\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sort"
+                  "frontend/src/mapper-functions.ts:131\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: sort"
                 ],
                 [
                   "reverse\nreverse(values)",
-                  "frontend/src/mapper-functions.ts:128\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverse"
+                  "frontend/src/mapper-functions.ts:132\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: reverse"
                 ],
                 [
                   "first\nfirst(values)",
-                  "frontend/src/mapper-functions.ts:28\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: first"
+                  "frontend/src/mapper-functions.ts:32\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: first"
                 ],
                 [
                   "last\nlast(values)",
-                  "frontend/src/mapper-functions.ts:130\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: last"
+                  "frontend/src/mapper-functions.ts:134\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: last"
                 ],
                 [
                   "indexOf\nindexOf(values, item)",
-                  "frontend/src/mapper-functions.ts:131\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexOf"
+                  "frontend/src/mapper-functions.ts:135\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: indexOf"
                 ],
                 [
                   "subsequence\nsubsequence(values, start, end?)",
-                  "frontend/src/mapper-functions.ts:132\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subsequence"
+                  "frontend/src/mapper-functions.ts:136\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: subsequence"
                 ],
                 [
                   "flatten\nflatten(values)",
-                  "frontend/src/mapper-functions.ts:133\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flatten"
+                  "frontend/src/mapper-functions.ts:137\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: flatten"
                 ],
                 [
                   "join\njoin(values, separator)",
-                  "frontend/src/mapper-functions.ts:134\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: join"
+                  "frontend/src/mapper-functions.ts:138\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: join"
                 ],
                 [
                   "split\nsplit(value, pattern)",
-                  "frontend/src/mapper-functions.ts:135\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: split"
+                  "frontend/src/mapper-functions.ts:139\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: split"
                 ],
                 [
                   "orderBy\norderBy(records, keys)",
-                  "frontend/src/mapper-functions.ts:136\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: orderBy"
+                  "frontend/src/mapper-functions.ts:140\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: orderBy"
                 ],
                 [
                   "zip\nzip(values, other)",
-                  "frontend/src/mapper-functions.ts:137\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: zip"
+                  "frontend/src/mapper-functions.ts:141\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: zip"
                 ],
                 [
                   "minBy\nminBy(records, path)",
-                  "frontend/src/mapper-functions.ts:138\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: minBy"
+                  "frontend/src/mapper-functions.ts:142\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: minBy"
                 ],
                 [
                   "maxBy\nmaxBy(records, path)",
-                  "frontend/src/mapper-functions.ts:139\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: maxBy"
+                  "frontend/src/mapper-functions.ts:143\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: maxBy"
                 ],
                 [
                   "averageBy\naverageBy(records, path)",
-                  "frontend/src/mapper-functions.ts:140\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: averageBy"
+                  "frontend/src/mapper-functions.ts:144\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: averageBy"
                 ],
                 [
                   "countBy\ncountBy(records, path)",
-                  "frontend/src/mapper-functions.ts:141\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: countBy"
+                  "frontend/src/mapper-functions.ts:145\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: countBy"
                 ],
                 [
                   "deepEqual\ndeepEqual(value, other)",
-                  "frontend/src/mapper-functions.ts:142\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deepEqual"
+                  "frontend/src/mapper-functions.ts:146\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: deepEqual"
                 ],
                 [
                   "string\nstring(value)",
-                  "frontend/src/mapper-functions.ts:144\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: string"
+                  "frontend/src/mapper-functions.ts:148\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: string"
                 ],
                 [
                   "boolean\nboolean(value)",
-                  "frontend/src/mapper-functions.ts:145\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: boolean"
+                  "frontend/src/mapper-functions.ts:149\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: boolean"
                 ],
                 [
                   "jsonParse\njsonParse(value)",
-                  "frontend/src/mapper-functions.ts:146\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonParse"
+                  "frontend/src/mapper-functions.ts:150\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonParse"
                 ],
                 [
                   "jsonRender\njsonRender(value)",
-                  "frontend/src/mapper-functions.ts:147\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonRender"
+                  "frontend/src/mapper-functions.ts:151\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: jsonRender"
                 ],
                 [
                   "render-xml\nrender-xml(value, rootName?, pretty?)",
-                  "frontend/src/mapper-functions.ts:148\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: render-xml"
+                  "frontend/src/mapper-functions.ts:152\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: render-xml"
                 ],
                 [
                   "coalesce\ncoalesce(value, …fallbacks)",
-                  "frontend/src/mapper-functions.ts:150\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: coalesce"
+                  "frontend/src/mapper-functions.ts:154\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: coalesce"
                 ],
                 [
                   "default\ndefault(value, fallback)",
-                  "frontend/src/mapper-functions.ts:151\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: default"
+                  "frontend/src/mapper-functions.ts:155\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: default"
                 ],
                 [
                   "exists\nexists(value)",
-                  "frontend/src/mapper-functions.ts:152\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: exists"
+                  "frontend/src/mapper-functions.ts:156\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: exists"
                 ],
                 [
                   "empty\nempty(value)",
-                  "frontend/src/mapper-functions.ts:153\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: empty"
+                  "frontend/src/mapper-functions.ts:157\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: empty"
                 ],
                 [
                   "not\nnot(value)",
-                  "frontend/src/mapper-functions.ts:154\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: not"
+                  "frontend/src/mapper-functions.ts:158\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: not"
                 ],
                 [
                   "ifThenElse\nifThenElse(condition, trueValue, falseValue)",
-                  "frontend/src/mapper-functions.ts:155\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ifThenElse"
+                  "frontend/src/mapper-functions.ts:159\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: ifThenElse"
                 ],
                 [
                   "uuid\nuuid()",
-                  "frontend/src/mapper-functions.ts:156\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: uuid"
+                  "frontend/src/mapper-functions.ts:160\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: uuid"
                 ],
                 [
                   "switchCase\nswitchCase(value, match, result, …, default?)",
-                  "frontend/src/mapper-functions.ts:157\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: switchCase"
+                  "frontend/src/mapper-functions.ts:161\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: switchCase"
                 ],
                 [
                   "nullIf\nnullIf(value, …sentinels)",
-                  "frontend/src/mapper-functions.ts:158\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: nullIf"
+                  "frontend/src/mapper-functions.ts:162\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: nullIf"
                 ],
                 [
                   "isBlank\nisBlank(value)",
-                  "frontend/src/mapper-functions.ts:159\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: isBlank"
+                  "frontend/src/mapper-functions.ts:163\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: isBlank"
                 ],
                 [
                   "base64Encode\nbase64Encode(value)",
-                  "frontend/src/mapper-functions.ts:161\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Encode"
+                  "frontend/src/mapper-functions.ts:165\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Encode"
                 ],
                 [
                   "base64Decode\nbase64Decode(value)",
-                  "frontend/src/mapper-functions.ts:162\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Decode"
+                  "frontend/src/mapper-functions.ts:166\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: base64Decode"
                 ],
                 [
                   "hexEncode\nhexEncode(value)",
-                  "frontend/src/mapper-functions.ts:163\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexEncode"
+                  "frontend/src/mapper-functions.ts:167\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexEncode"
                 ],
                 [
                   "hexDecode\nhexDecode(value)",
-                  "frontend/src/mapper-functions.ts:164\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexDecode"
+                  "frontend/src/mapper-functions.ts:168\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hexDecode"
                 ],
                 [
                   "urlEncode\nurlEncode(value)",
-                  "frontend/src/mapper-functions.ts:165\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlEncode"
+                  "frontend/src/mapper-functions.ts:169\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlEncode"
                 ],
                 [
                   "urlDecode\nurlDecode(value)",
-                  "frontend/src/mapper-functions.ts:166\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlDecode"
+                  "frontend/src/mapper-functions.ts:170\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: urlDecode"
                 ],
                 [
                   "hash\nhash(value, algorithm?)",
-                  "frontend/src/mapper-functions.ts:167\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hash"
+                  "frontend/src/mapper-functions.ts:171\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hash"
                 ],
                 [
                   "hmac\nhmac(value, key, algorithm?, output?)",
-                  "frontend/src/mapper-functions.ts:168\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hmac"
+                  "frontend/src/mapper-functions.ts:172\nbackend/app/mapper.py :: apply_function\nSearch literal/alias: hmac"
                 ]
               ]
             }

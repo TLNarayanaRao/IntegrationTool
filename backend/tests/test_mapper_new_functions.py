@@ -346,7 +346,8 @@ class ConditionalAndCollectionTests(unittest.TestCase):
         for name, rows, message in (('averageBy', [{'amount': '5'}], 'must be a number'),
                                     ('minBy', [{'amount': 1}, {'amount': 'x'}], 'expected number'),
                                     ('countBy', [{'amount': [1]}], 'must be a scalar'),
-                                    ('maxBy', 'nope', 'expects an array')):
+                                    # One text value is a one-item sequence (a single XML occurrence), not an array of records.
+                                    ('maxBy', 'nope', 'record 1: expected an object')):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
                 apply_function(name, rows, ['amount'])
 

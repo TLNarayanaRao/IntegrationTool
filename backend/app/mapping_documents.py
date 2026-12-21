@@ -9,6 +9,7 @@ from urllib.parse import unquote
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 100000
 MISSING = object()
+NUMBERS = (int, float, Decimal)
 
 
 class MissingPointer(ValueError):
@@ -29,6 +30,10 @@ class Budget:
             if item is None or isinstance(item, (bool, int)): return
             if isinstance(item, float):
                 if not math.isfinite(item): raise ValueError('JSON requires finite numbers')
+                return
+            if isinstance(item, Decimal):
+                # Exact JSON amounts (HTTP bodies, NUMERIC columns) are JSON numbers too.
+                if not item.is_finite(): raise ValueError('JSON requires finite numbers')
                 return
             if not isinstance(item, (dict, list)): raise ValueError('A JSON value is required')
             if id(item) in active: raise ValueError('Cyclic values are not JSON documents')
@@ -56,12 +61,17 @@ def clone(value):
     return value
 
 
+def _number(value):
+    """Lexical decimal value of a JSON number (a float's written form, never its binary expansion)."""
+    return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
 def equal(left, right):
     if isinstance(left, bool) != isinstance(right, bool): return False
-    if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)):
+    if isinstance(left, NUMBERS) and not isinstance(left, bool) and isinstance(right, NUMBERS):
         # Compare JSON numeric values, not a float's hidden binary expansion.
         # Record keys and portable XSLT use the same lexical decimal semantics.
-        return Decimal(str(left)) == Decimal(str(right))
+        return _number(left) == _number(right)
     if isinstance(left, dict) and isinstance(right, dict):
         return left.keys() == right.keys() and all(equal(left[key], right[key]) for key in left)
     if isinstance(left, list) and isinstance(right, list):
@@ -217,7 +227,7 @@ def record_key(row, paths):
         except MissingPointer: return None
         if value is None: return None
         if isinstance(value, bool): values.append(('boolean', value))
-        elif isinstance(value, (int, float)): values.append(('number', Decimal(str(value))))
+        elif isinstance(value, NUMBERS): values.append(('number', _number(value)))
         elif isinstance(value, str): values.append(('string', value))
         else: raise ValueError('Record join/deduplication keys must be JSON scalars')
     return tuple(values)
@@ -372,20 +382,24 @@ def aggregate_records(records, keys, metrics):
                     except MissingPointer: continue
                     if value is not None: selected.append(value)
             if op == 'count': values[name] = len(rows) if path is None else len(selected); continue
-            if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in selected):
+            if any(isinstance(v, bool) or not isinstance(v, NUMBERS) for v in selected):
                 raise ValueError('Numeric aggregate requires numbers; convert text explicitly')
             if not selected: values[name] = 0 if op == 'sum' else None; continue
             # Enough precision for finite IEEE values and bounded integer inputs;
             # return ordinary JSON numbers, not a monetary/decimal string type.
             with localcontext() as ctx:
                 ctx.prec = 2048
-                numbers = [Decimal(str(value)) for value in selected]
+                numbers = [_number(value) for value in selected]
                 if op in ('sum', 'average') and any(len(number.as_tuple().digits) > 1000 for number in numbers):
                     raise ValueError('Aggregate integer exceeds 1000 digits')
                 number = (min if op == 'min' else max)(numbers) if op in ('min', 'max') else sum(numbers, Decimal(0))
-                if op == 'average': number /= len(numbers)
+                if op == 'average':
+                    if any(isinstance(item, Decimal) for item in selected): ctx.prec = 34
+                    number /= len(numbers)
                 value = int(number) if number == number.to_integral_value() else float(number)
                 if isinstance(value, float) and not math.isfinite(value): raise ValueError('Aggregate exceeds finite JSON number range')
+                if isinstance(value, float) and any(isinstance(item, Decimal) for item in selected) and Decimal(repr(value)) != number:
+                    value = number  # an exact input amount keeps every digit a float would round
                 values[name] = value
         group = {'key': [select(rows[0], path) for path in paths], 'count': len(rows), 'values': values}
         output_bytes += budget.check(group) + 1

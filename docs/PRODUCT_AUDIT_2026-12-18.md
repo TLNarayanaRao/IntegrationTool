@@ -1122,3 +1122,6 @@ Tooling notes (fixed: [README Tests section](../README.md#tests) and `backend/re
 - Removing a used task, connection or schema warns and lists its users; Refresh errors are reported; Escape closes the Package dialog.
 - Open: `POST /api/projects` replaces an existing project without the revision check (the UI does not use it); renames typed in JSON or Plain-text view are add + delete.
 - Verification: backend full suite 2,408 run, 2,407 passed (26 skipped). The one failure was a JMS soak-gate test still watching the old sender-close call; it was updated, and the 60 JMS / resource-release tests pass. The JMS cleanup thread is now woken when the last sender closes, so it ends at once after Stop. Administrator 350, console 74, scripts 61, frontend 507, Control Plane desktop 8, type check, lint (0 errors), docs, production build (index 432,430 B), naming, Python 3.11 (552 files).
+
+### Console naming (21 December 2026)
+- The Control Plane is installed per environment (DEV, QA, PRE, PROD), so the console section formerly labelled "PRODUCTION" is now **RUN & DELIVER**, and its "Production runtime" view is now **Rollouts & alerting**. Earlier sections of this report keep the old names. Internal view ids and API paths (`/api/production/*`) are unchanged.

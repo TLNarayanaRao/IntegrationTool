@@ -168,6 +168,6 @@ document.addEventListener('submit',event=>{
   else if(form?.matches?.('[data-dlv-metrics]')){event.preventDefault();dlv.metrics={days:Number(formValue(form,'days'))||30,environment:formValue(form,'environment')};dlvLoad()}
 });
 
-pageMeta.delivery=['PRODUCTION','Delivery','CI/CD releases, delivery performance, runtime residue after stop or undeploy, and package retention.'];
+pageMeta.delivery=['RUN & DELIVER','Delivery','CI/CD releases, delivery performance, runtime residue after stop or undeploy, and package retention.'];
 const previousDeliveryRender=render;
 render=function(){return state.view==='delivery'?renderDelivery():previousDeliveryRender()};

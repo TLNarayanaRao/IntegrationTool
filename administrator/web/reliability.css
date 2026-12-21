@@ -1,0 +1,31 @@
+/* Reliability console (reliability.js): scorecards, change impact, on-call and status pages.
+   Dialog sizing comes from production.css (prod-dialog: viewport-sized, scrolling body, visible actions);
+   tables, filters, cards and charts reuse delivery.css. */
+.rel-table td small{display:block;margin-top:3px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.rel-table code{font:11px Consolas,monospace;color:#8debf4;overflow-wrap:anywhere}
+.rel-muted{color:var(--muted);font-size:12px}
+.rel-grade{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:24px;border-radius:6px;border:1px solid var(--line);font:700 13px Consolas,monospace;color:#c9dbe7}
+.rel-grade.gA{color:#c5f5d5;border-color:#2c7a4c}.rel-grade.gB{color:#a9d2ff;border-color:#2f5f9a}.rel-grade.gC{color:#ffe7b0;border-color:#a07a22}
+.rel-grade.gD{color:#ffd9b0;border-color:#a85f22}.rel-grade.gF{color:#ffd0d0;border-color:#a53a40}
+.rel-score{position:relative;display:inline-block;width:110px;max-width:100%;height:18px;border:1px solid var(--line);border-radius:5px;overflow:hidden;vertical-align:middle}
+.rel-score i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#1d6c8a,#2fb7c9);opacity:.7}
+.rel-score b{position:relative;display:block;text-align:center;font:700 11px/18px Consolas,monospace;color:#e9f6fb}
+.rel-status,.rel-risk{display:inline-block;padding:2px 7px;border-radius:5px;border:1px solid var(--line);font:700 10px Consolas,monospace;text-transform:uppercase;color:#c9dbe7;white-space:nowrap}
+.rel-status.operational,.rel-risk.low{color:#c5f5d5;border-color:#2c7a4c}.rel-status.maintenance{color:#a9d2ff;border-color:#2f5f9a}
+.rel-status.degraded,.rel-risk.medium{color:#ffe7b0;border-color:#a07a22}.rel-status.partial-outage{color:#ffd9b0;border-color:#a85f22}
+.rel-status.major-outage,.rel-risk.high{color:#ffd0d0;border-color:#a53a40}
+.rel-factors,.rel-plain{margin:0;padding:0 0 0 16px;display:grid;gap:4px;font-size:12px;overflow-wrap:anywhere}
+.rel-factors small{display:block;color:var(--muted);font-size:11px}
+.rel-analyse{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end;margin:0 16px 12px}
+.rel-analyse label{display:flex;flex-direction:column;gap:4px;color:#b5cedd;font-size:12px;min-width:0}
+.rel-impact{margin:0 16px 14px;padding:12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.rel-impact h3{margin:12px 0 6px;font-size:13px}.rel-impact .prod-table-wrap{margin:0}
+.rel-card .rel-now{margin:0 0 8px;font-size:18px;font-weight:700;color:#8debf4;overflow-wrap:anywhere}
+.rel-card .actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.rel-component{padding:10px;border:1px solid var(--line);border-radius:8px;margin:0 0 8px;overflow-wrap:anywhere}
+.rel-component small{display:block;color:var(--muted);font-size:11px;margin-top:4px}
+.rel-row{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+.rel-bars{display:flex;gap:2px;height:22px;margin:8px 0 2px}
+.rel-bars i{flex:1 1 0;min-width:2px;border-radius:2px;background:#2a3d4c}
+.rel-bars i.ok{background:#2c9a5c}.rel-bars i.warn{background:#c79a1c}.rel-bars i.bad{background:#c8363d}
+@media (max-width:640px){.rel-analyse{margin:0 8px 12px}.rel-impact{margin:0 8px 12px}}

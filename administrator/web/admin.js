@@ -341,7 +341,7 @@ async function load() {
     Object.assign(state,{health,session,applications,deployments,observability,inventoryUpdatedAt:new Date()});
     document.body.toggleAttribute('data-delivery-readonly', delivery && !session.roles.includes('Application Manager'));
     const selected = q(`#nav [data-view="${state.view}"]`);
-    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && !['applications','teams','workers','production','runtimeOps','insight','changeControl','governance','apiManagement','delivery'].includes(button.dataset.view);
+    for (const button of document.querySelectorAll('#nav [data-view]')) button.hidden = delivery && !['applications','teams','workers','production','runtimeOps','insight','changeControl','governance','reliability','apiManagement','delivery'].includes(button.dataset.view);
     q('#nav [data-view="teams"]').textContent=delivery?'Your team':'Delivery teams';
     q('#health').textContent = `ONLINE · v${health.version}`;
     q('#health').classList.remove('offline');

@@ -13,6 +13,7 @@ import ipaddress
 import json
 import re
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 
 from .faults import MinaFault
 from .json_exact import dumps_exact, loads_exact
@@ -479,6 +480,18 @@ def _rules(config):
     return rules
 
 
+@lru_cache(maxsize=512)
+def _rule_path(text):
+    """Parsed rule path; DataCompose validateRecords applies the same rules to every record."""
+    return tuple(parse_path(text, VALIDATION_CONFIGURATION))
+
+
+@lru_cache(maxsize=256)
+def _rule_pattern(pattern):
+    import regex
+    return regex.compile(pattern)
+
+
 def _rule_errors(document, rules, limit):
     import regex
     errors = []
@@ -492,7 +505,7 @@ def _rule_errors(document, rules, limit):
         raw_path = rule.get('path')
         if not isinstance(raw_path, str) or not raw_path.strip():
             raise _config_fault(f'Rule {number} needs a path')
-        tokens = parse_path(raw_path, VALIDATION_CONFIGURATION)
+        tokens = _rule_path(raw_path)
         custom = rule.get('message')
         if kind == 'required':
             parents = _unique(resolve_paths(document, tokens[:-1])) if tokens and tokens[-1][0] == 'key' else None
@@ -519,7 +532,7 @@ def _rule_errors(document, rules, limit):
             if not isinstance(pattern, str):
                 raise _config_fault(f'Rule {number} needs a pattern')
             try:
-                compiled = regex.compile(pattern)
+                compiled = _rule_pattern(pattern)
             except regex.error as error:
                 raise _config_fault(f'Rule {number} pattern is invalid: {error}') from None
             for path in matches:
@@ -565,7 +578,7 @@ def _rule_errors(document, rules, limit):
             operator = str(rule.get('operator') or '')
             if operator not in _OPERATORS or not isinstance(rule.get('otherPath'), str):
                 raise _config_fault(f'Rule {number} needs operator (==, !=, <, <=, >, >=) and otherPath')
-            others = _unique(resolve_paths(document, parse_path(rule['otherPath'], VALIDATION_CONFIGURATION)))
+            others = _unique(resolve_paths(document, _rule_path(rule['otherPath'])))
             if not matches or not others:
                 continue
             if len(others) not in (1, len(matches)):

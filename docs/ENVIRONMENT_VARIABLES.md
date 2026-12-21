@@ -99,6 +99,10 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_WORKER_LOG_MAX_MB` | `50` | Size at which a localhost worker log (`<deployment>-<n>.log`) is rotated when the worker starts. One previous log (`.1`) is kept. |
 | `MINA_AGENT_MAX_LOG_MB` | `50` | Linux Data Plane agent: the same rotation for its worker logs (INI key `max_log_mb`). |
 | `MINA_ADMIN_RESIDUE_GRACE_SECONDS` | `120` | **Delivery → Runtime residue**: how long (minimum 10 s) a Data Plane must keep reporting running workers for a STOPPED or UNDEPLOYED deployment (or workers of a previous runtime generation) before it is listed and the `runtime-residue` alert metric counts it. Keeps the normal stop drain out of the list. |
+| `MINA_ADMIN_SCORECARD_HISTORY_DAYS` | `30` | **Reliability → Health scorecards**: days of daily score history (lowest and latest score per deployment) kept. Recorded at most hourly on the production runner's tick. |
+| `MINA_ADMIN_ONCALL_INTERVAL_SECONDS` | `15` | **Reliability → On-call**: how often (minimum 5 s) firing, unacknowledged alert incidents are checked against the escalation policies. Runs on the production runner's tick. |
+| `MINA_ADMIN_STATUS_PAGE_SAMPLE_SECONDS` | `60` | **Reliability → Status pages**: interval (minimum 10 s) at which component status is sampled for the 90-day uptime. |
+| `MINA_ADMIN_STATUS_PAGES_PUBLIC` | `1` | Set to `0` to turn off every shared status link (`/status/<token>`); creating new links is refused. Pages stay available inside the console. |
 
 The Linux service wrapper also recognizes:
 

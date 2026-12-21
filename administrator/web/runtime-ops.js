@@ -304,6 +304,6 @@ document.addEventListener('submit',event=>{
 // Live tabs refresh while visible; never while a dialog is open or a row is selected.
 rops.timer=setInterval(()=>{if(state.view==='runtimeOps'&&['overview','intake','schedules','capacity','commands'].includes(rops.tab)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))ropsLoad()},15000);
 
-pageMeta.runtimeOps=['PRODUCTION','Runtime operations','Failed-job replay, intake and schedule control, runbooks and capacity for running integration flows.'];
+pageMeta.runtimeOps=['RUN & DELIVER','Runtime operations','Failed-job replay, intake and schedule control, runbooks and capacity for running integration flows.'];
 const previousRuntimeOpsRender=render;
 render=function(){return state.view==='runtimeOps'?renderRuntimeOps():previousRuntimeOpsRender()};

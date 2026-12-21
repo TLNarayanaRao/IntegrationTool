@@ -862,6 +862,12 @@ def _has_mapper_xsd_projection(project):
     return False
 
 
+def _uses_record_validation(project: dict) -> bool:
+    """validateRecords anywhere in a mapping, condition or custom function (names ignore case, - and _)."""
+    text = json.dumps(project, ensure_ascii=False, default=str).lower()
+    return 'validaterecords' in re.sub(r'[-_\s]', '', text)
+
+
 def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
     """Link the connector and transitive module closure for packaged tasks."""
     kinds = {activity['type'] for task in project.get('tasks', []) for activity in task.get('activities', [])}
@@ -939,6 +945,8 @@ def _engine_module_files(project: dict, source_root: Path) -> dict[str, bytes]:
                 continue  # Nested/streaming Data helpers are only used by Data activities.
             if module == 'data_formats' and imported == 'avro_activity' and 'avro' not in kinds:
                 continue
+            if module == 'mapping_shapes' and imported == 'data_quality' and not _uses_record_validation(project):
+                continue  # Only the DataCompose validateRecords function needs the Validate Document rules.
             # Only runtime dispatch imports are capability-dependent.
             # Adapter dependencies (e.g. SAP/JDBC -> Java bridge) are mandatory.
             if module != 'runtime' or imported not in optional:

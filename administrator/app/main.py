@@ -4148,6 +4148,10 @@ _api_management.install(app, sys.modules[__name__])
 # retention, runtime residue after stop/undeploy) and /api/metrics/prometheus. See administrator/app/delivery.py.
 from . import delivery as _delivery  # noqa: E402
 _delivery.install(app, sys.modules[__name__])
+# RELIABILITY: /api/reliability/* (health scorecards, dependency map and change impact, on-call schedules and
+# escalation, status pages) and the shared status links /status/<token>. See administrator/app/reliability.py.
+from . import reliability as _reliability  # noqa: E402
+_reliability.install(app, sys.modules[__name__])
 
 
 # LIFECYCLE ROUTE: keep this after every specific POST /api/deployments/{id}/<name> route.
