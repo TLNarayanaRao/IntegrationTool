@@ -15,6 +15,7 @@ except ImportError:  # The remote agent runs on Linux; keep source importable el
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 from administrator.app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
+from administrator.app import api_policy_wire
 from administrator.app.compat import worker_environment
 from administrator.app.deployment_health import check_workers, prepare_worker_heartbeat
 from administrator.app import worker_shutdown
@@ -47,6 +48,7 @@ VERSION = os.environ.get("AGENT_VERSION", dp.get("agent_version", "1.0.0"))
 INSTALL_ROOT = Path(os.environ.get("MINA_INSTALL_ROOT", setup_cfg.get("install_root", str(HERE.parent.parent)))).expanduser()
 ROOT = Path(os.environ.get("MINA_AGENT_ROOT", str(INSTALL_ROOT / "agent" / PLANE)))
 APP_ROOT = ROOT / "applications"; LOG_ROOT = ROOT / "logs"; APP_ROOT.mkdir(parents=True, exist_ok=True); LOG_ROOT.mkdir(parents=True, exist_ok=True)
+API_ROOT = ROOT / "api-management"  # per deployment: api-policy.json (when configured) and api-usage/
 COMMAND = os.environ.get("MINA_RUNTIME_COMMAND", cp.get("runtime_command", ""))
 # Generated Python archives keep their application source isolated below the
 # agent directory.  Native SAP/JMS/JDBC activities still share one platform
@@ -266,6 +268,80 @@ def stop_many(requests):
             (forced if force else graceful).extend(AgentWorkerStop(worker, state.get("grace")) for worker in state["processes"])
     for stuck in worker_shutdown.stop_workers(forced, True) + worker_shutdown.stop_workers(graceful):
         print(f"Runtime worker {stuck.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
+    if requests:
+        record_workers()
+
+# Workers run in their own sessions, so they outlive an agent that is killed
+# (SIGKILL, OOM, host tooling) or crashes. A restarted agent did not know them
+# and started a second set beside them: duplicate consumers, a busy HTTP port
+# and a second SAP Program ID registration. Their pids (with the process start
+# time, so a reused pid is never signalled) are recorded here and stopped when
+# the next agent process starts.
+WORKERS_FILE = ROOT / "workers.json"
+
+def _process_start(pid):
+    """Start time of a running process (clock ticks since boot), or None."""
+    try:
+        stat = Path(f"/proc/{int(pid)}/stat").read_text(encoding="ascii", errors="replace")
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+class RecordedWorker:
+    """A worker started by an earlier agent process (pid and start time)."""
+    def __init__(self, pid, start):
+        self.pid, self.start, self.returncode = int(pid), start, None
+    def poll(self):
+        if self.returncode is None and _process_start(self.pid) != self.start:
+            self.returncode = 0  # exited (or the pid now belongs to another process)
+        return self.returncode
+    def _signal(self, number):
+        if self.poll() is None:
+            try: os.kill(self.pid, number)
+            except OSError: pass
+    def terminate(self):
+        self._signal(signal.SIGTERM)
+    def kill(self):
+        self._signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+
+def record_workers():
+    """Persist the pids of the running workers (see WORKERS_FILE)."""
+    rows = {}
+    for deployment_id, state in workers.items():
+        for process in state.get("processes", []):
+            start = _process_start(getattr(process, "pid", None))
+            if start is not None:
+                rows.setdefault(deployment_id, []).append({"pid": process.pid, "start": start, "grace": state.get("grace")})
+    try:
+        temporary = WORKERS_FILE.with_suffix(".tmp")
+        temporary.write_text(json.dumps(rows), encoding="utf-8")
+        temporary.replace(WORKERS_FILE)
+    except OSError as exc:
+        print(f"Could not record runtime worker pids: {exc}", file=sys.stderr, flush=True)
+
+def stop_recorded_orphans():
+    """Stop workers left running by an earlier agent process; return how many."""
+    try:
+        rows = json.loads(WORKERS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    stops = []
+    for deployment_id, entries in (rows.items() if isinstance(rows, dict) else ()):
+        for entry in entries if isinstance(entries, list) else ():
+            try:
+                orphan = RecordedWorker(entry["pid"], entry["start"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if entry["start"] is not None and orphan.poll() is None and orphan.pid not in tracked_pids():
+                print(f"Stopping orphaned runtime worker {orphan.pid} of {deployment_id} left by an earlier agent", flush=True)
+                stops.append(AgentWorkerStop(orphan, entry.get("grace")))
+    for stuck in worker_shutdown.stop_workers(stops):
+        print(f"Runtime worker {stuck.pid} did not exit after SIGKILL", file=sys.stderr, flush=True)
+    record_workers()
+    return len(stops)
+
+def tracked_pids():
+    return {getattr(process, "pid", None) for state in workers.values() for process in state.get("processes", [])}
 
 def stop(deployment_id, force=False):
     stop_many({deployment_id: force})
@@ -308,6 +384,7 @@ def start(deployment):
     except Exception:
         stop(deployment_id)
         raise
+    record_workers()
 
 def package_update(deployment):
     """Return the package to install, or None when the staged copy is current."""
@@ -372,6 +449,7 @@ def _start_instances(deployment):
             env["MINA_DRIVER_HOME"] = str(DEFAULT_DRIVER_HOME)
         env.update({str(k): str(v) for k, v in (deployment.get("secrets") or {}).items()})
         env.update(prepare_worker_heartbeat(log))
+        env.update(api_policy_wire.worker_variables(API_ROOT / deployment_id))
         workers[deployment_id]["grace"] = worker_shutdown.shutdown_grace(env.get(worker_shutdown.GRACE_VARIABLE))
         # Older exported archives still consume the original launch contract.
         for key in ('DEPLOYMENT_ID', 'INSTANCE_ID', 'ENVIRONMENT', 'ENABLED_STARTERS'):
@@ -501,6 +579,7 @@ def reconcile(deployments):
         stop_many(stopping)  # workers drain in parallel, not one deployment after another
     for deployment in deployments:
         try:
+            api_policy_wire.sync_policy(API_ROOT / deployment["id"], deployment)  # before any worker starts
             state = workers.get(deployment["id"])
             pending = None
             if deployment.get("state") == "RUNNING" and (
@@ -527,6 +606,18 @@ def reconcile(deployments):
             ship_activity_metrics(deployment)
         except (OSError, ValueError, KeyError) as exc:
             print(f"Activity metrics upload failed for {deployment['id']}: {exc}", file=sys.stderr, flush=True)
+        try:
+            ship_api_usage(deployment)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"API usage upload failed for {deployment['id']}: {type(exc).__name__}", file=sys.stderr, flush=True)
+
+def ship_api_usage(deployment):
+    """Upload API usage files written by workers (API management), then remove them."""
+    files = api_policy_wire.pending_usage(API_ROOT / deployment["id"])
+    if files:
+        json_call("POST", f"/api/data-planes/{PLANE}/agent/deployments/{deployment['id']}/api-usage",
+                  {"files": [document for _path, document in files]})
+        api_policy_wire.forget_usage(files)
 
 OPS_SYNC = {"supported": True}
 UNSUPPORTED_COMMAND = ("The standalone Linux data-plane agent does not run runtime commands (replay, run now) or apply intake "
@@ -573,6 +664,7 @@ def main():
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
+    stop_recorded_orphans()  # workers of an agent process that was killed or crashed
     print(f"Remote data-plane agent started: {PLANE}/{NAMESPACE} -> {BASE}; data teams: {', '.join(TEAM_MAPPING.values()) or 'all assigned teams'}", flush=True)
     while True:
         stage = "heartbeat"

@@ -1,0 +1,41 @@
+# QA pipeline environment. Non-secret values only (see dev.yaml for field help).
+name: qa
+profile: qa
+base_profile: ""
+require_profile: false
+fail_on_empty_properties: false
+
+properties: {}
+required_properties: []
+
+apps:
+  sample-secure-partner-api:
+    properties:
+      partner.graphqlUrl: https://partner-api.qa.example.invalid/graphql
+    required_properties: [partner.graphqlUrl]
+
+runtime:
+  MINA_LOG_LEVEL: INFO
+  MINA_LOG_FORMAT: json
+  MINA_SHUTDOWN_GRACE_SECONDS: 30
+
+deploy:
+  target: linux
+  linux:
+    install_root: /opt/mina-apps
+    config_root: /etc/mina-apps
+    service_user: mina
+    keep_releases: 5
+    health_timeout_seconds: 60
+  kubernetes:
+    namespace: mina-qa
+    overlay: qa
+    replicas: 1
+    rollout_timeout: 300s
+    secret_mode: generate
+  control_plane:
+    # release: CI release API (promotion/rollout/create/noop, approvals in the Control Plane)
+    # deploy:  legacy upload + new deployment + start
+    mode: release
+    namespace: default
+    instances: 1

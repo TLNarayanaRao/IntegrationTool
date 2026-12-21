@@ -13,3 +13,6 @@
 .execution-history-path li { padding:6px 0; border-bottom:1px solid var(--line); }
 .execution-history-path li button { margin-top:4px; }
 .execution-history-replay pre { max-height:160px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.execution-history-key-filter { flex:1 1 100%; min-width:0; }
+.execution-history .execution-history-keys { overflow-wrap:anywhere; }
+.execution-history .tracked-field-values { margin:0 0 8px; }

@@ -4,6 +4,8 @@ import math
 import os
 from datetime import datetime, timezone
 
+from .business_key_wire import tracked
+
 
 CHUNK_BYTES = 256 * 1024
 OVERSIZE_BYTES = 2 * 1024 * 1024
@@ -69,7 +71,9 @@ def read_batch(path, instance, cursors):
         if marker < 0 or b'"durationMs"' not in line:
             continue
         try:
-            event = timing(json.loads(line[marker:]))
+            entry = json.loads(line[marker:])
+            # Job lifecycle entries carry tracked fields (business keys), see business_key_wire.
+            event = timing(entry) or tracked(entry)
         except (ValueError, RecursionError):
             continue
         if event:

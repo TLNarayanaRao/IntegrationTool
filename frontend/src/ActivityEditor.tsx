@@ -18,6 +18,8 @@ import { CallTaskRoutingEditor, CatchAIEditor, SchedulerEditor, ScriptTransformS
 import React, { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from "react";
 const TransformMapTestEditor = lazy(() => import("./TransformMapTestEditor"));
 const ActivityDocumentation = lazy(() => import("./ActivityDocumentationTab"));
+import { MappingAssistPanel, MappingAssistTrigger, mappingAssistSources, type AssistChange } from "./MappingAssistSlot";
+import { MappingHistoryButtons, useMappingHistory } from "./mappingHistory";
 import { createPortal } from "react-dom";
 import ViewportMenu from "./ViewportMenu";
 import {
@@ -287,6 +289,7 @@ function MappingContextMenu({ menu, value, close, change, remove, duplicate, add
   }} addChild={(path, expression, custom) => { addChild(path, expression, custom); close(); }}/>;
   return <ViewportMenu className="mapping-context-menu" aria-label="Mapping commands" role="group" x={menu.x} y={menu.y} close={close}>
     <header><DataNodeIcon/><span><b>{menu.label}</b></span></header>
+    {menu.assist && <button className="mapping-menu-assist" onClick={() => { menu.assist(); close(); }}>Mapping assistant (guided)…</button>}
     <button onClick={() => apply({...(value && typeof value === 'object' ? value : {}), $rule:'for-each', operator:'for-each', source:mappingSource(value) || menu.defaultLoopSource || '', select:undefined, constant:undefined})}>For Each…</button>
     <button onClick={() => apply({...(value && typeof value === 'object' ? value : {}), $rule:'for-each-group', operator:'for-each-group', source:mappingSource(value) ?? '', select:undefined, constant:undefined, groupBy:value?.groupBy || ''})}>For Each Group…</button>
     <button disabled={!loop} onClick={() => setTools("sort")}>Sort…</button>
@@ -564,7 +567,7 @@ export function activityContract(n: any): Contract {
           d("maxRecordBytes", "Maximum bytes per record", "integer"), d("restartReader", "Restart from beginning", "boolean")],
         output: [d("records", "Records in this batch", "array"), d("count", "Batch record count", "integer"),
           d("startRecord", "Zero-based first record offset", "integer"), d("endOfFile", "End of file", "boolean"), d("path", "Filename")],
-        errors: [{ type: "FILE_BATCH_READ", description: "Invalid file content, a size limit exceeded, or an input file changed during the read." }],
+        errors: [{ type: "FILE_BATCH_READ", description: "Invalid file content (the message names the failing record and, for delimited files, the line), non-UTF-8 text, a size limit exceeded, or an input file changed during the read." }],
       };
     }
     if (op === "path_parts") return {
@@ -576,7 +579,7 @@ export function activityContract(n: any): Contract {
     };
     const requireChecksum = ["true", "1", "yes", "on"].includes(String(n.config.failOnChecksumMismatch).trim().toLowerCase());
     const configs: Record<string, Field[]> = {
-      read: [...common, { ...f("readAs", "Read as", "select"), options: ["Text", "Binary"] }, f("excludeFileContent", "Exclude file content", "boolean"), f("encoding", "Text encoding"),{...f("compression","Compression","select"),options:["None","GZip"]}],
+      read: [...common, { ...f("readAs", "Read as", "select"), options: ["Text", "Binary"] }, f("excludeFileContent", "Exclude file content", "boolean"), f("encoding", "Text encoding", "text", "Defaults to UTF-8. Text keeps the file's CR/LF line endings; a leading byte-order mark is removed."),{...f("compression","Compression","select"),options:["None","GZip"]}],
       write: [...common, { ...f("writeAs", "Write as", "select"), options: ["Text", "Binary"] }, f("encoding", "Text encoding"), f("append", "Append to existing file", "boolean"), f("overwrite", "Overwrite existing file", "boolean"), f("createDirectories", "Create non-existing directories", "boolean"), f("addLineSeparator", "Add line separator", "boolean"), { ...f("compression", "Compression", "select"), options: ["None", "GZip"] }],
       list: [...common, f("pattern", "File name pattern / wildcard"), f("recursive", "Recursive", "boolean"), { ...f("listType", "List", "select"), options: ["Files and Directories", "Only Files", "Only Directories"] }, { ...f("sortBy", "Sort by", "select"), options: ["Name", "Size", "Last Modified"] }, { ...f("sortOrder", "Sort order", "select"), options: ["Ascending", "Descending"] }],
       delete: [path, f("recursive", "Remove non-empty directory recursively", "boolean"), f("ignoreMissing", "Ignore missing file", "boolean")],
@@ -653,19 +656,11 @@ export function activityContract(n: any): Contract {
           type: "FileChecksumMismatchError",
           description: "The file digest differs from the expected checksum and Fail on checksum mismatch is enabled.",
         }] : []),
-        {
-          type: "FILE_NOT_FOUND",
-          description: "The configured source path does not exist.",
-        },
-        {
-          type: "FILE_IO",
-          description:
-            "The runtime cannot read, write, move, or delete the file.",
-        },
-        {
-          type: "PERMISSION",
-          description: "The runtime lacks filesystem permission.",
-        },
+        { type: "FileNotFoundError", description: "The configured source path or destination folder does not exist." },
+        { type: "FileExistsError", description: "The destination exists and overwrite is disabled." },
+        { type: "PermissionError", description: "The runtime lacks filesystem permission." },
+        { type: "OSError", description: "The runtime cannot read, write, move, or delete the file." },
+        { type: "ValueError", description: "Invalid settings, a size limit exceeded, or text that does not match the selected encoding (the message gives the byte offset)." },
       ],
     };
   }
@@ -1126,7 +1121,9 @@ export function activityContract(n: any): Contract {
              d("byteCount", "Byte count", "integer", false, "Length of the Avro data before base64 encoding.")]),
         d("recordCount", "Record count", "integer", false, "Number of records processed for a container, or one for a raw datum."),
       ],
-      errors: [{ type: parsing ? "AvroParseException" : "AvroRenderException", description: "The Avro bytes, schemas, or mapped values could not be processed." }],
+      errors: [{ type: parsing ? "AvroParseException" : "AvroRenderException", description: parsing
+        ? "The Avro bytes or schemas could not be processed, or a safety limit was exceeded: 64 MiB input, 256 MiB decompressed container data, 100,000 records, or a writer schema with arrays of zero-byte items (null or empty records)."
+        : "The Avro schemas or mapped values could not be processed." }],
     };
   }
   if (n.type === "xml" || n.type === "json" || n.type === "flat") {
@@ -1188,7 +1185,7 @@ export function activityContract(n: any): Contract {
                 { ...f("lineSeparator", "Line separator", "select"), options: ["Auto", "LF", "CRLF", "CR"] },
                 f("header", "First row is header", "boolean"),
                 f("fields", "Field names", "text", "Unique nonempty comma-separated names, supplied automatically by an attached schema. Header columns bind types by matching name; strict mode requires the same field names, allowing a different order."),
-                f("fieldTypes", "Field data types", "text", "Optional comma-separated types such as string, integer, decimal, boolean and json. JSON columns carry nested objects or repeating child arrays without flattening them."),
+                f("fieldTypes", "Field data types", "text", "Optional comma-separated types such as string, integer, decimal, boolean and json. Numbers use plain ASCII digits (no 1_000 or thousands separators); booleans accept true/false, yes/no, y/n or 1/0 and render as true/false. JSON columns carry nested objects or repeating child arrays without flattening them."),
                 f("fieldPaths", "Nested column paths", "textarea", "JSON object mapping column names to JSON Pointers, for example {\"id\":\"/customer/id\",\"items\":\"/lines\"}. Use field type json for repeating children. Without overrides, dotted column names create nested objects."),
                 f("recordLayouts", "Header/detail/trailer layouts", "textarea", "JSON header/detail/trailer role layouts with literal column or fixed-span matches, fields/types, trailerChecks and optional deriveTrailer. Group bytes/details are bounded."),
                 f("wholeFileRules", "Whole-file validation rules", "textarea", "JSON min/max Records/Groups/Details, maxErrors, uniqueKeys and named totals with expected values. Optional rootAttributes supply complete-file XSD root attributes."),
@@ -1253,8 +1250,8 @@ export function activityContract(n: any): Contract {
       // Fault types raised by backend/app/data_formats.py, so Catch can select them.
       errors: [
         parsing
-          ? { type: n.type === "xml" ? "XMLParseException" : n.type === "json" ? "JSONParserException" : "ParseDataException", description: `The ${format} input cannot be parsed.` }
-          : { type: n.type === "xml" ? "XMLRenderException" : n.type === "json" ? "JSONRenderException" : "RenderDataException", description: `The value cannot be rendered as ${format}.` },
+          ? { type: n.type === "xml" ? "XMLParseException" : n.type === "json" ? "JSONParserException" : "ParseDataException", description: n.type === "flat" ? "The data cannot be parsed. The message names the record, line and field, for example: Record 3 (line 4): field 'qty': invalid integer 'x'." : `The ${format} input cannot be parsed.` }
+          : { type: n.type === "xml" ? "XMLRenderException" : n.type === "json" ? "JSONRenderException" : "RenderDataException", description: n.type === "flat" ? "The records cannot be rendered; the message names the record (for example a non-finite number or a line break in a fixed-width field)." : n.type === "xml" ? "The value cannot be rendered as XML, for example an invalid element name or a control character XML 1.0 does not allow." : `The value cannot be rendered as ${format}.` },
         { type: "ValidationException", description: "The data does not conform to the selected schema, or a required schema is missing." },
         ...(n.type === "xml" ? [{ type: "UnsupportedEncodingException", description: "The configured character encoding is not supported." }] : []),
         ...(n.type === "xml" && parsing ? [{ type: "MissingByteCountException", description: "The XML byte count does not match the supplied bytes." }] : []),
@@ -3979,7 +3976,7 @@ function MappingBinding(props: any) {
 }
 
 const MemoizedMappingBinding = React.memo(MappingBindingContent);
-function MappingBindingContent({ expression, sources, extraPaths, onChange, onConstantChange, fieldType = "string", validationType = fieldType, structural = false, fieldLabel = "Value", multiline = false, sourceScope }: any) {
+function MappingBindingContent({ expression, sources, extraPaths, onChange, onConstantChange, fieldType = "string", validationType = fieldType, structural = false, fieldLabel = "Value", multiline = false, sourceScope, onAssist, assistId }: any) {
   const completionPaths = useMemo(()=>mappingCompletionPaths(sources,extraPaths),[sources,extraPaths]);
   const hasValue = expression !== undefined && expression !== null && expression !== "";
   const sourceValue = mappingSource(expression);
@@ -4025,7 +4022,7 @@ function MappingBindingContent({ expression, sources, extraPaths, onChange, onCo
       if (value) change(value);
     };
     return <div className="field-condition-tree compact-condition-tree" onContextMenu={event => event.stopPropagation()} onDragOver={event => {event.preventDefault(); event.stopPropagation();}} onDrop={event => {event.preventDefault(); event.stopPropagation();}}>
-      <div className="field-condition-heading"><button type="button" aria-label={`${conditionsCollapsed ? "Expand" : "Collapse"} field conditions`} aria-expanded={!conditionsCollapsed} onClick={() => setConditionsCollapsed(!conditionsCollapsed)}>{conditionsCollapsed ? "▸" : "▾"}</button><b>{fieldLabel} · {statement === 'if' ? '[If]' : '[Choose]'}</b><button type="button" title="Remove conditions" onClick={() => onChange('')} aria-label="Remove field conditions">×</button></div>
+      <div className="field-condition-heading"><button type="button" aria-label={`${conditionsCollapsed ? "Expand" : "Collapse"} field conditions`} aria-expanded={!conditionsCollapsed} onClick={() => setConditionsCollapsed(!conditionsCollapsed)}>{conditionsCollapsed ? "▸" : "▾"}</button><b>{fieldLabel} · {statement === 'if' ? '[If]' : '[Choose]'}</b>{onAssist && <button type="button" className="condition-assist" title="Edit the conditions in the guided mapping assistant" aria-label={`Edit ${fieldLabel} conditions in the mapping assistant`} onClick={() => onAssist(assistId)}>Edit…</button>}<button type="button" title="Remove conditions" onClick={() => onChange('')} aria-label="Remove field conditions">×</button></div>
       {!conditionsCollapsed && (branches || []).map((branch: any, index: number) => <details open className="field-condition-branch" key={index}>
         <summary><span>{statement === 'if' ? '[If]' : `[When ${index + 1}]`}{statement !== 'if' && <button type="button" className="remove-when-branch" disabled={(branches || []).length <= 1} title={(branches || []).length <= 1 ? 'At least one When condition is required' : `Delete When ${index + 1}`} aria-label={`Delete When ${index + 1}`} onClick={event => {event.preventDefault(); event.stopPropagation(); removeBranch(index);}} onKeyDown={event => event.stopPropagation()}>×</button>}</span><div onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()} onDrop={event => drop(event, condition => updateBranch(index, {condition}))}><MappingExpressionInput multiline label={`When ${index + 1} condition`} value={branch.condition} paths={completionPaths} onChange={(condition: string) => updateBranch(index, {condition})}/></div></summary>
         <div className="condition-value-row" onDrop={event => drop(event, source => updateBranch(index, {source}))}><b>{fieldLabel}</b><MappingBinding multiline extraPaths={extraPaths} sourceScope={sourceScope} fieldLabel={fieldLabel} expression={branch.source ?? ''} fieldType={fieldType} validationType={validationType} sources={sources} onChange={(source: any) => updateBranch(index, {source})}/></div>
@@ -4187,7 +4184,7 @@ function ComplexMappingNotice({ report, rules, onField, onClose }: {
   </section>;
 }
 
-function InputEditor({ node, fields, mappings, set, properties, sources, initialInputFields, runtimeVariables = [], customFunctions, updateCustomFunctions, before, inputTargetRequest, removedInputTargets, resourceIcon, expanded = false }: any) {
+function InputEditor({ node, fields, mappings, set: commitSet, properties, sources, initialInputFields, runtimeVariables = [], customFunctions, updateCustomFunctions, before, inputTargetRequest, removedInputTargets, resourceIcon, expanded = false }: any) {
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
   const requestTree = node.type === "http" || node.type === "http_response" || (node.type === "rest" && node.config?.operation === "invoke");
   const buildRows = (values:DataField[]) => dataTreeRows(values).map(field => ({...field,
@@ -4198,6 +4195,12 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
   const resize = useSourcePaneWidth(expanded ? 350 : undefined), tree = useTreeCollapse(nestedMime), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(firstTarget), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any>({});
   const [repeatingDrop, setRepeatingDrop] = useState<RepeatingDrop | null>(null);
   const [complexDrop, setComplexDrop] = useState<ComplexDropReport | null>(null);
+  const history = useMappingHistory(mappings, commitSet), set = history.set, [assistKey, setAssistKey] = useState<string | null>(null);
+  const openAssist = React.useCallback((key: string) => setAssistKey(key), []);
+  const assistSources = useMemo(() => mappingAssistSources(sources, activityReferenceName, [
+    {prefix: "input", fields: initialInputFields ?? sources.find((entry: ActivitySource) => entry.activity.type === "start")?.inputFields ?? []},
+    ...runtimeVariables.filter((variable: any) => variable.fields?.length).map((variable: any) => ({prefix: "vars." + variable.name, fields: variable.fields})),
+  ]), [sources, initialInputFields, runtimeVariables]);
   const rules = useMemo(() => activityMappingRules(mappings), [mappings]);
   const ruleIndex = useMemo(() => new Map(rules.map(rule => [`${rule.occurrenceId || "primary"}:${rule.target}`,rule])), [rules]);
   const initialInputPaths = useMemo(() => dataTreeRows(initialInputFields ?? []).map(field => `input.${field.path}`), [initialInputFields]);
@@ -4318,7 +4321,7 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
 
   return <><div ref={root} className={`activity-tab mapping-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}>
     <MemoizedDataSourcePane properties={properties} sources={sources} initialInputFields={initialInputFields} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions}/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}/>
-    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
+    <section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Activity input" icon={resourceIcon}/><MappingHistoryButtons history={history}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings</button>}</div>{before}
       {node.type === "xml" && node.config?.operation === "render" && <FormatCdataPicker fields={fields} expression={mappings["formatOptions.cdataElements"]} set={value => setValue("formatOptions.cdataElements", value)}/>}
       {displayRows.length > 0 && <InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
         collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}/>}
@@ -4333,7 +4336,8 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
             ? "Accept response type"
             : node.type === "http_response" && ["contentType","HTTPHeaders.Content-Type"].includes(field.path) ? "Response content type" : "";
         const showMenu = (event: React.MouseEvent) => { event.preventDefault(); setSelected(field.path); setContextMenu({x:event.clientX, y:event.clientY, path:field.path, label:field.label || field.name,
-          occurrenceId:row.occurrenceId,duplicateRoot:row.duplicateRoot,required:field.required, defaultLoopSource:defaultGroupedLoopSource(row, displayRows), ...mappingChildOptions(row,displayRows,true)}); };
+          occurrenceId:row.occurrenceId,duplicateRoot:row.duplicateRoot,required:field.required, defaultLoopSource:defaultGroupedLoopSource(row, displayRows), ...mappingChildOptions(row,displayRows,true),
+          ...(row.kind === "field" ? {assist: () => setAssistKey(row.key)} : {})}); };
         if (row.kind !== "field") return <LoopMappingRow key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} sources={sources}
           focusPaths={mappingFocusPaths(row, focusScopes, runtimeVariables)} onLoopDrop={event => offerDrop(row,event)} onContextMenu={showMenu} duplicate={field.repeating ? () => duplicateRow(field.path,row.occurrenceId) : undefined}
           patch={patch => patchLoop(row,patch)} remove={() => deleteRule(field.path,row.occurrenceId,row.duplicateRoot)}/>;
@@ -4352,10 +4356,22 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
           else if (copy && value === "") deleteRule(field.path,row.occurrenceId);
           else setRowValue(field.path,copy && value ? {$rule:"copy-of",source:value} : value,row.occurrenceId);
         };
-        const binding = <MappingBinding structural={structural} sourceScope={sourceScope(row)} expression={copy || row.occurrenceId && !["if","choose","when-otherwise"].includes(row.rule?.operator) ? mappingSource(rowValue) : rowValue ?? ""}
+        const applyAssist = (next: AssistChange) => {
+          if (next.kind === "clear") deleteRule(field.path,row.occurrenceId,row.duplicateRoot);
+          else if (next.kind === "constant") change(typeof next.value === "string" ? JSON.stringify(next.value) : next.value);
+          else if (next.kind === "rule") setRowValue(field.path,next.value,row.occurrenceId);
+          else if (next.kind === "structure") {
+            const planned = mapComplexSubtree(rows,rules,field.path,next.source,mappingSources,row.occurrenceId);
+            if (planned.report.mapped || planned.report.orderBindings) set(activityMappingsFromRules(planned.rules));
+            setComplexDrop(planned.report); tree.reveal([...row.ancestors,row.key]);
+          } else if (!row.occurrenceId && rowValue && typeof rowValue === "object") setValue(field.path,next.value);
+          else change(next.value);
+        };
+        const assistable = !(requestTree && (isCustomHeaders || isHeaderOccurrence)) && !parent;
+        const binding = <MappingBinding onAssist={assistable ? openAssist : undefined} assistId={row.key} structural={structural} sourceScope={sourceScope(row)} expression={copy || row.occurrenceId && !["if","choose","when-otherwise"].includes(row.rule?.operator) ? mappingSource(rowValue) : rowValue ?? ""}
           fieldType={field.type} fieldLabel={`${field.label || field.name}${cardinalitySymbol(field)}`}
           validationType={field.validationType || field.type} sources={sources} extraPaths={[...initialInputPaths, ...runtimeVariables.map((variable:any) => `vars.${variable.name}`), ...mappingFocusPaths(row, focusScopes, runtimeVariables)]} onChange={change}/>;
-        return <div key={row.key} tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.occurrenceId ? row.key : field.path} className={`input-tree-row ${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{"--target-depth":row.depth + 1} as React.CSSProperties} onClick={() => setSelected(field.path)} onContextMenu={showMenu} onDragOver={event => {event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {
+        return <React.Fragment key={row.key}><div tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.occurrenceId ? row.key : field.path} className={`input-tree-row${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{"--target-depth":row.depth + 1} as React.CSSProperties} onClick={() => setSelected(field.path)} onContextMenu={showMenu} onDragOver={event => {event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {
           event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;
           if (isIterationSource(value)) {
             if (row.loopKey || !mappingFocusPaths(row, focusScopes, runtimeVariables).includes(value)) return;
@@ -4378,14 +4394,17 @@ function InputEditor({ node, fields, mappings, set, properties, sources, initial
           else change(value);
         }}>
           {row.hasChildren ? <TreeToggle path={row.key} label={field.name} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle}/> : <i className="tree-elbow"/>}
-          <span className="target-tree-field"><b>{row.loopKey ? field.name : field.label || field.name}{copy ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}</b><small>{field.type}{parent && ` · Mapped through ${parent}`}</small>{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} onClick={event => {event.stopPropagation(); deleteRule(field.path,row.occurrenceId,true);}}>×</button>}
+          <span className="target-tree-field"><b>{row.loopKey ? field.name : field.label || field.name}{copy ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}</b><small>{field.type}{parent && ` · Mapped through ${parent}`}</small>{assistable && <MappingAssistTrigger label={field.label || field.name} open={assistKey === row.key} onToggle={() => { setSelected(field.path); setAssistKey(assistKey === row.key ? null : row.key); }}/>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} onClick={event => {event.stopPropagation(); deleteRule(field.path,row.occurrenceId,true);}}>×</button>}
           {!row.occurrenceId && requestTree && (isCustomHeaders || isMimePart) && !mappings[field.path] && <button type="button" className={isCustomHeaders ? "add-custom-header" : undefined} aria-label={addLabel} title={addLabel} onClick={event=>{event.stopPropagation();addOccurrence(field.path);}}><Plus/>{isCustomHeaders && addLabel}</button>}
           {requestTree && isHeaderOccurrence && <button type="button" aria-label={`Remove ${field.label}`} title={`Remove ${field.label}`} onClick={event=>{event.stopPropagation();removeOccurrence(field.path);}}><X/></button>}
           </span>
           {row.loopKey || (requestTree && isHeaderOccurrence) || (row.hasChildren && !rowValue) ? <span/> : mediaLabel
             ? <div className="input-media-type-controls">{contentTypePicker(field.path, mediaLabel)}{binding}</div>
             : binding}
-        </div>;
+        </div>{assistKey === row.key && <MappingAssistPanel label={field.label || field.name} type={field.type} repeating={!!field.repeating} structural={!!structural}
+          required={field.required} duplicateRoot={row.duplicateRoot} value={rowValue} sources={assistSources} customFunctions={customFunctions} autoMapsChildren={false}
+          paths={mappingCompletionPaths(sources, [...initialInputPaths, ...runtimeVariables.map((variable:any) => `vars.${variable.name}`), ...mappingFocusPaths(row, focusScopes, runtimeVariables)])}
+          apply={applyAssist} onClose={() => setAssistKey(null)}/>}</React.Fragment>;
       })}</div>{!fields.length && <div className="contract-empty">No configurable input.</div>}
     </section><MappingConnections root={root} mappings={connectionMappings} targetRows={targetSearch.rows} collapsed={tree.collapsed}/><MappingContextMenu menu={contextMenu} value={contextMenu ? (contextMenu.occurrenceId ? ruleIndex.get(`${contextMenu.occurrenceId}:${contextMenu.path}`) : mappings[contextMenu.path]) : null}
       canDelete={!!contextMenu && removeMappingSubtree(rules,contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot).length < rules.length}
@@ -5002,11 +5021,17 @@ function mapperSourceSchemaFields(config: any, schemas: any[]) {
     targetSchema: config.sourceSchema, schemaPath: asset?.source_path || asset?.name, schemaDocuments: schemas});
 }
 
-function TransformInputEditor({ config, properties, sources, schemas = [], setSourceCoercions, runtimeVariables = [], setMappings, saveInputDraft, customFunctions, updateCustomFunctions, expanded = false, before, actions, editorTitle = "DataCompose · Expanded Input Editor", inputTargetRequest, removedInputTargets }: any) {
+function TransformInputEditor({ config, properties, sources, schemas = [], setSourceCoercions, runtimeVariables = [], setMappings: commitMappings, saveInputDraft, customFunctions, updateCustomFunctions, expanded = false, before, actions, editorTitle = "DataCompose · Expanded Input Editor", inputTargetRequest, removedInputTargets }: any) {
   const sourcePaths = useMemo(() => mapperSourceSchemaFields(config, schemas).map(field => 'last.' + field.path),
     [config.sourceSchemaText,config.sourceSchema,config.sourceSchemaId,schemas]);
   properties = useMemo(() => Object.assign([...(properties || [])], { customFunctions, updateCustomFunctions }), [properties, customFunctions, updateCustomFunctions]);
   const fields = useMemo<SchemaTreeField[]>(() => mapperSchemaFields(config, schemas), [config.targetSchemaText, config.targetSchema, config.targetSchemaId, schemas]), resize = useSourcePaneWidth(expanded ? 360 : 280), tree = useTreeCollapse(), root = useRef<HTMLDivElement>(null), [selected, setSelected] = useState(fields[0]?.path || ""), [contextMenu, setContextMenu] = useState<any>(null), [dialogOpen, setDialogOpen] = useState(false), [draftMappings, setDraftMappings] = useState<any[]>([]), mappings = useMemo(() => dataComposeRuleList(config.mappings), [config.mappings]);
+  const history = useMappingHistory(mappings, commitMappings), setMappings = history.set, [assistKey, setAssistKey] = useState<string | null>(null);
+  const openAssist = React.useCallback((key: string) => setAssistKey(key), []);
+  const assistSources = useMemo(() => mappingAssistSources(sources, activityReferenceName, [
+    {prefix: "input", fields: sources.find((entry: ActivitySource) => entry.activity.type === "start")?.inputFields ?? []},
+    {prefix: "last", fields: mapperSourceSchemaFields(config, schemas).map(field => ({key: field.path, type: field.type, repeating: field.repeating}))},
+  ]), [sources, config.sourceSchemaText, config.sourceSchema, config.sourceSchemaId, schemas]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedConnectionsOnly, setSelectedConnectionsOnly] = useState(false);
   const [selectedOccurrence, setSelectedOccurrence] = useState<string>();
   const [repeatingDrop, setRepeatingDrop] = useState<RepeatingDrop | null>(null);
@@ -5124,7 +5149,7 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
     }
     setRepeatingDrop(null);
   };
-  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" />{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}<InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
+  return <><div ref={root} className={`activity-tab mapping-editor transform-input-editor resizable-mapper visual-field-mapper ${expanded ? "expanded-input-workspace" : ""}`} style={{ "--source-width": `${resize.width}px` } as React.CSSProperties}><MemoizedDataSourcePane properties={properties} sources={sources} runtimeVariables={runtimeVariables} mappingIterationPaths={iterationPaths} customFunctions={customFunctions} updateCustomFunctions={updateCustomFunctions} coercions={config.sourceCoercions} xpathFunctions/><div className="source-splitter" title="Drag left or right to resize data sources" onPointerDown={resize.begin}><span/></div><section><div className="contract-heading mapping-editor-heading"><SettingsTitle title="Target schema mapping" /><MappingHistoryButtons history={history}/>{!expanded && <button type="button" className="edit-input-mapping" onClick={openDialog}><Pencil/> Edit mappings </button>}{actions}</div>{before}<InputTargetSearch query={targetSearch.query} search={targetSearch.search} count={targetSearch.count}
     collapseAll={() => tree.collapseAll(displayRows.filter(row => row.hasChildren).map(row => row.key))} expandAll={tree.expandAll}><label><input type="checkbox" checked={selectedConnectionsOnly} onChange={event => setSelectedConnectionsOnly(event.target.checked)}/> Selected connections only</label></InputTargetSearch>
     {visualMapping && setSourceCoercions && <MapperCoercionEditor values={config.sourceCoercions || {}} schemas={schemas} sources={sources} sourcePaths={sourcePaths} mappings={mappings} update={setSourceCoercions}/>}
     {visualMapping && <MapperXPathBuilder config={config} savedSource={selectedRule?.select || selectedRule?.source} target={selected} targetType={selectedField?.type}
@@ -5139,7 +5164,8 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       selectRow(row);
       setContextMenu({x:event.clientX,y:event.clientY,path:field.path,label:field.name,required:field.required,
         occurrenceId:row.occurrenceId,duplicateRoot:row.duplicateRoot,defaultLoopSource:defaultGroupedLoopSource(row, displayRows),
-        visualTools:visualMapping, ...(visualMapping ? mappingChildOptions(row,displayRows,!isXsdSchema(config.targetSchemaText || config.targetSchema)) : {})});
+        visualTools:visualMapping, ...(visualMapping ? mappingChildOptions(row,displayRows,!isXsdSchema(config.targetSchemaText || config.targetSchema)) : {}),
+        ...(row.kind === "field" ? {assist: () => setAssistKey(row.key)} : {})});
     };
     if(row.kind !== "field") return <LoopMappingRow computedGrouping focusPaths={mappingFocusPaths(row, focusScopes, runtimeVariables)} key={row.key} row={row} highlighted={targetSearch.jumpKey === row.key} sources={sources} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle} patch={patch => updateRule(field.path,row.occurrenceId,patch)} duplicate={field.repeating ? () => duplicateOccurrence(field.path,row.occurrenceId) : undefined} onContextMenu={showMenu} onLoopDrop={event => offerRepeatingDrop(row,event)} remove={() => setMappings(removeMappingSubtree(mappings,field.path,row.occurrenceId,row.duplicateRoot))}/>;
     const change = (value: any) => {
@@ -5152,7 +5178,18 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       updateRule(field.path,row.occurrenceId,{source:value,constant:undefined,
         ...(["for-each","for-each-group"].includes(rule?.operator) ? {select:value || undefined} : {})});
     };
-    return <div key={row.key} tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.key} className={`schema-tree-row ${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{paddingLeft:12+row.depth*18}} onClick={() => selectRow(row)} onContextMenu={showMenu} onDragOver={event => {if(structural&&!canMapStructure&&!structuralPaths.has(field.path))return;event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;const repeating = event.dataTransfer.getData("sourceRepeating") === "true";
+    const applyAssist = (next: AssistChange) => {
+      if (next.kind === "clear") setMappings(removeMappingSubtree(mappings,field.path,row.occurrenceId,row.duplicateRoot));
+      else if (next.kind === "constant") { if (row.occurrenceId) updateRule(field.path,row.occurrenceId,{constant:next.value,source:undefined,operator:undefined,$rule:undefined}); else mapConstant(field.path,next.value); }
+      else if (next.kind === "rule") updateRule(field.path,row.occurrenceId,{...next.value,operator:next.value.$rule});
+      else if (next.kind === "structure") {
+        const planned = mapComplexSubtree(fields,mappings,field.path,next.source,mappingSources,row.occurrenceId);
+        if (planned.report.mapped || planned.report.orderBindings) setMappings(planned.rules);
+        setComplexDrop(planned.report); tree.reveal([...row.ancestors,row.key]);
+      } else if (rule?.operator && rule.operator !== "copy-of") updateRule(field.path,row.occurrenceId,{operator:undefined,$rule:undefined,source:next.value,select:undefined,constant:undefined,condition:undefined,whens:undefined,otherwise:undefined,groupBy:undefined,sortBy:undefined,sortOrder:undefined});
+      else change(next.value);
+    };
+    return <React.Fragment key={row.key}><div tabIndex={-1} data-input-row={row.key} data-input-jump={targetSearch.jumpKey === row.key || undefined} data-target={row.loopKey || (structural && !canMapStructure) ? undefined : row.key} className={`schema-tree-row${row.occurrenceId ? "mapping-duplicate-row" : ""} ${row.duplicateRoot ? "mapping-duplicate-root" : ""} ${structural ? "structural-row" : ""} ${selected === field.path ? "selected" : ""}`} style={{paddingLeft:12+row.depth*18}} onClick={() => selectRow(row)} onContextMenu={showMenu} onDragOver={event => {if(structural&&!canMapStructure&&!structuralPaths.has(field.path))return;event.preventDefault();event.dataTransfer.dropEffect="copy";}} onDrop={event => {event.preventDefault();event.stopPropagation();const value=event.dataTransfer.getData("expression");if(!value)return;const repeating = event.dataTransfer.getData("sourceRepeating") === "true";
       if (isIterationSource(value)) {
         if (row.loopKey || !mappingFocusPaths(row, focusScopes, runtimeVariables).includes(value)) return;
         if ((structural || field.repeating) && !row.duplicateRoot) {
@@ -5173,10 +5210,13 @@ function TransformInputEditor({ config, properties, sources, schemas = [], setSo
       }
       if(row.loopKey)updateRule(field.path,row.occurrenceId,{source:value,select:value});else if(row.occurrenceId)change(value);else mapTo(field.path,value,repeating);}}>
       {row.hasChildren ? <TreeToggle path={row.key} label={field.name} collapsed={tree.collapsed.has(row.key)} toggle={tree.toggle}/> : <span className="tree-node-dot"/>}
-      <span className="tree-field"><b>{field.name}{rule?.operator === "copy-of" && rule.enabled !== false ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} title="Delete duplicate occurrence" onClick={event => {event.stopPropagation(); removeOccurrence(row.occurrenceId!);}}>×</button>}</b><small>{field.type} · {field.minOccurs || "1"}..{field.maxOccurs || "1"}</small></span>
+      <span className="tree-field"><b>{field.name}{rule?.operator === "copy-of" && rule.enabled !== false ? " - [Copy-Of]" : <sup className="cardinality-symbol">{cardinalitySymbol(field)}</sup>}{row.duplicateRoot && <button type="button" className="remove-duplicate-mapping" aria-label={`Delete duplicate ${field.name}`} title="Delete duplicate occurrence" onClick={event => {event.stopPropagation(); removeOccurrence(row.occurrenceId!);}}>×</button>}</b><small>{field.type} · {field.minOccurs || "1"}..{field.maxOccurs || "1"}</small>{visualMapping && <MappingAssistTrigger label={field.name} open={assistKey === row.key} onToggle={() => { selectRow(row); setAssistKey(assistKey === row.key ? null : row.key); }}/>}</span>
       <span className={`mapping-connection ${rule ? "connected" : ""}`}><i/><ArrowRight/></span>
-      {row.loopKey || (structural&&!canMapStructure) ? <span/> : <MappingBinding extraPaths={fieldCompletionPaths(row)} sourceScope={sourceScopeFor(row)} structural={structural} expression={rule?.operator && rule.operator !== "copy-of" ? {...rule,$rule:rule.operator} : rule && rule.constant !== undefined ? (typeof rule.constant === "string" ? JSON.stringify(rule.constant) : rule.constant) : rule?.source ?? ""} fieldType={field.type} fieldLabel={`${field.name}${cardinalitySymbol(field)}`} sources={sources} onChange={(value: any) => value?.$rule ? updateRule(field.path,row.occurrenceId,{...value,operator:value.$rule}) : change(value)} onConstantChange={(value: any) => row.occurrenceId ? updateRule(field.path,row.occurrenceId,{constant:value,source:undefined}) : mapConstant(field.path,value)}/>}
-    </div>;
+      {row.loopKey || (structural&&!canMapStructure) ? <span/> : <MappingBinding onAssist={visualMapping ? openAssist : undefined} assistId={row.key} extraPaths={fieldCompletionPaths(row)} sourceScope={sourceScopeFor(row)} structural={structural} expression={rule?.operator && rule.operator !== "copy-of" ? {...rule,$rule:rule.operator} : rule && rule.constant !== undefined ? (typeof rule.constant === "string" ? JSON.stringify(rule.constant) : rule.constant) : rule?.source ?? ""} fieldType={field.type} fieldLabel={`${field.name}${cardinalitySymbol(field)}`} sources={sources} onChange={(value: any) => value?.$rule ? updateRule(field.path,row.occurrenceId,{...value,operator:value.$rule}) : change(value)} onConstantChange={(value: any) => row.occurrenceId ? updateRule(field.path,row.occurrenceId,{constant:value,source:undefined}) : mapConstant(field.path,value)}/>}
+    </div>{assistKey === row.key && <MappingAssistPanel label={field.name} type={field.type} repeating={!!field.repeating} structural={structural}
+      required={field.required} duplicateRoot={row.duplicateRoot} value={rule} sources={assistSources} customFunctions={customFunctions || properties?.customFunctions}
+      paths={mappingCompletionPaths(sources, fieldCompletionPaths(row))} apply={applyAssist} onClose={() => setAssistKey(null)}
+      sample={typeof config.sampleInputText === "string" ? config.sampleInputText : config.sampleInput !== undefined ? JSON.stringify(config.sampleInput) : undefined}/>}</React.Fragment>;
   })}{!fields.length && <div className="contract-empty">Select a project XSD or enter a valid inline target schema on Configuration.</div>}</div></section><MappingConnections root={root} mappings={visibleConnections} targetRows={targetSearch.rows} collapsed={tree.collapsed}/><MappingContextMenu menu={contextMenu} value={contextValue} canDelete={!!contextMenu && removeMappingSubtree(mappings,contextMenu.path,contextMenu.occurrenceId,contextMenu.duplicateRoot).length < mappings.length} canDuplicate={!!contextField?.repeating} duplicate={() => contextMenu && duplicateOccurrence(contextMenu.path,contextMenu.occurrenceId)} close={() => setContextMenu(null)} change={(value: any) => contextMenu && updateRule(contextMenu.path,contextMenu.occurrenceId,value?.$rule ? {...value,operator:value.$rule} : {source:value,operator:undefined})}
       addChild={(path:string, expression:string, custom:boolean) => {
         updateRule(path,contextMenu.occurrenceId,{source:expression,...(custom ? {customChild:true} : {})});

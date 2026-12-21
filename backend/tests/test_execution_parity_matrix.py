@@ -79,6 +79,9 @@ UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 HEX_ID = re.compile(r'\b[0-9a-f]{32}\b')
 STAMP = re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?')
 DURATION = re.compile(r' in \d+(?:\.\d+)? ms| \(call setup \d+(?:\.\d+)? ms\)')
+# A token bucket's wait is measured from the clock, so the rate-limit fault
+# message ("retry after 4999 ms") can differ by a millisecond between paths.
+RETRY_WAIT = re.compile(r'(retry after )\d+( ms)')
 # Keys whose values legitimately differ between the paths (see module docstring).
 VOLATILE = {'jmsSenderScope', 'debugSessionId', 'durationMs', 'elapsedMs', 'publishTiming',
             # A Python traceback names the module path and line of the engine copy that ran it.
@@ -93,7 +96,8 @@ SAMPLE_VOLATILE = {
     'secure-partner-api': {'iv', 'ct', 'tag', 'envelope', 'iat', 'exp', 'nbf', 'token', 'jwt', 'signature',
                            'authorization', 'Authorization', 'expiresAt'},
     'signed-document-exchange': {'iv', 'ct', 'tag', 'envelope', 'expiresAt'},
-    'high-volume-patterns': {'remainingTokens', 'retryAfterMs', 'retryAfterSeconds', 'expiresAt', 'storedAt'},
+    'high-volume-patterns': {'remainingTokens', 'retryAfterMs', 'retryAfterMilliseconds', 'retryAfterSeconds',
+                             'expiresAt', 'storedAt'},
     # The .xlsx zip embeds write times, so its compressed size can vary by a byte.
     'email-order-intake': {'date', 'Date', 'messageId', 'contentBase64', 'workbookBase64', 'sizeBytes'},
 }
@@ -133,6 +137,7 @@ def normalize(value, folder: Path):
             for root in roots:
                 item = item.replace(root, '<dir>')
             item = item.replace('<dir>\\', '<dir>/')
+            item = RETRY_WAIT.sub(r'\1<ms>\2', item)
             return HEX_ID.sub('<hex>', UUID.sub('<id>', STAMP.sub('<time>', item)))
         if isinstance(item, float) and item.is_integer() is False:
             return round(item, 9)

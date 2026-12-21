@@ -382,10 +382,27 @@ async def run_until_stopped(application: Path, environment: str) -> None:
         if not main.done():
             main.cancel()
             await asyncio.gather(main, return_exceptions=True)
+        await release_runtime_resources()
         for undo in restore:
             try: undo()
             except Exception: pass
         _STOP = None
+
+
+async def release_runtime_resources() -> None:
+    """Release what the Studio runtime holds once the worker stops.
+
+    The worker reuses Studio's runtime (app.main), whose cleanup is a FastAPI
+    shutdown handler that never runs here: buffered Kafka records were not
+    flushed, Pub/Sub publishers and HTTP client pools were not closed, and SAP
+    JCo JVM pools and persistent JMS senders outlived the job loop."""
+    runtime_api = sys.modules.get('app.main')
+    if runtime_api is None:
+        return  # the application never loaded (configuration error)
+    try:
+        await runtime_api.shutdown_native_connectors()
+    except Exception as error:  # the worker is exiting; report and carry on
+        _lifecycle(f'Runtime resources could not be released: {type(error).__name__}: {error}', 'WARNING')
 
 
 def utf8_output() -> None:

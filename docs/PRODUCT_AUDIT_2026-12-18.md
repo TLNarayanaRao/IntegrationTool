@@ -1048,3 +1048,77 @@ Tooling notes (fixed: [README Tests section](../README.md#tests) and `backend/re
 - Change-policy enforcement and automatic endpoint checks are off by default.
 - The Java bridge classes are not bundled in engine archives (preflight reports them); projects with only Sub Tasks cannot be packaged.
 - Business-key search and full remote log history need engine and agent changes.
+
+## Round 13: parse activities and the mapping assistant (20 December 2026)
+
+### Parse activities
+- Checked every parse/render activity: XML, JSON, Parse/Render Data (delimited, multi-character, fixed width), file batch readers, Read File, Excel, EDI (X12/EDIFACT) and acknowledgements, AS2/MDN, SAP IDoc, email, CloudEvent/AsyncAPI, Avro, codecs/ZIP, split records, Kafka JSON, lookup CSV import.
+- About 30 bugs fixed, each with a test, including: Parse Data accepted Python-only numbers (`1_000`); errors now name record, line and field; Render Data wrote `True`/Python repr and dropped columns that first appear after record 1; Read File rewrote CRLF to LF and kept the BOM; `read_batch_json` rounded decimals; raw UTF-8 email headers were garbled; IDoc XML expanded internal entities (now rejected); Avro "array of null" and deflate bombs (now bounded); EDI rejected a BOM and errors lacked segment positions.
+- Performance: 1M-row CSV parse 43.2 s → 17.2 s (file input 49.4 s → 15.3 s); exact-decimal JSON output was quadratic (20k decimals 10 s → well under 1 s); XML render 100k elements 2.79 s → 1.94 s; EDIFACT parse/render about 40% faster.
+
+### Mapping assistant
+- A visible **+** on every target field opens an inline assistant: Map a field, Fixed value, Only if…, If / else (guided conditions with 13 plain-language operators), Repeat for each… / Group… (only repeating sources; child fields with matching names mapped automatically), Use a function… (searchable, drop fields into inputs). Shows the resulting expression, Test with sample data, and **Edit…** reopens existing if/choose rules in the builder. Undo/redo for mapping edits (Ctrl+Z / Ctrl+Y). The right-click menu remains.
+- 30 builder cases are run through validation, Map & Test, Studio Run, Debug and the exported engine with identical output.
+
+### Verification
+- Backend full suite 2,332 (26 skipped), Administrator 295, console 56, scripts 38, frontend 470/470, Control Plane desktop 8/8, type check, lint (0 errors), production build (activity-editor 426,430 B, index 434,550 B, new lazy MappingAssist 30.6 kB), docs check, naming, Python 3.11 (521 files).
+- Live: the assistant opens from the + on a DataCompose field and builds an If / else in the guided form.
+
+### Behaviour changes to note
+- Render Data writes `true`/`false` and JSON for objects; columns are the union of record keys.
+- Read File keeps CRLF line endings and strips only a UTF-8 BOM.
+- Parse Data typed numbers are strict ASCII.
+- Avro rejects zstandard/snappy containers.
+
+## Round 14: new sample projects (20 December 2026)
+- Data Format Parsing Workbench, Mapping Assistant Patterns and EDI Partner Document Intake: offline, catalogued, documented in STUDIO_SAMPLE_PROJECTS.md, and run identically in Studio and the exported engine (`test_r14_samples.py`, export corpus parity list).
+
+## Round 15: gap features in Studio and the Control Plane (20 December 2026)
+
+### Studio
+- **Search in Contents and safe rename** (Project Search, Ctrl+Shift+F): search inside mappings, conditions, settings and property values with jump-to; Find References for task variables; rename a property (all environments) or a task variable with a preview, collision checks and one Undo. Renames are proven behaviour-neutral on 7 samples by comparing Studio Run output.
+- **MYPYUnit Record & generate**: record a live run as an offline test case (connector calls become mocks, volatile fields ignored), generate cases from the Start schema, `ignorePaths` for volatile output, and suite coverage of activities, error paths and transitions. Mocks never reach Run, Debug, packages or exports (tested).
+- **Tracked fields (business keys)**: per-task fields such as orderNumber, evaluated at job end in Run, Debug and the exported engine (bounded; masked values keep a digest and last 4 characters; evaluation never fails a job), shown in Run results and Run history with a filter.
+
+### Control Plane
+- **Business-key search** in Insight hub → Executions (`/api/insight/executions?key=&value=`), team-scoped; failed jobs searchable without Activity timing.
+- **API management** (GOVERN → API management): catalog of every API that running deployments expose with OpenAPI outlines; consumers, hashed API keys and plans (per-minute and daily limits) enforced by the deployed listener via `X-API-Key`; deprecation/sunset headers and retirement (410); usage analytics with CSV. With nothing configured, listeners behave exactly as before (tested).
+
+### Verification
+- Backend full suite 2,389 (26 skipped), Administrator 321, console 67, scripts 42, frontend 495/495, Control Plane desktop 8/8, type check, lint (0 errors), production build, docs check, naming, Python 3.11 (536 files). Live: Tracked fields dialog, Search in Contents, API management and the Insight hub business-key filters.
+
+### Fixes during verification
+- Parity matrix flake: the rate-limit fault message carries a clock-based wait ("retry after 4999 ms"); the comparison now ignores that number.
+
+### Still open after round 15
+- API plan quotas are enforced per worker instance (approximate cluster-wide); Kubernetes deployments enforce but do not report API usage.
+- Masked tracked-field digests are unsalted SHA-256 (exact search works; short values could be guessed).
+- Renaming a key inside the Property Editor table still uses the old behaviour; the safe path is Project Search → Rename.
+- Coverage is shown as a table, not on the canvas.
+
+## Round 16: Control Plane delivery, resource release, CI/CD, Studio sweep (20 December 2026)
+
+### Control Plane (PRODUCTION → Delivery)
+- CI release API `/api/releases` (+ `/plan`, long-poll `GET /api/releases/{id}?waitSeconds=`, cancel): picks promotion / rollout / first deployment / no-op, idempotency keys, freezes return 423, `ci.exitCode` for pipelines; service-account `deploy` scope.
+- Runtime residue: workers still running after Stop or Undeploy are listed (after a 120 s grace) with force-stop / restart / clear actions and a `runtime-residue` alert metric.
+- Delivery metrics (deployment frequency, lead time, change failure rate, time to restore) per environment.
+- Package retention policy with dry run; versions in use, revert targets and open releases are never removed.
+- Prometheus export `/api/metrics/prometheus`, team-scoped.
+
+### Threads and resources after Stop / Undeploy (9 leaks fixed)
+- Java bridge workers and listeners now terminate → kill → reap; the JMS idle-cleanup thread ends when unused; Studio Stop ends the app's JMS Java processes; SAP outbound pools retire when idle; the Data Plane worker and the exported engine release connectors on exit; the Linux agent stops orphaned workers from a crashed agent; the Python agent forgets undeployed deployments.
+- Diagnostics: Studio `GET /api/diagnostics/threads`, engine status `threads`, consistent `mina-*` thread names.
+- Known: SAP one-shot calls run until their own timeout; a forced engine exit can lose up to 15 s of API usage counts.
+
+### CI/CD (`CICD/`, `.github/workflows/`)
+- Headless export CLI (`CICD/scripts/mina_export.py` → `backend/app/cicd_export.py`), byte-identical to Studio's export and reproducible; per-environment values for DEV/QA/PRE/PROD; secret checks by name.
+- Targets: on-prem Linux over SSH with systemd, versioned releases and automatic rollback; Kubernetes with Kustomize overlays and `rollout undo`; the Control Plane release API.
+- Workflows: PR validation; push to main → DEV → QA; release tag → PRE → PROD with GitHub Environment approvals.
+- Not run end to end here: GitHub Actions, kubectl/Docker, a real Linux host, a live Control Plane release.
+
+### Studio sweep (9 fixes)
+- Property Editor: in-table rename now updates references in every environment (closes the round 15 open item); typed values are checked on Apply instead of breaking autosave; JSON / Plain-text edits are kept when switching views; Escape, unsaved-change prompt, accessible names.
+- JSON-type properties holding plain text no longer fail the next save.
+- Removing a used task, connection or schema warns and lists its users; Refresh errors are reported; Escape closes the Package dialog.
+- Open: `POST /api/projects` replaces an existing project without the revision check (the UI does not use it); renames typed in JSON or Plain-text view are add + delete.
+- Verification: backend full suite 2,408 run, 2,407 passed (26 skipped). The one failure was a JMS soak-gate test still watching the old sender-close call; it was updated, and the 60 JMS / resource-release tests pass. The JMS cleanup thread is now woken when the last sender closes, so it ends at once after Stop. Administrator 350, console 74, scripts 61, frontend 507, Control Plane desktop 8, type check, lint (0 errors), docs, production build (index 432,430 B), naming, Python 3.11 (552 files).

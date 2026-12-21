@@ -194,16 +194,92 @@ def sync() -> None:
                "info" if promotion["status"] == "PROMOTED" else "critical")
 
 
+def visible(identity: dict[str, Any], promotion: dict[str, Any]) -> bool:
+    return pc.is_technology(identity) or promotion.get("teamId") == identity.get("teamId")
+
+
+def load_one(promotion_id: str, identity: dict[str, Any], values: list[dict[str, Any]]) -> dict[str, Any]:
+    promotion = next((value for value in values if value.get("id") == promotion_id), None)
+    if promotion is None or not visible(identity, promotion):
+        raise HTTPException(404, "Promotion not found")
+    return promotion
+
+
+def stage_for_environment(environment: str) -> dict[str, Any] | None:
+    """The pipeline stage that deploys to ``environment`` (case-insensitive), if any."""
+    wanted = str(environment or "").strip().casefold()
+    return next((stage for stage in pipeline()["stages"] if str(stage.get("environment") or "").casefold() == wanted), None)
+
+
+def request_promotion(identity: dict[str, Any], team: str, package_id: str, to_stage: str, comment: str = "") -> dict[str, Any]:
+    """Create a promotion request (used by POST /promotions and the release API)."""
+    stages = pipeline()["stages"]
+    index = stage_index(to_stage)
+    stage = stages[index]
+    if any(value.get("status") in OPEN and value.get("packageId") == package_id and value.get("toStage") == stage["name"]
+           and value.get("teamId") == team for value in promotions()):
+        raise HTTPException(409, "An open promotion for this version and stage already exists")
+    promotion = {"id": pc.new_id(), "packageId": package_id, "teamId": team,
+                 "fromStage": stages[index - 1]["name"] if index else None, "toStage": stage["name"],
+                 "targetEnvironment": stage["environment"], "comment": comment,
+                 "requestedBy": pc.actor(identity), "requestedAt": pc.stamp(),
+                 "requiredApprovals": int(stage.get("requiredApprovals", 1)), "approvals": [], "history": []}
+    promotion["checks"] = run_checks(promotion)
+    if not next((check["passed"] for check in promotion["checks"] if check["check"] == "package"), False):
+        raise HTTPException(404, "Package not found for this team")
+    promotion["status"] = "APPROVED" if promotion["requiredApprovals"] == 0 else "PENDING_APPROVAL"
+    history(promotion, identity.get("name"), "requested", comment)
+    with pc.core().STATE_LOCK:
+        values = promotions()
+        values.append(promotion)
+        save_promotions(values)
+    pc.audit("promotion.request", promotion["id"], f"{package_id} -> {stage['name']}", identity=identity, team_id=team)
+    notify(promotion, f"Promotion requested: {package_id} → {stage['name']}",
+           "warning" if promotion["status"] == "PENDING_APPROVAL" else "info")
+    return promotion
+
+
+def cancel_promotion(promotion_id: str, identity: dict[str, Any], comment: str = "") -> dict[str, Any]:
+    with pc.core().STATE_LOCK:
+        values = promotions()
+        promotion = load_one(promotion_id, identity, values)
+        if promotion.get("status") not in {"PENDING_APPROVAL", "APPROVED"}:
+            raise HTTPException(409, f"A {promotion.get('status')} promotion cannot be cancelled")
+        promotion.update(status="CANCELLED", completedAt=pc.stamp())
+        history(promotion, identity.get("name"), "cancelled", comment)
+        save_promotions(values)
+    pc.audit("promotion.cancel", promotion_id, comment, identity=identity, team_id=promotion["teamId"])
+    return promotion
+
+
+def execute_promotion(promotion_id: str, identity: dict[str, Any]) -> dict[str, Any]:
+    """Start the rollout of an APPROVED promotion (used by POST /promotions/{id}/execute and the release API)."""
+    with pc.core().STATE_LOCK:
+        values = promotions()
+        promotion = load_one(promotion_id, identity, values)
+        if promotion.get("status") != "APPROVED":
+            raise HTTPException(409, f"Only APPROVED promotions can be executed (this one is {promotion.get('status')})")
+        promotion["checks"] = run_checks(promotion)
+        failed = [check for check in promotion["checks"] if not check["passed"]]
+        if failed:
+            history(promotion, identity.get("name"), "checks-failed", "; ".join(f"{c['check']}: {c['detail']}" for c in failed))
+            save_promotions(values)
+            raise HTTPException(409, "Required checks failed: " + "; ".join(f"{c['check']}: {c['detail']}" for c in failed))
+        stage = pipeline()["stages"][stage_index(promotion["toStage"])]
+        settings = stage.get("rollout") or {}
+        rollout = rollouts.create(rollouts.RolloutRequest(
+            name=f"Promote {promotion['packageId']} to {stage['name']}", targetPackageId=promotion["packageId"],
+            teamId=promotion["teamId"], deploymentIds=promotion["targetDeploymentIds"],
+            **{key: value for key, value in settings.items() if key in rollouts.RolloutRequest.model_fields}),
+            identity, promotion_id=promotion_id)
+        promotion.update(status="EXECUTING", rolloutId=rollout["id"], executedAt=pc.stamp(), executedBy=pc.actor(identity))
+        history(promotion, identity.get("name"), "executing", f"Rollout {rollout['id']}")
+        save_promotions(values)
+    pc.audit("promotion.execute", promotion_id, f"rollout {rollout['id']}", identity=identity, team_id=promotion["teamId"])
+    return promotion
+
+
 def register(router: APIRouter) -> None:
-    def visible(identity: dict[str, Any], promotion: dict[str, Any]) -> bool:
-        return pc.is_technology(identity) or promotion.get("teamId") == identity.get("teamId")
-
-    def load_one(promotion_id: str, identity: dict[str, Any], values: list[dict[str, Any]]) -> dict[str, Any]:
-        promotion = next((value for value in values if value.get("id") == promotion_id), None)
-        if promotion is None or not visible(identity, promotion):
-            raise HTTPException(404, "Promotion not found")
-        return promotion
-
     @router.get("/promotion-pipeline")
     def get_pipeline(request: Request):
         pc.caller(request)
@@ -237,30 +313,7 @@ def register(router: APIRouter) -> None:
     def create_promotion(payload: PromotionRequest, request: Request):
         identity = pc.require_manager(request)
         team = pc.core().requested_asset_team(request, payload.teamId)
-        stages = pipeline()["stages"]
-        index = stage_index(payload.toStage)
-        stage = stages[index]
-        if any(value.get("status") in OPEN and value.get("packageId") == payload.packageId and value.get("toStage") == stage["name"]
-               and value.get("teamId") == team for value in promotions()):
-            raise HTTPException(409, "An open promotion for this version and stage already exists")
-        promotion = {"id": pc.new_id(), "packageId": payload.packageId, "teamId": team,
-                     "fromStage": stages[index - 1]["name"] if index else None, "toStage": stage["name"],
-                     "targetEnvironment": stage["environment"], "comment": payload.comment,
-                     "requestedBy": pc.actor(identity), "requestedAt": pc.stamp(),
-                     "requiredApprovals": int(stage.get("requiredApprovals", 1)), "approvals": [], "history": []}
-        promotion["checks"] = run_checks(promotion)
-        if not next((check["passed"] for check in promotion["checks"] if check["check"] == "package"), False):
-            raise HTTPException(404, "Package not found for this team")
-        promotion["status"] = "APPROVED" if promotion["requiredApprovals"] == 0 else "PENDING_APPROVAL"
-        history(promotion, identity.get("name"), "requested", payload.comment)
-        with pc.core().STATE_LOCK:
-            values = promotions()
-            values.append(promotion)
-            save_promotions(values)
-        pc.audit("promotion.request", promotion["id"], f"{payload.packageId} -> {stage['name']}", identity=identity, team_id=team)
-        notify(promotion, f"Promotion requested: {payload.packageId} → {stage['name']}",
-               "warning" if promotion["status"] == "PENDING_APPROVAL" else "info")
-        return promotion
+        return request_promotion(identity, team, payload.packageId, payload.toStage, payload.comment)
 
     def decide(promotion_id: str, decision: str, payload: DecisionRequest, request: Request) -> dict[str, Any]:
         identity = pc.caller(request)
@@ -299,41 +352,8 @@ def register(router: APIRouter) -> None:
     @router.post("/promotions/{promotion_id}/cancel")
     def cancel(promotion_id: str, request: Request, payload: DecisionRequest | None = None):
         identity = pc.require_manager(request)
-        payload = payload or DecisionRequest()
-        with pc.core().STATE_LOCK:
-            values = promotions()
-            promotion = load_one(promotion_id, identity, values)
-            if promotion.get("status") not in {"PENDING_APPROVAL", "APPROVED"}:
-                raise HTTPException(409, f"A {promotion.get('status')} promotion cannot be cancelled")
-            promotion.update(status="CANCELLED", completedAt=pc.stamp())
-            history(promotion, identity.get("name"), "cancelled", payload.comment)
-            save_promotions(values)
-        pc.audit("promotion.cancel", promotion_id, payload.comment, identity=identity, team_id=promotion["teamId"])
-        return promotion
+        return cancel_promotion(promotion_id, identity, (payload or DecisionRequest()).comment)
 
     @router.post("/promotions/{promotion_id}/execute")
     def execute(promotion_id: str, request: Request):
-        identity = pc.require_manager(request)
-        with pc.core().STATE_LOCK:
-            values = promotions()
-            promotion = load_one(promotion_id, identity, values)
-            if promotion.get("status") != "APPROVED":
-                raise HTTPException(409, f"Only APPROVED promotions can be executed (this one is {promotion.get('status')})")
-            promotion["checks"] = run_checks(promotion)
-            failed = [check for check in promotion["checks"] if not check["passed"]]
-            if failed:
-                history(promotion, identity.get("name"), "checks-failed", "; ".join(f"{c['check']}: {c['detail']}" for c in failed))
-                save_promotions(values)
-                raise HTTPException(409, "Required checks failed: " + "; ".join(f"{c['check']}: {c['detail']}" for c in failed))
-            stage = pipeline()["stages"][stage_index(promotion["toStage"])]
-            settings = stage.get("rollout") or {}
-            rollout = rollouts.create(rollouts.RolloutRequest(
-                name=f"Promote {promotion['packageId']} to {stage['name']}", targetPackageId=promotion["packageId"],
-                teamId=promotion["teamId"], deploymentIds=promotion["targetDeploymentIds"],
-                **{key: value for key, value in settings.items() if key in rollouts.RolloutRequest.model_fields}),
-                identity, promotion_id=promotion_id)
-            promotion.update(status="EXECUTING", rolloutId=rollout["id"], executedAt=pc.stamp(), executedBy=pc.actor(identity))
-            history(promotion, identity.get("name"), "executing", f"Rollout {rollout['id']}")
-            save_promotions(values)
-        pc.audit("promotion.execute", promotion_id, f"rollout {rollout['id']}", identity=identity, team_id=promotion["teamId"])
-        return promotion
+        return execute_promotion(promotion_id, pc.require_manager(request))

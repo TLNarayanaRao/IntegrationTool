@@ -1,0 +1,1002 @@
+{
+  "id": "sample-mapping-assistant-patterns",
+  "name": "Mapping Assistant Patterns",
+  "description": "DataCompose mappings built with the guided mapping assistant: Only if, If / else tiers, is-one-of routing, Repeat for each with sorting and auto-mapped children, Group by region with totals, and functions. Open a field's Edit... to see its rule in the assistant. Runs offline.",
+  "active_environment": "local",
+  "active_task_id": "Run-Sample",
+  "tasks": [
+    {
+      "id": "Run-Sample",
+      "name": "Run-Sample",
+      "kind": "starter",
+      "package_path": "Mapping-Assistant-Patterns",
+      "description": "Run this task. It sends the four orders in the orderFeed task variable to Compose-Order-Summary and returns the summary: orders sorted by total with a tier, shipping zone and formatted values, and revenue per region. To try other orders, edit the orderFeed task variable or run with {\"orderFeed\": {\"batchId\": ..., \"orders\": [...]}}.",
+      "task_variables": [
+        {
+          "name": "orderFeed",
+          "data_type": "object",
+          "value": {
+            "batchId": "B-2026-12-20",
+            "orders": [
+              {
+                "orderId": "SO-1001",
+                "customer": {
+                  "name": "ada LOVELACE",
+                  "email": "Ada.Lovelace@Example.COM"
+                },
+                "country": "DE",
+                "region": "EMEA",
+                "orderDate": "2026-12-18",
+                "total": 1850.0,
+                "giftMessage": "Happy holidays!",
+                "lines": [
+                  {
+                    "sku": "WIDGET-7",
+                    "qty": 2,
+                    "price": 19.9
+                  },
+                  {
+                    "sku": "GADGET-3",
+                    "qty": 12,
+                    "price": 120.5
+                  },
+                  {
+                    "sku": "CABLE-1M",
+                    "qty": 1,
+                    "price": 4.99
+                  }
+                ]
+              },
+              {
+                "orderId": "SO-1002",
+                "customer": {
+                  "name": "grace hopper",
+                  "email": "GRACE@EXAMPLE.COM"
+                },
+                "country": "US",
+                "region": "AMER",
+                "orderDate": "2026-12-19",
+                "total": 420.0,
+                "giftMessage": "",
+                "lines": [
+                  {
+                    "sku": "WIDGET-7",
+                    "qty": 20,
+                    "price": 19.9
+                  },
+                  {
+                    "sku": "CABLE-1M",
+                    "qty": 4,
+                    "price": 4.99
+                  }
+                ]
+              },
+              {
+                "orderId": "SO-1003",
+                "customer": {
+                  "name": "alan turing",
+                  "email": "alan@example.com"
+                },
+                "country": "FR",
+                "region": "EMEA",
+                "orderDate": "2026-12-19",
+                "total": 75.5,
+                "lines": [
+                  {
+                    "sku": "GADGET-3",
+                    "qty": 1,
+                    "price": 75.5
+                  }
+                ]
+              },
+              {
+                "orderId": "SO-1004",
+                "customer": {
+                  "name": "katherine johnson",
+                  "email": "KJ@Example.com"
+                },
+                "country": "JP",
+                "region": "APAC",
+                "orderDate": "2026-12-20",
+                "total": 2600.0,
+                "giftMessage": "Congratulations",
+                "lines": [
+                  {
+                    "sku": "SERVER-1",
+                    "qty": 1,
+                    "price": 2400.0
+                  },
+                  {
+                    "sku": "CABLE-1M",
+                    "qty": 40,
+                    "price": 5.0
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Compose-Summary",
+          "name": "Compose-Summary",
+          "type": "call_task",
+          "position": {
+            "x": 255,
+            "y": 160
+          },
+          "config": {
+            "taskId": "Compose-Order-Summary",
+            "inputMappings": {
+              "payload": "default(${input.orderFeed}, ${vars.orderFeed})"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 455,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "summary": "${activities.Compose-Summary.output.summary}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Compose-Summary",
+          "source": "Start",
+          "target": "Compose-Summary",
+          "type": "success"
+        },
+        {
+          "id": "Compose-Summary-to-End",
+          "source": "Compose-Summary",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Compose-Order-Summary",
+      "name": "Compose-Order-Summary",
+      "kind": "subtask",
+      "package_path": "Mapping-Assistant-Patterns",
+      "description": "Turns an order feed into an order summary with one DataCompose activity. Open Build-Summary > Input and click Edit... (or +) next to a target field to see how it was built in the mapping assistant: summaries = Repeat for each order sorted by total (descending), with orderId and total auto-mapped; tier = If / else (total is at least 2000 > Platinum, is at least 1000 > Gold, otherwise Standard); shippingZone = If / else with 'country is one of DE, FR, IT' > EU, 'country equals US' > North America, otherwise International; giftMessage = Only if it has a value (the empty message of SO-1002 and the missing one of SO-1003 are left out); customerName, email, orderDate, totalText and label = Use a function... (titleCase, lowerCase, formatDate, formatNumber, concat); lines = a nested Repeat for each sorted by quantity, with size = If / else; regions = Group... by region with count() and sum() per group. Map & Test holds the same feed as sample data and a saved test case.",
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "orders": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "orderId": {
+                        "type": "string"
+                      },
+                      "customer": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "country": {
+                        "type": "string"
+                      },
+                      "region": {
+                        "type": "string"
+                      },
+                      "orderDate": {
+                        "type": "string"
+                      },
+                      "total": {
+                        "type": "number"
+                      },
+                      "giftMessage": {
+                        "type": "string"
+                      },
+                      "lines": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "sku": {
+                              "type": "string"
+                            },
+                            "qty": {
+                              "type": "integer"
+                            },
+                            "price": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "inputMappings": {
+              "payload": "${input}"
+            }
+          }
+        },
+        {
+          "id": "Build-Summary",
+          "name": "Build-Summary",
+          "type": "mapper",
+          "description": "Every target field was mapped with the guided mapping assistant. Click Edit... on a field to open its rule.",
+          "position": {
+            "x": 255,
+            "y": 160
+          },
+          "config": {
+            "sourceSchema": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "orders": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "orderId": {
+                        "type": "string"
+                      },
+                      "customer": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "country": {
+                        "type": "string"
+                      },
+                      "region": {
+                        "type": "string"
+                      },
+                      "orderDate": {
+                        "type": "string"
+                      },
+                      "total": {
+                        "type": "number"
+                      },
+                      "giftMessage": {
+                        "type": "string"
+                      },
+                      "lines": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "sku": {
+                              "type": "string"
+                            },
+                            "qty": {
+                              "type": "integer"
+                            },
+                            "price": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "targetSchema": {
+              "type": "object",
+              "properties": {
+                "batchId": {
+                  "type": "string"
+                },
+                "summaries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "orderId": {
+                        "type": "string"
+                      },
+                      "customerName": {
+                        "type": "string"
+                      },
+                      "email": {
+                        "type": "string"
+                      },
+                      "tier": {
+                        "type": "string"
+                      },
+                      "shippingZone": {
+                        "type": "string"
+                      },
+                      "giftMessage": {
+                        "type": "string"
+                      },
+                      "orderDate": {
+                        "type": "string"
+                      },
+                      "total": {
+                        "type": "number"
+                      },
+                      "totalText": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "lines": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "sku": {
+                              "type": "string"
+                            },
+                            "qty": {
+                              "type": "integer"
+                            },
+                            "size": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "regions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "region": {
+                        "type": "string"
+                      },
+                      "orderCount": {
+                        "type": "integer"
+                      },
+                      "revenue": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "mappings": [
+              {
+                "target": "batchId",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "${input.batchId}"
+              },
+              {
+                "target": "summaries",
+                "targetType": "object[]",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "for-each",
+                "operator": "for-each",
+                "source": "${input.orders}",
+                "select": "${input.orders}",
+                "sortBy": "total",
+                "sortOrder": "descending"
+              },
+              {
+                "target": "summaries.orderId",
+                "source": "${input.orders.orderId}",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": true,
+                "omitMissing": true
+              },
+              {
+                "target": "summaries.orderDate",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "formatDate(current()/orderDate, \"dd MMM yyyy\")"
+              },
+              {
+                "target": "summaries.total",
+                "source": "${input.orders.total}",
+                "targetType": "number",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": true,
+                "omitMissing": true
+              },
+              {
+                "target": "summaries.giftMessage",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "if",
+                "operator": "if",
+                "condition": "exists(./giftMessage)",
+                "source": "./giftMessage"
+              },
+              {
+                "target": "summaries.customerName",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "titleCase(current()/customer/name)"
+              },
+              {
+                "target": "summaries.email",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "lowerCase(current()/customer/email)"
+              },
+              {
+                "target": "summaries.tier",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "choose",
+                "operator": "choose",
+                "whens": [
+                  {
+                    "condition": "./total >= 2000",
+                    "source": "\"Platinum\""
+                  },
+                  {
+                    "condition": "./total >= 1000",
+                    "source": "\"Gold\""
+                  }
+                ],
+                "source": "[{\"condition\":\"./total >= 2000\",\"source\":\"\\\"Platinum\\\"\"},{\"condition\":\"./total >= 1000\",\"source\":\"\\\"Gold\\\"\"}]",
+                "otherwise": "\"Standard\""
+              },
+              {
+                "target": "summaries.shippingZone",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "choose",
+                "operator": "choose",
+                "whens": [
+                  {
+                    "condition": "(./country = \"DE\" or ./country = \"FR\" or ./country = \"IT\")",
+                    "source": "\"EU\""
+                  },
+                  {
+                    "condition": "./country = \"US\"",
+                    "source": "\"North America\""
+                  }
+                ],
+                "source": "[{\"condition\":\"(./country = \\\"DE\\\" or ./country = \\\"FR\\\" or ./country = \\\"IT\\\")\",\"source\":\"\\\"EU\\\"\"},{\"condition\":\"./country = \\\"US\\\"\",\"source\":\"\\\"North America\\\"\"}]",
+                "otherwise": "\"International\""
+              },
+              {
+                "target": "summaries.totalText",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "formatNumber(current()/total, \"#,##0.00\", \"en-US\")"
+              },
+              {
+                "target": "summaries.label",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "concat(current()/orderId, \" / \", current()/country)"
+              },
+              {
+                "target": "summaries.lines",
+                "targetType": "object[]",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "for-each",
+                "operator": "for-each",
+                "source": "${input.orders.lines}",
+                "select": "${input.orders.lines}",
+                "sortBy": "qty",
+                "sortOrder": "descending"
+              },
+              {
+                "target": "summaries.lines.sku",
+                "source": "${input.orders.lines.sku}",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": true,
+                "omitMissing": true
+              },
+              {
+                "target": "summaries.lines.qty",
+                "source": "${input.orders.lines.qty}",
+                "targetType": "integer",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": true,
+                "omitMissing": true
+              },
+              {
+                "target": "summaries.lines.size",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "choose",
+                "operator": "choose",
+                "whens": [
+                  {
+                    "condition": "./qty >= 10",
+                    "source": "\"bulk\""
+                  }
+                ],
+                "source": "[{\"condition\":\"./qty >= 10\",\"source\":\"\\\"bulk\\\"\"}]",
+                "otherwise": "\"single\""
+              },
+              {
+                "target": "regions",
+                "targetType": "object[]",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "$rule": "for-each-group",
+                "operator": "for-each-group",
+                "source": "${input.orders}",
+                "select": "${input.orders}",
+                "groupBy": "region",
+                "sortBy": "region",
+                "sortOrder": "ascending"
+              },
+              {
+                "target": "regions.region",
+                "targetType": "string",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "current-grouping-key()"
+              },
+              {
+                "target": "regions.orderCount",
+                "targetType": "integer",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "count(current-group())"
+              },
+              {
+                "target": "regions.revenue",
+                "targetType": "number",
+                "functions": [],
+                "enabled": true,
+                "autoGenerated": false,
+                "omitMissing": false,
+                "source": "sum(current-group()/total)"
+              }
+            ],
+            "sampleInput": {
+              "batchId": "B-2026-12-20",
+              "orders": [
+                {
+                  "orderId": "SO-1001",
+                  "customer": {
+                    "name": "ada LOVELACE",
+                    "email": "Ada.Lovelace@Example.COM"
+                  },
+                  "country": "DE",
+                  "region": "EMEA",
+                  "orderDate": "2026-12-18",
+                  "total": 1850.0,
+                  "giftMessage": "Happy holidays!",
+                  "lines": [
+                    {
+                      "sku": "WIDGET-7",
+                      "qty": 2,
+                      "price": 19.9
+                    },
+                    {
+                      "sku": "GADGET-3",
+                      "qty": 12,
+                      "price": 120.5
+                    },
+                    {
+                      "sku": "CABLE-1M",
+                      "qty": 1,
+                      "price": 4.99
+                    }
+                  ]
+                },
+                {
+                  "orderId": "SO-1002",
+                  "customer": {
+                    "name": "grace hopper",
+                    "email": "GRACE@EXAMPLE.COM"
+                  },
+                  "country": "US",
+                  "region": "AMER",
+                  "orderDate": "2026-12-19",
+                  "total": 420.0,
+                  "giftMessage": "",
+                  "lines": [
+                    {
+                      "sku": "WIDGET-7",
+                      "qty": 20,
+                      "price": 19.9
+                    },
+                    {
+                      "sku": "CABLE-1M",
+                      "qty": 4,
+                      "price": 4.99
+                    }
+                  ]
+                },
+                {
+                  "orderId": "SO-1003",
+                  "customer": {
+                    "name": "alan turing",
+                    "email": "alan@example.com"
+                  },
+                  "country": "FR",
+                  "region": "EMEA",
+                  "orderDate": "2026-12-19",
+                  "total": 75.5,
+                  "lines": [
+                    {
+                      "sku": "GADGET-3",
+                      "qty": 1,
+                      "price": 75.5
+                    }
+                  ]
+                },
+                {
+                  "orderId": "SO-1004",
+                  "customer": {
+                    "name": "katherine johnson",
+                    "email": "KJ@Example.com"
+                  },
+                  "country": "JP",
+                  "region": "APAC",
+                  "orderDate": "2026-12-20",
+                  "total": 2600.0,
+                  "giftMessage": "Congratulations",
+                  "lines": [
+                    {
+                      "sku": "SERVER-1",
+                      "qty": 1,
+                      "price": 2400.0
+                    },
+                    {
+                      "sku": "CABLE-1M",
+                      "qty": 40,
+                      "price": 5.0
+                    }
+                  ]
+                }
+              ]
+            },
+            "validateOutput": true,
+            "testCases": [
+              {
+                "name": "Four orders: tiers, zones, gift messages and regions",
+                "input": {
+                  "batchId": "B-2026-12-20",
+                  "orders": [
+                    {
+                      "orderId": "SO-1001",
+                      "customer": {
+                        "name": "ada LOVELACE",
+                        "email": "Ada.Lovelace@Example.COM"
+                      },
+                      "country": "DE",
+                      "region": "EMEA",
+                      "orderDate": "2026-12-18",
+                      "total": 1850.0,
+                      "giftMessage": "Happy holidays!",
+                      "lines": [
+                        {
+                          "sku": "WIDGET-7",
+                          "qty": 2,
+                          "price": 19.9
+                        },
+                        {
+                          "sku": "GADGET-3",
+                          "qty": 12,
+                          "price": 120.5
+                        },
+                        {
+                          "sku": "CABLE-1M",
+                          "qty": 1,
+                          "price": 4.99
+                        }
+                      ]
+                    },
+                    {
+                      "orderId": "SO-1002",
+                      "customer": {
+                        "name": "grace hopper",
+                        "email": "GRACE@EXAMPLE.COM"
+                      },
+                      "country": "US",
+                      "region": "AMER",
+                      "orderDate": "2026-12-19",
+                      "total": 420.0,
+                      "giftMessage": "",
+                      "lines": [
+                        {
+                          "sku": "WIDGET-7",
+                          "qty": 20,
+                          "price": 19.9
+                        },
+                        {
+                          "sku": "CABLE-1M",
+                          "qty": 4,
+                          "price": 4.99
+                        }
+                      ]
+                    },
+                    {
+                      "orderId": "SO-1003",
+                      "customer": {
+                        "name": "alan turing",
+                        "email": "alan@example.com"
+                      },
+                      "country": "FR",
+                      "region": "EMEA",
+                      "orderDate": "2026-12-19",
+                      "total": 75.5,
+                      "lines": [
+                        {
+                          "sku": "GADGET-3",
+                          "qty": 1,
+                          "price": 75.5
+                        }
+                      ]
+                    },
+                    {
+                      "orderId": "SO-1004",
+                      "customer": {
+                        "name": "katherine johnson",
+                        "email": "KJ@Example.com"
+                      },
+                      "country": "JP",
+                      "region": "APAC",
+                      "orderDate": "2026-12-20",
+                      "total": 2600.0,
+                      "giftMessage": "Congratulations",
+                      "lines": [
+                        {
+                          "sku": "SERVER-1",
+                          "qty": 1,
+                          "price": 2400.0
+                        },
+                        {
+                          "sku": "CABLE-1M",
+                          "qty": 40,
+                          "price": 5.0
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "expected": {
+                  "batchId": "B-2026-12-20",
+                  "summaries": [
+                    {
+                      "orderId": "SO-1004",
+                      "orderDate": "20 Dec 2026",
+                      "total": 2600.0,
+                      "giftMessage": "Congratulations",
+                      "customerName": "Katherine Johnson",
+                      "email": "kj@example.com",
+                      "tier": "Platinum",
+                      "shippingZone": "International",
+                      "totalText": "2,600.00",
+                      "label": "SO-1004 / JP",
+                      "lines": [
+                        {
+                          "sku": "CABLE-1M",
+                          "qty": 40,
+                          "size": "bulk"
+                        },
+                        {
+                          "sku": "SERVER-1",
+                          "qty": 1,
+                          "size": "single"
+                        }
+                      ]
+                    },
+                    {
+                      "orderId": "SO-1001",
+                      "orderDate": "18 Dec 2026",
+                      "total": 1850.0,
+                      "giftMessage": "Happy holidays!",
+                      "customerName": "Ada Lovelace",
+                      "email": "ada.lovelace@example.com",
+                      "tier": "Gold",
+                      "shippingZone": "EU",
+                      "totalText": "1,850.00",
+                      "label": "SO-1001 / DE",
+                      "lines": [
+                        {
+                          "sku": "GADGET-3",
+                          "qty": 12,
+                          "size": "bulk"
+                        },
+                        {
+                          "sku": "WIDGET-7",
+                          "qty": 2,
+                          "size": "single"
+                        },
+                        {
+                          "sku": "CABLE-1M",
+                          "qty": 1,
+                          "size": "single"
+                        }
+                      ]
+                    },
+                    {
+                      "orderId": "SO-1002",
+                      "orderDate": "19 Dec 2026",
+                      "total": 420.0,
+                      "customerName": "Grace Hopper",
+                      "email": "grace@example.com",
+                      "tier": "Standard",
+                      "shippingZone": "North America",
+                      "totalText": "420.00",
+                      "label": "SO-1002 / US",
+                      "lines": [
+                        {
+                          "sku": "WIDGET-7",
+                          "qty": 20,
+                          "size": "bulk"
+                        },
+                        {
+                          "sku": "CABLE-1M",
+                          "qty": 4,
+                          "size": "single"
+                        }
+                      ]
+                    },
+                    {
+                      "orderId": "SO-1003",
+                      "orderDate": "19 Dec 2026",
+                      "total": 75.5,
+                      "customerName": "Alan Turing",
+                      "email": "alan@example.com",
+                      "tier": "Standard",
+                      "shippingZone": "EU",
+                      "totalText": "75.50",
+                      "label": "SO-1003 / FR",
+                      "lines": [
+                        {
+                          "sku": "GADGET-3",
+                          "qty": 1,
+                          "size": "single"
+                        }
+                      ]
+                    }
+                  ],
+                  "regions": [
+                    {
+                      "region": "AMER",
+                      "orderCount": 1,
+                      "revenue": 420.0
+                    },
+                    {
+                      "region": "APAC",
+                      "orderCount": 1,
+                      "revenue": 2600.0
+                    },
+                    {
+                      "region": "EMEA",
+                      "orderCount": 2,
+                      "revenue": 1925.5
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 455,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "summary": "${activities.Build-Summary.output}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Build-Summary",
+          "source": "Start",
+          "target": "Build-Summary",
+          "type": "success"
+        },
+        {
+          "id": "Build-Summary-to-End",
+          "source": "Build-Summary",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

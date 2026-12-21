@@ -320,6 +320,15 @@ def classify(method: str, path: str, body: dict[str, Any]) -> tuple[list[str], b
         return ["deploy"], True
     if parts[:1] == ["runtime-ops"]:
         return ["operate"], True
+    if parts == ["releases", "plan"]:
+        return ["read"], False
+    if parts[:1] == ["releases"]:
+        create = body.get("create") if isinstance(body.get("create"), dict) else {}
+        return (["deploy", "secrets"] if create.get("secrets") else ["deploy"]), True
+    if parts[:2] == ["delivery", "runtime-residue"] and len(parts) >= 4:
+        return ["operate"], True
+    if parts[:3] == ["delivery", "package-retention", "apply"]:
+        return ["deploy"], False
     if parts[:2] == ["governance", "secrets"]:
         return ["secrets"], True
     return ["admin"], False
@@ -350,6 +359,16 @@ def request_environments(path: str, body: dict[str, Any]) -> set[str]:
             if stage and stage.get("environment"):
                 found.add(str(stage["environment"]))
         except Exception:  # pragma: no cover - promotions not installed
+            pass
+    if parts[:1] == ["releases"] and len(parts) >= 2:
+        try:
+            from . import releases
+            record = releases.find(parts[1])
+            if record:
+                ids.update(str(value) for value in record.get("deploymentIds") or [])
+                if record.get("environment"):
+                    found.add(str(record["environment"]))
+        except Exception:  # pragma: no cover - releases not installed
             pass
     if parts[:2] in (["production", "rollouts"], ["production", "promotions"]) and len(parts) >= 3:
         try:

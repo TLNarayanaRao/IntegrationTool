@@ -1,0 +1,17 @@
+# Only meaningful for applications with an HTTP/REST/SOAP listener. Set the
+# listener to bind 0.0.0.0:8787 (MINA_HTTP_HOST/MINA_HTTP_PORT in runtime) or
+# patch targetPort in the overlay. Event-driven applications can ignore it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mina
+  labels:
+    app.kubernetes.io/name: mina-app
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mina-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

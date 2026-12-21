@@ -144,7 +144,8 @@ def decode_kafka_value(raw, deserializer='String'):
     if kind == 'json':
         try:
             # Keep every decimal digit (amounts), like the JSON serializer above.
-            return loads_exact(raw.decode())
+            # Some producers (.NET, PowerShell) prefix UTF-8 JSON with a byte-order mark.
+            return loads_exact(raw.decode('utf-8-sig'))
         except ValueError as exc:  # includes UnicodeDecodeError
             raise MinaFault(f'Kafka record is not valid UTF-8 JSON: {exc}', fault_type='KafkaSerializationException') from exc
     if kind == 'avro schema':

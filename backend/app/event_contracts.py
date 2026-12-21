@@ -8,6 +8,7 @@ from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
 from .http_contracts import load_document
+from .json_exact import exact_float
 from .schema_validation import schema_errors
 
 
@@ -93,8 +94,11 @@ def _validate_message(config, payload):
         raise ValueError('The selected AsyncAPI message has no JSON payload schema')
     if isinstance(schema, dict):
         schema = {**schema, 'components': document.get('components', {})}
-    if schema_errors(payload, schema):
-        raise ValueError('Event payload failed the selected AsyncAPI message schema')
+    errors = schema_errors(payload, schema)
+    if errors:
+        # Name the failing locations so a Catch handler can act on them.
+        raise ValueError('Event payload failed the selected AsyncAPI message schema: ' + '; '.join(map(str, errors[:10]))
+                         + (f' (+{len(errors) - 10} more)' if len(errors) > 10 else ''))
     return payload
 
 
@@ -153,7 +157,8 @@ def _finite_number(token):
     number = float(token)
     if not math.isfinite(number):
         raise ValueError(f'Invalid JSON number in CloudEvent: {token}')
-    return number
+    # Keep amounts a float would round (12345678901234567.89), like Parse JSON.
+    return exact_float(token, number)
 
 
 def execute(operation, config, payload):
@@ -185,8 +190,7 @@ def _execute(operation, config, payload):
         if (len(payload.encode()) if isinstance(payload, str) else
                 payload.nbytes if isinstance(payload, memoryview) else len(payload)) > 16 * 1024 * 1024:
             raise ValueError('CloudEvent exceeds 16 MiB')
-        if not isinstance(payload, str):
-            payload = bytes(payload).decode('utf-8-sig')
+        payload = payload.removeprefix('\ufeff') if isinstance(payload, str) else bytes(payload).decode('utf-8-sig')
         def invalid_constant(token):
             raise ValueError(f'Invalid JSON number in CloudEvent: {token}')
         payload = json.loads(payload, parse_constant=invalid_constant, parse_float=_finite_number,

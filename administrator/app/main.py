@@ -303,6 +303,18 @@ WORKER_ENV_HOOKS: list = []  # callables (deployment, instance_id) -> extra loca
 IDENTITY_RESOLVERS: list = []  # callables (presented credential) -> identity dict | None
 SECRET_HOOKS: list = []  # callables (deployment_id, previous encrypted entry, new plaintext values); STATE_LOCK held
 DEPLOYMENT_GUARDS: list = []  # callables (team_id, deployment | None, instances | None); raise HTTPException to refuse
+AGENT_RECORD_HOOKS: list = []  # callables (agent deployment record) that may add fields, e.g. apiPolicy (api_management.py)
+# callables (plane_id, deployment_id, stored deployment | None, normalized payload, accepted); STATE_LOCK held,
+# must be fast and must not raise (runtime_residue.py records reports a stopped deployment still receives).
+AGENT_REPORT_HOOKS: list = []
+
+
+def notify_agent_report(plane_id: str, deployment_id: str, item: dict | None, payload: dict, accepted: bool) -> None:
+    for hook in AGENT_REPORT_HOOKS:
+        try:
+            hook(plane_id, deployment_id, item, payload, accepted)
+        except Exception:
+            logging.getLogger(__name__).exception("Agent report hook failed")
 
 
 def run_deployment_guards(team_id: str, item: dict | None, instances: int | None) -> None:
@@ -408,7 +420,7 @@ def require_technology(request: Request) -> dict[str, Any]:
     return value
 
 
-AGENT_ROUTE = re.compile(r"^/api/data-planes/([^/]+)/(heartbeat|agent/deployments(?:/[^/]+/(?:package|report|activity-metrics))?"
+AGENT_ROUTE = re.compile(r"^/api/data-planes/([^/]+)/(heartbeat|agent/deployments(?:/[^/]+/(?:package|report|activity-metrics|api-usage))?"
                          r"|agent/ops/(?:sync|commands/[^/]+/result|deployments/[^/]+/(?:failed-jobs|status)))$")  # runtime_ops.py
 
 
@@ -1267,6 +1279,8 @@ def agent_deployment_record(plane_id: str, deployment_id: str | None = None):
             record['runtimeLookups'] = lookup_document(item)
         if item['id'] in history:
             record['activityMetricOffsets'] = activity_metrics.offsets(path, item['id'])
+        for hook in AGENT_RECORD_HOOKS:
+            hook(record)
         output.append(record)
     return output
 
@@ -1374,11 +1388,15 @@ def agent_deployment_report(plane_id: str, deployment_id: str, request: Request,
         if key in payload: payload[key] = reported_text(payload[key])
     with STATE_LOCK:
         deployments = read_json(DEPLOYMENTS_FILE, []); item = next((value for value in deployments if value.get("id") == deployment_id and (value.get("dataPlaneId") or value.get("machine")) == plane_id), None)
-        if not item: raise HTTPException(404, "Deployment not found")
+        if not item:
+            notify_agent_report(plane_id, deployment_id, None, payload, False)
+            raise HTTPException(404, "Deployment not found")
         if ('runtimeGeneration' in payload and payload['runtimeGeneration'] != item.get('runtimeGeneration')) or (
             item.get('state') in {'STOPPED', 'UNDEPLOYED'} and payload.get('state') != item['state']
         ):
+            notify_agent_report(plane_id, deployment_id, item, payload, False)
             return item  # A heartbeat from the previous process must not undo a lifecycle command.
+        notify_agent_report(plane_id, deployment_id, item, payload, True)
         before = report_fingerprint(item)
         for key in ("state", "instances", "message", "lastError"):
             if key in payload: item[key] = payload[key]
@@ -4122,6 +4140,14 @@ _governance.install(app, sys.modules[__name__])
 # See administrator/app/change_control.py, change_requests.py and release_insight.py.
 from . import change_control as _change_control  # noqa: E402
 _change_control.install(app, sys.modules[__name__])
+# API MANAGEMENT: /api/api-management/* (API catalog, consumers, keys and plans, access and lifecycle per API,
+# usage analytics) and the agent's .../agent/deployments/{id}/api-usage. See administrator/app/api_management.py.
+from . import api_management as _api_management  # noqa: E402
+_api_management.install(app, sys.modules[__name__])
+# DELIVERY & RUNTIME HYGIENE: /api/releases (CI/CD release API), /api/delivery/* (DORA metrics, package
+# retention, runtime residue after stop/undeploy) and /api/metrics/prometheus. See administrator/app/delivery.py.
+from . import delivery as _delivery  # noqa: E402
+_delivery.install(app, sys.modules[__name__])
 
 
 # LIFECYCLE ROUTE: keep this after every specific POST /api/deployments/{id}/<name> route.

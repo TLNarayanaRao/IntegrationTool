@@ -49,6 +49,43 @@ collection. Changing a For Each source refreshes automatically generated binding
 while preserving manually edited mappings. Automatically mapped fields with missing
 source values stay absent, including in Call Sub Task inputs and End outputs.
 
+### Mapping assistant
+
+In an activity's **Input** tab, select **+** on a target field, or right-click
+it and choose **Mapping assistant (guided)…**. The assistant opens under the
+field. Choose an action:
+
+- **Map a field**: pick a source from the searchable list, drag one from
+  **Data**, or type a path.
+- **Fixed value**: always write the same value.
+- **Only if…**: write the value only when a condition is true. Otherwise the
+  field is left out.
+- **If / else**: the first true condition chooses the value. **Otherwise** is optional.
+- **Repeat for each…** and **Group…**: only repeating sources are listed. Child
+  fields with matching names are mapped. You can choose a grouping key and sort order.
+- **Use a function…**: search or filter by category, then fill each input.
+  The **?** button opens the function's examples.
+
+Build each condition from a field, an operator and a value. Operators include
+equals, greater than, is empty, contains and is one of (`FR, DE`). Inside a
+loop, conditions and inputs can use loop paths such as `./qty` or `current()/sku`.
+**Edit as expression** switches to text, and **Use guided builder** switches
+back when the text is a simple condition. **Result** shows the generated
+expression. **Test with sample data** runs it on the activity's sample input.
+Values that read the current loop item only have a value inside the loop, so
+check those with **Map & Test**.
+**Apply** or **Ctrl+Enter** saves the change. In a text field, **Escape**
+only leaves the field; press **Escape** again to close the assistant without
+changes. A field that already has conditions shows **Edit…** to reopen them
+in the assistant. Use the undo and redo buttons beside **Target schema mapping**
+or **Activity input**, or **Ctrl+Z**, **Ctrl+Y** and **Ctrl+Shift+Z** outside
+text fields, to undo or redo mapping edits.
+
+To see every kind of rule in one place, open the **Mapping Assistant Patterns**
+sample and select **Edit…** or **+** on its fields. The
+[sample walkthrough](STUDIO_SAMPLE_PROJECTS.md#parsing-mapping-assistant-and-edi-samples)
+lists each field's rule and its result.
+
 Inside **For Each** or **For Each Group**, type `.` or `current()` to map the
 current item. Use `./quantity` or `current()/quantity` for one of its fields.
 `position()` gives the one-based position in the current loop. In a nested
@@ -199,6 +236,21 @@ are available through `${context.error}`. If you declare a Task Variable
 named `error`, `${vars.error}` still refers to that variable. Both
 Python archives support local variables. Export scopes with fault handlers
 using the engine-backed format.
+
+Click **Tracked fields** (tag symbol) on the task toolbar to record business
+values, such as an order number, with every job. Give each field a **Name**,
+such as `orderNumber`, and a **Value reference** to one value:
+`${input.order.id}`, `${vars.total}`,
+`${activities.Parse.output.records[0].id}` or the short form
+`${Parse.records[0].id}`. Properties and resources are not allowed because they
+can hold credentials. Select **Mask value** for sensitive values: only a
+SHA-256 digest and the last 4 characters are kept. A task can have up to 20
+fields. Run, Debug and the exported Python engine read the values when the job
+ends, including failed jobs. A missing value is skipped. A reference to a list
+or object, or one that cannot be read, logs a warning and never fails the job.
+Values longer than 200 characters are cut. Run and Debug results, **Run
+history** and the Control Plane **Insight hub** show the values, and Run history
+and the Insight hub execution explorer can search by business key.
 
 In Studio **Samples**, open **Shared and Task Variables** and select both
 **Run-North-Job** and **Run-South-Job** in Run or Debug. The two timers fire once

@@ -35,6 +35,7 @@ from .json_exact import dumps_exact, loads_exact
 from .faults import MinaFault, RuntimeFault, configured_fault
 from .flow_graph import parallel_plan, execute_parallel
 from .variable_state import SharedVariables, access_task_variable, declared_task_variables, initial_task_variables, shadowed_task_variables
+from .tracked_fields import evaluate as evaluate_tracked_fields
 
 class RuntimeErrorWithLogs(Exception): pass
 
@@ -194,7 +195,13 @@ class WorkflowRuntime(DataFormats):
         if transport is not None:
             transport.close_clients(project_id)
         if self._jms_executor is not None or self._jms_receivers_used:
-            close_jms_senders(self.jms_application_scope(project_id), force=True)
+            # Persistent senders and the one-shot bridge JVMs of a blocking
+            # receive or send: jobs use the application JMS scope, the listener
+            # loop uses the project ID. A cancelled receive left its JVM running
+            # until the receive timeout, still able to consume a message.
+            from .java_bridge import terminate_execution_processes
+            for scope in (self.jms_application_scope(project_id), project_id):
+                terminate_execution_processes(scope)
         self.close_jms_delivery_listeners(project_id)
 
     def close_jms_delivery_listeners(self, project_id, debug_session_id=None):
@@ -1070,11 +1077,18 @@ class WorkflowRuntime(DataFormats):
                 branch_output['last'] = context['last']
                 if capture_branch_variables:
                     branch_output['vars'] = context['vars']
+            tracked = {}
+            if branch_context is None and getattr(process, 'tracked_fields', None):
+                # Business keys never fail a job: problems become warnings.
+                fields, problems = evaluate_tracked_fields(process.tracked_fields, context)
+                for problem in problems:
+                    self.log(logs, 'WARN', problem, kind='tracking', taskId=process.id)
+                tracked = {'taskId': process.id, 'trackedFields': fields} if fields else {}
             ended = datetime.now(timezone.utc); duration = round((ended - started).total_seconds() * 1000, 3)
-            self.log(logs, 'INFO' if status == 'completed' else 'ERROR', f'Job {status}: {process.name} in {duration:.3f} ms', kind='lifecycle', correlationId=correlation_id, runId=run_id, endedAt=log_timestamp(ended), durationMs=duration)
+            self.log(logs, 'INFO' if status == 'completed' else 'ERROR', f'Job {status}: {process.name} in {duration:.3f} ms', kind='lifecycle', correlationId=correlation_id, runId=run_id, endedAt=log_timestamp(ended), durationMs=duration, **tracked)
             for entry in logs:
                 entry.setdefault('correlationId', correlation_id); entry.setdefault('runId', run_id)
-            return RunResult(run_id=run_id, correlation_id=correlation_id, started_at=log_timestamp(started), ended_at=log_timestamp(ended), duration_ms=duration, status=status, output=output, logs=logs, activity_outputs=activity_outputs, task_outputs=task_outputs)
+            return RunResult(run_id=run_id, correlation_id=correlation_id, started_at=log_timestamp(started), ended_at=log_timestamp(ended), duration_ms=duration, status=status, output=output, logs=logs, activity_outputs=activity_outputs, task_outputs=task_outputs, tracked_fields=tracked.get('trackedFields', []))
         activity_by_id = {a.id: a for a in process.activities}
         outgoing_by_source = {}
         for transition in process.transitions:

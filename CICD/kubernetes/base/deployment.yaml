@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mina
+  labels:
+    app.kubernetes.io/name: mina-app
+    app.kubernetes.io/component: integration
+    app.kubernetes.io/managed-by: mina-cicd
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mina-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mina-app
+        app.kubernetes.io/component: integration
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The archive's own preflight: dependencies, files and required secrets
+        # for the selected profile. A failure stops the rollout before traffic moves.
+        - name: preflight
+          image: mina-app-image
+          command: ["python", "-I", "/opt/mina-app/run.py"]
+          args: ["--check", "--environment", "$(MINA_ENVIRONMENT)"]
+          envFrom:
+            - configMapRef:
+                name: mina-runtime
+          env:
+            - name: MINA_SECRET_FILE
+              value: /run/mina/secrets/secrets.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: secrets, mountPath: /run/mina/secrets, readOnly: true}
+            - {name: state, mountPath: /var/lib/mina}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: app
+          image: mina-app-image
+          envFrom:
+            - configMapRef:
+                name: mina-runtime
+          env:
+            - name: MINA_SECRET_FILE
+              value: /run/mina/secrets/secrets.json
+            - name: MINA_DATA_DIR
+              value: /var/lib/mina
+          ports:
+            - name: http
+              containerPort: 8787
+          startupProbe:
+            exec:
+              command: ["python", "-I", "/opt/mina-health/healthcheck.py"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            exec:
+              command: ["python", "-I", "/opt/mina-health/healthcheck.py"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["python", "-I", "/opt/mina-health/healthcheck.py"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - {name: secrets, mountPath: /run/mina/secrets, readOnly: true}
+            - {name: state, mountPath: /var/lib/mina}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        # Referenced by name only. deploy-k8s.sh generates it from MINA_SECRETS_JSON
+        # (secret_mode: generate) or points it at a pre-created <app>-secrets Secret
+        # (secret_mode: external, e.g. External Secrets Operator / Vault).
+        - name: secrets
+          secret:
+            secretName: mina-secrets
+            defaultMode: 0440
+        - name: state
+          emptyDir: {}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

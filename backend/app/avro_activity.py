@@ -13,6 +13,139 @@ from .faults import MinaFault
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_RECORDS = 100_000
+# Compressed container blocks may expand; bound the decoded binary size.
+MAX_DECODED_BYTES = 256 * 1024 * 1024
+CONTAINER_MAGIC = b'Obj\x01'
+
+
+def _read_long(data, position):
+    shift = result = 0
+    while True:
+        if position >= len(data):
+            raise ValueError('Truncated Avro container header or block')
+        byte = data[position]
+        position += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return (result >> 1) ^ -(result & 1), position
+        shift += 7
+        if shift > 63:
+            raise ValueError('Invalid Avro variable-length integer')
+
+
+def _read_bytes(data, position):
+    size, position = _read_long(data, position)
+    if size < 0 or position + size > len(data):
+        raise ValueError('Truncated Avro container header or block')
+    return bytes(data[position:position + size]), position + size
+
+
+def _zero_width_arrays(schema):
+    """Reject arrays whose items encode in zero bytes.
+
+    Such an array declares its item count in a few bytes, so a tiny payload
+    could otherwise expand to billions of values.
+    """
+    named = dict(schema.get('__named_schemas') or {}) if isinstance(schema, dict) else {}
+
+    def collect(node):
+        if isinstance(node, list):
+            for item in node: collect(item)
+        elif isinstance(node, dict):
+            if node.get('type') in ('record', 'error', 'enum', 'fixed') and isinstance(node.get('name'), str):
+                named.setdefault(node['name'], node)
+            for key in ('type', 'items', 'values'):
+                if isinstance(node.get(key), (dict, list)): collect(node[key])
+            for field in node.get('fields') or ():
+                if isinstance(field, dict): collect(field.get('type'))
+
+    def zero(node, active):
+        if isinstance(node, str):
+            if node == 'null': return True
+            if node in named and node not in active: return zero(named[node], active | {node})
+            return False
+        if not isinstance(node, dict): return False  # A union writes its branch index.
+        kind = node.get('type')
+        if isinstance(kind, (dict, list)): return zero(kind, active)
+        if kind == 'null': return True
+        if kind == 'fixed': return node.get('size') == 0
+        if kind in ('record', 'error'):
+            active = active | {node.get('name')}
+            return all(zero(field.get('type'), active) for field in node.get('fields') or ())
+        return False
+
+    def check(node, seen):
+        if isinstance(node, list):
+            for item in node: check(item, seen)
+        elif isinstance(node, str):
+            if node in named and node not in seen:
+                seen.add(node)
+                check(named[node], seen)
+        elif isinstance(node, dict):
+            if node.get('type') == 'array' and zero(node.get('items'), frozenset()):
+                raise ValueError('Avro arrays of zero-byte items (null, empty records or zero-size fixed) are not supported')
+            for key in ('type', 'items', 'values'):
+                if key in node: check(node[key], seen)
+            for field in node.get('fields') or ():
+                if isinstance(field, dict): check(field.get('type'), seen)
+
+    collect(schema)
+    check(schema, set())
+
+
+def _check_container(data):
+    """Bound record counts and decompressed block sizes before fastavro decodes blocks."""
+    if bytes(data[:4]) != CONTAINER_MAGIC:
+        return None  # fastavro reports the invalid header.
+    position, metadata = 4, {}
+    while True:
+        count, position = _read_long(data, position)
+        if count == 0: break
+        if count < 0:
+            count = -count
+            _, position = _read_long(data, position)
+        for _ in range(count):
+            key, position = _read_bytes(data, position)
+            value, position = _read_bytes(data, position)
+            metadata[key] = value
+    position += 16
+    codec = metadata.get(b'avro.codec', b'null').decode('utf-8', errors='replace') or 'null'
+    if codec not in ('null', 'deflate', 'bzip2', 'xz', 'lz4'):
+        raise ValueError(f'Avro container codec {codec!r} is not supported; use null, deflate, bzip2, xz or lz4')
+    records = decoded = 0
+    while position < len(data):
+        count, position = _read_long(data, position)
+        if count < 0:
+            raise ValueError('Invalid Avro container block record count')
+        block, position = _read_bytes(data, position)
+        position += 16
+        records += count
+        if records > MAX_RECORDS:
+            raise ValueError('Avro input exceeds 100,000 records')
+        remaining = MAX_DECODED_BYTES - decoded
+        if codec == 'null':
+            size = len(block)
+        elif codec == 'lz4':
+            size = int.from_bytes(block[:4], 'little') if len(block) >= 4 else 0
+        else:
+            if codec == 'deflate':
+                import zlib
+                decoder = zlib.decompressobj(-15)
+            elif codec == 'bzip2':
+                import bz2
+                decoder = bz2.BZ2Decompressor()
+            else:
+                import lzma
+                decoder = lzma.LZMADecompressor()
+            try:
+                size = len(decoder.decompress(block, remaining + 1))
+            except Exception as error:
+                raise ValueError(f'Invalid {codec} Avro container block: {error}') from None
+        decoded += size
+        if decoded > MAX_DECODED_BYTES:
+            raise ValueError('Decompressed Avro container exceeds 256 MiB')
+    schema = metadata.get(b'avro.schema')
+    return json.loads(schema.decode('utf-8')) if schema else None
 
 
 class AvroBuffer(BytesIO):
@@ -131,7 +264,14 @@ def run_avro(operation, config, context):
         named_schemas = {}
         writer_schema = schema('avroSchema', named_schemas)
         if operation == 'parse':
-            with BytesIO(_bytes(config.get('avroBytes', context['last']))) as stream:
+            data = _bytes(config.get('avroBytes', context['last']))
+            if mode == 'container':
+                embedded = _check_container(data)
+                if embedded is not None:
+                    _zero_width_arrays(fastavro.parse_schema(embedded))
+            elif writer_schema is not None:
+                _zero_width_arrays(writer_schema)
+            with BytesIO(data) as stream:
                 reader_schema = schema('avroReaderSchema')
                 if mode != 'container':
                     if writer_schema is None:

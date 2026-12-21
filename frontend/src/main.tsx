@@ -13,6 +13,8 @@ import type { MypyUnitDraft } from "./MypyUnitDialog";
 import {remapSuiteActivities, type ProjectTestSuites} from "./mypyUnitProjectSuites";
 import {mypyUnitSampleCards} from "./mypyUnitSampleCards";
 import TaskVariablesDialog, { type SharedVariable, type TaskVariable } from "./TaskVariablesDialog";
+import type { TrackedField } from "./trackedFields";
+import TrackedFieldChips from "./TrackedFieldChips";
 import { PropertiesIcon, SharedVariableIcon, TaskVariableIcon } from "./VariableIcons";
 import { bindSharedVariableConfig, isSharedVariableActivity, literalVariableBinding, sharedVariableForConfig, sharedVariableKey } from "./sharedVariableResources";
 import StudioDiagnosticsDialog from "./StudioDiagnosticsDialog";
@@ -48,7 +50,7 @@ import type { AssetReferenceTarget, ReferenceTarget, SearchLocation } from "./pr
 import "./execution-analytics.css";
 import { transitionLanes } from "./transitionIndex";
 import LookupResources, {LookupContext, resolvedTables, type Resources as LookupTables} from "./LookupResources";
-import {Table2} from "lucide-react";
+import {Table2, Tags} from "lucide-react";
 import React, { Component, ErrorInfo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AboutMina from "./AboutMina";
 import { FontControl, useFontPreferences } from "./FontControls";
@@ -106,7 +108,6 @@ import {
   Redo2,
   Workflow,
   WandSparkles,
-  X,
   Zap,
 } from "lucide-react";
 import SchemaStudio, { SchemaDoc } from "./SchemaStudio";
@@ -135,7 +136,6 @@ import "./file-utilities.css";
 import "./file-utilities-layout.css";
 import ToolSampleCards from "./ToolSampleCards";
 import type { DeveloperTool, ToolSample } from "./toolSamples";
-import { PASSWORD_PREFIX } from "./PasswordTool";
 import "./styles.css";
 import "./designer.css";
 import "./properties.css";
@@ -169,6 +169,7 @@ import { deferredDialog } from "./deferredDialog";
 const PackageDialog = deferredDialog(() => import("./PackageDialog"));
 const DebugToolsDialog = deferredDialog(() => import("./DebugToolsDialog"));
 const ExecutionHistory = deferredDialog(() => import("./ExecutionHistory"));
+const TrackedFieldsDialog = deferredDialog(() => import("./TrackedFieldsDialog"));
 const MypyUnitDialog = deferredDialog(() => import("./MypyUnitDialog"));
 const DeploymentExplorer = deferredDialog(() => import("./DeploymentExplorer"));
 const DebugTraceDialog = deferredDialog(() => import("./DebugTraceDialog"));
@@ -222,6 +223,7 @@ function useLatestCallback<Args extends unknown[], Result>(callback: (...args: A
 const ExecutionAnalytics = deferredDialog(() => import("./ExecutionAnalytics"));
 const DeveloperToolDialogs = deferredDialog(() => import("./DeveloperToolDialogs"));
 const ProjectSearch = deferredDialog(() => import("./ProjectSearchDialog"));
+const PropertyEditor = deferredDialog(() => import("./PropertyEditorDialog"));
 
 const Braces = DataNodeIcon;
 const EDITABLE_CONTROL_SELECTOR =
@@ -304,6 +306,7 @@ export type Task = {
   input_schema?: Record<string, any>;
   output_schema?: Record<string, any>;
   task_variables?: TaskVariable[];
+  tracked_fields?: TrackedField[];
   library_contract?: {input: string | Record<string, any>; output: string | Record<string, any>};
   groups?: GroupDefinition[];
   library_origin?: LibraryOrigin | null;
@@ -1987,6 +1990,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const breakpointRules = useMemo(() => breakpointProfile?.projectId === project.id ? breakpointProfile.rules : [], [breakpointProfile, project.id]);
   const [executionPanelOpen, setExecutionPanelOpen] = useState(false);
   const [taskVariablesFor, setTaskVariablesFor] = useState<string | null>(null);
+  const [trackedFieldsFor, setTrackedFieldsFor] = useState<string | null>(null);
   const [launchingExecutionMode, setLaunchingExecutionMode] = useState<"run" | "debug">("run");
   const [autoExecutionPanel, setAutoExecutionPanel] = useState(false);
   const [keepExecutionPanelOpen, setKeepExecutionPanelOpen] = useState(false);
@@ -2000,8 +2004,13 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [mypyUnitOpen, setMypyUnitOpen] = useState(!!entry?.mypyUnitSuite);
   const [mypyUnitDraft, setMypyUnitDraft] = useState<MypyUnitDraft>();
+  // Last Studio Run/Debug launch input, offered by MYPYUnit "Record & generate" (JSON objects only).
+  const lastStudioRun = useRef<{taskId: string; input: unknown}>(undefined);
+  const rememberStudioRun = (taskId: string, input: unknown) => {
+    lastStudioRun.current = {taskId, input: input && typeof input === "object" && !Array.isArray(input) ? input : {}};
+  };
   const [historyProject, setHistoryProject] = useState<string>();
-  const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget } | null>(null);
+  const [projectSearch, setProjectSearch] = useState<{ target?: ReferenceTarget; mode?: "names" | "content" } | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [createName, setCreateName] = useState<"project" | "environment" | null>(null);
   const quickAddDragged = useRef(false);
@@ -3731,6 +3740,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setExecutionEnvironment(environment);
       if (!editorOpen || project.active_task_id !== taskId) selectTask(taskId);
       setLaunchingExecutionMode("run");
+      rememberStudioRun(taskId, launch?.input);
       setAutoExecutionPanel(!launch?.testSubtask); setExecutionPanelOpen(true); setMonitorMode("normal");
       setDebugState(null); setEndpoints([]); setExecutionOutputs({});
       const startingLogs = [{level:"INFO",kind:"runtime",message:`Starting ${target?.name || taskId}…`}];
@@ -3770,6 +3780,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       setDebugState(null); setExecutionOutputs({});
       setDebugCommandError("");
       setLaunchingExecutionMode("debug");
+      rememberStudioRun(taskId, launch?.input);
       const startingLogs = [{level:"INFO",kind:"debug",message:"Starting debugger…"}];
       setLogs(startingLogs); setRuntimeState({status:"starting",logs:startingLogs});
       setBusy(true);
@@ -4219,7 +4230,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
   };
   const renamedCategory = renameExplorerItem?.type === "task" ? "tasks" : renameExplorerItem?.type === "resource" ? "resources" : renameExplorerItem?.type === "schema" ? "schemas" : null;
   const renamedObject = renamedCategory ? project[renamedCategory].find(item => item.id === renameExplorerItem?.id) : null;
-  const explorerRemove = (type: string, id?: string) => {
+  const explorerRemove = async (type: string, id?: string) => {
     if (type === "application") { void deleteCurrent(); return; }
     if (type === "schema" && id) {
       const sharedReference = project.shared_variables?.some(variable => variable.schema_id === id);
@@ -4230,13 +4241,33 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         return;
       }
     }
-    if (!confirm(`Remove this ${type} from ${project.name}?`)) return;
+    // Removing a used task, connection or schema leaves broken references; say where.
+    const used = id && (type === "task" || type === "resource" || type === "schema")
+      ? await import("./projectSearch").then(search => search.removalWarning(project, { kind: type, id }), () => "") : "";
+    if (!confirm(`Remove this ${type} from ${project.name}?${used ? `\n\n${used}` : ""}`)) return;
     if (type === "task" && id) { if (project.tasks.length === 1) { setLogs([{ level: "WARN", message: "A project must keep at least one Task." }]); return; } const remaining = project.tasks.filter((item) => item.id !== id); setProject((current) => ({ ...current, tasks: remaining, active_task_id: current.active_task_id === id ? remaining[0].id : current.active_task_id })); }
     if (type === "resource") setProject((current) => ({ ...current, resources: current.resources.filter((item) => item.id !== id) }));
     if (type === "schema") setProject((current) => ({ ...current, schemas: current.schemas.filter((item) => item.id !== id) }));
     if (type === "property" && id) setProject((current) => { const properties = { ...current.properties }; delete properties[id]; return { ...current, properties, active_environment: current.active_environment === id ? Object.keys(properties).find(studioEnvironmentEnabled) || "local" : current.active_environment }; });
   };
-  const explorerRefresh = async () => { setWorkStatus("Refreshing project workspace…"); try { const response = await fetch(`/api/projects/${project.id}`); if (response.ok) { rememberProjectRevision(project.id, response); setProject(normalizeProject(await response.json())); setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]); } } finally { setWorkStatus(""); } };
+  const explorerRefresh = async () => {
+    setWorkStatus("Refreshing project workspace…");
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, { cache: "no-store" });
+      const stored = await response.json().catch(() => null);
+      // A failed refresh used to do nothing at all; say why instead.
+      if (!response.ok || !stored) throw new Error(typeof stored?.detail === "string" ? stored.detail : `The runtime returned HTTP ${response.status}.`);
+      rememberProjectRevision(project.id, response);
+      const refreshed = normalizeProject(stored);
+      // The stored copy needs no autosave back to storage.
+      lastRuntimeWrite.current = { id: refreshed.id, body: JSON.stringify(refreshed) };
+      setProject(refreshed);
+      setLogs([{ level: "INFO", message: "Project Explorer refreshed from saved project storage." }]);
+    } catch (error: any) {
+      setLogs([{ level: "ERROR", message: `Project Explorer could not refresh ${project.name}: ${error?.message || error}` }]);
+      setExecutionPanelOpen(true);
+    } finally { setWorkStatus(""); }
+  };
   const explorerPackagePaths = (category: PackageCategory) => packagePaths(project.object_packages?.[category], project[category]);
   const visiblePackagePaths = (category: PackageCategory) => {
     const paths = packagePaths(project.object_packages?.[category], project[category], false);
@@ -4361,6 +4392,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           <header><b>LAST EXECUTION</b><button title="Copy correlation ID" onClick={() => navigator.clipboard.writeText(runtimeState.lastExecution.correlationId)}><ClipboardCopy/></button></header>
           <dl><div><dt>Correlation ID</dt><dd>{runtimeState.lastExecution.correlationId}</dd></div><div><dt>Started</dt><dd>{runtimeState.lastExecution.startedAt || "—"}</dd></div><div><dt>Ended</dt><dd>{runtimeState.lastExecution.endedAt || "—"}</dd></div><div><dt>Duration</dt><dd>{Number(runtimeState.lastExecution.durationMs || 0).toFixed(1)} ms</dd></div></dl>
         </section>}
+        <TrackedFieldChips fields={debugState ? debugState.trackedFields : runtimeState?.tracked_fields || runtimeState?.lastExecution?.trackedFields}/>
         {!!endpoints.length && <section className="runtime-endpoints">
           <strong>{endpoints.some((endpoint: any) => endpoint.kind === "subscription") ? "LIVE EVENT RECEIVERS" : "LIVE ENDPOINTS"}</strong>
           {endpoints.map((endpoint: any) => {
@@ -4402,6 +4434,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
 
   const editCommands: StudioCommand[] = [
       { label: "Project Search", detail: "Find project objects and their references", icon: Search, shortcut: "Ctrl+Shift+F", action: () => setProjectSearch({}) },
+      { label: "Search in Contents", detail: "Find text in mappings, conditions, settings and property values", icon: Search, action: () => setProjectSearch({ mode: "content" }) },
       { label: "Undo", detail: "Restore an earlier Studio change · up to 100 levels", icon: Undo2, shortcut: "Ctrl+Z", action: undoStudio, disabled: history.current.past.length === 0 && !history.current.pendingBase },
       { label: "Redo", detail: "Restore the most recently undone change", icon: Redo2, shortcut: "Ctrl+Y", action: redoStudio, disabled: history.current.future.length === 0 },
       { label: "Rename Application", detail: project.name, icon: Settings2, action: () => setRenameOpen(true) },
@@ -5044,6 +5077,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           </span>
           {!task.library_origin && <button type="button" className="group-selected-button"
             onClick={() => openTaskVariables(task.id)} title="Open Task Variables in Resources"><TaskVariableIcon aria-hidden="true"/> Task Variables</button>}
+          {!task.library_origin && <button type="button" className="group-selected-button tracked-fields-button" onClick={() => setTrackedFieldsFor(task.id)}
+            title={task.tracked_fields?.length ? `Business keys: ${task.tracked_fields.map(field => field.name).join(", ")}` : "Record business keys (order number, customer id…) for every job of this task"}
+            aria-label={`Tracked fields${task.tracked_fields?.length ? ` (${task.tracked_fields.length})` : ""}`}>
+            <Tags aria-hidden="true"/> Tracked fields{!!task.tracked_fields?.length && <span className="tracked-fields-count">{task.tracked_fields.length}</span>}</button>}
           <button className="group-selected-button" disabled={!selectedIds.length} onClick={createGroup} title="Create an executable group from the selected activities"><Workflow/> Group selected</button>
           <span className="zoom canvas-view-tools" role="group" aria-label="Canvas view">
             <CanvasMagnifier canvas={canvas} zoom={zoom} taskId={task.id} />
@@ -5419,8 +5456,10 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           {lastClosedTask && <button type="button" onClick={reopenTaskTab}>Reopen {lastClosedTask.name}</button>}</div>{executionConsole}</>}
       </main>
       {commandsOpen && <StudioCommands groups={commandGroups} onClose={() => setCommandsOpen(false)}/>}
-      {projectSearch && <ProjectSearch key={project.id} project={project} initialTarget={projectSearch.target}
-        onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}/>}
+      {projectSearch && <ProjectSearch key={project.id} project={project} initialTarget={projectSearch.target} initialMode={projectSearch.mode}
+        onOpen={openSearchLocation} onClose={() => setProjectSearch(null)}
+        onOpenTaskVariables={taskId => { setProjectSearch(null); openTaskVariables(taskId); }}
+        onRefactor={executionActive ? undefined : (apply, summary) => { setProject(current => apply(current)); setLogs([{ level: "INFO", message: summary }]); }}/>}
       {libraryDialogMode && <IntegrationLibraries key={libraryDialogMode} project={project} initialMode={libraryDialogMode} initialAlias={libraryAlias}
         onChange={updated => {
           setProject(current => current.id === updated.id ? normalizeProject(updated) : current);
@@ -5454,6 +5493,17 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         });
         const result = await response.json();
         if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Unable to run the MYPYUnit suite');
+        return result;
+      }} lastRun={lastStudioRun.current} caseTools={async (action, body) => {
+        const current = latestProject.current;
+        const saved = await writeProject(current.id, JSON.stringify(current), true);
+        if (await projectRevisionConflict(saved) !== null) throw new Error('The project was changed elsewhere. Save it to reload or overwrite the stored version, then try again.');
+        if (!saved.ok) throw new Error('Unable to synchronize the project with the runtime');
+        const response = await fetch(`/api/projects/${encodeURIComponent(current.id)}/mypyunit/${action}`, {
+          method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Unable to build MYPYUnit cases');
         return result;
       }}/>}
       {analyticsOpen && <ExecutionAnalytics key={project.id} projectId={project.id} projectName={project.name} tasks={project.tasks} logs={logs} runtimeState={runtimeState} debugState={debugState} onClose={() => setAnalyticsOpen(false)} onInspect={(taskId: string, activityId: string) => { const target = project.tasks.find(item => item.id === taskId && item.activities.some(activity => activity.id === activityId)) || project.tasks.find(item => item.activities.some(activity => activity.id === activityId)); if (target) { selectTask(target.id, activityId); setAnalyticsOpen(false); } }}/>}
@@ -5694,6 +5744,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
         referenceOwners={name => taskVariableReferenceOwners(taskVariableOwner, name)}
         onClose={() => setTaskVariablesFor(null)}
         onSave={variables => {saveTaskVariables(taskVariableOwner.id, variables); setTaskVariablesFor(null);}}/>}
+      {(() => {
+        const owner = trackedFieldsFor ? project.tasks.find(item => item.id === trackedFieldsFor && !item.library_origin) : undefined;
+        return owner && <TrackedFieldsDialog key={owner.id} task={owner} readOnly={executionActive}
+          onClose={() => setTrackedFieldsFor(null)}
+          onSave={fields => {
+            setProject(current => ({...current, process: undefined, tasks: current.tasks.map(item => item.id === owner.id && !item.library_origin
+              ? {...item, tracked_fields: fields.length ? fields : undefined} : item)}));
+            setTrackedFieldsFor(null);
+          }}/>;
+      })()}
       {lookupOpen && <LookupResources project={project} close={()=>setLookupOpen(false)} save={(lookup_tables: LookupTables,tasks:Project["tasks"])=>{
         setProject(current=>({...current,lookup_tables,tasks}));setLookupOpen(false);
       }}/>}
@@ -5766,12 +5826,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           initialProperty={propertySearchKey.current}
           environment={propertyEditor}
           properties={project.properties[propertyEditor] || []}
+          project={project}
           onClose={() => { propertySearchKey.current = undefined; setPropertyEditor(null); }}
-          onSave={(items: Property[]) => {
-            setProject((p) => ({
-              ...p,
-              properties: { ...p.properties, [propertyEditor]: items },
-            }));
+          onSave={(apply, summary) => {
+            setProject(p => apply(p));
+            if (summary) setLogs([{ level: "INFO", message: summary }]);
             propertySearchKey.current = undefined;
             setPropertyEditor(null);
           }}
@@ -7370,248 +7429,6 @@ function RenameApplication({ name, onClose, onSave, entity = "application", norm
           </button>
         </footer>
       </form>
-    </ModalLayer>
-  );
-}
-function PropertyEditor({ environment, properties, initialProperty, onClose, onSave }: any) {
-  const [draft, setDraft] = useState<Property[]>(properties),
-    [mode, setMode] = useState<"table" | "json" | "plain">("table"),
-    [text, setText] = useState(""),
-    [error, setError] = useState("");
-  const focusedProperty = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    focusedProperty.current?.scrollIntoView({ block: "nearest" });
-    focusedProperty.current?.focus({ preventScroll: true });
-  }, [initialProperty]);
-  const convertValue = (value: any, type: Property["data_type"]) => {
-    if (type === "boolean") return typeof value === "boolean" ? value : ["true", "1", "yes", "on"].includes(String(value).toLowerCase());
-    if (["integer", "long"].includes(type)) return value === "" ? "" : Number.parseInt(String(value), 10);
-    if (type === "number") return value === "" ? "" : Number(value);
-    if (type === "json" && typeof value === "string") { try { return JSON.parse(value); } catch { return value; } }
-    return value == null ? "" : value;
-  };
-  const types: Property["data_type"][] = [
-      "string",
-      "integer",
-      "long",
-      "number",
-      "boolean",
-      "dateTime",
-      "password",
-      "json",
-    ],
-    switchMode = (next: "table" | "json" | "plain") => {
-      setMode(next);
-      setError("");
-      setText(
-        next === "json"
-          ? JSON.stringify(
-              Object.fromEntries(
-                draft.map((p) => [
-                  p.key,
-                  { value: p.value, type: p.data_type },
-                ]),
-              ),
-              null,
-              2,
-            )
-          : next === "plain"
-            ? draft
-                .map(
-                  (p) =>
-                    `${p.key}:${p.data_type}=${typeof p.value === "object" ? JSON.stringify(p.value) : p.value}`,
-                )
-                .join("\n")
-            : "",
-      );
-    },
-    commit = () => {
-      try {
-        let result = draft;
-        if (mode === "json") {
-          const data = JSON.parse(text);
-          result = Object.entries(data).map(([key, item]: any) => ({
-            key,
-            value:
-              item && typeof item === "object" && "value" in item
-                ? item.value
-                : item,
-            data_type: (item?.type || "string") as Property["data_type"],
-          }));
-        }
-        if (mode === "plain")
-          result = text
-            .split(/\r?\n/)
-            .filter(Boolean)
-            .map((line) => {
-              const match = line.match(
-                /^([^:=]+)(?::(string|integer|long|number|boolean|dateTime|password|json))?=(.*)$/,
-              );
-              if (!match) throw new Error(`Invalid line: ${line}`);
-              let value: any = match[3];
-              const data_type = (match[2] || "string") as Property["data_type"];
-              if (["integer", "long", "number"].includes(data_type))
-                value = Number(value);
-              if (data_type === "boolean") value = value === "true";
-              if (data_type === "json") value = JSON.parse(value);
-              const key = match[1].trim();
-              return { key, value, data_type };
-            });
-        const existingKeys = new Set((properties as Property[]).map(item => item.key));
-        const keys = new Set<string>();
-        onSave(result.map(item => {
-          const key = existingKeys.has(item.key) ? item.key : studioObjectName(item.key);
-          if (!key) throw new Error("Enter a property name.");
-          if (keys.has(key)) throw new Error(`Property ${key} already exists.`);
-          keys.add(key);
-          return { ...item, key };
-        }));
-      } catch (e: any) {
-        setError(e.message);
-      }
-    };
-  return (
-    <ModalLayer className="modal-backdrop">
-      <div className="runtime-modal property-editor-modal">
-        <header>
-          <div>
-            <PropertiesIcon aria-hidden="true"/>
-            <span>
-              <b>{environment}.properties</b>
-              <small>Application environment properties</small>
-            </span>
-          </div>
-          <button onClick={onClose}>×</button>
-        </header>
-        <div className="property-mode-tabs">
-          <button
-            className={mode === "table" ? "active" : ""}
-            onClick={() => switchMode("table")}
-          >
-            Key / Value
-          </button>
-          <button
-            className={mode === "json" ? "active" : ""}
-            onClick={() => switchMode("json")}
-          >
-            JSON
-          </button>
-          <button
-            className={mode === "plain" ? "active" : ""}
-            onClick={() => switchMode("plain")}
-          >
-            Plain text
-          </button>
-        </div>
-        {mode === "table" ? (
-          <main className="property-grid">
-            <header>
-              <b>Key</b>
-              <b>Value</b>
-              <b>Data type</b>
-              <span />
-            </header>
-            {draft.map((p, i) => {
-              const encrypted = p.data_type === "password" && typeof p.value === "string" && p.value.startsWith(PASSWORD_PREFIX)
-                && /^[A-Za-z\d_-]{98,}={0,2}$/.test(p.value.slice(PASSWORD_PREFIX.length));
-              const changeValue = (value: string) => setDraft(current => current.map((item, index) => index === i ? { ...item, value } : item));
-              return (
-              <div key={i}>
-                <input
-                  ref={p.key === initialProperty ? focusedProperty : undefined}
-                  value={p.key}
-                  placeholder="property.name"
-                  onChange={(e) =>
-                    setDraft((x) =>
-                      x.map((v, j) =>
-                        j === i ? { ...v, key: e.target.value } : v,
-                      ),
-                    )
-                  }
-                />
-                {encrypted ? <div className="saved-password-property">
-                  <input type="password" aria-label={`Replace password for ${p.key}`} autoComplete="new-password" value=""
-                    placeholder="Encrypted · type to replace" onChange={event => changeValue(event.target.value)}/>
-                  <button type="button" title="Copy encrypted value" aria-label={`Copy encrypted value for ${p.key}`} onClick={async () => {
-                    try { await navigator.clipboard.writeText(String(p.value)); setError(""); }
-                    catch { setError("Clipboard unavailable. Copy the encrypted value from the JSON tab."); }
-                  }}><ClipboardCopy aria-hidden="true"/></button>
-                  <button type="button" title="Clear password" aria-label={`Clear password for ${p.key}`} onClick={() => changeValue("")}><X aria-hidden="true"/></button>
-                </div> : <input
-                  type={
-                    p.data_type === "password"
-                      ? "password"
-                      : p.data_type === "dateTime"
-                        ? "datetime-local"
-                        : "text"
-                  }
-                  value={
-                    typeof p.value === "object"
-                      ? JSON.stringify(p.value)
-                      : String(p.value)
-                  }
-                  autoComplete={p.data_type === "password" ? "new-password" : undefined}
-                  onChange={event => changeValue(event.target.value)}
-                />}
-                <select
-                  value={p.data_type}
-                  onChange={(e) =>
-                    setDraft((x) =>
-                      x.map((v, j) =>
-                        j === i
-                          ? {
-                              ...v,
-                              data_type: e.target
-                                .value as Property["data_type"],
-                              value: convertValue(v.value, e.target.value as Property["data_type"]),
-                            }
-                          : v,
-                      ),
-                    )
-                  }
-                >
-                  {types.map((type) => (
-                    <option key={type}>{type}</option>
-                  ))}
-                </select>
-                <button
-                  onClick={() => setDraft((x) => x.filter((_, j) => j !== i))}
-                >
-                  <Trash2 />
-                </button>
-              </div>
-            ); })}
-            <button
-              className="add-property"
-              onClick={() =>
-                setDraft((x) => [
-                  ...x,
-                  { key: "", value: "", data_type: "string" },
-                ])
-              }
-            >
-              <Plus /> Add property
-            </button>
-          </main>
-        ) : (
-          <textarea
-            className="property-source"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            spellCheck={false}
-          />
-        )}{" "}
-        {error && <div className="editor-error">{error}</div>}
-        <footer>
-          <span>
-            Reference as <code>{"${properties.key}"}</code>
-          </span>
-          <button onClick={onClose}>Cancel</button>
-          <button className="primary" onClick={commit}>
-            Apply
-          </button>
-        </footer>
-      </div>
     </ModalLayer>
   );
 }

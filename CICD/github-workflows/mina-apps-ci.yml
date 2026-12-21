@@ -1,0 +1,76 @@
+# MINA applications CI: validate, export and preflight every MINA project on
+# pull requests. Template copy and documentation: CICD/github-workflows/, CICD/README.md
+name: MINA apps CI
+
+on:
+  pull_request:
+    paths:
+      - 'integrations/**'
+      - 'CICD/**'
+      - 'backend/app/**'
+      - 'backend/requirements.txt'
+      - '.github/workflows/mina-apps-*.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mina-apps-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Glob(s) of Studio project files in this repository (GitHub variable MINA_PROJECTS overrides).
+  MINA_PROJECTS: ${{ vars.MINA_PROJECTS || 'integrations/**/*.json' }}
+  PYTHONHASHSEED: '0'
+
+jobs:
+  validate:
+    name: Validate and export
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install the MINA exporter
+        run: |
+          # The exporter needs the Studio backend; the optional Db2 adapter is not needed to export.
+          sed '/^[[:space:]]*ibm-db[<=>!~]/d' backend/requirements.txt > "$RUNNER_TEMP/requirements.txt"
+          python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/requirements.txt"
+
+      - name: Check deployment assets
+        run: |
+          for script in CICD/linux/*.sh CICD/kubernetes/*.sh CICD/control-plane/*.sh; do bash -n "$script"; done
+          if command -v shellcheck >/dev/null; then shellcheck -S warning CICD/linux/*.sh CICD/kubernetes/*.sh CICD/control-plane/*.sh; fi
+          for overlay in CICD/kubernetes/overlays/*/; do kubectl kustomize "$overlay" > /dev/null; done
+          PYTHONPATH="backend:." python -m unittest discover -s scripts/tests -p 'test_r16_cicd_*.py'
+
+      - name: Export Engine Python archives (DEV, QA, PRE, PROD profiles)
+        run: |
+          read -r -a patterns <<< "$MINA_PROJECTS"
+          args=()
+          for pattern in "${patterns[@]}"; do args+=(--project "$pattern"); done
+          python CICD/scripts/mina_export.py export "${args[@]}" --output-dir dist --allow-empty
+
+      - name: Preflight each archive with its own requirements.txt
+        if: hashFiles('dist/releases.json') != ''
+        run: |
+          # Secrets are environment-scoped and are checked by the deploy workflow.
+          python CICD/scripts/mina_export.py verify --dist dist --install-requirements "$RUNNER_TEMP/mina-check-venv"
+
+      - name: Upload archives
+        if: hashFiles('dist/releases.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mina-apps-pr-${{ github.event.pull_request.number || github.run_id }}
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error

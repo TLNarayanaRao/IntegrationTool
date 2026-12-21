@@ -50,6 +50,39 @@ def terminate_execution_processes(execution_scope: str) -> None:
             except (OSError, subprocess.TimeoutExpired): pass
 
 
+_PROCESS_STOP_SECONDS = 5.0
+
+
+def _end_process(process, *, terminate: bool = False, wait: float | None = None) -> bool:
+    """End a bridge JVM: terminate (optional), wait, then kill and reap.
+
+    Returns whether the process has exited. Never raises: it runs on close and
+    shutdown paths that must release the remaining resources regardless."""
+    wait = _PROCESS_STOP_SECONDS if wait is None else wait
+    try:
+        if process.poll() is not None:
+            return True
+        if terminate:
+            try: process.terminate()
+            except OSError: pass
+            try:
+                process.wait(timeout=wait)
+                return True
+            except subprocess.TimeoutExpired:
+                pass
+        try: process.kill()
+        except OSError: pass
+        try:
+            process.wait(timeout=wait)
+            return True
+        except subprocess.TimeoutExpired:
+            _logger.warning("Java bridge process %s did not exit after kill", getattr(process, 'pid', '?'))
+            return False
+    except Exception:
+        _logger.exception("Java bridge process %s could not be stopped", getattr(process, 'pid', '?'))
+        return False
+
+
 def _track_process(scope: str, process: subprocess.Popen) -> None:
     if not scope: return
     with _active_process_lock: _active_processes.setdefault(scope, set()).add(process)
@@ -79,8 +112,8 @@ class SapJcoListener:
         self._event_waiters_lock = threading.Lock()
         self._event_waiters: set[tuple[Any, asyncio.Event]] = set()
         self._stderr_tail: queue.Queue[str] = queue.Queue(maxsize=100)
-        self._reader = threading.Thread(target=self._read_events, name="sap-jco-stdout", daemon=True)
-        self._stderr_reader = threading.Thread(target=self._read_stderr, name="sap-jco-stderr", daemon=True)
+        self._reader = threading.Thread(target=self._read_events, name=f"mina-java-listener-stdout-{getattr(process, 'pid', 0)}", daemon=True)
+        self._stderr_reader = threading.Thread(target=self._read_stderr, name=f"mina-java-listener-stderr-{getattr(process, 'pid', 0)}", daemon=True)
         self._reader.start()
         self._stderr_reader.start()
 
@@ -234,10 +267,7 @@ class SapJcoListener:
     def close(self) -> None:
         self._closed.set()
         self._wake_event_waiters()
-        if self.process.poll() is None:
-            self.process.terminate()
-            try: self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired: self.process.kill()
+        _end_process(self.process, terminate=True)
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             try:
                 if stream: stream.close()
@@ -255,8 +285,8 @@ class SapJcoWorker:
         self._lock, self._closed = threading.Lock(), threading.Event()
         self._responses: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=256)
         self._stderr: queue.Queue[str] = queue.Queue(maxsize=100)
-        self._stdout_thread = threading.Thread(target=self._read_stdout, name="sap-jco-client-stdout", daemon=True)
-        self._stderr_thread = threading.Thread(target=self._read_stderr, name="sap-jco-client-stderr", daemon=True)
+        self._stdout_thread = threading.Thread(target=self._read_stdout, name=f"mina-java-worker-stdout-{getattr(process, 'pid', 0)}", daemon=True)
+        self._stderr_thread = threading.Thread(target=self._read_stderr, name=f"mina-java-worker-stderr-{getattr(process, 'pid', 0)}", daemon=True)
         self._stdout_thread.start(); self._stderr_thread.start()
         try: ready = self._responses.get(timeout=startup_timeout)
         except queue.Empty as exc:
@@ -342,7 +372,11 @@ class SapJcoWorker:
             if self.process.poll() is None and self.process.stdin:
                 self.process.stdin.write("stop\tshutdown\n"); self.process.stdin.flush(); self.process.wait(timeout=5)
         except Exception:
-            if self.process.poll() is None: self.process.terminate()
+            pass
+        # A JVM that ignored "stop" (or whose stdin was already closed) used
+        # to get one terminate() and nothing else: a JVM busy in a shutdown hook
+        # or a hung vendor call kept running, with its SAP/JDBC session.
+        _end_process(self.process, terminate=True)
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             try:
                 if stream: stream.close()
@@ -607,12 +641,25 @@ def test_jms(config: dict[str, Any]) -> dict[str, Any]:
 _jms_senders_lock = threading.Lock()
 _jms_senders: dict[str, dict] = {}
 _jms_reaper_started = False
+_JMS_REAP_INTERVAL_SECONDS = 30.0
+# Set when the last sender is closed, so the cleanup thread ends at once
+# instead of sleeping out its interval after every application stopped.
+_jms_reaper_wake = threading.Event()
 
 
 def _reap_jms_senders() -> None:
+    # The cleanup thread used to run for the rest of the process once any JMS
+    # send happened, even after every application was stopped. It now ends
+    # when no persistent sender is left; the next send starts it again.
+    global _jms_reaper_started
     while True:
-        time.sleep(30)
+        _jms_reaper_wake.wait(_JMS_REAP_INTERVAL_SECONDS)
+        _jms_reaper_wake.clear()
         _reap_idle_jms_senders()
+        with _jms_senders_lock:
+            if not _jms_senders:
+                _jms_reaper_started = False
+                return
 
 
 def _reap_idle_jms_senders() -> None:
@@ -639,6 +686,8 @@ def close_jms_senders(scope: str | None = None, *, force: bool = False) -> None:
             if entry in entries:
                 entry['stopped'] = True
                 del _jms_senders[key]
+        if not _jms_senders:
+            _jms_reaper_wake.set()
     for entry in entries:
         worker = entry.get('worker')
         if worker:
@@ -682,9 +731,6 @@ def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: fl
         "_topic":values.get('topic'), "_jndiDestination":values.get('jndiDestination')}
     key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
     with _jms_senders_lock:
-        if not _jms_reaper_started:
-            threading.Thread(target=_reap_jms_senders, name='mina-jms-idle-cleanup', daemon=True).start()
-            _jms_reaper_started = True
         entry = _jms_senders.get(key)
         # Receive fanout must not exhaust the existing publisher cache budget.
         limit = 8 if operation == 'send' else 4
@@ -692,6 +738,9 @@ def _send_jms_reused(config: dict[str, Any], values: dict[str, Any], timeout: fl
             entry = {'lock': threading.Lock(), 'worker': None, 'operation':operation,
                      'scope': str(config.get('_executionScope') or ''), 'stopped': False, 'lastUsed': time.monotonic()}
             _jms_senders[key] = entry
+        if _jms_senders and not _jms_reaper_started:
+            threading.Thread(target=_reap_jms_senders, name='mina-jms-idle-cleanup', daemon=True).start()
+            _jms_reaper_started = True
     if entry is None:
         # Bound persistent JVMs when dynamic destinations/configuration have high cardinality.
         return invoke('jms.' + operation, config, values, family='jms', timeout=timeout)

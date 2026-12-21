@@ -66,9 +66,12 @@ def _encode(value, encoding, maximum, label):
 
 def _decode(data, encoding):
     try:
-        return data.decode(ENCODINGS[encoding])
+        text = data.decode(ENCODINGS[encoding])
     except UnicodeDecodeError as error:
         raise PayloadCodecError(f'Invalid {encoding} text at byte {error.start + 1}') from None
+    # A leading byte-order mark is an encoding signature, not text: keeping it
+    # would fail conversion to single-byte targets such as ISO-8859-1.
+    return text[1:] if encoding.startswith('utf-') and text.startswith('\ufeff') else text
 
 
 def _binary(value, maximum):

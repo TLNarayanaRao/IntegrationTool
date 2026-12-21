@@ -27,6 +27,7 @@ Open [Tools](../frontend/public/help/index.html#tool-sample-catalog) and choose 
 | Test deployment recovery | Export the **Deployment Recovery** sample and follow the [rolling deployment and worker recovery guide](DEPLOYMENT_RECOVERY.md) in a QA Control Plane. |
 | Secure partner traffic, sign and encrypt documents | Run **Secure Partner API** and **Signed Document Exchange**. See [Security, email, directory and pattern samples](#security-email-directory-and-pattern-samples) below. |
 | Process email, sync a directory or use integration patterns | Run **Email Order Intake**, **Directory Sync with Cache** and **High-Volume Integration Patterns**. See the section below for the server-backed tasks. |
+| Learn the parse rules, the mapping assistant or EDI acknowledgements | Run **Data Format Parsing Workbench**, **Mapping Assistant Patterns** and **EDI Partner Document Intake**. See [Parsing, mapping assistant and EDI samples](#parsing-mapping-assistant-and-edi-samples). |
 
 ## Router–Main Integration Template
 
@@ -137,3 +138,42 @@ Use the **redis** cache or rate-limit store when several runtimes must share sta
 | **Summarize-Shipped-Orders** | Shipped orders grouped by country with `count` and exact `sum_total`, a base64url SHA-256 `reportDigest`, and the JSON Patch `changes` against the previous report. |
 
 To receive real webhooks, put an HTTP Listener in front of **Verify Webhook Signature**, enable its **Keep raw request text** option and map the listener output to `request`. Choose the sender's convention (Standard Webhooks, GitHub, Stripe, Slack, Shopify or custom HMAC) and pass `webhookId` to **Deduplicate Message** to drop redeliveries.
+
+## Parsing, mapping assistant and EDI samples
+
+These three samples run offline in **local**, and every task is a Starter Task, so each project also packages unchanged as an **Engine Python archive** (**Package → Engine Python archive**). The archive contains `README.md` and `requirements.txt`; run a task with `python run.py --task <task name>`.
+
+[Data Format Parsing Workbench](../frontend/public/samples/data-format-parsing-workbench.json) shows the [Parse and Render](PARSE_RENDER_ACTIVITIES.md) rules, one lesson per task:
+
+| Task | Expected result |
+| --- | --- |
+| **Parse-Typed-Orders** | Three typed orders (`quantity` integer, `unitPrice` number, `express` true/false). With **Continue on record errors**, `rejected` lists record 2 (line 3, `invalid integer 'x'`) and record 4 (line 5, `invalid boolean 'maybe'`). `acceptedText` is the pipe-separated render of the good orders. |
+| **Parse-Fixed-Width-Payments** | Three payments read with `start:end` offsets; `000125.50` becomes `125.5` and names are trimmed. |
+| **Render-Mixed-Records** | `stockCsv` has the columns `sku,quantity,backordered,dimensions,tags,note` (every key of every record), `true`/`false`, and nested values as JSON. `shipmentXml` has an `id` attribute and two `line` elements. |
+| **Keep-Exact-Decimals** | `settlementAmount` stays `12345678901234567.89` in the parsed value and in `renderedJson`. |
+| **Read-Csv-File-With-Bom** | Writes `stock.csv` (a UTF-8 byte order mark and CRLF line endings) to `workbench.folder` (default `~/.mina-samples/data-format-parsing-workbench`). Read File returns `startsWithBom: false` and `keepsCrlf: true`, and the parsed first column is `sku`. |
+| **Catch-Parse-Error** | `status: rejected`, `faultType: ParseDataException` and `Record 2 (line 4): field 'quantity': invalid integer 'three'`. The blank line is not a record, so the numbers differ. |
+
+[Mapping Assistant Patterns](../frontend/public/samples/mapping-assistant-patterns.json) holds one DataCompose activity whose rules were all made with the [mapping assistant](DOCUMENTATION.md). Run **Run-Sample**. It calls **Compose-Order-Summary** with the four orders in the `orderFeed` task variable. Then open **Compose-Order-Summary → Build-Summary → Input** and click **Edit…** next to a field to see its rule in the guided builder:
+
+| Field | Assistant rule | Result |
+| --- | --- | --- |
+| `summaries` | **Repeat for each** `orders`, sorted by `total` descending. `orderId` and `total` are mapped automatically. | SO-1004, SO-1001, SO-1002, SO-1003 |
+| `tier` | **If / else**: total *is at least* 2000 → Platinum, *is at least* 1000 → Gold, otherwise Standard | Platinum, Gold, Standard, Standard |
+| `shippingZone` | **If / else**: country *is one of* DE, FR, IT → EU, *equals* US → North America, otherwise International | International, EU, North America, EU |
+| `giftMessage` | **Only if** the message *has a value* | Left out for SO-1002 (empty) and SO-1003 (missing) |
+| `customerName`, `email`, `orderDate`, `totalText`, `label` | **Use a function…**: `titleCase`, `lowerCase`, `formatDate(…, "dd MMM yyyy")`, `formatNumber(…, "#,##0.00", "en-US")`, `concat` | `Ada Lovelace`, `ada.lovelace@example.com`, `18 Dec 2026`, `1,850.00`, `SO-1001 / DE` |
+| `summaries.lines` | Nested **Repeat for each**, sorted by `qty` descending, with `size` = **If / else** (*is at least* 10 → bulk) | `GADGET-3` (bulk) first for SO-1001 |
+| `regions` | **Group…** orders by `region`, sorted by region, with `count(current-group())` and `sum(current-group()/total)` | AMER 1 / 420, APAC 1 / 2600, EMEA 2 / 1925.5 |
+
+**Map & Test** holds the same feed as sample data and a saved test case. Change a rule and run the saved suite to see what changed.
+
+[EDI Partner Document Intake](../frontend/public/samples/edi-partner-document-intake.json) needs no trading partner connection:
+
+| Task | Expected result |
+| --- | --- |
+| **Acknowledge-Purchase-Orders** | Parses an X12 interchange with two 850 purchase orders. The interchange starts with a byte order mark and uses CRLF line breaks. The task creates a 997 from EXAMPLESUPPLY to EXAMPLEBUYER that accepts both orders (`AK9*A*2*2*2`). Reading the 997 back gives group 417 status `A`. |
+| **Reject-One-Order** | The `rejectedOrders` decision rejects transaction 0002: `AK5*R` for 0002 and the group is partially accepted (`AK9*P*2*2*1`). |
+| **Catch-Broken-Interchange** | `faultType: TradingPartnerException` with `SE count does not match its envelope: declared '8', found 7 (segment 9 SE)`. |
+
+The 997 uses fixed control numbers (`000000901`, group `901`) and a fixed timestamp, so each run gives the same file. In a real flow, map new control numbers from a sequence and leave the timestamp empty to use the current time.

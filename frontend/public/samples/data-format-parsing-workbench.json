@@ -1,0 +1,198 @@
+{
+  "id": "sample-data-format-parsing-workbench",
+  "name": "Data Format Parsing Workbench",
+  "description": "Parse and render CSV, fixed-width, XML and JSON with the strict parse rules: typed columns, rejected rows with line numbers, union columns, exact decimals, files with a byte order mark, and a parse error caught with its record and line. Every task runs offline.",
+  "active_environment": "local",
+  "active_task_id": "Parse-Typed-Orders",
+  "properties": {
+    "local": [
+      {"key": "workbench.folder", "value": "~/.mina-samples/data-format-parsing-workbench"}
+    ]
+  },
+  "tasks": [
+    {
+      "id": "Parse-Typed-Orders",
+      "name": "Parse-Typed-Orders",
+      "kind": "starter",
+      "package_path": "Data-Format-Parsing-Workbench",
+      "description": "Step 1 - typed CSV with bad rows. Parse Data reads five orders with typed columns (integer quantity, decimal unitPrice, boolean express). Continue on record errors keeps the three good orders and lists the two bad ones in ErrorRows with their record number, line number and the field at fault. Render Data then writes the accepted orders back as pipe-separated text, with booleans as true/false.",
+      "task_variables": [
+        {"name": "ordersCsv", "data_type": "string", "value": "orderId,customer,quantity,unitPrice,express\nSO-1001,Ada Lovelace,2,19.90,yes\nSO-1002,\"Hopper, Grace\",x,5.00,no\nSO-1003,Alan Turing,1,250.00,y\nSO-1004,Edsger Dijkstra,3,7.5,maybe\nSO-1005,Barbara Liskov,10,0.99,0\n"}
+      ],
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 55, "y": 160}, "config": {}},
+        {"id": "Parse-Orders", "name": "Parse-Orders", "type": "flat", "description": "Typed fields are strict: 'x' is not an integer and 'maybe' is not a boolean. With Continue on record errors those rows go to ErrorRows instead of failing the activity.", "position": {"x": 245, "y": 160},
+          "config": {"operation": "parse", "inputSource": "String", "format": "delimited", "delimiter": ",", "header": true,
+                     "fields": "orderId,customer,quantity,unitPrice,express", "fieldTypes": "string,string,integer,decimal,boolean",
+                     "trimValues": true, "strictColumns": true, "continueOnError": true, "noOfRecords": -1,
+                     "rootElement": "orders", "recordElement": "order",
+                     "inputMappings": {"text": "${vars.ordersCsv}"}}},
+        {"id": "Render-Accepted", "name": "Render-Accepted", "type": "flat", "description": "Render Data writes the typed values back as text, with booleans as true/false.", "position": {"x": 435, "y": 160},
+          "config": {"operation": "render", "format": "delimited", "delimiter": "|", "header": true,
+                     "inputMappings": {"records": "${activities.Parse-Orders.output.records}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 625, "y": 160},
+          "config": {"inputMappings": {
+            "acceptedCount": "count(${activities.Parse-Orders.output.records})",
+            "accepted": "${activities.Parse-Orders.output.records}",
+            "rejected": "${activities.Parse-Orders.output.ErrorRows.error}",
+            "acceptedText": "${activities.Render-Accepted.output.content}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-to-Parse-Orders", "source": "Start", "target": "Parse-Orders", "type": "success"},
+        {"id": "Parse-Orders-to-Render-Accepted", "source": "Parse-Orders", "target": "Render-Accepted", "type": "success"},
+        {"id": "Render-Accepted-to-End", "source": "Render-Accepted", "target": "End", "type": "success"}
+      ]
+    },
+    {
+      "id": "Parse-Fixed-Width-Payments",
+      "name": "Parse-Fixed-Width-Payments",
+      "kind": "starter",
+      "package_path": "Data-Format-Parsing-Workbench",
+      "description": "Step 2 - fixed-width records. Columns are zero-based start:end offsets (end excluded), so the two filler characters after the payment ID are skipped. The zero-padded amount is read as a number (000125.50 becomes 125.5), names are trimmed, and the value date stays text.",
+      "task_variables": [
+        {"name": "paymentsText", "data_type": "string", "value": "PAY0001  ACME TRADING  000125.50EUR20261201\nPAY0002  NORTHWIND     001200.00GBP20261202\nPAY0003  CONTOSO       000000.75USD20261203\n"}
+      ],
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 55, "y": 160}, "config": {}},
+        {"id": "Parse-Payments", "name": "Parse-Payments", "type": "flat", "position": {"x": 245, "y": 160},
+          "config": {"operation": "parse", "inputSource": "String", "format": "fixed", "header": false,
+                     "fields": "paymentId,payee,amount,currency,valueDate", "fieldOffsets": "0:7,9:23,23:32,32:35,35:43",
+                     "fieldTypes": "string,string,decimal,string,string", "trimValues": true, "noOfRecords": -1,
+                     "rootElement": "payments", "recordElement": "payment",
+                     "inputMappings": {"text": "${vars.paymentsText}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 435, "y": 160},
+          "config": {"inputMappings": {
+            "payments": "${activities.Parse-Payments.output.records}",
+            "paymentCount": "${activities.Parse-Payments.output.recordCount}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-to-Parse-Payments", "source": "Start", "target": "Parse-Payments", "type": "success"},
+        {"id": "Parse-Payments-to-End", "source": "Parse-Payments", "target": "End", "type": "success"}
+      ]
+    },
+    {
+      "id": "Render-Mixed-Records",
+      "name": "Render-Mixed-Records",
+      "kind": "starter",
+      "package_path": "Data-Format-Parsing-Workbench",
+      "description": "Step 3 - render records that do not all have the same fields. Render Data uses every key that appears in any record as a column (first-appearance order), writes booleans as true/false, nested objects and arrays as compact JSON and null as an empty field. Render XML turns the shipment into XML with an id attribute and repeated line elements.",
+      "task_variables": [
+        {"name": "stockLines", "data_type": "array", "value": [
+          {"sku": "WIDGET-7", "quantity": 12, "backordered": false},
+          {"sku": "GADGET-3", "quantity": 3, "backordered": true, "dimensions": {"width": 10, "height": 4}},
+          {"sku": "CABLE-1M", "quantity": 25, "tags": ["usb", "1m"], "note": null}
+        ]},
+        {"name": "shipment", "data_type": "object", "value": {
+          "@id": "SH-9001", "carrier": "Example Freight", "express": true,
+          "line": [{"sku": "WIDGET-7", "quantity": 12}, {"sku": "GADGET-3", "quantity": 3}]
+        }}
+      ],
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 55, "y": 160}, "config": {}},
+        {"id": "Render-Stock-Csv", "name": "Render-Stock-Csv", "type": "flat", "description": "No field list is configured, so the columns are the union of the record keys.", "position": {"x": 245, "y": 160},
+          "config": {"operation": "render", "format": "delimited", "delimiter": ",", "header": true,
+                     "inputMappings": {"records": "${vars.stockLines}"}}},
+        {"id": "Render-Shipment-Xml", "name": "Render-Shipment-Xml", "type": "xml", "description": "Keys starting with @ become attributes; arrays become repeated elements.", "position": {"x": 435, "y": 160},
+          "config": {"operation": "render", "rootElement": "shipment", "inputMappings": {"value": "${vars.shipment}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 625, "y": 160},
+          "config": {"inputMappings": {
+            "stockCsv": "${activities.Render-Stock-Csv.output.content}",
+            "shipmentXml": "${activities.Render-Shipment-Xml.output.content}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-to-Render-Stock-Csv", "source": "Start", "target": "Render-Stock-Csv", "type": "success"},
+        {"id": "Render-Stock-Csv-to-Render-Shipment-Xml", "source": "Render-Stock-Csv", "target": "Render-Shipment-Xml", "type": "success"},
+        {"id": "Render-Shipment-Xml-to-End", "source": "Render-Shipment-Xml", "target": "End", "type": "success"}
+      ]
+    },
+    {
+      "id": "Keep-Exact-Decimals",
+      "name": "Keep-Exact-Decimals",
+      "kind": "starter",
+      "package_path": "Data-Format-Parsing-Workbench",
+      "description": "Step 4 - money stays exact. Parse JSON reads numbers without rounding them through binary floating point: the 17-digit amount 12345678901234567.89 is kept exactly, and Render JSON writes the same digits back.",
+      "task_variables": [
+        {"name": "invoiceJson", "data_type": "string", "value": "{\"invoiceId\": \"INV-2026-0077\", \"currency\": \"EUR\", \"exchangeRate\": 1.0500, \"lines\": [{\"sku\": \"WIDGET-7\", \"amount\": 0.10}, {\"sku\": \"GADGET-3\", \"amount\": 0.20}], \"total\": 0.30, \"settlementAmount\": 12345678901234567.89}"}
+      ],
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 55, "y": 160}, "config": {}},
+        {"id": "Parse-Invoice", "name": "Parse-Invoice", "type": "json", "position": {"x": 245, "y": 160},
+          "config": {"operation": "parse", "schemaType": "Native JSON", "inputMappings": {"jsonString": "${vars.invoiceJson}"}}},
+        {"id": "Render-Invoice", "name": "Render-Invoice", "type": "json", "position": {"x": 435, "y": 160},
+          "config": {"operation": "render", "schemaType": "Native JSON", "prettyPrint": false, "inputMappings": {"value": "${activities.Parse-Invoice.output}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 625, "y": 160},
+          "config": {"inputMappings": {
+            "invoice": "${activities.Parse-Invoice.output}",
+            "renderedJson": "${activities.Render-Invoice.output.jsonString}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-to-Parse-Invoice", "source": "Start", "target": "Parse-Invoice", "type": "success"},
+        {"id": "Parse-Invoice-to-Render-Invoice", "source": "Parse-Invoice", "target": "Render-Invoice", "type": "success"},
+        {"id": "Render-Invoice-to-End", "source": "Render-Invoice", "target": "End", "type": "success"}
+      ]
+    },
+    {
+      "id": "Read-Csv-File-With-Bom",
+      "name": "Read-Csv-File-With-Bom",
+      "kind": "starter",
+      "package_path": "Data-Format-Parsing-Workbench",
+      "description": "Step 5 - a file saved by a spreadsheet program. Write File creates stock.csv in the workbench.folder property (default ~/.mina-samples/data-format-parsing-workbench) with a UTF-8 byte order mark and Windows (CRLF) line endings. Read File drops the byte order mark but keeps the CRLF line endings, so the first column is 'sku' (not '\\ufeffsku') and Parse Data reads the quoted comma correctly.",
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 55, "y": 160}, "config": {}},
+        {"id": "Write-Stock-File", "name": "Write-Stock-File", "type": "file", "description": "Binary content: a UTF-8 BOM, then CSV with CRLF line endings.", "position": {"x": 235, "y": 160},
+          "config": {"operation": "write", "writeAs": "Binary", "createDirectories": true, "overwrite": true,
+                     "inputMappings": {"path": "concat(${properties.workbench.folder}, \"/stock.csv\")",
+                                       "binaryContent": "\"77u/c2t1LGRlc2NyaXB0aW9uLHF1YW50aXR5DQpXSURHRVQtNywiV2lkZ2V0LCBibHVlIiwxMg0KR0FER0VULTMsR2FkZ2V0LDMNCg==\""}}},
+        {"id": "Read-Stock-File", "name": "Read-Stock-File", "type": "file", "position": {"x": 415, "y": 160},
+          "config": {"operation": "read", "readAs": "Text", "encoding": "utf-8",
+                     "inputMappings": {"path": "concat(${properties.workbench.folder}, \"/stock.csv\")"}}},
+        {"id": "Parse-Stock", "name": "Parse-Stock", "type": "flat", "position": {"x": 595, "y": 160},
+          "config": {"operation": "parse", "inputSource": "String", "format": "delimited", "delimiter": ",", "header": true,
+                     "fields": "sku,description,quantity", "fieldTypes": "string,string,integer", "strictColumns": true, "noOfRecords": -1,
+                     "inputMappings": {"text": "${activities.Read-Stock-File.output.textContent}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 775, "y": 160},
+          "config": {"inputMappings": {
+            "startsWithBom": "startsWith(${activities.Read-Stock-File.output.textContent}, \"\\ufeff\")",
+            "keepsCrlf": "contains(${activities.Read-Stock-File.output.textContent}, \"\\r\\n\")",
+            "stock": "${activities.Parse-Stock.output.records}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-to-Write-Stock-File", "source": "Start", "target": "Write-Stock-File", "type": "success"},
+        {"id": "Write-Stock-File-to-Read-Stock-File", "source": "Write-Stock-File", "target": "Read-Stock-File", "type": "success"},
+        {"id": "Read-Stock-File-to-Parse-Stock", "source": "Read-Stock-File", "target": "Parse-Stock", "type": "success"},
+        {"id": "Parse-Stock-to-End", "source": "Parse-Stock", "target": "End", "type": "success"}
+      ]
+    },
+    {
+      "id": "Catch-Parse-Error",
+      "name": "Catch-Parse-Error",
+      "kind": "starter",
+      "package_path": "Data-Format-Parsing-Workbench",
+      "description": "Step 6 - handle a bad file. Without Continue on record errors the first invalid value stops Parse Data with a ParseDataException that names the record, line and field: Record 2 (line 4): field 'quantity': invalid integer 'three'. The blank line 3 is skipped, so the record number and the line number differ. Catch turns it into a rejection result you can route or log.",
+      "task_variables": [
+        {"name": "receiptCsv", "data_type": "string", "value": "sku,quantity\nWIDGET-7,12\n\nGADGET-3,three\nCABLE-1M,25\n"}
+      ],
+      "activities": [
+        {"id": "Start", "name": "Start", "type": "start", "position": {"x": 55, "y": 160}, "config": {}},
+        {"id": "Parse-Receipt", "name": "Parse-Receipt", "type": "flat", "position": {"x": 245, "y": 160},
+          "config": {"operation": "parse", "inputSource": "String", "format": "delimited", "delimiter": ",", "header": true,
+                     "fields": "sku,quantity", "fieldTypes": "string,integer", "strictColumns": true, "noOfRecords": -1,
+                     "inputMappings": {"text": "${vars.receiptCsv}"}}},
+        {"id": "End", "name": "End", "type": "end", "position": {"x": 435, "y": 160},
+          "config": {"inputMappings": {"status": "\"accepted unexpectedly\""}}},
+        {"id": "Catch-Parse-Fault", "name": "Catch-Parse-Fault", "type": "catch", "position": {"x": 245, "y": 340},
+          "config": {"operation": "catch", "catchAll": true}},
+        {"id": "End-Rejected", "name": "End-Rejected", "type": "end", "position": {"x": 435, "y": 340},
+          "config": {"inputMappings": {
+            "status": "\"rejected\"",
+            "faultType": "${Catch-Parse-Fault.type}",
+            "message": "${Catch-Parse-Fault.message}"}}}
+      ],
+      "transitions": [
+        {"id": "Start-to-Parse-Receipt", "source": "Start", "target": "Parse-Receipt", "type": "success"},
+        {"id": "Parse-Receipt-to-End", "source": "Parse-Receipt", "target": "End", "type": "success"},
+        {"id": "Catch-Parse-Fault-to-End-Rejected", "source": "Catch-Parse-Fault", "target": "End-Rejected", "type": "success"}
+      ]
+    }
+  ]
+}

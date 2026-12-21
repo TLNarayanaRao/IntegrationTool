@@ -113,9 +113,15 @@ def read_excel(cfg: dict) -> dict:
             import xlrd
         except ImportError as error:
             raise RuntimeError('Legacy .xls workbooks require xlrd') from error
-        with xlrd.open_workbook(path, on_demand=True) as book:
+        try:
+            book = xlrd.open_workbook(path, on_demand=True)
+        except xlrd.XLRDError as error:
+            raise ValueError(f'{path.name} is not a readable .xls workbook: {error}') from None
+        with book:
             names = book.sheet_names()
             for name in [requested] if requested else names:
+                if name not in names:
+                    raise ValueError(f'Worksheet {name!r} does not exist')
                 sheet = book.sheet_by_name(name)
                 headers = _headers(sheet.row_values(header - 1) if header <= sheet.nrows else [''] * sheet.ncols)
                 source = (_xls_values(xlrd, book, sheet.row(index)) for index in range(start - 1, sheet.nrows))
@@ -123,9 +129,16 @@ def read_excel(cfg: dict) -> dict:
     else:
         try:
             from openpyxl import load_workbook
+            from openpyxl.utils.exceptions import InvalidFileException
         except ImportError as error:
             raise RuntimeError('Excel workbooks require openpyxl') from error
-        with closing(load_workbook(path, read_only=True, data_only=_enabled(cfg, 'dataOnly'))) as book:
+        from zipfile import BadZipFile
+        try:
+            book = load_workbook(path, read_only=True, data_only=_enabled(cfg, 'dataOnly'))
+        except (BadZipFile, InvalidFileException, KeyError) as error:
+            # A CSV or other file renamed to .xlsx is not an Office Open XML package.
+            raise ValueError(f'{path.name} is not a readable .xlsx/.xlsm workbook: {error}') from None
+        with closing(book):
             names = book.sheetnames
             for name in [requested] if requested else names:
                 if name not in names:

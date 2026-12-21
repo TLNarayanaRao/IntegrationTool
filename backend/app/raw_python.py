@@ -1189,7 +1189,7 @@ def _engine_task_source(task, modules):
             lines.append(f'        {field}={task[field]!r},')
     lines.extend(['        activities=[', *[f'            {step},' for step in steps.values()],
                   '        ],', '        transitions=routes,', f"        groups=[{', '.join(groups.values())}],"])
-    for field in ('description', 'input_schema', 'output_schema', 'library_origin', 'task_variables'):
+    for field in ('description', 'input_schema', 'output_schema', 'library_origin', 'task_variables', 'tracked_fields'):
         if field in task:
             lines.append(f'        {field}={_python_literal(task[field], 8)},')
     lines.append('    )')

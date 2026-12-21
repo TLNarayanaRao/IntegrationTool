@@ -440,6 +440,33 @@
     "ready": true
   },
   {
+    "id": "data-format-parsing-workbench",
+    "name": "Data Format Parsing Workbench",
+    "category": "Data formats",
+    "description": "Six short lessons: typed CSV with bad rows kept aside with their line numbers, fixed-width offsets, rendering records with different fields, XML render, exact JSON decimals, a CSV file with a byte order mark and CRLF, and a parse error caught with its record and line. Runs offline.",
+    "activities": ["Parse Data", "Render Data", "Render XML", "Parse JSON", "Render JSON", "Write File", "Read File", "Catch Exception"],
+    "file": "/samples/data-format-parsing-workbench.json",
+    "ready": true
+  },
+  {
+    "id": "mapping-assistant-patterns",
+    "name": "Mapping Assistant Patterns",
+    "category": "Transformation",
+    "description": "One DataCompose mapping built with the guided mapping assistant: Only if, If / else tiers, is-one-of routing, Repeat for each with sorting and auto-mapped children, Group by region with totals, and functions. Click Edit... on any field to see its rule. Runs offline.",
+    "activities": ["DataCompose", "Call Sub Task"],
+    "file": "/samples/mapping-assistant-patterns.json",
+    "ready": true
+  },
+  {
+    "id": "edi-partner-document-intake",
+    "name": "EDI Partner Document Intake",
+    "category": "Enterprise applications",
+    "description": "Parse an X12 850 interchange that starts with a byte order mark, answer it with a 997 acknowledgement that accepts both orders or rejects one, and catch a damaged interchange with the segment at fault. Runs offline.",
+    "activities": ["Parse and Validate EDI", "Create EDI Acknowledgement", "Read EDI Acknowledgement", "Catch Exception"],
+    "file": "/samples/edi-partner-document-intake.json",
+    "ready": true
+  },
+  {
     "id": "http-rest-01-host-one-http",
     "name": "01 \u00b7 Host one REST API",
     "category": "HTTP & REST / Hosting",

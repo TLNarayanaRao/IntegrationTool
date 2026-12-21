@@ -1,0 +1,45 @@
+# PROD pipeline environment. Non-secret values only.
+# Deployments here wait for the required reviewers of the GitHub Environment "prod"
+# and should be restricted to release tags (v*) in the environment's deployment rules.
+name: prod
+profile: prod
+base_profile: ""
+# Recommended: create real "prod" profiles in Studio and set require_profile: true.
+require_profile: false
+fail_on_empty_properties: true
+
+properties: {}
+required_properties: []
+
+apps:
+  sample-secure-partner-api:
+    properties:
+      partner.graphqlUrl: https://partner-api.example.invalid/graphql
+    required_properties: [partner.graphqlUrl]
+
+runtime:
+  MINA_LOG_LEVEL: WARNING
+  MINA_LOG_FORMAT: json
+  MINA_SHUTDOWN_GRACE_SECONDS: 60
+
+deploy:
+  target: linux
+  linux:
+    install_root: /opt/mina-apps
+    config_root: /etc/mina-apps
+    service_user: mina
+    keep_releases: 10
+    health_timeout_seconds: 120
+  kubernetes:
+    namespace: mina-prod
+    overlay: prod
+    # Keep 1 until listeners, consumer groups and schedules are qualified for scaling.
+    replicas: 1
+    rollout_timeout: 600s
+    secret_mode: external
+  control_plane:
+    # release: CI release API (promotion/rollout/create/noop, approvals in the Control Plane)
+    # deploy:  legacy upload + new deployment + start
+    mode: release
+    namespace: default
+    instances: 1

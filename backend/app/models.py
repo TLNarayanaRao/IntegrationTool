@@ -70,7 +70,10 @@ class EnvironmentProperty(BaseModel):
         elif self.data_type == 'boolean' and isinstance(self.value, str): self.value = self.value.lower() in ('true','1','yes','on')
         elif self.data_type == 'json' and isinstance(self.value, str) and self.value.strip():
             import json
-            self.value = json.loads(self.value)
+            # A JSON string value ("text") is stored unquoted after the first save, so
+            # text that is not JSON stays text instead of failing every later save.
+            try: self.value = json.loads(self.value)
+            except ValueError: pass
         return self
 
 def default_environment_properties() -> list[EnvironmentProperty]:
@@ -156,6 +159,13 @@ class SharedVariable(TaskVariable):
         return self
 
 
+class TrackedField(BaseModel):
+    """A business key recorded for every job of a Task (see ``tracked_fields``)."""
+    name: str = Field(pattern=r'^[A-Za-z_][A-Za-z0-9_.-]{0,63}$')
+    expression: str = Field(min_length=1, max_length=500)
+    mask: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class ProcessDefinition(BaseModel):
     id: str = 'main'
     name: str = 'Main Process'
@@ -163,6 +173,15 @@ class ProcessDefinition(BaseModel):
     transitions: list[Transition] = Field(default_factory=list)
     groups: list[GroupDefinition] = Field(default_factory=list)
     task_variables: list[TaskVariable] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # Optional business keys (orderNumber, customerId ...) evaluated when a job ends.
+    tracked_fields: list[TrackedField] = Field(default_factory=list, max_length=20, exclude_if=lambda value: not value)
+
+    @field_validator('tracked_fields')
+    @classmethod
+    def unique_tracked_fields(cls, value):
+        if len({field.name.casefold() for field in value}) != len(value):
+            raise ValueError('Tracked field names must be unique within a task')
+        return value
 
     @model_validator(mode='after')
     def enforce_single_event_activity(self):
@@ -498,3 +517,5 @@ class RunResult(BaseModel):
     logs: list[dict[str, Any]]
     activity_outputs: dict[str, Any] = Field(default_factory=dict)
     task_outputs: dict[str, Any] = Field(default_factory=dict)
+    # Tracked field values of this job (name, value, masked/hash); empty when the Task declares none.
+    tracked_fields: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)

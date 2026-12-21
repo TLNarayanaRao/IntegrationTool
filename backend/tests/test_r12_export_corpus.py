@@ -68,7 +68,8 @@ WINDOWS = os.name == 'nt'
 OFFLINE_PARITY = ('datacompose-iterations', 'deployment-recovery', 'flat-file-mediation', 'general-activities',
                   'join-compare-orders', 'mapper-foundations', 'scheduler-logging', 'script-transform-orders',
                   'signed-document-exchange', 'secure-partner-api', 'subtask-composition', 'transformation-regression',
-                  'variable-scopes', 'webhook-order-gateway', 'xml-json-mediation', 'rest-service')
+                  'variable-scopes', 'webhook-order-gateway', 'xml-json-mediation', 'rest-service',
+                  'data-format-parsing-workbench', 'mapping-assistant-patterns', 'edi-partner-document-intake')
 # Run with stdin closed and only the archive on sys.path.
 ENGINE_SCRIPT = r'''
 import asyncio, json, sys

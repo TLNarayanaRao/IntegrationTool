@@ -748,6 +748,10 @@ def execute(operation, config, payload, profile_id='', profile=None):
     try:
         if operation == 'edi_parse':
             content = _unbase64(config['contentBase64'], MAX_EDI_BYTES) if config.get('contentBase64') is not None else payload
+            if isinstance(content, dict):
+                # Read File, HTTP and Render EDI outputs carry the interchange text.
+                content = next((content[key] for key in ('text', 'content', 'body')
+                                if isinstance(content.get(key), (str, bytes))), content)
             return _edi(content, config)
         if operation == 'edi_render':
             return render_edi(payload, _rules(config), config.get('allowedTransactionTypes'))

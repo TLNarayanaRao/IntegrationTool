@@ -1,6 +1,6 @@
 """Shared local file operations for Studio and both Python archives."""
 from .json_exact import dumps_exact
-import base64, errno, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid
+import base64, codecs, errno, gzip, hashlib, io, json, os, shutil, stat, tempfile, uuid
 import fnmatch
 import hmac
 from contextlib import contextmanager
@@ -435,7 +435,22 @@ def file_activity(operation: str, cfg: dict, payload: Any, *, cancel=None) -> di
     with (gzip.open(path,'rb') if compressed else path.open('rb')) as stream: raw=_read_bytes(stream,limit,cancel)
     if str(cfg.get('readAs') or 'Text').lower() == 'binary':
         return {'path': str(path), 'binaryContent': base64.b64encode(raw).decode(), 'textContent': None, 'content':None, 'fileInfo': info, **info}
-    with io.TextIOWrapper(io.BytesIO(raw),encoding=cfg.get('encoding') or 'utf-8') as stream:text=stream.read()
+    text = decode_text(raw, cfg.get('encoding'))
     return {'path': str(path), 'content': text, 'textContent': text, 'fileInfo': info, **info}
+
+
+def decode_text(raw, encoding=None):
+    """Decode file bytes exactly: keep CR/LF line endings; drop only a UTF-8 signature."""
+    name = str(encoding or 'utf-8').strip() or 'utf-8'
+    try:
+        codec = codecs.lookup(name).name
+    except LookupError:
+        raise ValueError(f'Unsupported text encoding: {name}') from None
+    try:
+        # utf-16/utf-32 already consume their byte-order mark; utf-8-sig does the same for UTF-8.
+        return raw.decode('utf-8-sig' if codec == 'utf-8' else codec)
+    except UnicodeDecodeError as error:
+        raise ValueError(f'File content is not valid {name} text at byte offset {error.start}; '
+                         'choose the file\'s encoding or read it as Binary') from None
 
 

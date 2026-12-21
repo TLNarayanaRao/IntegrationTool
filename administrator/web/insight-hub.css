@@ -70,3 +70,8 @@
   .ih-links{display:none}
   .ih-log{grid-template-columns:1fr;gap:3px}
 }
+/* Business keys (Task tracked fields) on executions */
+.ih-keys{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;max-width:100%}
+.ih-key{width:auto;max-width:100%;padding:2px 8px;border:1px solid var(--line);border-radius:999px;background:transparent;color:inherit;font-size:11px;line-height:1.5;overflow-wrap:anywhere;text-align:left}
+button.ih-key:hover,button.ih-key:focus-visible{border-color:var(--cyan)}
+.ih-key.masked{border-style:dashed;color:var(--muted)}

@@ -1,0 +1,5 @@
+- op: replace
+  path: /spec/template/spec/containers/0/resources
+  value:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}

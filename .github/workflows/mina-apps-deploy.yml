@@ -1,0 +1,179 @@
+# MINA applications delivery pipeline (build once, promote the same archive).
+#
+#   push to main            -> build -> DEV (auto) -> QA (auto after DEV)
+#   GitHub Release published -> build -> PRE (approval) -> PROD (approval)
+#   Run workflow (manual)    -> build, or reuse the archive of an earlier run,
+#                               -> the selected environment
+#
+# Approvals, branch/tag rules and secrets live in GitHub Environments named
+# dev, qa, pre and prod. See CICD/README.md.
+name: MINA apps deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/**'
+      - 'CICD/environments/**'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [dev, qa, pre, prod]
+        default: dev
+      from_run_id:
+        description: Promote the archive built by this earlier workflow run ID (blank = build from the selected ref)
+        type: string
+        default: ''
+      apps:
+        description: Space separated subset of app (artifact) names (blank = all)
+        type: string
+        default: ''
+      dry_run:
+        description: Verify and render only; do not change any target
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  MINA_PROJECTS: ${{ vars.MINA_PROJECTS || 'integrations/**/*.json' }}
+  PYTHONHASHSEED: '0'
+
+jobs:
+  build:
+    name: Build archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read   # download the artifact of an earlier run when promoting
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install the MINA exporter
+        run: |
+          sed '/^[[:space:]]*ibm-db[<=>!~]/d' backend/requirements.txt > "$RUNNER_TEMP/requirements.txt"
+          python -m pip install --disable-pip-version-check -r "$RUNNER_TEMP/requirements.txt"
+
+      - name: Release version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=""
+          if [[ "$EVENT" == release ]]; then
+            version="${TAG#v}"
+            [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "::error::Release tag $TAG is not a valid version"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the archive of run ${{ inputs.from_run_id }}
+        if: inputs.from_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: mina-apps
+          path: dist
+          run-id: ${{ inputs.from_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Export Engine Python archives
+        if: inputs.from_run_id == ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          read -r -a patterns <<< "$MINA_PROJECTS"
+          args=()
+          for pattern in "${patterns[@]}"; do args+=(--project "$pattern"); done
+          if [[ -n "$VERSION" ]]; then args+=(--version "$VERSION"); fi
+          python CICD/scripts/mina_export.py export "${args[@]}" --output-dir dist
+
+      - name: Verify checksums and preflight
+        run: |
+          python CICD/scripts/mina_export.py checksum --dist dist
+          python CICD/scripts/mina_export.py verify --dist dist --install-requirements "$RUNNER_TEMP/mina-check-venv"
+
+      - name: Upload archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: mina-apps
+          path: dist/
+          retention-days: 90
+          if-no-files-found: error
+
+  deploy-dev:
+    name: DEV
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')
+    uses: ./.github/workflows/mina-apps-deploy-environment.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      environment: dev
+      apps: ${{ inputs.apps || '' }}
+      dry_run: ${{ inputs.dry_run == true }}
+    secrets: inherit
+
+  deploy-qa:
+    name: QA
+    needs: [build, deploy-dev]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      ((github.event_name == 'push' && needs.deploy-dev.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.environment == 'qa')) }}
+    uses: ./.github/workflows/mina-apps-deploy-environment.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      environment: qa
+      apps: ${{ inputs.apps || '' }}
+      dry_run: ${{ inputs.dry_run == true }}
+    secrets: inherit
+
+  deploy-pre:
+    name: PRE
+    needs: build
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'pre')
+    uses: ./.github/workflows/mina-apps-deploy-environment.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      environment: pre
+      apps: ${{ inputs.apps || '' }}
+      dry_run: ${{ inputs.dry_run == true }}
+    secrets: inherit
+
+  deploy-prod:
+    name: PROD
+    needs: [build, deploy-pre]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      ((github.event_name == 'release' && needs.deploy-pre.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod')) }}
+    uses: ./.github/workflows/mina-apps-deploy-environment.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      environment: prod
+      apps: ${{ inputs.apps || '' }}
+      dry_run: ${{ inputs.dry_run == true }}
+    secrets: inherit

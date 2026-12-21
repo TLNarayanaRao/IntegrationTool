@@ -6,6 +6,7 @@ import threading
 from contextlib import contextmanager
 
 from .activity_metric_wire import timing
+from . import insight_business_keys
 
 
 _initialize_lock = threading.Lock()
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS timings (
 );
 CREATE INDEX IF NOT EXISTS timings_deployment_time ON timings (deployment, time);
 CREATE INDEX IF NOT EXISTS timings_deployment_id ON timings (deployment, id);
-'''
+''' + insight_business_keys.SCHEMA
 
 
 @contextmanager
@@ -104,6 +105,8 @@ def ingest(path, deployment, batch):
         conn.executemany('''INSERT INTO timings (deployment,time,instance,task,activity,name,type,operation,correlation,failed,duration)
             SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (
             SELECT 1 FROM collection WHERE deployment=? AND started<=? AND (stopped IS NULL OR stopped>?))''', rows)
+        # Tracked fields (business keys) of finished jobs: same transaction and collection intervals.
+        insight_business_keys.insert(conn, deployment, instance, batch['events'])
         conn.execute('INSERT INTO offsets VALUES (?,?,?) ON CONFLICT(deployment,source) DO UPDATE SET position=excluded.position',
                      (deployment, source, end))
     return end
@@ -142,6 +145,12 @@ def prune(path, cutoff, batch=50000):
                                    (cutoff, batch)).rowcount
         removed += deleted
         if deleted < batch:
+            break
+    # Tracked-field (business key) rows follow the same retention.
+    while True:
+        with database(path) as conn:
+            deleted = insight_business_keys.prune(conn, cutoff, batch)
+        if deleted < batch:
             return removed
 
 
@@ -152,6 +161,7 @@ def purge_deployment(path, deployment):
     with database(path) as conn:
         for table in ('timings', 'offsets', 'collection'):
             conn.execute(f'DELETE FROM {table} WHERE deployment=?', (deployment,))
+        insight_business_keys.purge(conn, deployment)
 
 
 def csv_report(path, deployment, start, end):

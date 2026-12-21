@@ -164,9 +164,11 @@ def save_run(project, task, environment, result, replay=None):
                      outcome='failed' if entry.get('level') == 'ERROR' else
                      ('started' if entry.get('durationMs') is None else 'completed') if kind == 'activity' else entry.get('route'))
         path.append(label_event(event, names))
+    tracked = getattr(result, 'tracked_fields', None)
     save(project.id, {'id': result.run_id, 'mode': 'run', 'status': result.status, 'taskId': task.id,
                       'taskName': task.name, 'environment': environment, 'startedAt': result.started_at,
-                      'endedAt': result.ended_at, 'failure': failure_from(result.logs, names, result.status)}, path, omitted=count - len(path), replay=replay)
+                      'endedAt': result.ended_at, 'failure': failure_from(result.logs, names, result.status),
+                      **({'trackedFields': tracked} if tracked else {})}, path, omitted=count - len(path), replay=replay)
 
 
 def save_stopped_run(project, task, environment, capture, replay):
@@ -191,5 +193,6 @@ def save_debug(state):
     save(project.id, {'id': state['id'], 'mode': 'debug', 'status': state['status'],
                       'taskId': task_id, 'taskName': names.get(task_id, (task_id, {}))[0],
                       'environment': state['environment'], 'startedAt': trace.started_at, 'endedAt': log_timestamp(),
-                      'traceDisabled': not trace.capture, 'failure': failure_from(state['logs'], names, state['status'])},
+                      'traceDisabled': not trace.capture, 'failure': failure_from(state['logs'], names, state['status']),
+                      **({'trackedFields': state['trackedFields']} if state.get('trackedFields') else {})},
          path, trace.sequence - len(trace.events) + visible_count - len(retained), replay=None if state['listenerMode'] else state.get('historyReplay'))

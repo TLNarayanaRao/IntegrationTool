@@ -756,6 +756,15 @@ Executions, dashboards and reports need **Activity timing** on the deployment
   timeline, the failed-job record (fault and replays) and the log lines that carry the
   correlation id. **Show redacted input** shows the captured input with credential-like
   keys masked (audited as `failed-job.view`). **Resubmit** queues a failed-job replay.
+  **Business key** and **Business value** search the tracked fields that Tasks record
+  (for example `orderNumber` = `SO-1001`): any case, `SO-10*` for a prefix, key or value
+  alone. Masked fields match only the exact full value and show only the last 4
+  characters. Results and **Open** list the job's business keys; click a key to search
+  for it. The API is `/api/insight/executions?key=&value=`. Business keys are kept with
+  the activity timings (same Activity timing switch and
+  `MINA_ADMIN_ACTIVITY_METRICS_RETENTION_DAYS` retention, at most 20 per job, values cut
+  at 200 characters); failed-job records carry them without Activity timing. Older
+  agents and Python engines that do not send business keys keep working.
 - **Logs.** Search the local worker logs (latest 2 MB per instance) and the tails that
   agents send (latest 200 lines per instance) across all deployments. Filter by level,
   text, correlation id, Task and time. **Start live tail** refreshes every 5 seconds.
@@ -790,6 +799,192 @@ API: `GET /api/insight/overview`, `/executions`, `/executions/{deploymentId}?cor
 `/reports/{id}/download`, `/report-schedules`; `POST /api/insight/endpoints/check`,
 `/report-schedules`, `/report-schedules/{id}/run`; `PUT|DELETE /api/insight/report-schedules/{id}`.
 
+## API management
+
+**GOVERN → API management** manages the HTTP, REST and SOAP routes that running
+deployments host. Delivery teams see and manage their own APIs, consumers and plans.
+Viewers can only read.
+
+- **API catalog.** Lists every route of a starter task's HTTP listener in an active
+  deployment. Each entry shows the method, path, application, environment, team,
+  protocol, listener authentication and status. It also shows each machine's URL with
+  links to the listener's `/_mina/docs` and `/_mina/openapi.json`. You can search and
+  filter, and download an OpenAPI outline per API or per deployment. Settings are kept
+  per team, application, environment and route, so they carry over to new package
+  versions.
+- **Access.** *Open* (default) keeps the listener's own authentication only. *API key
+  required* also asks for a consumer key in the `X-API-Key` header. A missing or invalid
+  key gets 401, a key that is not allowed on the route gets 403, and more than one key
+  gets 400. The header is removed before the task sees the request.
+- **Consumers and keys.** Register the applications that call your APIs, then issue keys.
+  A key carries a plan, optional environments and APIs, and an expiry (1–3650 days). The
+  key is shown once, stored only as a SHA-256 hash and compared in constant time. It
+  never appears in responses, audit entries, policy files, usage files or exports.
+  Revoking a key or suspending its consumer stops the key on the workers.
+- **Plans.** Set calls per minute and calls per UTC day per key. Each worker instance
+  enforces an equal share. The daily count starts again when a worker restarts. A caller
+  over a limit gets 429 with `Retry-After`, `RateLimit-Limit` and `RateLimit-Remaining`.
+- **Lifecycle.** A *deprecated* API is still served and returns `Deprecation`, `Sunset`
+  and `Link` (rel `deprecation` / `successor-version`) headers. A *retired* API returns
+  410 Gone. **Retire automatically at the sunset time** returns 410 from the sunset
+  onwards without another change.
+- **Usage analytics.** Shows calls, client and server errors, refused and throttled
+  calls, and average and maximum latency per API and consumer. Choose a window of one
+  hour to 30 days and download it as CSV. Workers report every 15 seconds. Agents upload
+  on their next poll. Rows are kept for 35 days in `<data>/production/api-usage.sqlite3`.
+  Usage is recorded only for deployments with API management settings, keys or
+  analytics turned on. Kubernetes deployments enforce the policy but do not report usage.
+
+How it reaches the listener: the Control Plane writes `api-policy.json`, which holds
+routes, key hashes and limits only. Localhost workers find it under
+`<data>/api-management/<deployment>/`. Agents receive it as `apiPolicy` in
+their deployment record. Workers read it through `MINA_API_POLICY_FILE` and apply
+changes within a second, without a restart. A deployment without settings or keys gets
+no file, and the listener behaves exactly as before. An exported engine that runs outside
+a managed Data Plane can enforce the same rules: download **Policy file** from the API
+details and set `MINA_API_POLICY_FILE` to its path. An unreadable or invalid policy keeps
+the last valid one. Without a valid policy, managed routes answer 503 instead of failing
+open.
+
+API: `GET /api/api-management/catalog`, `/catalog/{id}`, `/catalog/{id}/openapi`,
+`/deployments/{id}/openapi`, `/deployments/{id}/policy`, `/plans`, `/consumers`, `/usage`,
+`/usage.csv`; `PUT /api/api-management/apis/{id}/settings`, `/apis/{id}/lifecycle`;
+`POST|PUT|DELETE` plans and consumers; `POST /consumers/{id}/keys`, `/consumers/{id}/suspend`,
+`/consumers/{id}/activate`, `/keys/{id}/revoke`; `DELETE /keys/{id}`. Changes are audited as
+`api.*`.
+
+## Delivery: CI/CD releases, delivery metrics, runtime residue and package retention
+
+**PRODUCTION → Delivery** has five tabs. Delivery teams see their own releases, metrics,
+findings and packages. Viewers can only read.
+
+### Releases (CI/CD release API)
+
+A release deploys one package version to one environment with one call, so a CI
+pipeline (GitHub Actions, GitLab, Jenkins, Azure DevOps) needs only a service-account key
+and `curl`. The Control Plane picks the safest path that already exists for the
+environment:
+
+| Mode | When | What happens |
+|---|---|---|
+| `promotion` | The environment is a stage of the promotion pipeline (**Production runtime → Promotions**). | A promotion request is created with the stage's approvals and checks (for example "this version runs HEALTHY in the previous stage"). After the approvals, the release executes it automatically: a staged rollout with health gates and automatic rollback. It waits while a change freeze is active. |
+| `rollout` | No pipeline stage covers the environment and the application runs there. | The RUNNING deployments of the application are upgraded with a staged rollout (`strategy`, `bakeSeconds`, `healthTimeoutSeconds`, `autoRollback`, `gates`). |
+| `create` | The application is not deployed in the environment yet and the request has `create`. | The deployment is created on `create.dataPlaneId`/`namespace` with `create.secrets`, started, and the release succeeds when it reports HEALTHY. Into a stage that needs approvals, only the Technology Team can do this first deployment. |
+| `noop` | Every running deployment already runs the version. | Succeeds at once. |
+
+Rules: change-freeze calendar entries and maintenance-window freezes refuse a release
+with HTTP 423 (Technology Team operators can override with `X-MINA-Freeze-Override`,
+which is audited). A protected environment with **enforce direct changes** refuses direct
+`rollout`/`create` releases; add a pipeline stage with approvals for it. A repeated request
+with the same `idempotencyKey` returns the release it already created (`"replayed": true`),
+so retried CI steps are safe. Release records never contain secrets.
+
+Recommended setup for DEV → QA → PRE → PROD:
+
+1. **Production runtime → Promotions → Pipeline**: stages `dev` (0 approvals), `qa`
+   (0–1), `pre` (1) and `prod` (2, canary with approval between waves), each bound to the
+   package environment of the same name.
+2. Deploy the application once per environment (Applications, or a `create` release by the
+   Technology Team), with its secrets.
+3. **Security & access → Service accounts**: create one account per pipeline with
+   environment scopes, for example `{"dev":["deploy"],"qa":["deploy"],"pre":["deploy"],"prod":["deploy"]}`
+   plus `read`. Releases need `deploy` in the target environment, plus `secrets` when
+   `create.secrets` is sent. Approvals need the `approve` scope (or an operator).
+4. In the pipeline:
+
+```bash
+# 1) upload the package built by the pipeline (deploy scope)
+curl -sf -X POST "$MINA_CP_URL/api/packages" -H "X-Control-Plane-Key: $MINA_CP_TOKEN" \
+     -F "file=@dist/orders-1.4.0.mpkg"
+# 2) ask for a release (use the CI run id as the idempotency key)
+curl -sf -X POST "$MINA_CP_URL/api/releases" -H "X-Control-Plane-Key: $MINA_CP_TOKEN" \
+     -H "content-type: application/json" -d '{
+       "packageId": "orders:1.4.0", "environment": "qa", "idempotencyKey": "run-8812-qa",
+       "source": {"repository": "org/orders", "commit": "3f2c1e9", "committedAt": "2026-12-20T10:15:00Z",
+                  "runUrl": "https://github.com/org/orders/actions/runs/8812"}}'
+# 3) poll until ci.done; each call waits up to 120 s; fail the job unless ci.success
+curl -sf "$MINA_CP_URL/api/releases/<id>?waitSeconds=120" -H "X-Control-Plane-Key: $MINA_CP_TOKEN"
+```
+
+The response carries `status` (`PENDING_APPROVAL`, `IN_PROGRESS`, `SUCCEEDED`, `FAILED`,
+`REJECTED`, `CANCELLED`), `message`, `events`, `promotionId`, `rolloutId` and
+`ci: {"done", "success", "exitCode"}` (`exitCode` 0 = succeeded, 1 = failed/rejected/cancelled,
+`null` = still running). `POST /api/releases/plan` (read scope) is a dry run that returns
+the mode, targets, checks, active freeze and any problem without changing anything.
+`POST /api/releases/{id}/cancel` withdraws a pending promotion or aborts the rollout
+(`{"rollback": true}` by default). Releases advance on the production runner
+(every 2 s) and whenever they are read. Audit actions: `release.*`.
+
+### Delivery metrics (DORA)
+
+Deployment frequency, lead time for changes, change failure rate and time to restore,
+per environment, for 7–180 days, with a weekly chart and the recent changes. Version
+changes come from the deployment revision history (first deployments, upgrades,
+promotions, rollouts). Lead time runs from the release's `source.committedAt` when CI
+supplied it, otherwise from the package upload. A change failed when it was reverted, a
+later change went back to the previous version, or its rollout failed or rolled back;
+time to restore is the time to that rollback. Each metric is rated Elite / High / Medium
+/ Low with the DORA thresholds. Alert-incident resolution times are shown alongside.
+Rollback detection is a heuristic over the newest 10,000 revisions.
+
+### Runtime residue (workers left after stop or undeploy)
+
+When a Data Plane keeps reporting running workers after an application was stopped or
+undeployed, the Control Plane ignores the report so it cannot undo the stop. Those reports
+are now kept (in memory) and listed after `MINA_ADMIN_RESIDUE_GRACE_SECONDS` (120 s):
+
+| Finding | Meaning | Action |
+|---|---|---|
+| `stop-not-applied` (critical) | STOPPED/UNDEPLOYED, but the agent still reports running workers (a hung thread that ignores the drain signal, a lost process). | **Force stop**: the agent kills the process tree on its next poll. |
+| `local-workers-alive` (critical) | A localhost deployment is not RUNNING but a worker process is alive. | **Force stop** kills it now. |
+| `previous-generation` | A restarted or upgraded deployment's agent still reports old-generation workers. | **Restart** (refused during a change freeze). |
+| `unknown-deployment` | An agent reports workers of a deployment the Control Plane no longer has. Agents stop unlisted workers themselves; if this persists, update or restart the agent. | **Dismiss**. |
+| `stop-unconfirmed` | A remote stop was requested 5+ minutes ago and the machine has not confirmed it (often OFFLINE). | **Force stop** (applied when the agent returns). |
+| `stale-instance-records` (info) | A stopped deployment still lists RUNNING worker records with no live process. | **Clear records**. |
+
+Create an alert rule with the metric `runtime-residue` (**Production runtime → Alerts**) to
+be notified. Actions are audited as `runtime-residue.*`. This complements the agents'
+own clean-up (the Data Plane agents stop workers left by an earlier agent process); it shows
+what that clean-up did not catch.
+
+### Package retention
+
+CI uploads a package per build, so old versions pile up in `<data>/packages`. The policy
+(Technology Team) keeps the newest *N* versions per team and application (default 5) and
+everything younger than *D* days (default 14). It never removes a version that a
+deployment uses (and, by default, one an undeployed deployment references), the previous
+version of a running deployment (its revert target), the target or previous version of an
+active or 30-day-recent rollout, a version in an open promotion or release, or a pinned
+version (`<teamId>/<artifact>:<version>`). **Dry run** lists what would go; **Delete
+removable versions** uses the normal package delete (audited as `package.delete`, plus a
+`package-retention.apply` summary). Schedule it from CI or cron with
+`POST /api/delivery/package-retention/apply {"dryRun": false}` (deploy scope).
+
+### CI & monitoring (Prometheus)
+
+`GET /api/metrics/prometheus` returns the Prometheus text format: deployments by state,
+per-deployment running/healthy/instances, rollouts, promotions and releases by status,
+runtime-residue findings and, for the Technology Team, machine online/free slots, firing
+alerts by severity, tracked-credential expiry and API request counters. No secret is
+exported. Scrape it with a read-only service account:
+
+```yaml
+scrape_configs:
+  - job_name: mina-control-plane
+    metrics_path: /api/metrics/prometheus
+    scheme: https
+    static_configs: [{targets: ["control-plane.example:8443"]}]
+    http_headers:            # Prometheus 2.55+ / 3.x
+      X-Control-Plane-Key: {secrets: ["<read-only service account token>"]}
+```
+
+API: `POST /api/releases`, `POST /api/releases/plan`, `GET /api/releases?status=&environment=&packageId=`,
+`GET /api/releases/{id}?waitSeconds=`, `POST /api/releases/{id}/cancel`;
+`GET /api/delivery/overview`, `GET /api/delivery/metrics?days=&environment=&teamId=&application=`;
+`GET /api/delivery/runtime-residue`, `POST /api/delivery/runtime-residue/{deploymentId}/{force-stop|clear|dismiss|restart}`;
+`GET|PUT /api/delivery/package-retention`, `POST /api/delivery/package-retention/apply`;
+`GET /api/metrics/prometheus`.
+
 ## REST API summary
 
 - `GET /api/health`, `/api/control-plane/overview`, `/api/monitoring`, `/api/observability`, `/api/audit`
@@ -820,6 +1015,7 @@ API: `GET /api/insight/overview`, `/executions`, `/executions/{deploymentId}?cor
 - Runtime operations (`/api/runtime-ops`): `GET /overview`; `GET /failed-jobs?deploymentId=&status=&kind=&deadLetter=&q=&offset=&limit=`, `GET /failed-jobs/{deploymentId}/{jobId}` (decrypted input, audited), `POST /failed-jobs/replay`, `POST /failed-jobs/close`; `GET /intake`, `GET /intake/{deploymentId}`, `PUT /intake/{deploymentId}/{taskId}`, `POST /intake/{deploymentId}/{pause-all|resume-all|rollback}`; `GET /schedules`, `GET /schedules/{deploymentId}`, `POST /schedules/{deploymentId}/{taskId}/{pause|resume|run-now}`, `PUT /schedules/{deploymentId}/settings`, `POST /schedules/{deploymentId}/blackouts`, `DELETE /schedules/{deploymentId}/blackouts/{id}`; `GET|POST /runbooks`, `PUT|DELETE /runbooks/{id}`, `POST /runbooks/{id}/run`, `GET /runbook-runs`; `GET /capacity?window=15m|1h|6h|24h|7d`; `GET /commands`, `POST /commands/{id}/cancel`; `POST /tick` (Technology Team)
 - Security & access (`/api/governance`): `GET|POST /service-accounts`, `PUT|DELETE /service-accounts/{id}`, `POST /service-accounts/{id}/{rotate|revoke}`; `GET /credentials`, `POST /credentials/revoke`, `DELETE /lockouts?address=`; `GET /secrets`, `GET /secrets/{deploymentId}/{key}/versions`, `POST /secrets/rotate`, `POST /secrets/{deploymentId}/{key}/rollback`; `GET /quotas`, `PUT /quotas/{teamId}`; `GET /posture`; `GET|PUT /settings`; `GET /config/export`, `POST /config/import` (`{"document": …, "dryRun": true}`)
 - Change control (`/api/change-control`): `GET /overview`; `GET|PUT /policy`; `GET|POST /freeze-calendar`, `PUT|DELETE /freeze-calendar/{id}`, `GET /freeze-calendar/upcoming?days=`, `GET /freeze-calendar/check?deploymentId=&at=`; `POST /plan` (dry run); `GET|POST /requests`, `GET /requests/{id}`, `GET /requests/{id}/plan`, `POST /requests/{id}/{approve|reject|cancel|execute}` (`execute` accepts `{"emergency": true, "emergencyReason": …}` for Technology Team operators); `GET /releases/{deploymentId}`; `GET /diff/revisions/{deploymentId}?from=&to=current`; `GET /diff/packages?from=&to=&teamId=`; `GET /compare/environments?packageId=&environments=`; `GET /compare/deployments?left=&right=`; `GET /conflicts?dataPlaneId=`; `POST /tick` (Technology Team)
+- Delivery: `POST /api/releases`, `POST /api/releases/plan`, `GET /api/releases`, `GET /api/releases/{id}?waitSeconds=`, `POST /api/releases/{id}/cancel`; `GET /api/delivery/overview`, `/api/delivery/metrics`, `/api/delivery/runtime-residue`, `POST /api/delivery/runtime-residue/{deploymentId}/{force-stop|clear|dismiss|restart}`; `GET|PUT /api/delivery/package-retention`, `POST /api/delivery/package-retention/apply`; `GET /api/metrics/prometheus`
 
 ## Security, recovery, and troubleshooting
 

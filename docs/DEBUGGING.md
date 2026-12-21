@@ -18,6 +18,28 @@ or property, choose **Find References** to see configured usages. You can
 also right-click a task, connection, or schema in Project Explorer. For
 property-driven targets, results show the matching environments.
 
+Choose **Contents** in Project Search, or **Search in Contents** in Commands,
+to find text inside mappings, transition and group conditions, activity and
+connection settings, task variable values, property values, and schemas.
+Each match shows the text around it. Select a match to open the exact Input
+field, transition, group, property, or connection. Passwords, secret
+settings, and production properties are never searched. Select **Variable**
+in the object type list to find task variables. **Find References** for a
+variable lists every activity, group, and transition in its task that reads
+or writes it.
+
+To rename a property or a task variable safely, choose **Rename…** on its
+search result or in its Find References view. Type the new name to preview
+every change: the property in every environment, or the variable
+declaration, and each `${properties.…}`, `${connections.…}`,
+`getModuleProperty('…')`, `${vars.…}` reference and Assign or Get Variable
+setting. Studio refuses names that already exist or overlap another property,
+names a group variable shadows, and references it cannot rewrite with
+certainty, such as script text, a variable name calculated at run time, or
+an installed library task. Constants and saved history are never changed.
+**Apply rename** makes one change, so **Undo** (**Ctrl+Z**) restores every
+name at once.
+
 Choose **Commands** in the menu bar or press **Ctrl+Shift+P**
 (**Cmd+Shift+P** on macOS) to find actions such as Validate Project, Debug
 with Input, or Execution Analytics. Use the arrow keys to select an action,

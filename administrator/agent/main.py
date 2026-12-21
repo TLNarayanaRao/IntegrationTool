@@ -23,6 +23,7 @@ import httpx
 from .bootstrap import extract_python_package, MAX_ARCHIVE_BYTES
 from .runtime_ops import AgentRuntimeOps
 from ..app.activity_metric_wire import MAX_BATCHES_PER_LOG, read_batch
+from ..app import api_policy_wire
 from ..app.compat import env_value, required_env, application_environment, worker_environment
 from ..app.deployment_health import check_workers, prepare_worker_heartbeat
 from ..app.worker_process import process_usage, psutil
@@ -378,6 +379,7 @@ class PythonAgent:
                 if os.name != 'nt':
                     temporary.chmod(0o600)
                 temporary.replace(lookup_path)
+        api_policy_wire.sync_policy(directory, item)  # API keys/lifecycle; live update, no restart
         current = self.processes.get(deployment_id) or []
         revision = self._local_revision(item)
         unchanged = (current and self.local_revisions.get(deployment_id) == revision
@@ -449,6 +451,7 @@ class PythonAgent:
                        'MINA_ENABLED_STARTERS': json.dumps(enabled), 'PYTHONUNBUFFERED': '1'}
         if 'runtimeLookups' in item:
             environment['MINA_LOOKUP_FILE'] = str(lookup_path)
+        environment.update(api_policy_wire.worker_variables(directory))
         environment.update(application_environment({key: environment[key] for key in
             ('MINA_DEPLOYMENT_ID', 'MINA_ENVIRONMENT', 'MINA_SECRET_FILE', 'MINA_ENABLED_STARTERS')}))
         python = env_value('MINA_PYTHON_EXECUTABLE') or sys.executable
@@ -522,6 +525,14 @@ class PythonAgent:
                     break
                 response = await self._request('POST', endpoint, json=batch)
                 cursors[batch['source']] = response.json()['offset']
+
+    async def _ship_api_usage(self, item):
+        """Upload API usage files written by workers (API management), then remove them."""
+        files = await asyncio.to_thread(api_policy_wire.pending_usage, self._deployment_dir(item['id']))
+        if files:
+            await self._request('POST', self._endpoint(f'/agent/deployments/{item["id"]}/api-usage'),
+                                json={'files': [document for _path, document in files]})
+            await asyncio.to_thread(api_policy_wire.forget_usage, files)
 
     def _kubernetes(self):
         if self._k8s is None:
@@ -610,6 +621,8 @@ class PythonAgent:
         runtime_files = {'secrets.json': json.dumps(secret_values)}
         if 'runtimeLookups' in item:
             runtime_files['lookup-overrides.json'] = json.dumps(item['runtimeLookups'])
+        if isinstance(item.get('apiPolicy'), dict):  # API management: enforced by the pods' listeners
+            runtime_files[api_policy_wire.POLICY_NAME] = json.dumps(item['apiPolicy'], sort_keys=True)
         await asyncio.to_thread(apply_secret, runtime_secret_name, runtime_files)
         enabled = [task for task, state in (item.get('starterStates') or {}).items() if state != 'STOPPED']
         common_env = [
@@ -623,6 +636,8 @@ class PythonAgent:
         if 'runtimeLookups' in item:
             common_env.append({'name':'MINA_LOOKUP_FILE', 'value':'/run/mina/lookup-overrides.json'})
         common_env += [{'name': 'FABRIC_' + value['name'].removeprefix('MINA_'), 'value': value['value']} for value in common_env]
+        if isinstance(item.get('apiPolicy'), dict):
+            common_env.append({'name': 'MINA_API_POLICY_FILE', 'value': '/run/mina/' + api_policy_wire.POLICY_NAME})
         shared_mount = {'name': 'application', 'mountPath': '/work'}
         auth_mount = {'name': 'agent-credential', 'mountPath': '/run/mina-agent', 'readOnly': True}
         runtime_mount = {'name': 'runtime-secrets', 'mountPath': '/run/mina', 'readOnly': True}
@@ -734,9 +749,18 @@ class PythonAgent:
                     await self._ship_local_timings(item)
                 except Exception:
                     LOG.exception('Activity metrics upload failed for %s', item.get('id'))
+                try:
+                    await self._ship_api_usage(item)
+                except Exception as error:
+                    LOG.warning('API usage upload failed for %s: %s', item.get('id'), type(error).__name__)
         if self.settings.mode == 'local':
             unlisted = set(self.processes) - seen
             if unlisted: self._stop_many({deployment_id: False for deployment_id in sorted(unlisted)})
+            # Undeployed (unlisted) deployments: drop their supervision state too,
+            # or every deployment ever run kept entries for the agent's lifetime.
+            for state in (self.crashes, self.restart_at, self.started_at):
+                for deployment_id in [key for key in state if key not in seen and key not in self.processes]:
+                    state.pop(deployment_id, None)
             try:
                 self._stop_orphans(keep=seen)  # workers left by an earlier agent process
             except OSError:

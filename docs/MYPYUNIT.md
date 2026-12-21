@@ -8,6 +8,19 @@ Open **Runtime → MYPYUnit** on the Studio ribbon, or choose **Run → MYPYUnit
 
 Use **Validate suite** to check case definitions, references and Start contracts without running the flow. Select the environment and execution mode, then choose **Run suite**. Expand **Cases to run** to select a subset. **View results** jumps to the duration, result and activity coverage for each execution. **Rerun failed cases** retries only the failed case and mode combinations and keeps the other results in the report. Use **Download results** to save the report.
 
+## Record, generate and measure coverage
+
+Choose **Record & generate** in the MYPYUnit editor to build cases without writing JSON:
+
+1. **Record a case from a live run** — pick the task, enter its input (or choose **Use input from last Studio run** after a Studio Run or Debug), tick the live-run confirmation and choose **Run and record**. The task runs once, like Studio Run, in the selected environment. Every connector call (HTTP, JDBC, messaging, files and other activities that MYPYUnit cannot run in isolation) is recorded as a mock, including retries and faults as a sequence. The task result becomes `expected`, timestamps, UUIDs and run IDs go into `ignorePaths`, and `verify` pins how often each activity ran (`0` for branches that did not run). Review the case, then **Add case to suite**. The case then runs offline in Run, Debug and CI Engine Python. A failed run produces an `expectedStatus: "failed"` case. Recorded responses are stored in the project when you save the suite, so check them for sensitive data. Record works for tasks that begin with a Start activity.
+2. **Generate cases from the Start schema** — pick a task with a Start JSON Schema or XSD and choose **Generate cases**. Valid inputs (required fields only, lower and upper boundaries, schema example, nulls where allowed) become cases that must complete; invalid inputs (missing required fields, wrong types, values out of range, empty or longer than `maxLength`, nulls where not allowed) become `input_rejected` cases for Subtasks. Select the cases to keep and **Add … to suite**.
+
+In **Assertions → Check exact output**, **Ignore volatile fields** lists JSON Pointers to leave out of the exact comparison; `*` matches any key or array row, for example `/items/*/updatedAt`. **Suggest timestamps and IDs** fills it from the expected output.
+
+After **Run suite**, **Coverage** shows for each task under test which activities ran (runs and case numbers), which Catch and error-path activities were reached and which transitions were exercised. Tick **Show only what the suite did not exercise** to find gaps. A transition counts when both of its activities ran in the same case; tick **Trace invocations (exact coverage)** on a case so success and error routes are told apart exactly.
+
+Mocks, recordings and suites are Studio and CI test data only. Studio Run and Debug, deployment packages and the exported Python engine never read them.
+
 Open **Samples → MYPYUnit** to browse test examples by topic. Select **Try in MYPYUnit** to create a fresh editable copy of the project and load the selected cases in MYPYUnit. Choose **Run suite** when ready. The cards cover exact output, field and invocation assertions, mock success and fault paths, retries, subtasks, loops, JSON and XML input contracts, expected failures, deadlines and isolation checks.
 
 Open **Structured mock response** to edit a nested mock and assert an item inside its array. **Retry recovery and order checks** shows how to configure fault details and successive outcomes. **Array items and missing fields** demonstrates checking an indexed path and asserting that a later item is absent.
@@ -67,6 +80,8 @@ Generated cases set `traceInvocations` to true. Studio and CI report the first 1
 | `task`, `input` | The task ID and optional JSON input object. |
 | `inputFormat`, `validateInput` | Set `inputFormat: "xml"` to use XML text against the selected Subtask Start XSD and root. Set `validateInput: true` to validate object input against the Subtask Start contract before execution. |
 | `expected`, `expectedStatus` | Check exact JSON output with `expected`, check selected fields with `assertions`, or use `expectedStatus: "failed"` for a job that must finish in failure. Use `expectedStatus: "input_rejected"` to require the Subtask Start contract to reject the fixture. |
+| `ignorePaths` | Optional list of up to 100 JSON Pointers removed from both the actual and the `expected` output before comparing them. A `*` segment matches every key or array row. Requires `expected`. |
+| `traceInvocations` | Set `true` to report each activity attempt and its outcome (first 100). Coverage then separates success and error routes exactly. |
 | `mocks` | Use `{task, activity, output}` or `{task, activity, fault}` for a fixed response. Use `{task, activity, sequence}` to provide one outcome per attempt. A fault needs `message` and can include `type`, `code` and object `details`. A sequence fails if it runs out of outcomes. Set `repeatLast: true` to repeat the final outcome. |
 | `verify` | Optional `{task, activity, times}` entries. `0` asserts that a branch or activity was skipped. Retries each count as a separate invocation. |
 | `verifyOrder` | Supply at least two `{task, activity, attempt}` entries in the required invocation order. Omit `attempt` to check the first invocation. Use it for ordering across tasks or retries. |

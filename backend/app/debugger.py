@@ -19,6 +19,7 @@ from .runtime_lookups import snapshot as lookup_snapshot
 from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
 from .time_utils import log_timestamp
+from .tracked_fields import evaluate as evaluate_tracked_fields
 from .variable_state import declared_task_variables, initial_task_variables, shadowed_task_variables
 
 _activity_log_context = ContextVar('debug_activity_log_context', default=None)
@@ -760,6 +761,12 @@ class DebugManager:
                 await self.runtime.release_delivery_scope(state['deliveryScope'])
                 trace.finish_job(state['status'])
             if state['status'] == 'failed':
+                if state['frames']:
+                    root = state['frames'][0]['context']
+                    try:
+                        self._record_tracked_fields(state, root.get('_process'), root)
+                    except Exception:  # tracked fields never change how a job ends
+                        pass
                 await self._rollback_open_groups(state)
                 for frame in state['frames']:
                     context = frame['context']
@@ -1159,7 +1166,8 @@ class DebugManager:
         project = state['project']
         if not state['frames']:
             state.update(output=output, status='completed')
-            state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}', **self._log_location(state, completed)})
+            tracked = self._record_tracked_fields(state, task, completed['context'])
+            state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}', **self._log_location(state, completed), **tracked})
             return
         parent = state['frames'][-1]
         self.runtime.publish_call_outputs(parent['context'], completed['context'], completed['callBaseline'])
@@ -1181,6 +1189,19 @@ class DebugManager:
         parent['context']['_activityMetadata'] = {'calledTaskId': task.id}
         self.runtime.record_activity_output(call, output, parent['context'], completed['callInput'])
         await self._after_success(state, parent, parent_task, call)
+
+    @staticmethod
+    def _record_tracked_fields(state, task, ctx) -> dict:
+        """Evaluate the root task's tracked fields like Run does when the job ends."""
+        state.pop('trackedFields', None)
+        if not getattr(task, 'tracked_fields', None):
+            return {}
+        fields, problems = evaluate_tracked_fields(task.tracked_fields, ctx)
+        for problem in problems:
+            state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'tracking', 'message': problem, 'taskId': task.id})
+        if fields:
+            state['trackedFields'] = fields
+        return {'taskId': task.id, 'trackedFields': fields} if fields else {}
 
     @staticmethod
     def _task_index(state, task_id):
@@ -1260,12 +1281,21 @@ class DebugManager:
                 for variable in getattr(ctx.get('_process'), 'task_variables', ())
                 if variable.name in ctx['vars'] and variable.name not in shadowed
             ]
+        # Business keys: live while the job is paused or running, then the values recorded when it ended.
+        tracked_fields = state.get('trackedFields') or []
+        if frame and state['status'] in ('paused', 'running'):
+            root = state['frames'][0]['context']
+            if getattr(root.get('_process'), 'tracked_fields', None):
+                try:
+                    tracked_fields = evaluate_tracked_fields(root['_process'].tracked_fields, root)[0]
+                except Exception:
+                    tracked_fields = []
         watch_values = []
         # Keep testing results separate from the actual workflow outputs.
         for expression in state.get('watches', []):
             try: watch_values.append({'expression': expression, 'value': self._evaluate(expression, ctx)})
             except Exception as exc: watch_values.append({'expression': expression, 'error': str(exc)})
-        return {'pauseToken': self.pause_token(state), 'taskVariables': task_variables, 'sharedVariables': shared_variables, 'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
+        return {**({'trackedFields': tracked_fields} if tracked_fields else {}), 'pauseToken': self.pause_token(state), 'taskVariables': task_variables, 'sharedVariables': shared_variables, 'metrics': state['trace'].summary(), 'recentTransitions': list(dict.fromkeys(state['trace'].recent_edges)),
                 'pausePhase': 'after' if frame and frame.get('pendingSuccess') else 'before' if state['status'] == 'paused' else None,
                 'breakpointHits': [{'task_id': task_id, 'activity_id': activity_id, 'phase': phase, 'count': count}
                                    for (task_id, activity_id, phase), count in state.get('breakpointHits', {}).items()],

@@ -1,0 +1,29 @@
+/* Delivery console (delivery.js): releases, DORA metrics, runtime residue, package retention.
+   Dialog sizing comes from production.css (prod-dialog: viewport-sized, scrolling body, visible actions). */
+.dlv-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:0 0 12px;padding:0 16px}
+.dlv-filters label{display:flex;flex-direction:column;gap:4px;min-width:140px;flex:1 1 150px;color:#b5cedd;font-size:12px}
+.dlv-filters button{flex:0 0 auto}
+.dlv-table td small{display:block;margin-top:3px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.dlv-table code,.dlv-code{font:11px Consolas,monospace;color:#8debf4;overflow-wrap:anywhere}
+.dlv-band{display:inline-block;padding:2px 7px;border-radius:5px;border:1px solid var(--line);font:700 10px Consolas,monospace;text-transform:uppercase;color:#c9dbe7}
+.dlv-band.elite{color:#c5f5d5;border-color:#2c7a4c}.dlv-band.high{color:#a9d2ff;border-color:#2f5f9a}
+.dlv-band.medium{color:#ffe7b0;border-color:#a07a22}.dlv-band.low{color:#ffd0d0;border-color:#a53a40}
+.dlv-severity{display:inline-block;padding:2px 7px;border-radius:5px;border:1px solid var(--line);font:700 10px Consolas,monospace;text-transform:uppercase}
+.dlv-severity.critical{color:#ffd0d0;border-color:#a53a40}.dlv-severity.warning{color:#ffe7b0;border-color:#a07a22}.dlv-severity.info{color:#c9dbe7}
+.dlv-envs{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:0 16px 14px}
+.dlv-env{padding:12px;border:1px solid var(--line);border-radius:8px}
+.dlv-env h3{margin:0 0 8px;font-size:13px;overflow-wrap:anywhere}
+.dlv-env dl{display:grid;grid-template-columns:1fr auto;gap:5px 10px;margin:0}
+.dlv-env dt{color:var(--muted);font-size:12px}.dlv-env dd{margin:0;text-align:right;font-size:12px}
+.dlv-chart{display:flex;align-items:flex-end;gap:3px;height:72px;margin:0 16px 12px;padding:6px;border:1px solid var(--line);border-radius:7px;overflow-x:auto}
+.dlv-chart i{flex:1 0 6px;max-width:22px;height:var(--value);background:var(--cyan);border-radius:2px 2px 0 0;opacity:.85}
+.dlv-chart i.failed{background:linear-gradient(0deg,#d05a66 0 var(--failed),var(--cyan) var(--failed))}
+.dlv-events{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:40vh;overflow:auto}
+.dlv-events li{padding:5px 8px;border:1px solid var(--line);border-radius:6px;font-size:12px;overflow-wrap:anywhere}
+.dlv-events li.error{border-color:#a53a40}.dlv-events li.warning{border-color:#a07a22}
+.dlv-events small{display:block;color:var(--muted);font-size:10px}
+.dlv-help{margin:0 16px 14px;overflow-wrap:anywhere}
+.dlv-help pre{margin:6px 0 12px;padding:10px;border:1px solid var(--line);border-radius:7px;overflow:auto;max-height:40vh;font:11px Consolas,monospace;color:#cfe6f2;white-space:pre}
+.dlv-facts{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:6px 14px;margin:0 0 12px}
+.dlv-facts dt{color:var(--muted);font-size:12px}.dlv-facts dd{margin:0;overflow-wrap:anywhere}
+@media (max-width:640px){.dlv-facts{grid-template-columns:1fr}.dlv-envs{margin:0 8px 12px}}

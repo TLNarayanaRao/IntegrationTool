@@ -61,13 +61,19 @@ class JmsSoakGateTests(unittest.TestCase):
         resource=SharedResource(id='r',type='jms',name='QA',config={'serverUrl':'qa','username':'qa','password':'qa'})
         ctx={'resources':{'r':resource},'context':{'jmsSenderScope':runtime.jms_application_scope('qa')},
              'input':{},'last':{},'vars':{},'properties':{}}
-        with patch('app.runtime.execute_jms',return_value={'received':False}),patch('app.runtime.close_jms_senders') as close:
+        # Stop closes the app's senders through java_bridge.terminate_execution_processes,
+        # for the job scope and the listener scope (project id); shutdown closes all.
+        with patch('app.runtime.execute_jms',return_value={'received':False}),\
+             patch('app.java_bridge.close_jms_senders') as scoped,patch('app.runtime.close_jms_senders') as close:
             asyncio.run(runtime.messaging('jms',{'resourceId':'r','operation':'get_queue_message','maxMessages':2},ctx))
             self.assertIsNone(runtime._jms_executor)
             runtime.close_application_senders('qa')
-            close.assert_called_once_with(runtime.jms_application_scope('qa'),force=True)
+            scoped.assert_any_call(runtime.jms_application_scope('qa'),force=True)
+            scoped.assert_any_call('qa',force=True)
+            self.assertEqual(scoped.call_count,2)
+            close.assert_not_called()
             runtime.close_publishers()
-            self.assertEqual(close.call_count,2)
+            close.assert_called_once_with(force=True)
 
 
 if __name__=='__main__':unittest.main()

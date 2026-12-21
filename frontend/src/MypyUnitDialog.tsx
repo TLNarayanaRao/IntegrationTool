@@ -1,9 +1,13 @@
-import { useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import ModalLayer from './ModalLayer';
 import MypyUnitSuiteEditor, {readVisualSuite, type TestTask} from './MypyUnitSuiteEditor';
 import type {ProjectTestSuites} from './mypyUnitProjectSuites';
 import './mypyunit-editor.css';
 import ResilienceLab, {ExecutionPaths, type TraceStep} from './ResilienceLab';
+import type {CaseToolRequest, LastStudioRun} from './MypyUnitTestTools';
+
+const CaseBuilder = lazy(() => import('./MypyUnitTestTools'));
+const SuiteCoverage = lazy(() => import('./MypyUnitTestTools').then(module => ({default: module.SuiteCoverage})));
 
 type Mode = 'Run' | 'Debug';
 type Result = { case: number; name: string; mode: Mode; passed: boolean; status: string; durationMs: number; errors: string[];
@@ -16,8 +20,9 @@ const outcomeId = (result: Result) => `${result.case}/${result.mode}`;
 export type MypyUnitDraft = {source: string; baseline: string; name: string; selected: string};
 const formatSuite = (suite: unknown) => JSON.stringify(suite, null, 2);
 
-export default function MypyUnitDialog({taskId, tasks, environment, environments, retryProperties, example, initialSuite, draft, projectSuites, setProjectSuites, run, close}: {
+export default function MypyUnitDialog({taskId, tasks, environment, environments, retryProperties, example, initialSuite, draft, projectSuites, setProjectSuites, run, close, caseTools, lastRun}: {
   retryProperties?: Record<string, {key:string; value:unknown}[]>;
+  caseTools?: CaseToolRequest; lastRun?: LastStudioRun;
   taskId: string; environment: string; environments: string[]; example?: boolean; initialSuite?: string;
   tasks: TestTask[];
   draft?: MypyUnitDraft;
@@ -35,7 +40,7 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
   const [source, setSource] = useState(() =>
     (draft && draft.source !== draft.baseline ? draft.source : storedSource ?? draft?.source) ?? initialSuite ?? blankSuite());
   const baseline = useRef(draft && draft.source !== draft.baseline ? draft.baseline : source);
-  const [editor, setEditor] = useState<'visual' | 'json' | 'lab'>(() => readVisualSuite(source) ? 'visual' : 'json');
+  const [editor, setEditor] = useState<'visual' | 'json' | 'lab' | 'build'>(() => readVisualSuite(source) ? 'visual' : 'json');
   const [editorVersion, setEditorVersion] = useState(0);
   const [report, setReport] = useState<Report | null>(null);
   const [mode, setMode] = useState<Mode | 'Both'>('Both');
@@ -61,6 +66,7 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
     }
   }, [source]);
   const allCases = cases.map(entry => entry.number);
+  const coverageFocus = useMemo(() => [...new Set((report?.results ?? []).map(result => cases[result.case - 1]?.task).filter(Boolean))], [report, cases]);
   const clearResult = () => {setReport(null); setError(''); setStatus('');};
   const updateSource = (value: string) => {setSource(value); setSelectedCases(null); clearResult();};
   const loadSource = (value: string) => {
@@ -76,6 +82,15 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
     loadSource(value);
   };
   const closeDialog = () => close({source, baseline: baseline.current, name, selected});
+  const addCases = (rows: Record<string, unknown>[]) => {
+    const suite = readVisualSuite(source);
+    if (!suite) throw new Error('Open Suite JSON to correct the suite structure before adding cases.');
+    // Replace the untouched starter case of a new suite instead of keeping an empty placeholder.
+    const existing = source === blankSuite() ? [] : suite.cases;
+    if (existing.length + rows.length > 100) throw new Error(`A suite holds up to 100 cases; ${100 - existing.length} more fit.`);
+    updateSource(formatSuite({...suite, cases: [...existing, ...rows]}));
+    setEditorVersion(version => version + 1);
+  };
   const storeSuite = () => {
     try {
       const key = name.trim();
@@ -199,8 +214,13 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
           <button type="button" aria-pressed={editor === 'visual'} onClick={() => setEditor('visual')}>Visual editor</button>
           <button type="button" aria-pressed={editor === 'json'} onClick={() => setEditor('json')}>Suite JSON</button>
           <button type="button" aria-pressed={editor === 'lab'} onClick={() => setEditor('lab')}>Resilience Lab</button>
+          {caseTools && <button type="button" aria-pressed={editor === 'build'} onClick={() => setEditor('build')}
+            title="Record a case from a live run or generate cases from the Start schema">Record &amp; generate</button>}
         </div>
-        {editor === 'json' ? <label>Suite JSON<textarea rows={12} value={source} spellCheck={false} onChange={event => updateSource(event.target.value)}/></label> :
+        {editor === 'build' && caseTools ? <Suspense fallback={<p role="status">Loading case tools…</p>}>
+          <CaseBuilder tasks={tasks} taskId={taskId} environment={selectedEnvironment} lastRun={lastRun} request={caseTools} add={addCases}/>
+        </Suspense> :
+        editor === 'json' ? <label>Suite JSON<textarea rows={12} value={source} spellCheck={false} onChange={event => updateSource(event.target.value)}/></label> :
           editor === 'lab' && visualSuite ? <ResilienceLab key={selectedEnvironment} cases={visualSuite.cases} tasks={tasks}
             properties={Object.fromEntries((retryProperties?.[selectedEnvironment] ?? []).map(row=>[row.key,row.value]))} create={(suite, title) => {
             if (!mayReplace()) return;
@@ -236,6 +256,9 @@ export default function MypyUnitDialog({taskId, tasks, environment, environments
       {report && <section ref={reportArea} tabIndex={-1} aria-live="polite" aria-label="Test results">
         <h3>{results.filter(result => result.passed).length} of {report.planned} executions passed</h3>
         <ExecutionPaths results={results}/>
+        <Suspense fallback={null}>
+          <SuiteCoverage tasks={tasks} results={results} focus={coverageFocus}/>
+        </Suspense>
         {!report.complete && <p role="status">The suite reached the Studio deadline. Results include completed executions.</p>}
         {failed.length > 0 && <button type="button" disabled={!!busy} onClick={() => void execute('retry')}>Rerun failed cases</button>}
         <button type="button" disabled={!!busy} onClick={() => save(JSON.stringify(report, null, 2), 'mypyunit-results.json')}>Download results</button>

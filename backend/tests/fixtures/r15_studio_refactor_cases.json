@@ -1,0 +1,525 @@
+[
+ {
+  "sample": "data-format-parsing-workbench",
+  "rename": {
+   "kind": "property",
+   "from": "workbench.folder",
+   "to": "workbench.inbox"
+  },
+  "patch": [
+   [
+    [
+     "properties",
+     "local",
+     0,
+     "key"
+    ],
+    "workbench.folder",
+    "workbench.inbox"
+   ],
+   [
+    [
+     "tasks",
+     4,
+     "activities",
+     1,
+     "config",
+     "inputMappings",
+     "path"
+    ],
+    "concat(${properties.workbench.folder}, \"/stock.csv\")",
+    "concat(${properties.workbench.inbox}, \"/stock.csv\")"
+   ],
+   [
+    [
+     "tasks",
+     4,
+     "activities",
+     2,
+     "config",
+     "inputMappings",
+     "path"
+    ],
+    "concat(${properties.workbench.folder}, \"/stock.csv\")",
+    "concat(${properties.workbench.inbox}, \"/stock.csv\")"
+   ]
+  ]
+ },
+ {
+  "sample": "data-format-parsing-workbench",
+  "rename": {
+   "kind": "variable",
+   "taskId": "Parse-Typed-Orders",
+   "from": "ordersCsv",
+   "to": "orderLines"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     0,
+     "task_variables",
+     0,
+     "name"
+    ],
+    "ordersCsv",
+    "orderLines"
+   ],
+   [
+    [
+     "tasks",
+     0,
+     "activities",
+     1,
+     "config",
+     "inputMappings",
+     "text"
+    ],
+    "${vars.ordersCsv}",
+    "${vars.orderLines}"
+   ]
+  ]
+ },
+ {
+  "sample": "group-operations",
+  "rename": {
+   "kind": "variable",
+   "taskId": "For-Each",
+   "from": "result",
+   "to": "captured"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     8,
+     "activities",
+     4,
+     "config",
+     "variable"
+    ],
+    "result",
+    "captured"
+   ],
+   [
+    [
+     "tasks",
+     8,
+     "task_variables",
+     0,
+     "name"
+    ],
+    "result",
+    "captured"
+   ]
+  ]
+ },
+ {
+  "sample": "group-operations",
+  "rename": {
+   "kind": "variable",
+   "taskId": "For-Each",
+   "from": "lineValue",
+   "to": "lineText"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     8,
+     "activities",
+     3,
+     "config",
+     "variable"
+    ],
+    "lineValue",
+    "lineText"
+   ],
+   [
+    [
+     "tasks",
+     8,
+     "task_variables",
+     1,
+     "name"
+    ],
+    "lineValue",
+    "lineText"
+   ]
+  ]
+ },
+ {
+  "sample": "edi-partner-document-intake",
+  "rename": {
+   "kind": "variable",
+   "taskId": "Reject-One-Order",
+   "from": "rejectedOrders",
+   "to": "declinedOrders"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     1,
+     "task_variables",
+     1,
+     "name"
+    ],
+    "rejectedOrders",
+    "declinedOrders"
+   ],
+   [
+    [
+     "tasks",
+     1,
+     "activities",
+     1,
+     "config",
+     "inputMappings",
+     "ackDecisions"
+    ],
+    "${vars.rejectedOrders}",
+    "${vars.declinedOrders}"
+   ]
+  ]
+ },
+ {
+  "sample": "high-volume-patterns",
+  "rename": {
+   "kind": "property",
+   "from": "patterns.stateFile",
+   "to": "patterns.stateStore"
+  },
+  "patch": [
+   [
+    [
+     "properties",
+     "local",
+     1,
+     "key"
+    ],
+    "patterns.stateFile",
+    "patterns.stateStore"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     2,
+     "config",
+     "inputMappings",
+     "stateFile"
+    ],
+    "${properties.patterns.stateFile}",
+    "${properties.patterns.stateStore}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     3,
+     "config",
+     "inputMappings",
+     "stateFile"
+    ],
+    "${properties.patterns.stateFile}",
+    "${properties.patterns.stateStore}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     4,
+     "config",
+     "inputMappings",
+     "stateFile"
+    ],
+    "${properties.patterns.stateFile}",
+    "${properties.patterns.stateStore}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     5,
+     "config",
+     "inputMappings",
+     "stateFile"
+    ],
+    "${properties.patterns.stateFile}",
+    "${properties.patterns.stateStore}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     6,
+     "config",
+     "inputMappings",
+     "stateFile"
+    ],
+    "${properties.patterns.stateFile}",
+    "${properties.patterns.stateStore}"
+   ]
+  ]
+ },
+ {
+  "sample": "high-volume-patterns",
+  "rename": {
+   "kind": "variable",
+   "taskId": "Resequence-Order-Events",
+   "from": "orderKey",
+   "to": "sequenceKey"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     2,
+     "task_variables",
+     1,
+     "name"
+    ],
+    "orderKey",
+    "sequenceKey"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     1,
+     "config",
+     "variable"
+    ],
+    "orderKey",
+    "sequenceKey"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     2,
+     "config",
+     "inputMappings",
+     "correlationKey"
+    ],
+    "${vars.orderKey}",
+    "${vars.sequenceKey}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     3,
+     "config",
+     "inputMappings",
+     "correlationKey"
+    ],
+    "${vars.orderKey}",
+    "${vars.sequenceKey}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     4,
+     "config",
+     "inputMappings",
+     "correlationKey"
+    ],
+    "${vars.orderKey}",
+    "${vars.sequenceKey}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     5,
+     "config",
+     "inputMappings",
+     "correlationKey"
+    ],
+    "${vars.orderKey}",
+    "${vars.sequenceKey}"
+   ],
+   [
+    [
+     "tasks",
+     2,
+     "activities",
+     6,
+     "config",
+     "inputMappings",
+     "correlationKey"
+    ],
+    "${vars.orderKey}",
+    "${vars.sequenceKey}"
+   ]
+  ]
+ },
+ {
+  "sample": "variable-scopes",
+  "rename": {
+   "kind": "variable",
+   "taskId": "job-north",
+   "from": "demoCode",
+   "to": "regionCode"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     0,
+     "task_variables",
+     0,
+     "name"
+    ],
+    "demoCode",
+    "regionCode"
+   ],
+   [
+    [
+     "tasks",
+     0,
+     "activities",
+     1,
+     "config",
+     "variable"
+    ],
+    "demoCode",
+    "regionCode"
+   ],
+   [
+    [
+     "tasks",
+     0,
+     "activities",
+     2,
+     "config",
+     "variable"
+    ],
+    "demoCode",
+    "regionCode"
+   ],
+   [
+    [
+     "tasks",
+     0,
+     "activities",
+     10,
+     "config",
+     "inputMappings",
+     "finalTaskCode"
+    ],
+    "${vars.demoCode}",
+    "${vars.regionCode}"
+   ]
+  ]
+ },
+ {
+  "sample": "mapping-assistant-patterns",
+  "rename": {
+   "kind": "variable",
+   "taskId": "Run-Sample",
+   "from": "orderFeed",
+   "to": "orderStream"
+  },
+  "patch": [
+   [
+    [
+     "tasks",
+     0,
+     "task_variables",
+     0,
+     "name"
+    ],
+    "orderFeed",
+    "orderStream"
+   ],
+   [
+    [
+     "tasks",
+     0,
+     "activities",
+     1,
+     "config",
+     "inputMappings",
+     "payload"
+    ],
+    "default(${input.orderFeed}, ${vars.orderFeed})",
+    "default(${input.orderFeed}, ${vars.orderStream})"
+   ]
+  ]
+ },
+ {
+  "sample": "router-main-template",
+  "rename": {
+   "kind": "property",
+   "from": "advanced.retryCount",
+   "to": "advanced.retryAttempts"
+  },
+  "drop_process": true,
+  "patch": [
+   [
+    [
+     "properties",
+     "local",
+     3,
+     "key"
+    ],
+    "advanced.retryCount",
+    "advanced.retryAttempts"
+   ],
+   [
+    [
+     "properties",
+     "dev",
+     3,
+     "key"
+    ],
+    "advanced.retryCount",
+    "advanced.retryAttempts"
+   ],
+   [
+    [
+     "properties",
+     "qa",
+     3,
+     "key"
+    ],
+    "advanced.retryCount",
+    "advanced.retryAttempts"
+   ],
+   [
+    [
+     "properties",
+     "pre",
+     3,
+     "key"
+    ],
+    "advanced.retryCount",
+    "advanced.retryAttempts"
+   ],
+   [
+    [
+     "properties",
+     "production",
+     3,
+     "key"
+    ],
+    "advanced.retryCount",
+    "advanced.retryAttempts"
+   ]
+  ]
+ }
+]

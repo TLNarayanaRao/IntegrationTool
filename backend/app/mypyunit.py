@@ -30,6 +30,49 @@ def assert_value(document, rule):
     return present and json.dumps(value, sort_keys=True, default=str) == json.dumps(rule['equals'], sort_keys=True)
 
 
+def valid_ignore_path(value):
+    # "*" in a segment matches every key or array index (e.g. /items/*/updatedAt).
+    return isinstance(value, str) and value.startswith('/') and len(value) <= 512 and valid_pointer(value)
+
+
+def without_paths(value, paths):
+    """Return a copy of value with the JSON Pointer paths removed (volatile fields)."""
+    if not paths:
+        return value
+    result = deepcopy(value)
+    for path in paths:
+        segments = [part.replace('~1', '/').replace('~0', '~') for part in path.split('/')[1:]]
+        _remove_path(result, segments)
+    return result
+
+
+def _remove_path(node, segments):
+    if not segments:
+        return
+    head, rest = segments[0], segments[1:]
+    if isinstance(node, dict):
+        keys = list(node) if head == '*' else [head] if head in node else []
+        for key in keys:
+            if rest:
+                _remove_path(node[key], rest)
+            else:
+                del node[key]
+    elif isinstance(node, list):
+        if head == '*':
+            indexes = range(len(node))
+        elif re.fullmatch(r'0|[1-9][0-9]{0,8}', head) and int(head) < len(node):
+            indexes = [int(head)]
+        else:
+            indexes = []
+        if rest:
+            for index in indexes:
+                _remove_path(node[index], rest)
+        else:
+            # Removing an array element would shift its siblings; blank it instead.
+            for index in indexes:
+                node[index] = None
+
+
 def validate_mock(outcome, index):
     if not isinstance(outcome, dict) or ('output' in outcome) == ('fault' in outcome):
         raise ValueError(f'Case {index}: a mock outcome needs exactly one output or fault')
@@ -71,6 +114,10 @@ def validate_suite(project, suite):
             raise ValueError(f'Case {index}: name must be text up to 120 characters')
         if 'timeoutSeconds' in case and (type(case['timeoutSeconds']) is not int or not 1 <= case['timeoutSeconds'] <= 300):
             raise ValueError(f'Case {index}: timeoutSeconds must be an integer from 1 to 300')
+        ignore = case.get('ignorePaths', [])
+        if (not isinstance(ignore, list) or len(ignore) > 100 or not all(valid_ignore_path(path) for path in ignore)
+                or (ignore and 'expected' not in case)):
+            raise ValueError(f'Case {index}: ignorePaths needs up to 100 JSON Pointers such as /createdAt and an exact expected output')
         if type(case.get('validateInput', False)) is not bool or case.get('inputFormat', 'json') not in ('json', 'xml'):
             raise ValueError(f'Case {index}: invalid input validation options')
         input_format = case.get('inputFormat', 'json')
@@ -291,8 +338,9 @@ def check_case(case, observation):
     expected_status = case.get('expectedStatus', 'completed')
     if observation['status'] != expected_status:
         errors.append(f"Expected {expected_status}, received {observation['status']}")
-    elif 'expected' in case and not assert_value(observation['output'], {'equals': case['expected']}):
-        errors.append('Output differs from expected')
+    elif 'expected' in case and not assert_value(without_paths(observation['output'], case.get('ignorePaths')),
+                                                 {'equals': without_paths(case['expected'], case.get('ignorePaths'))}):
+        errors.append('Output differs from expected' + (' (ignoring volatile fields)' if case.get('ignorePaths') else ''))
     if observation['status'] == 'failed' and not observation['coverage'] and not errors:
         errors.append('Execution failed before an activity could be observed')
     for index, rule in enumerate(case.get('assertions', []), 1):
@@ -329,7 +377,7 @@ def input_rejection_observation(case):
     return None
 
 
-async def run_case(project, case, environment, properties, mode, timeout, *, mock_only=True):
+async def run_case(project, case, environment, properties, mode, timeout, *, mock_only=True, probes=None):
     rejection = input_rejection_observation(case)
     if rejection is not None:
         return rejection
@@ -337,7 +385,9 @@ async def run_case(project, case, environment, properties, mode, timeout, *, moc
     from .runtime import RuntimeErrorWithLogs, WorkflowRuntime
 
     runtime = WorkflowRuntime()
-    probes = Probes(case, mock_only=mock_only)
+    if probes is None:
+        probes = Probes(case, mock_only=mock_only)
+    mock_only = probes.mock_only
     probes.bind_runtime(runtime, MinaFault)
     resources = {item.id: item for item in project.resources}
     task = next(task for task in project.tasks if task.id == case['task'])

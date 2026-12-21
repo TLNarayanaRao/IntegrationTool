@@ -1,0 +1,17 @@
+# QA overlay: namespace and resource sizing. Replicas, image, runtime
+# ConfigMap and Secret are layered per application by CICD/kubernetes/deploy-k8s.sh.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mina-qa
+resources:
+  - ../../base
+labels:
+  - pairs:
+      mina.io/environment: qa
+    includeSelectors: false
+    includeTemplates: true
+patches:
+  - path: resources.yaml
+    target:
+      kind: Deployment
+      name: mina

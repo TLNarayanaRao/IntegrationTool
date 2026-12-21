@@ -59,6 +59,13 @@ and counts before exposing the ordered segment tree. A document contains one
 interchange. X12 uses ISA/IEA, GS/GE, and ST/SE envelopes. EDIFACT uses
 UNB/UNZ and UNH/UNT, with optional UNA and functional groups.
 
+A UTF-8 byte order mark and trailing line breaks after the final terminator are
+ignored. A Read File or HTTP output object is accepted through its `text`,
+`content` or `body` field. Validation failures raise `TradingPartnerException`
+naming the segment position and tag, for example
+`SE count does not match its envelope: declared '5', found 4 (segment 10 SE)`.
+Concatenated interchanges must be split before parsing.
+
 Use partner-owned rules for required segments and element positions. For
 example, this rule requires BEG and its first three elements in an 850.
 
@@ -68,7 +75,8 @@ example, this rule requires BEG and its first three elements in an 850.
 
 Rules can be supplied on the partner profile for AS2 or directly on the EDI
 activities. **Render EDI** accepts the parsed segment structure and validates
-the rendered document. Update envelope control numbers and counts when your
+the rendered document. Numeric element values render as text and null
+elements render empty. Update envelope control numbers and counts when your
 mapping changes the structure. Rendering preserves elements and delimiters.
 Use the original bytes when resend or signature verification requires byte identity.
 

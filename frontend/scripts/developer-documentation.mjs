@@ -127,7 +127,7 @@ export function developerPages(activities,groups,functions,sources){
    relevant.push(r(rt,sources.get(rt).includes(dispatch)?dispatch:'async def execute(self,',`Engine ${type} dispatch; operation ${operation}`));
   }
   if(type==='file')relevant.push(r('backend/app/file_operations.py','def file_activity(','Shared filesystem guards and I/O implementation'));
-  if(type==='file'&&operation==='read')relevant.push(r('backend/app/file_operations.py','io.TextIOWrapper','Text decoding implementation'),r('backend/app/file_operations.py','def _read_bytes(','Bounded binary and decompression reader'));
+  if(type==='file'&&operation==='read')relevant.push(r('backend/app/file_operations.py','def decode_text(','Text decoding implementation'),r('backend/app/file_operations.py','def _read_bytes(','Bounded binary and decompression reader'));
   if(['ftp','sftp'].includes(type))relevant.push(r('backend/app/transfer.py','def transfer(','Shared transfers, verified TLS, size limits and cleanup'),r('backend/tests/test_transfer_network.py','class TransferNetworkTests','Loopback server and export coverage'));
   if(type==='xml'&&operation==='render')relevant.push(r(formats,'def render_xml_activity(','XML render implementation'));
   if(type==='amqp'&&operation!=='send')relevant.push(r('backend/app/amqp.py','def get(','Receive adapter and acknowledgement callback'));

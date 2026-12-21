@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
@@ -41,9 +42,12 @@ def dumps_exact(value: Any, *, default: Callable[[Any], Any] | None = None, **kw
         raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
 
     content = json.dumps(value, default=encode, **kwargs)
-    for token, text in tokens.items():
-        content = content.replace(f'"{token}"', text)
-    return content
+    if not tokens:
+        return content
+    # One pass over the output: replacing token by token was quadratic in the
+    # number of Decimal values (20k decimals took ~10 s).
+    pattern = re.compile('"(@@mina-decimal-' + nonce[0] + r'-\d+@@)"')
+    return pattern.sub(lambda match: tokens[match.group(1)], content)
 
 
 def dumps_exact_bytes(value: Any, **kwargs) -> bytes:

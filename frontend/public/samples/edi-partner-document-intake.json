@@ -1,0 +1,347 @@
+{
+  "id": "sample-edi-partner-document-intake",
+  "name": "EDI Partner Document Intake",
+  "description": "Parse an X12 850 interchange that starts with a byte order mark, answer it with a 997 functional acknowledgement (all accepted, or one order rejected) and catch a damaged interchange with the segment that is wrong. Runs offline; no trading partner connection is needed.",
+  "active_environment": "local",
+  "active_task_id": "Acknowledge-Purchase-Orders",
+  "tasks": [
+    {
+      "id": "Acknowledge-Purchase-Orders",
+      "name": "Acknowledge-Purchase-Orders",
+      "kind": "starter",
+      "package_path": "EDI-Partner-Document-Intake",
+      "description": "Step 1 - accept a partner interchange. The X12 file holds two 850 purchase orders and starts with a UTF-8 byte order mark and Windows line breaks, as files saved on Windows often do; Parse EDI ignores both. Create EDI Acknowledgement answers with a 997 that accepts the group (AK9*A), and Read EDI Acknowledgement reads that 997 back. The acknowledgement control numbers and timestamp are fixed so every run gives the same file.",
+      "task_variables": [
+        {
+          "name": "purchaseOrdersX12",
+          "data_type": "string",
+          "value": "\ufeffISA*00*          *00*          *ZZ*EXAMPLEBUYER   *ZZ*EXAMPLESUPPLY  *261220*0900*U*00401*000000417*0*T*:~\r\nGS*PO*EXAMPLEBUYER*EXAMPLESUPPLY*20261220*0900*417*X*004010~\r\nST*850*0001~\r\nBEG*00*SA*PO-88001**20261220~\r\nN1*ST*Example Retail DC*92*DC-01~\r\nPO1*1*12*EA*19.90**VP*WIDGET-7~\r\nPO1*2*3*EA*120.50**VP*GADGET-3~\r\nCTT*2~\r\nSE*7*0001~\r\nST*850*0002~\r\nBEG*00*SA*PO-88002**20261220~\r\nN1*ST*Example Retail DC*92*DC-01~\r\nPO1*1*40*EA*5.00**VP*CABLE-1M~\r\nCTT*1~\r\nSE*6*0002~\r\nGE*2*417~\r\nIEA*1*000000417~\r\n"
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Parse-Purchase-Orders",
+          "name": "Parse-Purchase-Orders",
+          "type": "basic",
+          "position": {
+            "x": 245,
+            "y": 160
+          },
+          "config": {
+            "operation": "edi_parse",
+            "ediFormat": "x12",
+            "inputMappings": {
+              "payload": "${vars.purchaseOrdersX12}"
+            }
+          },
+          "description": "Checks the ISA/GS/ST envelopes and SE/GE/IEA counts and lists the transactions."
+        },
+        {
+          "id": "Create-997",
+          "name": "Create-997",
+          "type": "basic",
+          "position": {
+            "x": 435,
+            "y": 160
+          },
+          "config": {
+            "operation": "edi_ack_create",
+            "ackType": "997",
+            "inputMappings": {
+              "payload": "${vars.purchaseOrdersX12}",
+              "ackInterchangeControl": "\"000000901\"",
+              "ackGroupControl": "\"901\"",
+              "ackTimestamp": "\"2026-12-20T09:05:00Z\""
+            }
+          },
+          "description": "Swaps sender and receiver and acknowledges every transaction of group 417."
+        },
+        {
+          "id": "Read-997",
+          "name": "Read-997",
+          "type": "basic",
+          "position": {
+            "x": 625,
+            "y": 160
+          },
+          "config": {
+            "operation": "edi_ack_read",
+            "inputMappings": {
+              "payload": "${activities.Create-997.output.text}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 815,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "sender": "${activities.Parse-Purchase-Orders.output.sender}",
+              "receiver": "${activities.Parse-Purchase-Orders.output.receiver}",
+              "interchangeControl": "${activities.Parse-Purchase-Orders.output.controlNumber}",
+              "transactions": "${activities.Parse-Purchase-Orders.output.transactions}",
+              "acknowledgement": "${activities.Create-997.output.text}",
+              "groupResults": "${activities.Read-997.output.groups}",
+              "transactionResults": "${activities.Read-997.output.transactions}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Parse-Purchase-Orders",
+          "source": "Start",
+          "target": "Parse-Purchase-Orders",
+          "type": "success"
+        },
+        {
+          "id": "Parse-Purchase-Orders-to-Create-997",
+          "source": "Parse-Purchase-Orders",
+          "target": "Create-997",
+          "type": "success"
+        },
+        {
+          "id": "Create-997-to-Read-997",
+          "source": "Create-997",
+          "target": "Read-997",
+          "type": "success"
+        },
+        {
+          "id": "Read-997-to-End",
+          "source": "Read-997",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Reject-One-Order",
+      "name": "Reject-One-Order",
+      "kind": "starter",
+      "package_path": "EDI-Partner-Document-Intake",
+      "description": "Step 2 - partial acceptance. Your business rules reject purchase order 0002 (for example an unknown ship-to). The rejectedOrders task variable passes that decision to Create EDI Acknowledgement, so the 997 accepts 0001, rejects 0002 (AK5*R) and marks the group as partially accepted (AK9*P, 1 of 2).",
+      "task_variables": [
+        {
+          "name": "purchaseOrdersX12",
+          "data_type": "string",
+          "value": "\ufeffISA*00*          *00*          *ZZ*EXAMPLEBUYER   *ZZ*EXAMPLESUPPLY  *261220*0900*U*00401*000000417*0*T*:~\r\nGS*PO*EXAMPLEBUYER*EXAMPLESUPPLY*20261220*0900*417*X*004010~\r\nST*850*0001~\r\nBEG*00*SA*PO-88001**20261220~\r\nN1*ST*Example Retail DC*92*DC-01~\r\nPO1*1*12*EA*19.90**VP*WIDGET-7~\r\nPO1*2*3*EA*120.50**VP*GADGET-3~\r\nCTT*2~\r\nSE*7*0001~\r\nST*850*0002~\r\nBEG*00*SA*PO-88002**20261220~\r\nN1*ST*Example Retail DC*92*DC-01~\r\nPO1*1*40*EA*5.00**VP*CABLE-1M~\r\nCTT*1~\r\nSE*6*0002~\r\nGE*2*417~\r\nIEA*1*000000417~\r\n"
+        },
+        {
+          "name": "rejectedOrders",
+          "data_type": "array",
+          "value": [
+            {
+              "groupControlNumber": "417",
+              "controlNumber": "0002",
+              "accepted": false,
+              "errorCode": "5"
+            }
+          ]
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Create-997",
+          "name": "Create-997",
+          "type": "basic",
+          "position": {
+            "x": 245,
+            "y": 160
+          },
+          "config": {
+            "operation": "edi_ack_create",
+            "ackType": "997",
+            "inputMappings": {
+              "payload": "${vars.purchaseOrdersX12}",
+              "ackInterchangeControl": "\"000000901\"",
+              "ackGroupControl": "\"901\"",
+              "ackTimestamp": "\"2026-12-20T09:05:00Z\"",
+              "ackDecisions": "${vars.rejectedOrders}"
+            }
+          }
+        },
+        {
+          "id": "Read-997",
+          "name": "Read-997",
+          "type": "basic",
+          "position": {
+            "x": 435,
+            "y": 160
+          },
+          "config": {
+            "operation": "edi_ack_read",
+            "inputMappings": {
+              "payload": "${activities.Create-997.output.text}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 625,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "acknowledgement": "${activities.Create-997.output.text}",
+              "groupResults": "${activities.Read-997.output.groups}",
+              "transactionResults": "${activities.Read-997.output.transactions}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Create-997",
+          "source": "Start",
+          "target": "Create-997",
+          "type": "success"
+        },
+        {
+          "id": "Create-997-to-Read-997",
+          "source": "Create-997",
+          "target": "Read-997",
+          "type": "success"
+        },
+        {
+          "id": "Read-997-to-End",
+          "source": "Read-997",
+          "target": "End",
+          "type": "success"
+        }
+      ]
+    },
+    {
+      "id": "Catch-Broken-Interchange",
+      "name": "Catch-Broken-Interchange",
+      "kind": "starter",
+      "package_path": "EDI-Partner-Document-Intake",
+      "description": "Step 3 - a damaged interchange. The first transaction declares 8 segments in its SE trailer but has 7. Parse EDI stops with a TradingPartnerException that names the segment: SE count does not match its envelope: declared '8', found 7 (segment 9 SE). Catch turns it into a rejection.",
+      "task_variables": [
+        {
+          "name": "brokenX12",
+          "data_type": "string",
+          "value": "\ufeffISA*00*          *00*          *ZZ*EXAMPLEBUYER   *ZZ*EXAMPLESUPPLY  *261220*0900*U*00401*000000417*0*T*:~\r\nGS*PO*EXAMPLEBUYER*EXAMPLESUPPLY*20261220*0900*417*X*004010~\r\nST*850*0001~\r\nBEG*00*SA*PO-88001**20261220~\r\nN1*ST*Example Retail DC*92*DC-01~\r\nPO1*1*12*EA*19.90**VP*WIDGET-7~\r\nPO1*2*3*EA*120.50**VP*GADGET-3~\r\nCTT*2~\r\nSE*8*0001~\r\nST*850*0002~\r\nBEG*00*SA*PO-88002**20261220~\r\nN1*ST*Example Retail DC*92*DC-01~\r\nPO1*1*40*EA*5.00**VP*CABLE-1M~\r\nCTT*1~\r\nSE*6*0002~\r\nGE*2*417~\r\nIEA*1*000000417~\r\n"
+        }
+      ],
+      "activities": [
+        {
+          "id": "Start",
+          "name": "Start",
+          "type": "start",
+          "position": {
+            "x": 55,
+            "y": 160
+          },
+          "config": {}
+        },
+        {
+          "id": "Parse-Interchange",
+          "name": "Parse-Interchange",
+          "type": "basic",
+          "position": {
+            "x": 245,
+            "y": 160
+          },
+          "config": {
+            "operation": "edi_parse",
+            "ediFormat": "x12",
+            "inputMappings": {
+              "payload": "${vars.brokenX12}"
+            }
+          }
+        },
+        {
+          "id": "End",
+          "name": "End",
+          "type": "end",
+          "position": {
+            "x": 435,
+            "y": 160
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"accepted unexpectedly\""
+            }
+          }
+        },
+        {
+          "id": "Catch-Edi-Fault",
+          "name": "Catch-Edi-Fault",
+          "type": "catch",
+          "position": {
+            "x": 245,
+            "y": 340
+          },
+          "config": {
+            "operation": "catch",
+            "catchAll": true
+          }
+        },
+        {
+          "id": "End-Rejected",
+          "name": "End-Rejected",
+          "type": "end",
+          "position": {
+            "x": 435,
+            "y": 340
+          },
+          "config": {
+            "inputMappings": {
+              "status": "\"rejected\"",
+              "faultType": "${Catch-Edi-Fault.type}",
+              "message": "${Catch-Edi-Fault.message}"
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "Start-to-Parse-Interchange",
+          "source": "Start",
+          "target": "Parse-Interchange",
+          "type": "success"
+        },
+        {
+          "id": "Parse-Interchange-to-End",
+          "source": "Parse-Interchange",
+          "target": "End",
+          "type": "success"
+        },
+        {
+          "id": "Catch-Edi-Fault-to-End-Rejected",
+          "source": "Catch-Edi-Fault",
+          "target": "End-Rejected",
+          "type": "success"
+        }
+      ]
+    }
+  ]
+}

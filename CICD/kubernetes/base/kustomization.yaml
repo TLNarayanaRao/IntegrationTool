@@ -1,0 +1,13 @@
+# Base for one exported MINA application. deploy-k8s.sh layers a per-app
+# kustomization on top of an overlay (namePrefix <app>-, image, runtime ConfigMap,
+# Secret) so several applications can share a namespace.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml
+configMapGenerator:
+  - name: mina-runtime
+    envs:
+      - runtime.env
+# The image is set per application by deploy-k8s.sh (images: name mina-app-image).

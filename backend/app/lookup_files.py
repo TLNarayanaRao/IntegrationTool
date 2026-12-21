@@ -29,7 +29,11 @@ def read_table(filename, content):
     if suffix == 'json':
         return checked(json.loads(content.decode('utf-8-sig'), object_pairs_hook=unique))
     if suffix == 'csv':
-        rows = list(islice(csv.reader(io.StringIO(content.decode('utf-8-sig'), newline=''), strict=True), 5002))
+        reader = csv.reader(io.StringIO(content.decode('utf-8-sig'), newline=''), strict=True)
+        try:
+            rows = list(islice(reader, 5002))
+        except csv.Error as error:
+            raise ValueError(f'CSV line {reader.line_num}: {error}') from None
     elif suffix == 'xlsx':
         from .ai_build_assets import _open_workbook
         book = _open_workbook(content)

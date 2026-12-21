@@ -732,6 +732,8 @@ def _publish_runtime_state(project_id: str, *, status: str, logs: list[dict], en
         idoc = next((entry['sapIDoc'] for entry in result.logs if 'sapIDoc' in entry), None)
         if idoc is not None:
             execution['sapIDoc'] = idoc
+        if getattr(result, 'tracked_fields', None):
+            execution['trackedFields'] = result.tracked_fields  # business keys of the job
         if detached_task is not None:
             execution['detachedTask'] = detached_task
         else:
@@ -1124,6 +1126,18 @@ def _start_continuous_listener(item: Project, task, activity, environment: str, 
 @app.get('/api/health')
 def health(): return {'status': 'ok', 'runtime': 'python'}
 
+@app.get('/api/diagnostics/threads')
+def runtime_threads():
+    """Live threads by owner and the runtime registries, to spot what outlived a Stop."""
+    from .runtime_heartbeat import thread_inventory
+    from . import java_bridge
+    return {**thread_inventory(), 'registries': {
+        'activeRuns': sorted(active_runs), 'debugRuns': sorted(debug_runs),
+        'sapListeners': len(sap_adapter.listeners), 'sapClientPools': len(sap_adapter.client_pools),
+        'sapSessions': len(sap_adapter.sessions), 'jmsSenders': len(java_bridge._jms_senders),
+        'bridgeProcesses': sum(len(group) for group in java_bridge._active_processes.values()),
+        'pendingAcknowledgements': len(runtime.acknowledgements), 'detachedRuns': len(runtime._detached_runs)}}
+
 @app.get('/api/projects/{project_id}/runtime-progress')
 async def runtime_progress(project_id: str):
     activities = runtime.active_activities(project_id)
@@ -1145,6 +1159,8 @@ from .ai_understanding_api import router as ai_understanding_router  # noqa: E40
 app.include_router(ai_understanding_router)
 from .ai_insights_api import router as ai_insights_router  # noqa: E402
 app.include_router(ai_insights_router)
+from .mypyunit_studio import router as mypyunit_studio_router  # noqa: E402
+app.include_router(mypyunit_studio_router)
 
 @app.post('/api/ai/design-assets/inspect')
 async def ai_inspect_design_assets(request: AIBuildAssetInspection):

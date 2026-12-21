@@ -1,5 +1,6 @@
 import {useState, type ReactNode} from 'react';
 import ValueEditor, {isObject, type JsonObject} from './MypyUnitValueEditor';
+import {ignorePathError, volatilePaths} from './mypyUnitTesting';
 
 export type TestTask = {id: string; name: string; library_origin?: unknown; activities: {id: string; name: string; type?: string; config?: JsonObject}[];
   transitions?: {source: string; target: string; type?: string}[]};
@@ -117,6 +118,31 @@ function Outcome({row, change, sequence = false}: {row: Row; change: Update; seq
   </>;
 }
 
+function IgnoredFields({row, change}: {row: Row; change: Update}) {
+  const current = Array.isArray(row.ignorePaths) ? row.ignorePaths.filter((item): item is string => typeof item === 'string') : [];
+  const [text, setText] = useState(current.join('\n'));
+  const [error, setError] = useState('');
+  const commit = (paths: string[]) => {
+    const unique = [...new Set(paths.map(item => item.trim()).filter(Boolean))];
+    const problem = ignorePathError(unique);
+    setError(problem);
+    if (problem) return;
+    setText(unique.join('\n'));
+    change(unique.length ? {...row, ignorePaths: unique} : without(row, 'ignorePaths'));
+  };
+  return <div className="mypyunit-list">
+    <label>Ignore volatile fields (one JSON Pointer per line; * matches any key or row)
+      <textarea rows={Math.min(6, Math.max(2, current.length + 1))} spellCheck={false} value={text} placeholder={'/createdAt\n/items/*/id'}
+        aria-invalid={!!error} onChange={event => setText(event.target.value)} onBlur={() => commit(text.split('\n'))}/></label>
+    {error && <p role="alert">{error}</p>}
+    <button type="button" onClick={() => {
+      const suggested = volatilePaths(row.expected);
+      commit([...current, ...suggested]);
+      if (!suggested.length) setError('No timestamps, UUIDs or run IDs were found in the exact output.');
+    }}>Suggest timestamps and IDs</button>
+  </div>;
+}
+
 function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: TestTask[]}) {
   const status = string(row.expectedStatus, 'completed');
   const rejects = status === 'input_rejected';
@@ -132,6 +158,9 @@ function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: Test
       <Choice label="Task under test" value={string(row.task)} options={namedOptions(tasks)} change={task => change({...row, task})}/>
       <NumberField label="Timeout (seconds)" value={row.timeoutSeconds} max={300} change={value => change(editNumber(row, 'timeoutSeconds', value))}/>
       <label className="mypyunit-check"><input type="checkbox" checked={row.simulateRetryDelays === true} onChange={e=>change({...row, simulateRetryDelays:e.target.checked})}/>Simulate waits for mocked retries</label>
+      <label className="mypyunit-check" title="Records each activity attempt and its outcome so coverage can tell success and error routes apart">
+        <input type="checkbox" checked={row.traceInvocations === true} onChange={event =>
+          change(event.target.checked ? {...row, traceInvocations: true} : without(row, 'traceInvocations'))}/>Trace invocations (exact coverage)</label>
       <Choice label="Expected status" value={status} options={options([['completed', 'Completed'], ['failed', 'Task failed'], ['input_rejected', 'Start rejected input']])}
         change={expectedStatus => change({...row, expectedStatus})}/>
     </div>
@@ -155,8 +184,9 @@ function CaseEditor({row, change, tasks}: {row: Row; change: Update; tasks: Test
     <details className="mypyunit-section"><summary>Assertions ({rows(row.assertions).length + Number('expected' in row)})</summary>
       {rejects && <p>Use zero invocation checks for Start rejection cases.</p>}
       {('expected' in row || status === 'completed') && <label className="mypyunit-check"><input type="checkbox" checked={'expected' in row}
-        onChange={event => change(event.target.checked ? {...row, expected: {}} : without(row, 'expected'))}/>Check exact output</label>}
+        onChange={event => change(event.target.checked ? {...row, expected: {}} : without(row, 'expected', 'ignorePaths'))}/>Check exact output</label>}
       {'expected' in row && <ValueEditor label="Exact output" value={row.expected} change={expected => change({...row, expected})}/>}
+      {'expected' in row && <IgnoredFields row={row} change={change}/>}
       <RowList label="Assertion" entries={rows(row.assertions)} change={updateRows('assertions')} make={() => ({on: 'result', path: '', exists: true})}>
         {(item, update) => {
           const on = string(item.on, 'result');

@@ -1,0 +1,32 @@
+/* Tracked fields (business keys): values of a job and the task editor. */
+.tracked-field-values { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); min-width: 0; }
+.tracked-field-values > b { font-size: 0.78em; letter-spacing: 0.06em; color: var(--muted); }
+.tracked-field-values ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tracked-field-values li {
+  display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0;
+  padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text);
+}
+.tracked-field-values li span { color: var(--muted); }
+.tracked-field-values li code { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
+.tracked-field-values li.masked { border-style: dashed; }
+
+.tracked-fields-button .tracked-fields-count {
+  display: inline-grid; place-items: center; min-width: 1.4em; margin-inline-start: 4px; padding: 0 4px;
+  border-radius: 999px; background: var(--accent); color: var(--panel); font-size: 0.8em; line-height: 1.4;
+}
+.tracked-fields-dialog .tracked-field-row { grid-template-columns: minmax(0, 1fr); }
+.tracked-fields-dialog .tracked-field-line {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto auto; align-items: end; gap: 10px;
+}
+.tracked-fields-dialog .tracked-field-mask { display: inline-flex !important; grid-auto-flow: column; align-items: center; gap: 6px; padding-block-end: 7px; white-space: nowrap; }
+.tracked-fields-dialog .tracked-field-mask input { width: auto !important; display: inline-block !important; }
+.tracked-fields-dialog .tracked-field-row code { font-family: ui-monospace, Consolas, monospace; }
+.tracked-fields-dialog .tracked-field-error { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.tracked-fields-dialog .tracked-field-error::before { content: "⚠ "; }
+.tracked-fields-dialog .tracked-field-empty { margin: 0; padding: 14px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); }
+.tracked-fields-dialog .tracked-field-help { margin: 0 0 4px; color: var(--muted); }
+.tracked-fields-dialog .tracked-field-help code { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .tracked-fields-dialog .tracked-field-line { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .tracked-fields-dialog .tracked-field-line > label:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+}

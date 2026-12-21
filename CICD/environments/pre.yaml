@@ -1,0 +1,44 @@
+# PRE (pre-production / staging) pipeline environment. Non-secret values only.
+# Deployments here wait for the required reviewers of the GitHub Environment "pre".
+name: pre
+profile: pre
+base_profile: ""
+# Recommended: create real "pre" profiles in Studio and set require_profile: true.
+require_profile: false
+# Every non-secret property must have a value.
+fail_on_empty_properties: true
+
+properties: {}
+required_properties: []
+
+apps:
+  sample-secure-partner-api:
+    properties:
+      partner.graphqlUrl: https://partner-api.pre.example.invalid/graphql
+    required_properties: [partner.graphqlUrl]
+
+runtime:
+  MINA_LOG_LEVEL: INFO
+  MINA_LOG_FORMAT: json
+  MINA_SHUTDOWN_GRACE_SECONDS: 60
+
+deploy:
+  target: linux
+  linux:
+    install_root: /opt/mina-apps
+    config_root: /etc/mina-apps
+    service_user: mina
+    keep_releases: 5
+    health_timeout_seconds: 90
+  kubernetes:
+    namespace: mina-pre
+    overlay: pre
+    replicas: 1
+    rollout_timeout: 600s
+    secret_mode: generate
+  control_plane:
+    # release: CI release API (promotion/rollout/create/noop, approvals in the Control Plane)
+    # deploy:  legacy upload + new deployment + start
+    mode: release
+    namespace: default
+    instances: 1

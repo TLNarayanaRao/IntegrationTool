@@ -101,8 +101,8 @@ original Java or Python class is kept as `cause`.
 | `SAP_BAPI_RETURN` | `failOnBapiReturnError` and RETURN type E or A | `ID/NUMBER` |
 | `SAP_SESSION` | Dynamic Connection session missing, duplicated or over the limit | `SESSION_NOT_FOUND`, `SESSION_EXISTS`, `SESSION_LIMIT` |
 | `SAP_LISTENER` | Reply without a listener request, a second reply, or a failed reply | `NO_LISTENER_REQUEST`, `ALREADY_REPLIED`, `REPLY_FAILED` |
-| `SAP_IDOC_PARSE` | Malformed or mismatched IDoc in Parser/Converter | e.g. `MALFORMED_XML`, `IDOC_TYPE_MISMATCH` |
-| `SAP_IDOC_RENDER` | The IDoc cannot be rendered or posted as EDI_DC40/EDI_DD40 | e.g. `SDATA_LENGTH`, `MULTIPLE_IDOCS` |
+| `SAP_IDOC_PARSE` | Malformed, missing or mismatched IDoc in Parser/Converter; IDoc XML with a DTD or entity declaration | e.g. `MALFORMED_XML`, `IDOC_TYPE_MISMATCH`, `MISSING_IDOC`, `XML_DTD_NOT_ALLOWED` |
+| `SAP_IDOC_RENDER` | The IDoc cannot be rendered or posted as EDI_DC40/EDI_DD40 | e.g. `SDATA_LENGTH`, `MULTIPLE_IDOCS`, `MALFORMED_XML` |
 
 Fault details carry `jcoGroup`, `jcoKey`, the SAP message class, number and
 type, and the tRFC TID when present. Listener start-up faults occur before a

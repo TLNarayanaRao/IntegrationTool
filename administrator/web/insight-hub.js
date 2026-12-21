@@ -7,7 +7,7 @@
 // a scrolling body and the action row always visible), so this file must load
 // after production.js.
 const ih={tab:'executions',serial:0,cache:{},
-  exec:{correlationId:'',application:'',deploymentId:'',taskId:'',status:'',since:'',until:'',offset:0,limit:50},
+  exec:{correlationId:'',key:'',value:'',application:'',deploymentId:'',taskId:'',status:'',since:'',until:'',offset:0,limit:50},
   logs:{deploymentId:'',level:'',q:'',correlationId:'',taskId:'',since:'',until:'',limit:300,live:false,timer:null,entries:[],seen:new Set(),newest:''},
   dash:{window:'24h',deploymentId:''},topo:{dataPlaneId:''},report:{since:'',until:'',deploymentId:''}};
 const IH_TABS=[['executions','Executions'],['logs','Logs'],['dashboards','Dashboards'],['topology','Topology'],['endpoints','Endpoints'],['reports','Reports']];
@@ -26,6 +26,13 @@ function ihDeploymentOptions(blank='All deployments'){return [['',blank],...ihDe
 function ihApplicationOptions(){return [['','All applications'],...[...new Set(ihDeployments().map(x=>x.application))].sort().map(x=>[x,x])]}
 function ihLevel(value){const text=String(value||'—');const tone={ERROR:'danger',CRITICAL:'danger',WARNING:'warn'}[text]||'';return `<span class="ih-level ${tone}">${esc(text)}</span>`}
 function ihStop(){if(ih.logs.timer){clearInterval(ih.logs.timer);ih.logs.timer=null}ih.logs.live=false}
+// Tracked fields (business keys) of a job. Unmasked values search for every job with the same value.
+function ihKeys(fields,max=20){
+  const list=(fields||[]).slice(0,max);if(!list.length)return '';
+  const chips=list.map(f=>f.masked?`<span class="ih-key masked" title="Masked: only the last characters are kept">${esc(f.name)} = ${esc(f.value)}</span>`
+    :`<button type="button" class="ih-key" data-ih="exec-key" data-key="${esc(f.name)}" data-value="${esc(f.value)}" title="${esc(`Find executions with ${f.name} = ${f.value}`)}">${esc(f.name)} = ${esc(f.value)}${f.truncated?'…':''}</button>`);
+  return `<span class="ih-keys" aria-label="Business keys">${chips.join('')}${(fields||[]).length>max?`<small>+${(fields||[]).length-max} more</small>`:''}</span>`;
+}
 
 // ------------------------------------------------------------------- render
 function renderInsight(){
@@ -50,13 +57,13 @@ async function ihLoad(){
 const IH_RENDER={
   async executions(){
     const f=ih.exec;
-    const r=await api('/api/insight/executions'+prodQuery({correlationId:f.correlationId,application:f.application,deploymentId:f.deploymentId,taskId:f.taskId,status:f.status,since:prodIso(f.since),until:prodIso(f.until),offset:f.offset,limit:f.limit}));
+    const r=await api('/api/insight/executions'+prodQuery({correlationId:f.correlationId,key:f.key,value:f.value,application:f.application,deploymentId:f.deploymentId,taskId:f.taskId,status:f.status,since:prodIso(f.since),until:prodIso(f.until),offset:f.offset,limit:f.limit}));
     ih.cache.executions=r.items;
-    const form=`<form class="prod-filter ih-filter" data-ih-form="executions">${field('Correlation id',input('correlationId',f.correlationId,'search','maxlength="250" placeholder="Starts with…"'))}${field('Application',select('application',ihApplicationOptions(),f.application))}${field('Deployment',select('deploymentId',ihDeploymentOptions(),f.deploymentId))}${field('Task',input('taskId',f.taskId,'text','maxlength="160"'))}${field('Status',select('status',[['','Any status'],['failed','Failed'],['succeeded','Succeeded']],f.status))}${field('From',input('since',f.since,'datetime-local'))}${field('To',input('until',f.until,'datetime-local'))}<button type="submit" class="primary">Search</button></form>`;
-    const rows=r.items.map(x=>`<tr><td><b class="ih-mono">${esc(x.correlationId)}</b><small>${esc(x.taskId||'')}${x.source==='failed-job'?' · from failed-job capture':''}</small></td><td>${esc(x.application||x.deploymentId)}<small>${esc(x.environment||'')} · ${esc(x.dataPlaneId||'')}</small></td><td>${status(x.status)}${x.failedJob?`<small>failed job ${esc(x.failedJob.status)}${x.failedJob.faultCode?` · ${esc(x.failedJob.faultCode)}`:''}</small>`:''}</td><td>${fmt(x.lastActivityAt)}<small>${x.firstActivityAt&&x.firstActivityAt!==x.lastActivityAt?`started ${fmt(x.firstActivityAt)}`:''}</small></td><td>${esc(ihNumber(x.activityCount,0))}<small>${esc(ihMs(x.activityTimeMs))}</small></td><td class="prod-row-actions">${ihButton('Open','exec-open',`${x.deploymentId}`,'',`data-correlation="${esc(x.correlationId)}"`)}</td></tr>`);
+    const form=`<form class="prod-filter ih-filter" data-ih-form="executions">${field('Correlation id',input('correlationId',f.correlationId,'search','maxlength="250" placeholder="Starts with…"'))}${field('Business key',input('key',f.key,'search','maxlength="64" placeholder="orderNumber"'),'A tracked field of the Task')}${field('Business value',input('value',f.value,'search','maxlength="201" placeholder="SO-1001 or SO-10*"'),'Exact (any case) or prefix*; masked: exact only')}${field('Application',select('application',ihApplicationOptions(),f.application))}${field('Deployment',select('deploymentId',ihDeploymentOptions(),f.deploymentId))}${field('Task',input('taskId',f.taskId,'text','maxlength="160"'))}${field('Status',select('status',[['','Any status'],['failed','Failed'],['succeeded','Succeeded']],f.status))}${field('From',input('since',f.since,'datetime-local'))}${field('To',input('until',f.until,'datetime-local'))}<button type="submit" class="primary">Search</button></form>`;
+    const rows=r.items.map(x=>`<tr><td><b class="ih-mono">${esc(x.correlationId)}</b><small>${esc(x.taskId||'')}${x.source==='failed-job'?' · from failed-job capture':''}</small>${ihKeys(x.trackedFields,4)}</td><td>${esc(x.application||x.deploymentId)}<small>${esc(x.environment||'')} · ${esc(x.dataPlaneId||'')}</small></td><td>${status(x.status)}${x.failedJob?`<small>failed job ${esc(x.failedJob.status)}${x.failedJob.faultCode?` · ${esc(x.failedJob.faultCode)}`:''}</small>`:''}</td><td>${fmt(x.lastActivityAt)}<small>${x.firstActivityAt&&x.firstActivityAt!==x.lastActivityAt?`started ${fmt(x.firstActivityAt)}`:''}</small></td><td>${esc(ihNumber(x.activityCount,0))}<small>${esc(ihMs(x.activityTimeMs))}</small></td><td class="prod-row-actions">${ihButton('Open','exec-open',`${x.deploymentId}`,'',`data-correlation="${esc(x.correlationId)}"`)}</td></tr>`);
     const pager=`<div class="rops-pager ih-pager"><span>${esc(r.total?`${r.offset+1}–${Math.min(r.offset+r.limit,r.total)} of ${r.total}${r.truncated?'+':''}`:'0 executions')}</span>${ihButton('Previous','exec-page','prev','',r.offset<=0?'disabled':'')}${ihButton('Next','exec-page','next','',r.offset+r.limit>=r.total?'disabled':'')}</div>`;
     const note=r.trackedDeployments<r.visibleDeployments?`<p class="notice">Activity timing is on for ${esc(r.trackedDeployments)} of ${esc(r.visibleDeployments)} visible deployment(s). Switch it on in Applications → Manage → Activity timing to see every execution; failed jobs captured by the Python engine are shown either way.</p>`:'';
-    return panel('Execution explorer','Every job across machines, by correlation id, application, Task, status and time. Open one for its activity timeline, failed-job record and log lines.',form+note+ihTable(['Execution','Application','Status','Last activity','Activities','Actions'],rows,'No executions match.','Executions')+pager);
+    return panel('Execution explorer','Every job across machines, by correlation id, business key (Task tracked fields), application, Task, status and time. Open one for its activity timeline, failed-job record and log lines.',form+note+ihTable(['Execution','Application','Status','Last activity','Activities','Actions'],rows,'No executions match.','Executions')+pager);
   },
 
   async logs(){
@@ -200,11 +207,16 @@ async function ihExecution(deploymentId,correlationId,includeInput){
     ${j.inputSnapshot!==undefined?`<h4>Input snapshot (credential-like values masked)</h4><pre class="rops-pre">${esc(JSON.stringify(j.inputSnapshot,null,2))}</pre>`:j.hasInput?ihButton('Show redacted input','exec-input',deploymentId,'',`data-correlation="${esc(correlationId)}"`):'<p><small>The input was not kept.</small></p>'}
     ${x.canReplay&&j.hasInput&&!j.inputTruncated&&j.status!=='REPLAY_QUEUED'?ihButton('Resubmit (replay)','exec-replay',`${deploymentId}/${j.id}`,'primary'):''}</section>`).join('');
   const logs=x.logs.length?`<div class="ih-log-list compact">${ihLogRows(x.logs)}</div>`:'<div class="empty">No log lines carry this correlation id in the retained tails.</div>';
-  const body=prodDetail([['Application',esc(`${x.application} · ${x.environment} · ${x.dataPlaneId}`)],['Correlation id',`<span class="ih-mono">${esc(x.correlationId)}</span>`],['Status',status(x.status)],['Activity time',esc(ihMs(x.activityTimeMs))],['First / last activity',`${fmt(x.firstActivityAt)} – ${fmt(x.lastActivityAt)}`]])
+  const body=prodDetail([['Application',esc(`${x.application} · ${x.environment} · ${x.dataPlaneId}`)],['Correlation id',`<span class="ih-mono">${esc(x.correlationId)}</span>`],['Status',status(x.status)],['Activity time',esc(ihMs(x.activityTimeMs))],['First / last activity',`${fmt(x.firstActivityAt)} – ${fmt(x.lastActivityAt)}`],...((x.trackedFields||[]).length?[['Business keys',ihKeys(x.trackedFields)]]:[])])
     +`<h3 class="rops-subtitle">Activity timeline</h3>${timeline}${jobs?`<h3 class="rops-subtitle">Failed-job record</h3>${jobs}`:''}<h3 class="rops-subtitle">Log lines</h3>${logs}`;
   await prodDialog(`Execution ${correlationId}`,body,{wide:true});
 }
 Object.assign(IH_HANDLERS,{
+  async 'exec-key'(_id,button){
+    document.querySelector('dialog.prod-dialog[open]')?.close();
+    Object.assign(ih.exec,{key:button.dataset.key||'',value:button.dataset.value||'',correlationId:'',offset:0});ih.tab='executions';
+    if(state.view==='insight')renderInsight();else await ihLoad();
+  },
   async 'exec-input'(deploymentId,button){document.querySelector('dialog.prod-dialog[open]')?.close();await ihExecution(deploymentId,button.dataset.correlation,true)},
   async 'exec-replay'(id){
     const index=id.indexOf('/'),deploymentId=id.slice(0,index),jobId=id.slice(index+1);document.querySelector('dialog.prod-dialog[open]')?.close();
@@ -238,7 +250,7 @@ document.addEventListener('click',event=>{
 document.addEventListener('submit',event=>{
   const form=event.target.closest('[data-ih-form]');if(!form)return;event.preventDefault();
   const kind=form.dataset.ihForm;
-  if(kind==='executions')Object.assign(ih.exec,{correlationId:formValue(form,'correlationId'),application:formValue(form,'application'),deploymentId:formValue(form,'deploymentId'),taskId:formValue(form,'taskId'),status:formValue(form,'status'),since:formValue(form,'since'),until:formValue(form,'until'),offset:0});
+  if(kind==='executions')Object.assign(ih.exec,{correlationId:formValue(form,'correlationId'),key:formValue(form,'key'),value:formValue(form,'value'),application:formValue(form,'application'),deploymentId:formValue(form,'deploymentId'),taskId:formValue(form,'taskId'),status:formValue(form,'status'),since:formValue(form,'since'),until:formValue(form,'until'),offset:0});
   if(kind==='logs')Object.assign(ih.logs,{deploymentId:formValue(form,'deploymentId'),level:formValue(form,'level'),q:formValue(form,'q'),correlationId:formValue(form,'correlationId'),taskId:formValue(form,'taskId'),since:formValue(form,'since'),until:formValue(form,'until'),limit:Number(formValue(form,'limit')||300)});
   if(kind==='dashboards')Object.assign(ih.dash,{window:formValue(form,'window')||'24h',deploymentId:formValue(form,'deploymentId')});
   if(kind==='topology')ih.topo.dataPlaneId=formValue(form,'dataPlaneId');

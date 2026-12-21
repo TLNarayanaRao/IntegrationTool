@@ -1,0 +1,63 @@
+/* Project Search: content mode and Rename and Update References. Theme variables only. */
+.project-search-modes { display: inline-flex; gap: 0; }
+.project-search-modes button { border-radius: 0; }
+.project-search-modes button:first-child { border-radius: 4px 0 0 4px; }
+.project-search-modes button:last-child { border-radius: 0 4px 4px 0; margin-left: -1px; }
+.project-search-modes button[aria-pressed="true"] {
+  background: var(--accent, #54d7fa);
+  color: var(--accent-contrast, var(--surface, #0c1a28));
+  border-color: var(--accent, #54d7fa);
+}
+.project-search .project-search-controls label.project-search-check { flex: 0 0 auto; gap: 6px; }
+.project-search-check input { flex: none; }
+.project-search-snippet {
+  display: block;
+  margin-top: 2px;
+  font: 0.85em/1.35 var(--mono-font, ui-monospace, Consolas, monospace);
+  color: var(--muted, #94adbd);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.project-search mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--accent, #54d7fa) 35%, transparent);
+  border-radius: 2px;
+}
+
+.refactor-rename { display: flex; flex-direction: column; gap: 8px; min-height: 0; padding-block: 8px; }
+.refactor-rename h3 { margin: 0; font-size: 1em; overflow-wrap: anywhere; }
+.refactor-rename h3 small { font-weight: normal; color: var(--muted, #94adbd); }
+.refactor-rename code { font-family: var(--mono-font, ui-monospace, Consolas, monospace); }
+.refactor-rename > label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.refactor-rename > label input { flex: 1 1 14rem; min-width: 0; }
+.refactor-rename p { margin: 0; overflow-wrap: anywhere; }
+.refactor-rename .refactor-error { color: var(--danger, #ff8a8a); }
+.refactor-warnings { margin: 0; padding-left: 1.2em; color: var(--warning, #f5c56b); overflow-wrap: anywhere; }
+.refactor-preview {
+  border: 1px solid var(--line, #42617b);
+  border-radius: 6px;
+  max-height: min(22rem, 45dvh);
+  overflow: auto;
+}
+.refactor-preview ol { list-style: none; margin: 0; padding: 0; }
+.project-search-results .refactor-preview li {
+  display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 3px;
+  padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--line, #42617b);
+}
+.refactor-preview li:last-child { border-bottom: 0; }
+.refactor-preview > p { padding: 6px 8px; }
+.project-search .refactor-open { text-align: left; border: 0; padding: 0; background: transparent; overflow-wrap: anywhere; }
+.refactor-open small { margin-left: 8px; color: var(--muted, #94adbd); }
+.refactor-diff { display: grid; gap: 2px; font: 0.85em/1.35 var(--mono-font, ui-monospace, Consolas, monospace); }
+.refactor-diff :is(del, ins) { display: block; text-decoration: none; padding: 1px 4px; border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.refactor-diff del { background: color-mix(in srgb, var(--danger, #ff8a8a) 18%, transparent); }
+.refactor-diff del::before { content: "− "; }
+.refactor-diff ins { background: color-mix(in srgb, var(--success, #6fe3a1) 18%, transparent); }
+.refactor-diff ins::before { content: "+ "; }
+.refactor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.project-search .refactor-actions .primary:not(:disabled) {
+  background: var(--accent, #54d7fa);
+  color: var(--accent-contrast, var(--surface, #0c1a28));
+  border-color: var(--accent, #54d7fa);
+}
+.project-search button:disabled { opacity: 0.55; cursor: not-allowed; }

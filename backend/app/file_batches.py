@@ -12,11 +12,16 @@ from threading import Lock
 from xml.parsers import expat
 from xml.sax.saxutils import XMLGenerator
 
+from .json_exact import exact_float
+
 
 OPERATIONS = {'read_batch_delimited', 'read_batch_text', 'read_batch_xml', 'read_batch_json'}
 DEFAULT_BATCH_BYTES = 8 * 1024**2
 MAX_RECORD_BYTES = 4 * 1024**2
-JSON_TOKENS = re.compile(rb'["\\\[\]{},]')
+# A string token ends at its closing quote (group 1) or at the chunk end,
+# where group 2 records a trailing backslash that escapes the next chunk's byte.
+JSON_LEXEME = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:(")|(\\)?\Z)|[\[\]{},]', re.S)
+JSON_STRING_REST = re.compile(rb'[^"\\]*(?:\\.[^"\\]*)*(?:(")|(\\)?\Z)', re.S)
 JSON_WHITESPACE = b' \t\r\n'
 MISSING = object()
 # Each record is checked against its own lower byte budget before csv.reader sees it.
@@ -74,7 +79,12 @@ def _lines(source, maximum):
             return
         if len(raw) > maximum:
             raise ValueError('File record exceeds the configured maximum bytes')
-        yield raw.decode('utf-8-sig' if start == 0 else 'utf-8'), len(raw)
+        try:
+            text = raw.decode('utf-8-sig' if start == 0 else 'utf-8')
+        except UnicodeDecodeError as error:
+            raise ValueError(f'Invalid UTF-8 at byte offset {start + error.start}; '
+                             'file batch readers require UTF-8 text (convert the file or use Transcode Text)') from None
+        yield text, len(raw)
 
 
 def _tabular(source, maximum, delimiter, has_header):
@@ -90,7 +100,14 @@ def _tabular(source, maximum, delimiter, has_header):
             yield line
 
     columns = None
-    for values in csv.reader(input_lines(), delimiter=delimiter, strict=True):
+    reader = csv.reader(input_lines(), delimiter=delimiter, strict=True)
+    while True:
+        try:
+            values = next(reader, None)
+        except csv.Error as error:
+            raise ValueError(f'Delimited line {reader.line_num}: {error}') from None
+        if values is None:
+            return
         length, size = size, 0
         if not values:
             continue
@@ -100,7 +117,8 @@ def _tabular(source, maximum, delimiter, has_header):
             columns = values
         elif columns is not None:
             if len(values) != len(columns):
-                raise ValueError('Delimited record does not match the header column count')
+                raise ValueError(f'Delimited line {reader.line_num} has {len(values)} columns; '
+                                 f'the header has {len(columns)}')
             yield dict(zip(columns, values)), length
         else:
             yield values, length
@@ -112,15 +130,15 @@ def _json_value(raw):
 
     def number(value):
         result = float(value)
-        return result if math.isfinite(result) else invalid(value)
+        # Same exact-decimal policy as Parse JSON: never round written amounts.
+        return exact_float(value, result) if math.isfinite(result) else invalid(value)
 
     return json.loads(raw, parse_float=number, parse_constant=invalid)
 
 
 def _json_array(source, maximum):
-    started = ended = quoted = comma = False
+    started = ended = quoted = comma = escaped = False
     depth = 0
-    escaped_index = -1
     record = bytearray()
 
     def append(chunk):
@@ -131,10 +149,8 @@ def _json_array(source, maximum):
         record.extend(chunk)
 
     while chunk := source.read(65536):
-        origin = source.position - len(chunk)
-        if origin == 0:
+        if source.position == len(chunk):
             chunk = chunk.removeprefix(b'\xef\xbb\xbf')
-            origin = source.position - len(chunk)
         cursor = 0
         if not started:
             trimmed = chunk.lstrip(JSON_WHITESPACE)
@@ -148,39 +164,42 @@ def _json_array(source, maximum):
             if chunk.strip(JSON_WHITESPACE):
                 raise ValueError('Unexpected content after the JSON array')
             continue
-        for match in JSON_TOKENS.finditer(chunk, cursor):
-            index = match.start()
-            token = chunk[index]
-            if quoted:
-                if origin + index == escaped_index:
-                    continue
-                if token == 92:
-                    escaped_index = origin + index + 1
-                elif token == 34:
-                    quoted = False
-            elif token == 34:
-                quoted = True
-            elif token in (91, 123):
-                depth += 1
-                if depth > 128:
-                    raise ValueError('JSON file record nesting exceeds 128 levels')
-            elif depth and token in (93, 125):
-                depth -= 1
-            elif not depth and token in (44, 93):
-                append(chunk[cursor:index])
-                cursor = index + 1
-                value = record.rstrip(JSON_WHITESPACE)
-                if value:
-                    yield _json_value(value.decode('utf-8')), len(value)
-                elif comma or token == 44:
-                    raise ValueError('Missing item in the JSON array')
-                record.clear()
-                comma = token == 44
-                if not comma:
-                    ended = True
-                    if chunk[cursor:].strip(JSON_WHITESPACE):
-                        raise ValueError('Unexpected content after the JSON array')
-                    break
+        position = cursor
+        if quoted:
+            # Continue a string that crossed the previous chunk boundary.
+            match = JSON_STRING_REST.match(chunk, 1 if escaped else 0)
+            quoted, escaped = match.group(1) is None, match.group(2) is not None
+            position = match.end()
+        if not quoted:
+            # Whole strings are single regex tokens, so string content never
+            # reaches the Python loop.
+            for match in JSON_LEXEME.finditer(chunk, position):
+                index = match.start()
+                token = chunk[index]
+                if token == 34:
+                    if match.group(1) is None:
+                        quoted, escaped = True, match.group(2) is not None
+                elif token in (91, 123):
+                    depth += 1
+                    if depth > 128:
+                        raise ValueError('JSON file record nesting exceeds 128 levels')
+                elif depth and token in (93, 125):
+                    depth -= 1
+                elif not depth and token in (44, 93):
+                    append(chunk[cursor:index])
+                    cursor = index + 1
+                    value = record.rstrip(JSON_WHITESPACE)
+                    if value:
+                        yield _json_value(value.decode('utf-8')), len(value)
+                    elif comma or token == 44:
+                        raise ValueError('Missing item in the JSON array')
+                    record.clear()
+                    comma = token == 44
+                    if not comma:
+                        ended = True
+                        if chunk[cursor:].strip(JSON_WHITESPACE):
+                            raise ValueError('Unexpected content after the JSON array')
+                        break
         if not ended:
             append(chunk[cursor:])
     if not ended:
@@ -194,7 +213,7 @@ class _XmlRecord(io.StringIO):
         self.size = 0
 
     def write(self, value):
-        self.size += len(value.encode('utf-8'))
+        self.size += len(value) if value.isascii() else len(value.encode('utf-8'))
         if self.size > self.maximum:
             raise ValueError('XML record exceeds the configured maximum bytes')
         return super().write(value)
@@ -218,26 +237,29 @@ def iter_xml_records(source, maximum, selector):
 
     def start(name, attrs):
         nonlocal record_depth, record, writer
-        scope = dict(namespaces[-1]) if namespaces else {}
-        scope.update(declarations)
+        # Scopes are shared until an element declares a namespace.
+        scope = namespaces[-1] if namespaces else {}
+        if declarations:
+            scope = {**scope, **declarations}
+            if len(scope) > 256 or sum(len(key) + len(value) for key, value in scope.items()) > 4096:
+                raise ValueError('XML file exceeds the nesting or namespace limit')
         namespaces.append(scope)
         depth = len(namespaces)
-        if depth > 128 or len(scope) > 256 or sum(len(key) + len(value) for key, value in scope.items()) > 4096:
+        if depth > 128:
             raise ValueError('XML file exceeds the nesting or namespace limit')
         parts = name.split(' ')
-        uri, local = parts[:2] if len(parts) > 1 else ('', name)
-        expanded = f'{{{uri}}}{local}'
-        rendered = {qualified(key): value for key, value in attrs.items()}
-        if not record_depth and (selector in (local, expanded) if selector else depth == 2):
-            record_depth = depth
-            record = _XmlRecord(maximum)
-            writer = XMLGenerator(record, encoding='utf-8', short_empty_elements=True)
-            rendered = {**scope, **rendered}
-        else:
-            rendered = {**declarations, **rendered}
+        if not record_depth:
+            uri, local = parts[:2] if len(parts) > 1 else ('', name)
+            if selector in (local, f'{{{uri}}}{local}') if selector else depth == 2:
+                record_depth = depth
+                record = _XmlRecord(maximum)
+                writer = XMLGenerator(record, encoding='utf-8', short_empty_elements=True)
+                writer.startElement(qualified(name), {**scope, **{qualified(key): value for key, value in attrs.items()}})
+            declarations.clear()
+            return
+        writer.startElement(f'{parts[2]}:{parts[1]}' if len(parts) == 3 else parts[-1],
+                            {**declarations, **{qualified(key): value for key, value in attrs.items()}} if declarations or attrs else {})
         declarations.clear()
-        if writer is not None:
-            writer.startElement(qualified(name), rendered)
 
     def end(name):
         nonlocal record_depth, record, writer
@@ -301,6 +323,7 @@ class Cursor:
 
     def take(self, source_path, count, budget, cancel):
         batch, used = [], 0
+        self.reading = self.delivered + 1
         before = source_path.stat()
         if not stat.S_ISREG(before.st_mode):
             raise ValueError('File batch reader requires a regular file')
@@ -315,6 +338,7 @@ class Cursor:
                 while True:
                     self.source.checkpoint()
                     if self.pending is MISSING:
+                        self.reading = self.delivered + len(batch) + 1
                         self.pending = next(self.rows, MISSING)
                     if self.pending is MISSING:
                         self.done = True
@@ -376,7 +400,9 @@ def read_file_batch(operation, config, cursors, activity_id, *, cancel=None):
             cursor.pending = MISSING
             if isinstance(error, InterruptedError):
                 raise
-            raise FileBatchReadError(f'File batch starting at record {offset + 1}: {error}') from error
+            failed = getattr(cursor, 'reading', offset + 1) if not isinstance(error, OSError) else offset + 1
+            location = f'record {failed}' if failed == offset + 1 else f'record {failed} (batch starting at record {offset + 1})'
+            raise FileBatchReadError(f'File batch {location}: {error}') from error
         cursor.delivered += len(records)
         return {'records': records, 'count': len(records), 'startRecord': offset,
                 'endOfFile': cursor.done, 'path': str(path)}

@@ -246,7 +246,10 @@ def _properties(project, environment: str) -> dict:
 def _record(result) -> None:
     managed = bool(os.environ.get('MINA_DEPLOYMENT_ID'))
     for entry in result.logs:
-        timed = managed and entry.get('kind') in ('activity', 'event') and entry.get('durationMs') is not None
+        # The job's tracked fields (business keys) ride on its lifecycle entry and feed
+        # the Control Plane search like activity timings, whatever the log level.
+        timed = managed and (entry.get('kind') in ('activity', 'event') and entry.get('durationMs') is not None
+                             or entry.get('kind') == 'lifecycle' and bool(entry.get('trackedFields')))
         logger = TIMING_LOG if timed else LOG
         logger.log(getattr(logging, str(entry.get('level', 'INFO')).upper(), logging.INFO),
                    json.dumps(entry, ensure_ascii=False, default=str))
@@ -769,6 +772,15 @@ def main() -> int:
         code = _report_failure(error)
     finally:
         RUNTIME.close_publishers()
+        # Outbound SAP JCo pools, Dynamic Connection sessions and any listener
+        # still registered are JVM child processes: stop them with the
+        # application instead of leaving them to the agent's process-tree kill
+        # (or orphaned when the engine runs without an agent). Only when the
+        # SAP connector was loaded: exports without SAP do not ship it.
+        loaded_sap = sys.modules.get(f'{__package__}.engine.sap')
+        if loaded_sap is not None:
+            try: loaded_sap.sap_adapter.close_all()
+            except Exception: LOG.exception('SAP JCo processes could not be closed')
     if _STOP_REQUESTED:
         _exit_past_blocked_threads(code)
     return code

@@ -17,6 +17,9 @@ from . import (alert_rules, audit_ledger, cp_backup, drift, expiry, maintenance,
                promotions, rollouts, slo, tracking)
 
 SETTINGS = {"loops": True}
+# Extra work for the production runner after rollouts and promotions advance
+# (e.g. releases.sync from delivery.py). Each hook runs in the runner's thread.
+TICK_HOOKS: list = []
 
 
 def overview(request: Request) -> dict[str, Any]:
@@ -49,6 +52,15 @@ def overview(request: Request) -> dict[str, Any]:
 def runner_tick() -> None:
     rollouts.tick()
     promotions.sync()
+    run_tick_hooks()
+
+
+def run_tick_hooks() -> None:
+    for hook in list(TICK_HOOKS):
+        try:
+            hook()
+        except Exception:
+            rollouts.LOG.exception("Production runner hook failed")
 
 
 async def runner_loop() -> None:
@@ -75,6 +87,7 @@ def install(app: FastAPI, core: Any) -> None:
         pc.require_technology(request)
         steps = rollouts.tick()
         promotions.sync()
+        run_tick_hooks()
         return {"steps": steps}
 
     for module in (audit_ledger, notifications, maintenance, expiry, alert_rules, slo, tracking, rollouts, promotions, drift, cp_backup):

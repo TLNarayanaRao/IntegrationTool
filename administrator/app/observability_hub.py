@@ -4,8 +4,9 @@
 ``/api/insight/*``:
 
 * ``executions`` - transaction explorer across every visible deployment:
-  search by correlation id, application, deployment, Task, status and time
-  range (Activity-timing store plus captured failed jobs), and one execution
+  search by correlation id, application, deployment, Task, status, time
+  range and business key (tracked fields, see :mod:`insight_business_keys`)
+  (Activity-timing store plus captured failed jobs), and one execution
   with its activity timeline, failed-job record (fault, replays, an optional
   redacted input snapshot) and the log lines carrying its correlation id;
 * ``logs`` - centralized log search and live tail over local worker logs and
@@ -38,6 +39,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import capacity, failed_jobs, insight_logs, insight_reports, insight_topology, notifications, tracking
+from . import insight_business_keys
 from . import ops_common as oc
 from . import prod_common as pc
 
@@ -98,16 +100,26 @@ def _failed_summary(job: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def execution_search(request: Request, *, correlation: str | None, deployment_id: str | None, application: str | None,
-                     task_id: str | None, status: str | None, since, until, limit: int, offset: int) -> dict[str, Any]:
+                     task_id: str | None, status: str | None, since, until, limit: int, offset: int,
+                     business: tuple[str, str, bool] | None = None) -> dict[str, Any]:
     deployments = {item["id"]: item for item in visible(request, deployment_id, application=application)}
     limit, offset = max(1, min(int(limit), 500)), max(0, int(offset))
     wanted = min(MAX_EXECUTION_ROWS, offset + limit)
     clause, values = "", []
     timing_rows: list[dict[str, Any]] = []
     timing_total = 0
+    # Business-key search (tracked fields): only jobs of visible deployments with a matching field.
+    pairs = (insight_business_keys.matching_pairs(pc.activity_query, list(deployments), business)
+             if business is not None else [])
     if deployments:
         marks = ",".join("?" for _ in deployments)
         clause, values = f"deployment IN ({marks}) AND correlation<>''", list(deployments)
+        if business is not None:
+            if pairs:
+                clause += f" AND (deployment, correlation) IN (VALUES {','.join('(?,?)' for _ in pairs)})"
+                values.extend(part for pair in pairs for part in pair)
+            else:
+                clause += " AND 0"
         if correlation:
             clause += " AND correlation LIKE ? ESCAPE '\\'"
             values.append(tracking.like_prefix(correlation))
@@ -132,11 +144,13 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
                                 "status": "FAILED" if failed else "SUCCEEDED", "activityTimeMs": round(float(duration or 0), 3)})
     index = _failed_index(list(deployments.values()))
     failed_only: list[dict[str, Any]] = []
+    matched = set(pairs)
     if status in (None, "", "failed") and index:
         candidates = [job for (deployment, correlation_id), job in index.items()
                       if (not correlation or correlation_id.startswith(correlation)) and (not task_id or job.get("taskId") == task_id)
                       and (not since or (pc.parse_time(job.get("failedAt") or job.get("receivedAt")) or since) >= since)
-                      and (not until or (pc.parse_time(job.get("failedAt") or job.get("receivedAt")) or until) < until)]
+                      and (not until or (pc.parse_time(job.get("failedAt") or job.get("receivedAt")) or until) < until)
+                      and (business is None or (deployment, correlation_id) in matched or insight_business_keys.job_matches(job, business))]
         tracked: set[tuple[str, str]] = set()
         keys = [(job["deploymentId"], job["correlationId"]) for job in candidates]
         for start in range(0, len(keys), 400):
@@ -161,6 +175,12 @@ def execution_search(request: Request, *, correlation: str | None, deployment_id
         row.update(application=item.get("application"), environment=item.get("environment"), dataPlaneId=pc.plane_of(item),
                    teamId=item.get("teamId"), failedJob=_failed_summary(index.get((row["deploymentId"], row["correlationId"]))),
                    canReplay=can_manage)
+    recorded = insight_business_keys.fields_for(pc.activity_query, [(row["deploymentId"], row["correlationId"]) for row in page])
+    for row in page:
+        pair = (row["deploymentId"], row["correlationId"])
+        fields = insight_business_keys.merge(recorded.get(pair, []), insight_business_keys.job_fields(index.get(pair)))
+        if fields:
+            row["trackedFields"] = fields
     enabled = pc.metrics_enabled_deployments()
     return {"items": page, "total": timing_total + len(failed_only), "offset": offset, "limit": limit,
             "truncated": timing_total > MAX_EXECUTION_ROWS, "visibleDeployments": len(deployments),
@@ -184,7 +204,11 @@ def execution_detail(request: Request, deployment_id: str, correlation: str, inc
             pc.audit("failed-job.view", deployment_id, f"{job['id']} (redacted snapshot)", identity=identity, team_id=item.get("teamId"))
         output_jobs.append(value)
     failed = any(event["failed"] for event in events) or bool(jobs)
-    return {"deploymentId": deployment_id, "application": item.get("application"), "environment": item.get("environment"),
+    tracked_fields = insight_business_keys.merge(
+        insight_business_keys.fields_for(pc.activity_query, [(deployment_id, correlation)]).get((deployment_id, correlation), []),
+        *(insight_business_keys.job_fields(job) for job in jobs[-10:]))
+    return {"trackedFields": tracked_fields,
+            "deploymentId": deployment_id, "application": item.get("application"), "environment": item.get("environment"),
             "dataPlaneId": pc.plane_of(item), "correlationId": correlation, "status": "FAILED" if failed else "SUCCEEDED",
             "firstActivityAt": events[0]["time"] if events else None, "lastActivityAt": events[-1]["time"] if events else None,
             "activityTimeMs": round(sum(float(event["durationMs"] or 0) for event in events), 3),
@@ -351,14 +375,19 @@ def register(router: APIRouter) -> None:
     @router.get("/executions")
     def executions(request: Request, correlationId: str | None = None, deploymentId: str | None = None, application: str | None = None,
                    taskId: str | None = None, status: str | None = None, since: str | None = None, until: str | None = None,
-                   limit: int = 50, offset: int = 0):
+                   limit: int = 50, offset: int = 0, key: str | None = None, value: str | None = None):
         if status not in (None, "", "failed", "succeeded"):
             raise HTTPException(422, "status must be failed or succeeded")
         if correlationId is not None and len(correlationId) > 250:
             raise HTTPException(422, "correlationId is too long")
+        try:  # business key (tracked field) search: ?key=orderNumber&value=SO-1001 (value* for a prefix)
+            business = insight_business_keys.query_terms(key, value)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         return execution_search(request, correlation=(correlationId or "").strip() or None, deployment_id=deploymentId,
                                 application=application, task_id=taskId or None, status=status or None,
-                                since=optional_time(since, "since"), until=optional_time(until, "until"), limit=limit, offset=offset)
+                                since=optional_time(since, "since"), until=optional_time(until, "until"), limit=limit, offset=offset,
+                                business=business)
 
     @router.get("/executions/{deployment_id}")
     def execution(deployment_id: str, correlationId: str, request: Request, includeInput: bool = False):

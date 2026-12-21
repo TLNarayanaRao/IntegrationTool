@@ -145,49 +145,72 @@ class Row:
     raw: str
     error: str
     position: object
+    line: int = 0  # 1-based physical line where the record starts; 0 when unknown
 
 
-def logical_rows(handle, delimiter, any_character, fixed, maximum, max_lines, recovery, continuing, parser):
-    """Read bounded physical lines, retaining seek cookies for replay/batching."""
+def _friendly_csv_error(message):
+    lowered = message.lower()
+    if 'unexpected end of data' in lowered or 'unterminated' in lowered:
+        return 'Unterminated quoted field (a quote opened in this record is never closed)'
+    if "expected after '\"'" in lowered:
+        return 'Unexpected text after a closing quote; quote the whole field and double embedded quotes'
+    return message
+
+
+def logical_rows(handle, delimiter, any_character, fixed, maximum, max_lines, recovery, continuing, parser, first_line=0, positions=True):
+    """Read bounded physical lines, retaining seek cookies for replay/batching.
+
+    ``first_line`` is the 1-based physical line number of the next line read
+    (0 when unknown, for example after resuming at a byte offset).
+    ``positions=False`` skips the seek cookies (``Row.position`` is None):
+    ``TextIOWrapper.tell()`` per line made whole-file reads ~40% slower."""
+    tell = handle.tell if positions else (lambda: None)
     pending = deque()
+    counter = [first_line - 1 if first_line else -1]
     def line():
         if pending: return pending.popleft()
         text = handle.readline(maximum+1)
         if not text: return None
-        if len(text.encode('utf-8')) > maximum:
+        number = 0
+        if counter[0] >= 0:
+            counter[0] += 1; number = counter[0]
+        # A character is at most 4 UTF-8 bytes; only encode lines that could exceed.
+        if 4*len(text) > maximum and len(text.encode('utf-8')) > maximum:
             while text and not text.endswith(('\n','\r')):
                 more = handle.readline(maximum+1)
                 if not more or more.endswith(('\n','\r')): break
-            return (text.encode('utf-8')[:maximum].decode('utf-8',errors='replace'), handle.tell(), True)
-        return text, handle.tell(), False
+            return (text.encode('utf-8')[:maximum].decode('utf-8',errors='replace'), tell(), True, number)
+        return text, tell(), False, number
+    single = len(delimiter) == 1
     while True:
         first = line()
         if first is None: return
-        buffer = [first]; size = len(first[0].encode('utf-8')); message = ''
+        buffer = [first]; size = None; message = ''
         while True:
-            raw = ''.join(item[0] for item in buffer)
+            raw = first[0] if len(buffer) == 1 else ''.join(item[0] for item in buffer)
             if first[2]: message = 'Data record exceeds byte limit'; break
             if fixed:
-                yield Row(raw.rstrip('\r\n'), raw.rstrip('\r\n'), '', first[1]); break
+                yield Row(raw.rstrip('\r\n'), raw.rstrip('\r\n'), '', first[1], first[3]); break
             try:
-                values = list(csv.reader(io.StringIO(raw, newline=''), delimiter=delimiter, strict=True)) if len(delimiter)==1 else list(parser(raw,delimiter,any_character))
+                values = list(csv.reader(io.StringIO(raw, newline=''), delimiter=delimiter, strict=True)) if single else list(parser(raw,delimiter,any_character))
                 if len(values) != 1: raise ValueError('Unexpected record boundary')
                 message = ''
-                yield Row(values[0],raw.rstrip('\r\n'),'',buffer[-1][1]); break
+                yield Row(values[0],raw.rstrip('\r\n'),'',buffer[-1][1],first[3]); break
             except (csv.Error, ValueError) as error:
-                message = str(error)
-                incomplete = 'unexpected end of data' in message.lower() or 'unterminated' in message.lower()
+                message = _friendly_csv_error(str(error))
+                incomplete = message.startswith('Unterminated')
                 if not incomplete or recovery == 'physical-line' or len(buffer) >= max_lines: break
                 following = line()
                 if following is None: break
+                if size is None: size = len(first[0].encode('utf-8'))
                 buffer.append(following); size += len(following[0].encode('utf-8'))
                 if size > maximum or following[2]: message = 'Data record exceeds byte limit'; break
         if message:
-            if not continuing: raise ValueError(message)
+            if not continuing: raise ValueError(f'Line {first[3]}: {message}' if first[3] else message)
             # The first physical line is rejected; re-evaluate following lines
             # rather than swallowing good rows after an unterminated quote.
             for item in reversed(buffer[1:]): pending.appendleft(item)
-            yield Row(None, first[0].rstrip('\r\n'), message, first[1])
+            yield Row(None, first[0].rstrip('\r\n'), message, first[1], first[3])
 
 
 class AtomicText:

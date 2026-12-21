@@ -1,0 +1,35 @@
+# MINA exported Engine Python application, one instance per app:
+#   systemctl status mina-app@<app>
+# Installed by bootstrap-host.sh; @INSTALL_ROOT@, @CONFIG_ROOT@ and @SERVICE_USER@
+# are replaced at install time.
+[Unit]
+Description=MINA integration application %i
+Documentation=file://@INSTALL_ROOT@/%i/current/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+WorkingDirectory=@INSTALL_ROOT@/%i/current
+EnvironmentFile=@CONFIG_ROOT@/%i/current/runtime.env
+Environment=PYTHONUNBUFFERED=1
+Environment=MINA_SECRET_FILE=@CONFIG_ROOT@/%i/current/secrets.json
+ExecStart=@INSTALL_ROOT@/%i/current/.venv/bin/python -I @INSTALL_ROOT@/%i/current/run.py
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=90
+# Hardening: the release is read-only; state lives in MINA_DATA_DIR (@STATE_ROOT@/%i).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=@STATE_ROOT@/%i
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

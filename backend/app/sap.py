@@ -202,6 +202,22 @@ def _idoc_control_records(value, idoc_type):
         if isinstance(record, dict) and isinstance(record.get('EDI_DC40'), dict):
             yield record['EDI_DC40']
 
+_XML_DECLARATIONS = re.compile(r'<!\s*(?:DOCTYPE|ENTITY)\b', re.I)
+
+
+def _idoc_xml(text: str, fault_type: str = 'SAP_IDOC_PARSE') -> ET.Element:
+    """Parse IDoc XML with DTDs and entity declarations disabled.
+
+    The standard parser expands internal entities; IDoc XML never needs a DTD,
+    so reject it like every other XML activity instead of expanding it.
+    """
+    text = text.removeprefix('\ufeff')
+    if _XML_DECLARATIONS.search(text):
+        raise SapFault('IDoc XML must not contain a DTD or entity declarations', fault_type=fault_type,
+                       code='XML_DTD_NOT_ALLOWED', cause='ValueError')
+    return ET.fromstring(text)
+
+
 @lru_cache(maxsize=16)
 def _idoc_schema_root(schema: str) -> ET.Element:
     """Share immutable schema trees across documents using the same XSD."""
@@ -244,6 +260,54 @@ class SapAdapter:
         self._reply_deadlines: dict[str, float] = {}
         self._state_lock = threading.RLock()
         self._listener_start_lock = __import__('asyncio').Lock()
+        # Per pool: its outboundPoolIdleSeconds. The idle rule used to apply only
+        # when another SAP call came in, so the JVM pool (and SAP logons) of a
+        # stopped application stayed until Studio or the worker exited.
+        self._pool_idle_limit: dict[str, float] = {}
+        self._pool_sweeper: tuple[threading.Thread, threading.Event] | None = None
+        self._pool_sweep_seconds = 30.0
+
+    def _ensure_pool_sweeper(self) -> None:
+        """Start the idle-pool cleanup thread; it ends when no pool is left. Call with _state_lock held."""
+        if self._pool_sweeper is not None and self._pool_sweeper[0].is_alive():
+            return
+        stop = threading.Event()
+        thread = threading.Thread(target=self._sweep_idle_pools, args=(stop,), name='mina-sap-pool-idle-cleanup', daemon=True)
+        self._pool_sweeper = (thread, stop)
+        thread.start()
+
+    def _sweep_idle_pools(self, stop: threading.Event) -> None:
+        while not stop.wait(self._pool_sweep_seconds):
+            with self._state_lock:
+                if self._pool_sweeper is None or self._pool_sweeper[1] is not stop:
+                    return
+                if not self.client_pools:
+                    self._pool_sweeper = None
+                    return
+            self.retire_idle_pools()
+
+    def retire_idle_pools(self) -> int:
+        """Close outbound JCo pools idle longer than their outboundPoolIdleSeconds; return how many."""
+        retired: list[SapJcoWorker] = []
+        count = 0
+        with self._state_lock:
+            now = time.monotonic()
+            for pool_key in list(self.client_pools):
+                # Never close a pool that is starting a JVM or running a call.
+                if self._pool_starting.get(pool_key) or any(
+                        getattr(getattr(worker, '_lock', None), 'locked', lambda: False)()
+                        for worker in self.client_pools[pool_key]):
+                    continue
+                limit = self._pool_idle_limit.get(pool_key, 1800.0)
+                if now - self._pool_last_used.get(pool_key, now) > limit:
+                    retired.extend(self.client_pools.pop(pool_key, []))
+                    self._pool_cursor.pop(pool_key, None); self._pool_last_used.pop(pool_key, None)
+                    self._pool_idle_limit.pop(pool_key, None)
+                    count += 1
+        for worker in retired:
+            try: worker.close()
+            except Exception: pass
+        return count
 
     def _prune_sessions(self) -> None:
         now = time.monotonic()
@@ -264,7 +328,11 @@ class SapAdapter:
             workers.extend(value.get('worker') for value in self.sessions.values() if value.get('worker'))
             self.listeners.clear()
             self.client_pools.clear(); self._pool_cursor.clear(); self._pool_last_used.clear()
+            self._pool_idle_limit.clear()
+            sweeper, self._pool_sweeper = self._pool_sweeper, None
             self.sessions.clear()
+        if sweeper is not None:
+            sweeper[1].set()
         for listener in listeners:
             listener.close()
         for worker in workers: worker.close()
@@ -528,7 +596,10 @@ class SapAdapter:
         """
         encoding = str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8').strip() or 'utf-8'
         errors = 'replace' if str(cfg.get('invalidCharacterPolicy') or 'strict').lower() == 'replace' else 'strict'
-        raw = value if isinstance(value, bytes) else str(value).encode(encoding, errors=errors)
+        raw = value if isinstance(value, bytes) else str(value).removeprefix('\ufeff').encode(encoding, errors=errors)
+        if codecs.lookup(encoding).name in ('utf-8', 'utf-8-sig'):
+            # A UTF-8 byte order mark would shift every fixed record position.
+            raw = raw.removeprefix(codecs.BOM_UTF8)
         delimiter = cls._escaped_delimiter(cfg.get('idocRecordDelimiter') or cfg.get('customDelimiter'), encoding)
         if delimiter:
             records = [record for record in raw.split(delimiter) if record]
@@ -746,8 +817,12 @@ class SapAdapter:
         xml_document = None
         if isinstance(value, str):
             try:
-                xml_document = ET.fromstring(value)
-            except ET.ParseError:
+                xml_document = _idoc_xml(value, 'SAP_IDOC_RENDER')
+            except ET.ParseError as exc:
+                if value.lstrip('\ufeff \t\r\n').startswith('<'):
+                    # Malformed IDoc XML must not pass through as a "raw" IDoc.
+                    raise SapFault(f'Malformed SAP IDoc XML: {exc}', fault_type='SAP_IDOC_RENDER', code='MALFORMED_XML',
+                                   cause='ParseError') from exc
                 try:
                     value = json.loads(value)
                 except ValueError:
@@ -1173,10 +1248,13 @@ class SapAdapter:
                 self.client_pools[pool_key] = alive
                 if not alive or (pool_key != key and now - self._pool_last_used.get(pool_key, now) > idle_seconds):
                     retired.extend(self.client_pools.pop(pool_key, [])); self._pool_cursor.pop(pool_key, None); self._pool_last_used.pop(pool_key, None)
+                    self._pool_idle_limit.pop(pool_key, None)
             if key not in self.client_pools and len(self.client_pools) >= maximum_pools:
                 oldest = min(self.client_pools, key=lambda item: self._pool_last_used.get(item, 0))
                 retired.extend(self.client_pools.pop(oldest)); self._pool_cursor.pop(oldest, None); self._pool_last_used.pop(oldest, None)
+                self._pool_idle_limit.pop(oldest, None)
             pool = self.client_pools.setdefault(key, [])
+            self._pool_idle_limit[key] = float(idle_seconds)
             starting = self._pool_starting.get(key, 0)
             to_start = max(0, size - len(pool) - starting)
             # Workers started by another caller are not usable yet; never wait on them under the lock.
@@ -1204,6 +1282,7 @@ class SapAdapter:
                 if pool:
                     cursor = self._pool_cursor.get(key, 0) % len(pool); worker = pool[cursor]; self._pool_cursor[key] = cursor + 1
                     self._pool_last_used[key] = time.monotonic()
+                    self._ensure_pool_sweeper()
                 else:
                     self.client_pools.pop(key, None)
             for extra in surplus: extra.close()
@@ -1754,7 +1833,12 @@ class SapAdapter:
             if mode not in ('JSON', 'XML', 'RAW'): mode = 'JSON'
             encoding = str(cfg.get('idocEncoding') or cfg.get('encoding') or 'utf-8').strip() or 'utf-8'
             invalid_policy = 'replace' if str(cfg.get('invalidCharacterPolicy') or 'strict').lower() == 'replace' else 'strict'
+            if raw is None:
+                raise SapFault('IDoc Parser received no IDoc; map the IDoc XML, flat records or JSON to the IDoc input',
+                               fault_type='SAP_IDOC_PARSE', code='MISSING_IDOC', cause='ValueError')
             xml_text = raw.decode(encoding, errors=invalid_policy) if isinstance(raw, bytes) else str(raw or '') if isinstance(raw, str) else ''
+            # A byte order mark from a file is not part of the document.
+            xml_text = xml_text.removeprefix('\ufeff')
             xml_root = None
             expanded_xml = False
             if str(cfg.get('parserEngine') or '').lower().startswith('sap jidoc'):
@@ -1777,7 +1861,7 @@ class SapAdapter:
                     try:
                         selected_idoc = cfg.get('selectedIdoc') or {}
                         metadata_fields, metadata_segments = self._metadata_for_idoc(selected_idoc)
-                        xml_root = ET.fromstring(textual)
+                        xml_root = _idoc_xml(textual)
                         self._expand_sdata_tree(xml_root, metadata_fields, metadata_segments, selected_idoc.get('schema'), encoding)
                         expanded_xml = True
                         json_value = self._xml_to_json(xml_root)

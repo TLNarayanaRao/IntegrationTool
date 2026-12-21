@@ -27,7 +27,8 @@ class TabularIntegrity(unittest.TestCase):
         for value in [0, 12, False, 'A']:
             payload = {'customer.id': value}
             actual = execute_format('flat', 'render', config, payload)
-            self.assertEqual(actual['text'], f'customer.id\n{value}\n')
+            # Booleans render with their JSON/XML spelling (r13), not Python's False.
+            self.assertEqual(actual['text'], f'customer.id\n{"false" if value is False else value}\n')
         nested = execute_format('flat', 'render', dict(config, nestedRecords=True), {'customer': {'id': 0}})
         self.assertEqual(nested['text'], 'customer.id\n0\n')
         self.assert_flow('flat', config, {'customer.id': 12}, '${last.text}', 'customer.id\n12\n')

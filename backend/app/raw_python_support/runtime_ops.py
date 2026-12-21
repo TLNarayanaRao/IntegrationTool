@@ -61,6 +61,19 @@ def _positive(value: Any, upper: float) -> float | None:
     return min(number, upper) if number > 0 else None
 
 
+def _thread_counts() -> dict[str, Any] | None:
+    """Live thread counts by owner (see runtime_heartbeat.thread_inventory)."""
+    try:
+        from .runtime_heartbeat import thread_inventory  # exported application
+    except ImportError:
+        try:
+            from ..runtime_heartbeat import thread_inventory  # Studio source tree
+        except (ImportError, ValueError):
+            return None
+    inventory = thread_inventory(limit=0)
+    return {key: inventory[key] for key in ('total', 'minaTotal', 'mina')}
+
+
 def _write_atomic(path: Path, body: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
@@ -248,7 +261,8 @@ class RuntimeOps:
                 'waitingFor': state.waiting, 'lastRejected': state.last_rejected,
                 'lastJobAt': state.last_job_at, 'nextRunAt': state.next_run_at}
         return {'instanceId': self.instance_id, 'pid': os.getpid(), 'updatedAt': _stamp(),
-                'controlRevision': self.controls().get('revision'), 'starters': starters}
+                'controlRevision': self.controls().get('revision'), 'starters': starters,
+                'threads': _thread_counts()}
 
     def write_status(self, force: bool = False) -> None:
         if self.status_path is None:
@@ -324,6 +338,9 @@ class RuntimeOps:
                   'correlationId': getattr(result, 'correlation_id', None), 'runId': getattr(result, 'run_id', None),
                   'durationMs': getattr(result, 'duration_ms', None), 'fault': self.fault_of(result),
                   **self.encode_input(payload)}
+        tracked = getattr(result, 'tracked_fields', None)
+        if isinstance(tracked, list) and tracked:
+            record['trackedFields'] = tracked[:20]  # business keys (masked ones as hash + last 4)
         try:
             name = f'{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}-{record["id"]}.json'
             _write_atomic(self.failed_dir / name, json.dumps(record, ensure_ascii=False, default=str).encode('utf-8'))

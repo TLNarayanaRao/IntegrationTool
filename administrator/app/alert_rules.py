@@ -37,6 +37,7 @@ METRICS: dict[str, tuple[str, str, float, str, str]] = {
     "disk-percent": ("plane", ">=", 90, "%", "Machine disk use"),
     "deployment-unhealthy": ("deployment", ">=", 1, "", "1 when a deployment is UNHEALTHY, UNRESPONSIVE, DEGRADED or STALE"),
     "deployment-failed": ("deployment", ">=", 1, "", "1 when a deployment is FAILED"),
+    "runtime-residue": ("residue", ">=", 1, "", "Workers still running for a stopped/undeployed deployment (runtime residue findings)"),
     "error-rate": ("deployment", ">=", 5, "%", "Failed activity events over the window"),
     "latency-p95": ("deployment", ">=", 5000, "ms", "95th percentile activity duration over the window"),
     "no-traffic": ("deployment", "<=", 0, "events", "Activity events over the window (running deployments with activity timing)"),
@@ -145,6 +146,33 @@ def targets(rule: dict[str, Any], cache: dict[str, Any]) -> list[tuple[str, str,
                 continue
             scope = {"deploymentId": item.get("deploymentId"), "dataPlaneId": item.get("dataPlaneId")}
             output.append((item["id"], item.get("name") or item["id"], item.get("daysRemaining"), scope))
+    elif kind == "residue":
+        from . import runtime_residue  # imported here: runtime_residue -> change_control -> promotions -> alert_rules
+        counts: dict[str, list[Any]] = {}
+        for finding in cached(cache, "residue", runtime_residue.findings):
+            if finding["severity"] == "info" or not finding.get("deploymentId"):
+                continue
+            if rule.get("deploymentId") and finding["deploymentId"] != rule["deploymentId"]:
+                continue
+            if rule.get("dataPlaneId") and finding.get("dataPlaneId") != rule["dataPlaneId"]:
+                continue
+            if rule.get("teamId") and finding.get("teamId") != rule["teamId"]:
+                continue
+            if rule.get("environment") and finding.get("environment") != rule["environment"]:
+                continue
+            entry = counts.setdefault(finding["deploymentId"], [finding.get("application") or finding["deploymentId"], 0, finding.get("dataPlaneId")])
+            entry[1] += 1
+        # One series per active deployment (0 when clean) so incidents resolve when the residue is gone.
+        for item in cached(cache, "deployments", pc.deployments):
+            if item["id"] in counts or (rule.get("deploymentId") and item["id"] != rule["deploymentId"]):
+                continue
+            if (rule.get("dataPlaneId") and pc.plane_of(item) != rule["dataPlaneId"]) or \
+                    (rule.get("teamId") and item.get("teamId", core.TECHNOLOGY_TEAM_ID) != rule["teamId"]) or \
+                    (rule.get("environment") and item.get("environment") != rule["environment"]):
+                continue
+            counts[item["id"]] = [item.get("application") or item["id"], 0, pc.plane_of(item)]
+        for deployment_id, (name, count, plane) in counts.items():
+            output.append((deployment_id, name, float(count), {"deploymentId": deployment_id, "dataPlaneId": plane}))
     elif kind == "slo":
         for definition in slo.slos():
             if rule.get("deploymentId") and definition.get("deploymentId") != rule["deploymentId"]:

@@ -1,0 +1,52 @@
+# DEV pipeline environment. Non-secret values only: secret values come from the
+# GitHub Environment secret MINA_SECRETS_JSON at deploy time (see CICD/README.md).
+name: dev
+# MINA property profile packaged for this environment. If a project has no such
+# profile it is created from base_profile (default: the project's active profile).
+profile: dev
+base_profile: ""
+require_profile: false
+fail_on_empty_properties: false
+
+# Applied to every application that defines the property (unknown keys are ignored).
+properties: {}
+# Properties that must be non-empty in every application that defines them.
+required_properties: []
+
+# Per-application settings, keyed by Packaging artifact name, project id or project name.
+apps:
+  sample-secure-partner-api:
+    properties:
+      partner.graphqlUrl: https://partner-api.dev.example.invalid/graphql
+    required_properties: [partner.graphqlUrl]
+    # health_url: http://127.0.0.1:8787/orders/health   # an HTTP route of the app itself
+    # replicas: 1                                        # Kubernetes only
+
+# Exported to the application process (systemd EnvironmentFile / Kubernetes ConfigMap).
+runtime:
+  MINA_LOG_LEVEL: DEBUG
+  MINA_LOG_FORMAT: json
+  MINA_SHUTDOWN_GRACE_SECONDS: 30
+
+deploy:
+  # linux | kubernetes | control-plane  (a GitHub variable MINA_DEPLOY_TARGET overrides it)
+  target: linux
+  linux:
+    install_root: /opt/mina-apps
+    config_root: /etc/mina-apps
+    service_user: mina
+    keep_releases: 5
+    health_timeout_seconds: 60
+    # hosts come from the GitHub Environment variable MINA_LINUX_HOSTS
+  kubernetes:
+    namespace: mina-dev
+    overlay: dev
+    replicas: 1
+    rollout_timeout: 300s
+    secret_mode: generate      # generate from MINA_SECRETS_JSON | external (pre-created <app>-secrets)
+  control_plane:
+    # release: CI release API (promotion/rollout/create/noop, approvals in the Control Plane)
+    # deploy:  legacy upload + new deployment + start
+    mode: release
+    namespace: default
+    instances: 1

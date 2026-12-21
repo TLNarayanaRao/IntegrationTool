@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from . import ops_common as oc
 from . import prod_common as pc
 from . import runtime_commands
+from .business_key_wire import clean_fields
 
 MAX_PER_DEPLOYMENT = 2000
 MAX_UPLOAD = 200
@@ -87,7 +88,10 @@ def save_jobs(deployment_id: str, values: list[dict[str, Any]]) -> None:
 
 
 def summary_view(job: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in job.items() if key != "sealedInput"} | {"hasInput": bool(job.get("sealedInput"))}
+    view = {key: value for key, value in job.items() if key != "sealedInput"} | {"hasInput": bool(job.get("sealedInput"))}
+    if view.get("trackedFields"):  # digests of masked business keys stay server-side
+        view["trackedFields"] = [{key: item for key, item in field.items() if key != "hash"} for field in view["trackedFields"]]
+    return view
 
 
 def _clean_fault(value: Any) -> dict[str, str]:
@@ -129,7 +133,8 @@ def normalize(raw: dict[str, Any], item: dict[str, Any], starter_kinds: dict[str
             "inputBytes": pc.core().reported_number(raw.get("inputBytes")),
             "inputLossy": [pc.text(value, 40) for value in raw.get("inputLossy") or []][:10] if isinstance(raw.get("inputLossy"), list) else [],
             "sealedInput": oc.seal(job_input) if encoding else None,
-            "status": "NEW", "replays": []}
+            "status": "NEW", "replays": [],
+            **({"trackedFields": fields} if (fields := clean_fields(raw.get("trackedFields"))) else {})}
 
 
 def ingest(item: dict[str, Any], raw_jobs: list[dict[str, Any]]) -> list[str]:

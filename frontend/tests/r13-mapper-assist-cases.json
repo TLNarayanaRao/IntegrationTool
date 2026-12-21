@@ -1,0 +1,1003 @@
+{
+  "sample": {
+    "order": {
+      "status": "GOLD",
+      "total": "1500",
+      "country": "DE",
+      "note": "",
+      "code": "PO-17",
+      "count": "007",
+      "lines": [
+        {
+          "sku": "A",
+          "qty": 2,
+          "cat": "x"
+        },
+        {
+          "sku": "B",
+          "qty": 0,
+          "cat": "y"
+        },
+        {
+          "sku": "C",
+          "qty": 5,
+          "cat": "x"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "target": "checks.equals",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.status",
+                  "operator": "equals",
+                  "value": "GOLD"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.status} = \"GOLD\"",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.status} = \\\"GOLD\\\"\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.notEquals",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.status",
+                  "operator": "notEquals",
+                  "value": "GOLD"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.status} != \"GOLD\"",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.status} != \\\"GOLD\\\"\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.greater",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.total",
+                  "operator": "greater",
+                  "value": "1000"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.total} > 1000",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.total} > 1000\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.greaterOrEqual",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.total",
+                  "operator": "greaterOrEqual",
+                  "value": "1500"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.total} >= 1500",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.total} >= 1500\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.less",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.total",
+                  "operator": "less",
+                  "value": "1000"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.total} < 1000",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.total} < 1000\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.lessOrEqual",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.total",
+                  "operator": "lessOrEqual",
+                  "value": "1000"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.total} <= 1000",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.total} <= 1000\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.empty",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.note",
+                  "operator": "empty",
+                  "value": ""
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "empty(${input.order.note})",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"empty(${input.order.note})\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.notEmpty",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.code",
+                  "operator": "notEmpty",
+                  "value": ""
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "exists(${input.order.code})",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"exists(${input.order.code})\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.missingIsEmpty",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.absent",
+                  "operator": "empty",
+                  "value": ""
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "empty(${input.order.absent})",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"empty(${input.order.absent})\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.contains",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.code",
+                  "operator": "contains",
+                  "value": "-1"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "contains(${input.order.code}, \"-1\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"contains(${input.order.code}, \\\"-1\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.startsWith",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.code",
+                  "operator": "startsWith",
+                  "value": "PO"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "startsWith(${input.order.code}, \"PO\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"startsWith(${input.order.code}, \\\"PO\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.endsWith",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.code",
+                  "operator": "endsWith",
+                  "value": "9"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "endsWith(${input.order.code}, \"9\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"endsWith(${input.order.code}, \\\"9\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.oneOf",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.country",
+                  "operator": "oneOf",
+                  "value": "FR, DE, IT"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "(${input.order.country} = \"FR\" or ${input.order.country} = \"DE\" or ${input.order.country} = \"IT\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"(${input.order.country} = \\\"FR\\\" or ${input.order.country} = \\\"DE\\\" or ${input.order.country} = \\\"IT\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.notOneOf",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.country",
+                  "operator": "oneOf",
+                  "value": "FR, IT"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "(${input.order.country} = \"FR\" or ${input.order.country} = \"IT\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"(${input.order.country} = \\\"FR\\\" or ${input.order.country} = \\\"IT\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.matches",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.code",
+                  "operator": "matches",
+                  "value": "^PO-\\d+$"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "matches(${input.order.code}, \"^PO-\\\\d+$\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"matches(${input.order.code}, \\\"^PO-\\\\\\\\d+$\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.quotedNumber",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.count",
+                  "operator": "equals",
+                  "value": "\"007\""
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.count} = \"007\"",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.count} = \\\"007\\\"\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.allOf",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.status",
+                  "operator": "equals",
+                  "value": "GOLD"
+                },
+                {
+                  "field": "input.order.country",
+                  "operator": "oneOf",
+                  "value": "FR, DE"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.status} = \"GOLD\" and (${input.order.country} = \"FR\" or ${input.order.country} = \"DE\")",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.status} = \\\"GOLD\\\" and (${input.order.country} = \\\"FR\\\" or ${input.order.country} = \\\"DE\\\")\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "checks.anyOf",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.status",
+                  "operator": "notEquals",
+                  "value": "GOLD"
+                },
+                {
+                  "field": "input.order.country",
+                  "operator": "equals",
+                  "value": "FR"
+                }
+              ],
+              "join": "or"
+            },
+            "value": "yes"
+          }
+        ],
+        "otherwise": "no"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.status} != \"GOLD\" or ${input.order.country} = \"FR\"",
+            "source": "\"yes\""
+          }
+        ],
+        "otherwise": "\"no\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.status} != \\\"GOLD\\\" or ${input.order.country} = \\\"FR\\\"\",\"source\":\"\\\"yes\\\"\"}]"
+      }
+    },
+    {
+      "target": "tier",
+      "build": {
+        "kind": "if",
+        "condition": {
+          "parts": [
+            {
+              "field": "input.order.status",
+              "operator": "equals",
+              "value": "GOLD"
+            }
+          ],
+          "join": "and"
+        },
+        "value": "Premium"
+      },
+      "rule": {
+        "condition": "${input.order.status} = \"GOLD\"",
+        "$rule": "if",
+        "operator": "if",
+        "source": "\"Premium\""
+      }
+    },
+    {
+      "target": "skipped",
+      "build": {
+        "kind": "if",
+        "condition": {
+          "parts": [
+            {
+              "field": "input.order.code",
+              "operator": "endsWith",
+              "value": "9"
+            }
+          ],
+          "join": "and"
+        },
+        "value": "x"
+      },
+      "rule": {
+        "condition": "endsWith(${input.order.code}, \"9\")",
+        "$rule": "if",
+        "operator": "if",
+        "source": "\"x\""
+      }
+    },
+    {
+      "target": "band",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.total",
+                  "operator": "greater",
+                  "value": "2000"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "high"
+          },
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.total",
+                  "operator": "greater",
+                  "value": "1000"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "medium"
+          }
+        ],
+        "otherwise": "low"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "${input.order.total} > 2000",
+            "source": "\"high\""
+          },
+          {
+            "condition": "${input.order.total} > 1000",
+            "source": "\"medium\""
+          }
+        ],
+        "otherwise": "\"low\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"${input.order.total} > 2000\",\"source\":\"\\\"high\\\"\"},{\"condition\":\"${input.order.total} > 1000\",\"source\":\"\\\"medium\\\"\"}]"
+      }
+    },
+    {
+      "target": "none",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "input.order.code",
+                  "operator": "endsWith",
+                  "value": "9"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "x"
+          }
+        ],
+        "otherwise": ""
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "endsWith(${input.order.code}, \"9\")",
+            "source": "\"x\""
+          }
+        ],
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"endsWith(${input.order.code}, \\\"9\\\")\",\"source\":\"\\\"x\\\"\"}]"
+      }
+    },
+    {
+      "target": "prefix",
+      "build": {
+        "kind": "function",
+        "name": "substring",
+        "signature": "substring(value, start, length?)",
+        "args": [
+          "${input.order.code}",
+          "1",
+          "2"
+        ]
+      },
+      "rule": {
+        "source": "substring(${input.order.code}, 1, 2)"
+      }
+    },
+    {
+      "target": "lower",
+      "build": {
+        "kind": "function",
+        "name": "lowerCase",
+        "signature": "lowerCase(value)",
+        "args": [
+          "${input.order.status}"
+        ]
+      },
+      "rule": {
+        "source": "lowerCase(${input.order.status})"
+      }
+    },
+    {
+      "target": "label",
+      "build": {
+        "kind": "function",
+        "name": "concat",
+        "signature": "concat(value, …values)",
+        "args": [
+          "${input.order.status}",
+          "-",
+          "${input.order.country}"
+        ]
+      },
+      "rule": {
+        "source": "concat(${input.order.status}, \"-\", ${input.order.country})"
+      }
+    },
+    {
+      "target": "start",
+      "build": {
+        "kind": "function",
+        "name": "substring",
+        "signature": "substring(value, start, length?)",
+        "args": [
+          "${input.order.code}",
+          "4",
+          ""
+        ]
+      },
+      "rule": {
+        "source": "substring(${input.order.code}, 4)"
+      }
+    },
+    {
+      "target": "lines",
+      "build": {
+        "kind": "loop",
+        "loop": "for-each",
+        "source": "input.order.lines",
+        "sortBy": "${input.order.lines.qty}",
+        "sortOrder": "descending"
+      },
+      "rule": {
+        "select": "${input.order.lines}",
+        "$rule": "for-each",
+        "operator": "for-each",
+        "source": "${input.order.lines}",
+        "sortBy": "qty",
+        "sortOrder": "descending"
+      }
+    },
+    {
+      "target": "byCat",
+      "build": {
+        "kind": "loop",
+        "loop": "for-each-group",
+        "source": "input.order.lines",
+        "groupBy": "${input.order.lines.cat}"
+      },
+      "rule": {
+        "select": "${input.order.lines}",
+        "groupBy": "cat",
+        "$rule": "for-each-group",
+        "operator": "for-each-group",
+        "source": "${input.order.lines}"
+      }
+    },
+    {
+      "target": "lines.size",
+      "build": {
+        "kind": "choose",
+        "branches": [
+          {
+            "condition": {
+              "parts": [
+                {
+                  "field": "./qty",
+                  "operator": "greater",
+                  "value": "1"
+                }
+              ],
+              "join": "and"
+            },
+            "value": "big"
+          }
+        ],
+        "otherwise": "small"
+      },
+      "rule": {
+        "whens": [
+          {
+            "condition": "./qty > 1",
+            "source": "\"big\""
+          }
+        ],
+        "otherwise": "\"small\"",
+        "$rule": "choose",
+        "operator": "choose",
+        "source": "[{\"condition\":\"./qty > 1\",\"source\":\"\\\"big\\\"\"}]"
+      }
+    },
+    {
+      "target": "lines.code",
+      "build": {
+        "kind": "function",
+        "name": "lowerCase",
+        "signature": "lowerCase(value)",
+        "args": [
+          "current()/sku"
+        ]
+      },
+      "rule": {
+        "source": "lowerCase(current()/sku)"
+      }
+    }
+  ],
+  "children": [
+    {
+      "target": "lines.sku",
+      "source": "${input.order.lines.sku}"
+    },
+    {
+      "target": "lines.qty",
+      "source": "${input.order.lines.qty}"
+    },
+    {
+      "target": "byCat.cat",
+      "source": "current-grouping-key()"
+    },
+    {
+      "target": "byCat.count",
+      "source": "count(current-group())"
+    }
+  ],
+  "expected": {
+    "checks": {
+      "equals": "yes",
+      "notEquals": "no",
+      "greater": "yes",
+      "greaterOrEqual": "yes",
+      "less": "no",
+      "lessOrEqual": "no",
+      "empty": "yes",
+      "notEmpty": "yes",
+      "missingIsEmpty": "yes",
+      "contains": "yes",
+      "startsWith": "yes",
+      "endsWith": "no",
+      "oneOf": "yes",
+      "notOneOf": "no",
+      "matches": "yes",
+      "quotedNumber": "yes",
+      "allOf": "yes",
+      "anyOf": "no"
+    },
+    "tier": "Premium",
+    "band": "medium",
+    "prefix": "PO",
+    "lower": "gold",
+    "label": "GOLD-DE",
+    "start": "17",
+    "lines": [
+      {
+        "sku": "C",
+        "qty": 5,
+        "size": "big",
+        "code": "c"
+      },
+      {
+        "sku": "A",
+        "qty": 2,
+        "size": "big",
+        "code": "a"
+      },
+      {
+        "sku": "B",
+        "qty": 0,
+        "size": "small",
+        "code": "b"
+      }
+    ],
+    "byCat": [
+      {
+        "cat": "x",
+        "count": 2
+      },
+      {
+        "cat": "y",
+        "count": 1
+      }
+    ]
+  }
+}

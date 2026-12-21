@@ -51,6 +51,9 @@ against the selected JSON Schema and passes valid data through.
 **Create CloudEvent** and **Parse CloudEvent** support structured CloudEvents
 1.0 JSON. Map `source`, `type`, and optional metadata into the context
 attributes, then map regular event data or binary data as Base64.
+Parse CloudEvent accepts JSON text or bytes (a UTF-8 byte order mark is
+ignored) and keeps decimal numbers exact. A failed AsyncAPI validation
+raises `VALIDATION` listing up to ten schema errors.
 
 ## AWS S3 and SQS
 

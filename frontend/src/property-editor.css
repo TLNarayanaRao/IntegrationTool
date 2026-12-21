@@ -1,0 +1,10 @@
+/* The shared .editor-error is absolutely positioned and covered the dialog
+   title; in the Property Editor it sits in the flow above the footer. */
+.property-editor-modal > .editor-error {
+  position: static;
+  flex: 0 0 auto;
+  max-height: 6em;
+  overflow: auto;
+  margin: 6px 16px;
+  white-space: pre-wrap;
+}

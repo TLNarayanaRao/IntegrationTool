@@ -216,7 +216,8 @@ export default function PackageDialog({ packaging, environments, properties, tas
     catch (failure: any) { setError(failure?.message || "Package generation failed."); }
     finally { setBusy(false); }
   };
-  return <ModalLayer className="modal-backdrop"><div className="package-modal" role="dialog" aria-modal="true" aria-label="Build deployment package">
+  // Escape closes like Cancel, and like Cancel it waits while a build or deploy runs.
+  return <ModalLayer className="modal-backdrop" onEscape={() => { if (!busy) onClose(); }}><div className="package-modal" role="dialog" aria-modal="true" aria-label="Build deployment package">
     <header><div><Package/><b>Build deployment package</b><small>Choose how this integration will run</small></div><button aria-label="Close" disabled={busy} onClick={onClose}>×</button></header>
     <main>
       <label>Artifact name<input value={draft.artifact_name} onChange={(event) => update("artifact_name", event.target.value)}/></label>

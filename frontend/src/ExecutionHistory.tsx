@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import ModalLayer from "./ModalLayer";
 import type { LaunchOptions } from "./executionSetup";
+import TrackedFieldChips from "./TrackedFieldChips";
+import type { TrackedFieldValue } from "./trackedFields";
 import "./execution-history.css";
 
 type PathEvent = {
@@ -12,6 +14,7 @@ type PathEvent = {
 type Summary = {
   id: string; mode: "run" | "debug"; status: string; taskId: string; taskName: string; environment: string;
   startedAt: string; replayAvailable: boolean; traceDisabled?: boolean; failure?: PathEvent & { message: string };
+  trackedFields?: TrackedFieldValue[];
 };
 type Detail = Summary & { path: PathEvent[]; omitted: number; replay?: Omit<LaunchOptions, "environment" | "capture"> & { capture?: boolean } };
 
@@ -30,6 +33,7 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
   const [loadedDetail, setDetail] = useState<Detail>();
   const [selected, setSelected] = useState("");
   const [mode, setMode] = useState("");
+  const [businessKey, setBusinessKey] = useState("");
   const [job, setJob] = useState("");
   const [revision, setRevision] = useState(0);
   const [listError, setListError] = useState("");
@@ -66,6 +70,14 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
   const canReplay = !!(replay && detail && taskIds.includes(detail.taskId) && environments.includes(detail.environment) && !busy);
   const path = detail?.path.filter(event => !job || String(event.job) === job) || [];
   const jobs = [...new Set(detail?.path.flatMap(event => event.job ? [event.job] : []))];
+  // Business keys (tracked fields): "SO-1001" matches any field value, "orderNumber=SO-1001" one field.
+  const keyFilter = businessKey.trim().toLowerCase();
+  const keyMatches = (entry: Summary) => {
+    if (!keyFilter) return true;
+    const [name, value] = keyFilter.includes("=") ? keyFilter.split(/=(.*)/s, 2).map(part => part.trim()) : ["", keyFilter];
+    return !!entry.trackedFields?.some(field => (!name || field.name.toLowerCase() === name) && field.value.toLowerCase().includes(value));
+  };
+  const listed = entries?.filter(entry => (!mode || mode === entry.mode) && keyMatches(entry)) || [];
   return <ModalLayer className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section aria-label="Execution history" aria-modal="true" role="dialog" className="runtime-modal execution-history"
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
@@ -77,19 +89,24 @@ export default function ExecutionHistory({ projectId, taskIds, environments, bus
               <option value="">Run and Debug</option><option value="run">Run</option><option value="debug">Debug</option>
             </select>
             <button type="button" onClick={() => { setListError(""); setDetailError(""); setDetail(undefined); setReview(false); setRevision(value => value + 1); }}>Refresh</button>
+            <input type="search" className="execution-history-key-filter" aria-label="Filter by business key value" maxLength={260}
+              placeholder="Business key, e.g. orderNumber=SO-1001" value={businessKey} onChange={event => setBusinessKey(event.target.value)}/>
           </div>
           {listError ? <p role="alert">{listError}</p> : !entries ? <p>Loading executions…</p> :
-            !entries.some(entry => !mode || mode === entry.mode) ? <p>No executions in history.</p> :
-            entries.filter(entry => !mode || mode === entry.mode).map(entry => <button type="button" key={entry.id}
+            !listed.length ? <p>{keyFilter ? "No executions recorded that business key value." : "No executions in history."}</p> :
+            listed.map(entry => <button type="button" key={entry.id}
               className="execution-history-entry" aria-pressed={selected === entry.id} onClick={() => open(entry.id)}>
               <strong>{entry.taskName}</strong><small>{entry.mode === "run" ? "Run" : "Debug"} · {entry.status} · {entry.environment}</small>
               <small>{new Date(entry.startedAt).toLocaleString()}</small>
+              {!!entry.trackedFields?.length && <small className="execution-history-keys">
+                {entry.trackedFields.slice(0, 3).map(field => `${field.name} ${field.value}`).join(" · ")}</small>}
             </button>)}
         </aside>
         <article aria-label="Recorded execution">
           {detailError && <p role="alert">{detailError}</p>}
           {!detail ? <p>{selected ? detailError ? "Select another execution or refresh." : "Loading recorded path…" : "Select an execution to inspect its recorded path."}</p> : <>
             <h3>{detail.taskName} · {detail.mode === "debug" ? "Debug" : "Run"} · {detail.status}</h3>
+            <TrackedFieldChips fields={detail.trackedFields}/>
             {detail.failure && <section className="execution-history-failure">
               <strong>{detail.status === "failed" ? "Failure" : "Recorded activity error"}</strong>
               <p>{detail.failure.message}</p>

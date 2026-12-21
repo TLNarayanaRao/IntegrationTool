@@ -116,7 +116,7 @@ export default function TaskVariablesDialog({ taskName, variables, schemas, refe
       if (shared ? entries.some(entry => entry.id === id) : names.has(variableKey(variable.name))) continue;
       const references = referenceOwners?.(variable.name, variable.scope, id) || [];
       if (references.length) {
-        setError(`"${variable.name}" is used by ${references.join(", ")}. Update those references before changing or removing its declaration.`);
+        setError(`"${variable.name}" is used by ${references.join(", ")}. Update those references before changing or removing its declaration.${shared ? "" : " To rename it everywhere at once, use Project Search, choose Variable, then Rename…."}`);
         return;
       }
     }

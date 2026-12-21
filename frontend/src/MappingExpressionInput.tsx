@@ -5,7 +5,7 @@ import { completeMapping, loopFocusSuggestions, mappingPathSuggestions } from ".
 import { focusNextMapping } from "./mappingFocus";
 import { xpathSuggestions } from "./xpathPalette";
 
-export default function MappingExpressionInput({ value, onChange, onCommit, error = "", paths = [], label = "Mapping expression", multiline = false }: any) {
+export default function MappingExpressionInput({ value, onChange, onCommit, error = "", paths = [], label = "Mapping expression", multiline = false, placeholder = "Type a data path or function…" }: any) {
   const id = useId();
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const listbox = useRef<HTMLDivElement>(null);
@@ -107,7 +107,7 @@ export default function MappingExpressionInput({ value, onChange, onCommit, erro
   return <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
     <Input ref={input} data-mapping-input rows={multiline ? 1 : undefined} className={multiline ? "mapping-expression-multiline" : undefined} aria-label={label} role="combobox" aria-autocomplete="list" aria-expanded={open && !!options.length}
       aria-activedescendant={activeOption >= 0 ? `${id}-${activeOption}` : undefined}
-      aria-controls={id} value={text} placeholder="Type a data path or function…" style={{ width: "100%", boxSizing: "border-box" }}
+      aria-controls={id} value={text} placeholder={placeholder} style={{ width: "100%", boxSizing: "border-box" }}
       aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined} title={error || text || undefined}
       onFocus={event => { setCompletionSelected(false); setCaret(event.currentTarget.selectionStart); setRect(input.current?.getBoundingClientRect() || null); setOpen(true); }} onBlur={() => setOpen(false)}
       onSelect={event => setCaret(event.currentTarget.selectionStart)}

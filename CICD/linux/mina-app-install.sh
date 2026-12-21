@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# MINA application installer for on-prem Linux hosts.
+#
+# Installed once per host by bootstrap-host.sh as /usr/local/sbin/mina-app-install
+# (root-owned). The CI deploy user may run only this command with sudo.
+#
+#   mina-app-install install  --app APP --release-id ID --archive FILE --sha256 HEX \
+#                             --runtime-env FILE --profile PROFILE [--secrets FILE] \
+#                             [--keep N] [--health-url URL] [--health-timeout SECONDS]
+#   mina-app-install rollback --app APP [--to RELEASE_ID]
+#   mina-app-install status   --app APP
+#   mina-app-install list     --app APP
+#
+# Layout (defaults from /etc/mina-apps/installer.conf):
+#   $INSTALL_ROOT/APP/releases/ID/        extracted archive + .venv (root-owned, read-only to the service)
+#   $INSTALL_ROOT/APP/current -> releases/ID
+#   $CONFIG_ROOT/APP/ID/{runtime.env,secrets.json}
+#   $CONFIG_ROOT/APP/current -> ID
+#   $STATE_ROOT/APP                        MINA_DATA_DIR (owned by the service user)
+# Exit codes: 0 ok, 1 usage/validation, 2 preflight failed (nothing changed),
+#             3 health check failed (rolled back), 4 rollback impossible.
+set -Eeuo pipefail
+umask 022
+
+CONF_FILE="${MINA_INSTALLER_CONF:-/etc/mina-apps/installer.conf}"
+INSTALL_ROOT=/opt/mina-apps
+CONFIG_ROOT=/etc/mina-apps
+STATE_ROOT=/var/lib/mina-apps
+STAGING_ROOT=/var/lib/mina-deploy/incoming
+SERVICE_USER=mina
+SERVICE_GROUP=mina
+PYTHON_BIN=python3
+PIP_ARGS=""
+KEEP_RELEASES=5
+UNIT_TEMPLATE=mina-app@
+STABLE_SECONDS=10
+# shellcheck disable=SC1090
+[[ -f "$CONF_FILE" ]] && source "$CONF_FILE"
+
+log() { printf '[mina-app-install] %s\n' "$*"; }
+die() { printf '[mina-app-install] ERROR: %s\n' "$*" >&2; exit "${2:-1}"; }
+
+[[ $EUID -eq 0 ]] || die "run as root (sudo)"
+command -v systemctl >/dev/null || die "systemd is required"
+
+ACTION="${1:-}"; shift || true
+APP="" RELEASE_ID="" ARCHIVE="" SHA256="" RUNTIME_ENV="" SECRETS="" PROFILE="" HEALTH_URL="" HEALTH_TIMEOUT=60 TO=""
+while (($#)); do
+  case "$1" in
+    --app) APP="$2"; shift 2 ;;
+    --release-id) RELEASE_ID="$2"; shift 2 ;;
+    --archive) ARCHIVE="$2"; shift 2 ;;
+    --sha256) SHA256="$2"; shift 2 ;;
+    --runtime-env) RUNTIME_ENV="$2"; shift 2 ;;
+    --secrets) SECRETS="$2"; shift 2 ;;
+    --profile) PROFILE="$2"; shift 2 ;;
+    --keep) KEEP_RELEASES="$2"; shift 2 ;;
+    --health-url) HEALTH_URL="$2"; shift 2 ;;
+    --health-timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
+    --to) TO="$2"; shift 2 ;;
+    *) die "unknown option $1" ;;
+  esac
+done
+
+[[ "$APP" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || die "invalid --app"
+[[ "$KEEP_RELEASES" =~ ^[1-9][0-9]?$ ]] || die "invalid --keep"
+[[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || die "invalid --health-timeout"
+APP_ROOT="$INSTALL_ROOT/$APP"
+APP_CONFIG="$CONFIG_ROOT/$APP"
+UNIT="${UNIT_TEMPLATE}${APP}.service"
+
+staged() {  # Only files the deploy user put in the staging directory are accepted.
+  local path real
+  path="$1"
+  [[ -f "$path" && ! -L "$path" ]] || die "staged file not found: $path"
+  real="$(readlink -f -- "$path")"
+  [[ "$real" == "$STAGING_ROOT"/* ]] || die "file must be inside $STAGING_ROOT: $path"
+  printf '%s' "$real"
+}
+
+switch_link() {  # Atomic symlink replacement.
+  local target="$1" link="$2"
+  ln -sfn -- "$target" "$link.new"
+  mv -Tf -- "$link.new" "$link"
+}
+
+current_release() { [[ -L "$APP_ROOT/current" ]] && basename "$(readlink -- "$APP_ROOT/current")" || true; }
+
+service_healthy() {
+  local deadline restarts_before restarts stable_since now
+  deadline=$((SECONDS + HEALTH_TIMEOUT))
+  restarts_before="$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null || echo 0)"
+  stable_since=""
+  while ((SECONDS < deadline)); do
+    now=$SECONDS
+    restarts="$(systemctl show -p NRestarts --value "$UNIT" 2>/dev/null || echo 0)"
+    if systemctl is-active --quiet "$UNIT" && [[ "$restarts" == "$restarts_before" ]]; then
+      [[ -n "$stable_since" ]] || stable_since=$now
+      if ((now - stable_since >= STABLE_SECONDS)); then
+        if [[ -z "$HEALTH_URL" ]]; then return 0; fi
+        if curl --fail --silent --show-error --max-time 5 -o /dev/null -- "$HEALTH_URL"; then return 0; fi
+      fi
+    else
+      stable_since=""
+      restarts_before="$restarts"
+      if systemctl is-failed --quiet "$UNIT"; then return 1; fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+activate() {  # activate RELEASE_ID : point both links at a release and restart the service.
+  local id="$1"
+  [[ -d "$APP_ROOT/releases/$id" && -d "$APP_CONFIG/$id" ]] || return 4
+  switch_link "releases/$id" "$APP_ROOT/current"
+  switch_link "$id" "$APP_CONFIG/current"
+  systemctl daemon-reload
+  systemctl enable --quiet "$UNIT"
+  systemctl restart "$UNIT"
+}
+
+record() { printf '%s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "${SUDO_USER:-root}" >> "$APP_ROOT/history.log"; }
+
+prune() {
+  local keep_current keep_previous id index=0
+  keep_current="$(current_release)"
+  keep_previous="$(cat "$APP_ROOT/previous" 2>/dev/null || true)"
+  # Newest first; never delete the current or the previous (rollback) release.
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    index=$((index + 1))
+    if [[ "$id" == "$keep_current" || "$id" == "$keep_previous" ]]; then continue; fi
+    if ((index > KEEP_RELEASES)); then
+      log "pruning release $id"
+      rm -rf -- "${APP_ROOT:?}/releases/$id" "${APP_CONFIG:?}/$id"
+    fi
+  done < <(ls -1t -- "$APP_ROOT/releases" 2>/dev/null)
+}
+
+do_install() {
+  [[ "$RELEASE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$ ]] || die "invalid --release-id"
+  [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || die "invalid --sha256"
+  [[ "$PROFILE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || die "invalid --profile"
+  if [[ -n "$HEALTH_URL" && ! "$HEALTH_URL" =~ ^https?://[^[:space:]]+$ ]]; then die "invalid --health-url"; fi
+  local archive runtime secrets="" release config previous report rc
+  # Staged secrets are removed whatever happens.
+  trap 'rm -f -- "${STAGED_SECRETS:-}"' EXIT
+  archive="$(staged "$ARCHIVE")"
+  runtime="$(staged "$RUNTIME_ENV")"
+  if [[ -n "$SECRETS" ]]; then secrets="$(staged "$SECRETS")"; STAGED_SECRETS="$secrets"; fi
+
+  echo "$SHA256  $archive" | sha256sum --check --status || die "checksum mismatch for $(basename "$archive")"
+  release="$APP_ROOT/releases/$RELEASE_ID"
+  config="$APP_CONFIG/$RELEASE_ID"
+  install -d -m 0755 -o root -g root "$APP_ROOT" "$APP_ROOT/releases"
+  install -d -m 0750 -o root -g "$SERVICE_GROUP" "$APP_CONFIG"
+  install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$STATE_ROOT/$APP"
+
+  if [[ -f "$release/.mina-release" && "$(cat "$release/.mina-release")" == "$SHA256" ]]; then
+    log "release $RELEASE_ID already unpacked; reusing it"
+  else
+    rm -rf -- "$release"
+    install -d -m 0755 "$release"
+    log "unpacking $(basename "$archive") into $release"
+    "$PYTHON_BIN" -m zipfile -e "$archive" "$release"
+    log "creating virtual environment and installing requirements"
+    "$PYTHON_BIN" -m venv "$release/.venv"
+    # shellcheck disable=SC2086
+    "$release/.venv/bin/python" -m pip install --disable-pip-version-check --no-input --quiet \
+      -r "$release/requirements.txt" $PIP_ARGS
+    "$release/.venv/bin/python" -m compileall -q "$release/application" "$release/run.py" >/dev/null || true
+    chown -R root:root "$release"
+    chmod -R u=rwX,go=rX "$release"
+    printf '%s' "$SHA256" > "$release/.mina-release"
+  fi
+
+  # The new configuration is staged next to the release's config and swapped in
+  # only after the preflight passes.
+  rm -rf -- "$config.new"
+  install -d -m 0750 -o root -g "$SERVICE_GROUP" "$config.new"
+  install -m 0640 -o root -g "$SERVICE_GROUP" "$runtime" "$config.new/runtime.env"
+  printf 'MINA_DATA_DIR=%s\n' "$STATE_ROOT/$APP" >> "$config.new/runtime.env"
+  if [[ -n "$secrets" ]]; then
+    install -m 0640 -o root -g "$SERVICE_GROUP" "$secrets" "$config.new/secrets.json"
+  else
+    printf '{}' > "$config.new/secrets.json"
+    chown root:"$SERVICE_GROUP" "$config.new/secrets.json"; chmod 0640 "$config.new/secrets.json"
+  fi
+  rm -f -- "$archive" "$runtime"
+
+  previous="$(current_release)"
+  if [[ "$previous" == "$RELEASE_ID" ]] && systemctl is-active --quiet "$UNIT" \
+     && cmp -s "$config.new/runtime.env" "$config/runtime.env" && cmp -s "$config.new/secrets.json" "$config/secrets.json"; then
+    rm -rf -- "$config.new"
+    log "$APP $RELEASE_ID is already running with the same configuration; nothing to do"
+    return 0
+  fi
+
+  log "preflight: run.py --check --environment $PROFILE"
+  set +e
+  report="$(cd "$release" && runuser -u "$SERVICE_USER" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$STATE_ROOT/$APP" \
+    MINA_ENVIRONMENT="$PROFILE" MINA_SECRET_FILE="$config.new/secrets.json" MINA_DATA_DIR="$STATE_ROOT/$APP" \
+    "$release/.venv/bin/python" -I "$release/run.py" --check --environment "$PROFILE")"
+  rc=$?
+  set -e
+  if ((rc != 0)); then
+    printf '%s\n' "$report" | "$PYTHON_BIN" -c 'import json,sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for item in data.get("failures", []):
+    print("  missing %s: %s -> %s" % (item.get("kind"), item.get("name"), item.get("install")))' >&2 || true
+    rm -rf -- "$config.new"
+    die "preflight failed for $APP $RELEASE_ID (exit $rc); the running release was not changed" 2
+  fi
+
+  # Same release redeployed with new configuration: keep the old one to restore.
+  rm -rf -- "$config.bak"
+  if [[ -d "$config" ]]; then mv -T -- "$config" "$config.bak"; fi
+  mv -T -- "$config.new" "$config"
+  if [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then printf '%s' "$previous" > "$APP_ROOT/previous"; fi
+  log "activating $RELEASE_ID (previous: ${previous:-none})"
+  activate "$RELEASE_ID"
+  if service_healthy; then
+    rm -rf -- "$config.bak"
+    record deploy "$RELEASE_ID"
+    log "$UNIT is healthy on release $RELEASE_ID"
+    prune
+    return 0
+  fi
+  log "health check failed; recent log:"
+  journalctl -u "$UNIT" -n 40 --no-pager >&2 || true
+  record failed "$RELEASE_ID"
+  if [[ "$previous" == "$RELEASE_ID" && -d "$config.bak" ]]; then
+    log "restoring the previous configuration of $RELEASE_ID"
+    rm -rf -- "$config"; mv -T -- "$config.bak" "$config"
+    activate "$RELEASE_ID" || die "restoring the previous configuration failed" 4
+    record rollback "$RELEASE_ID"
+    if service_healthy; then log "previous configuration restored"; else log "WARNING: previous configuration is not healthy either"; fi
+  elif [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then
+    log "rolling back to $previous"
+    activate "$previous" || die "rollback to $previous failed" 4
+    record rollback "$previous"
+    if service_healthy; then log "rolled back to $previous"; else log "WARNING: $previous is not healthy either"; fi
+  else
+    systemctl disable --now --quiet "$UNIT" || true
+    log "no previous release; service stopped"
+  fi
+  exit 3
+}
+
+do_rollback() {
+  local current target
+  current="$(current_release)"
+  target="${TO:-$(cat "$APP_ROOT/previous" 2>/dev/null || true)}"
+  [[ -n "$target" ]] || die "no previous release recorded for $APP; pass --to RELEASE_ID" 4
+  [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$ ]] || die "invalid --to"
+  [[ -d "$APP_ROOT/releases/$target" ]] || die "release $target is not installed" 4
+  log "rolling back $APP from ${current:-none} to $target"
+  activate "$target" || die "rollback failed" 4
+  if [[ -n "$current" && "$current" != "$target" ]]; then printf '%s' "$current" > "$APP_ROOT/previous"; fi
+  record rollback "$target"
+  if service_healthy; then log "$UNIT is healthy on $target"; else die "$UNIT is not healthy after rollback" 3; fi
+}
+
+case "$ACTION" in
+  install) do_install ;;
+  rollback) do_rollback ;;
+  status)
+    printf 'current=%s previous=%s\n' "$(current_release)" "$(cat "$APP_ROOT/previous" 2>/dev/null || true)"
+    systemctl status --no-pager --lines=0 "$UNIT" || true ;;
+  list) ls -1t -- "$APP_ROOT/releases" 2>/dev/null || true ;;
+  *) die "usage: mina-app-install install|rollback|status|list --app APP ..." ;;
+esac

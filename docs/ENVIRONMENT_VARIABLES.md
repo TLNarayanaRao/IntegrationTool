@@ -98,6 +98,7 @@ supports these Studio-only process variables:
 | `MINA_ADMIN_ENDPOINT_CHECK_TIMEOUT_SECONDS` | `3` | Insight hub: connection timeout of one endpoint check (0.5–30). |
 | `MINA_ADMIN_WORKER_LOG_MAX_MB` | `50` | Size at which a localhost worker log (`<deployment>-<n>.log`) is rotated when the worker starts. One previous log (`.1`) is kept. |
 | `MINA_AGENT_MAX_LOG_MB` | `50` | Linux Data Plane agent: the same rotation for its worker logs (INI key `max_log_mb`). |
+| `MINA_ADMIN_RESIDUE_GRACE_SECONDS` | `120` | **Delivery → Runtime residue**: how long (minimum 10 s) a Data Plane must keep reporting running workers for a STOPPED or UNDEPLOYED deployment (or workers of a previous runtime generation) before it is listed and the `runtime-residue` alert metric counts it. Keeps the normal stop drain out of the list. |
 
 The Linux service wrapper also recognizes:
 
@@ -135,6 +136,15 @@ Python Data Plane agent also inject the Runtime operations hooks:
   the control revision it has applied.
 
 When these are unset, the engine behaves as before.
+
+API management (HTTP listeners, managed workers and exported engines):
+- `MINA_API_POLICY_FILE` points to the consumer key, plan and lifecycle policy. The
+  Control Plane and its agents set it. For a standalone exported engine, set it to a
+  policy file downloaded from the console. If the file does not exist, the listener
+  behaves as before.
+- `MINA_API_USAGE_DIR` is where the worker writes usage files for the Control Plane
+  (set by the Control Plane and the agents).
+- `MINA_API_USAGE_FLUSH_SECONDS` sets how often usage is written (1–300, default 15).
 
 ## Windows
 

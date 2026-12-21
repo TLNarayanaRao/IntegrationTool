@@ -388,10 +388,55 @@ def _leaves(message, limit):
             yield part
 
 
+_SURROGATE_ESCAPE = re.compile('[\udc80-\udcff]')
+
+
+def _readable(value):
+    """Turn undecoded 8-bit header bytes (surrogate escapes) back into text.
+
+    ``email.policy.default`` keeps raw UTF-8/Latin-1 header bytes, such as an
+    RFC 6532 display name, as lone surrogates that cannot be serialized.
+    """
+    if isinstance(value, str):
+        if not _SURROGATE_ESCAPE.search(value):
+            return value
+        data = value.encode('utf-8', 'surrogateescape')
+        try:
+            return data.decode('utf-8')
+        except UnicodeDecodeError:
+            return data.decode('cp1252', 'replace')
+    if isinstance(value, dict):
+        return {key: _readable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_readable(item) for item in value]
+    return value
+
+
+def _part_value(part, reader, default=None):
+    # Malformed MIME parameters (bad RFC 2231 charsets, NUL bytes) make the
+    # standard library raise; one bad part must not fail the whole message.
+    try:
+        return reader(part)
+    except (ValueError, LookupError, TypeError, IndexError, AttributeError, AssertionError):
+        return default
+
+
 def parse_message(raw, cfg=None):
+    try:
+        return _readable(_parse_message(raw, cfg))
+    except RuntimeFault:
+        raise
+    except (ValueError, LookupError, TypeError, IndexError, AttributeError, AssertionError, RecursionError) as error:
+        raise _fault(f'The message MIME structure could not be parsed: {error}', 'VALIDATION', 'MALFORMED_MESSAGE',
+                     cause=type(error).__name__) from None
+
+
+def _parse_message(raw, cfg=None):
     cfg = cfg or {}
     if isinstance(raw, str):
         raw = raw.encode('utf-8', 'surrogateescape')
+    # A byte order mark from a text editor precedes the first header line.
+    raw = raw.removeprefix(b'\xef\xbb\xbf')
     maximum = _integer(cfg, 'maxMessageBytes', 25 * MiB, 1, 200 * MiB)
     if len(raw) > maximum:
         raise _invalid('The message exceeds the configured size limit', 'MESSAGE_TOO_LARGE')
@@ -423,17 +468,20 @@ def parse_message(raw, cfg=None):
     for part in _leaves(message, _integer(cfg, 'maxParts', 500, 1, 10000)):
         if part is text_part or part is html_part:
             continue
+        filename = _part_value(part, lambda item: item.get_filename())
+        disposition = _part_value(part, lambda item: item.get_content_disposition())
         if part.get_content_type() == 'message/rfc822':
             inner = part.get_payload()
-            data = (inner[0] if isinstance(inner, list) and inner else inner).as_bytes() if inner else b''
+            inner = inner[0] if isinstance(inner, list) and inner else inner
+            # utf8=True keeps raw 8-bit header bytes instead of re-encoding them as unknown-8bit.
+            data = inner.as_bytes(policy=inner.policy.clone(utf8=True)) if inner else b''
         else:
-            disposition = part.get_content_disposition()
-            if disposition is None and part.get_content_maintype() == 'text' and not part.get_filename():
+            if disposition is None and part.get_content_maintype() == 'text' and not filename:
                 continue  # An extra unnamed text alternative is body content, not an attachment.
             data = part.get_payload(decode=True) or b''
-        entry = {'name': part.get_filename() or '', 'contentType': part.get_content_type(), 'size': len(data),
-                 'disposition': part.get_content_disposition() or 'attachment',
-                 'contentId': (part.get('Content-ID') or '').strip('<> ') or None}
+        entry = {'name': filename or '', 'contentType': part.get_content_type(), 'size': len(data),
+                 'disposition': disposition or 'attachment',
+                 'contentId': (_part_value(part, lambda item: str(item.get('Content-ID') or '')) or '').strip('<> ') or None}
         if not include:
             entry['omitted'] = True
         elif len(data) > attachment_limit:
@@ -474,6 +522,15 @@ def _safe(message, name):
 
 def parse(cfg, payload):
     encoded = cfg.get('contentBase64')
+    if isinstance(payload, dict) and encoded in (None, ''):
+        # Read File / HTTP outputs carry the .eml text; a parsed message/rfc822
+        # attachment carries its bytes as contentBase64.
+        text = next((payload[key] for key in ('content', 'raw', 'body')
+                     if isinstance(payload.get(key), (str, bytes, bytearray))), None)
+        if text is not None:
+            payload = text
+        elif isinstance(payload.get('contentBase64'), str):
+            encoded = payload['contentBase64']
     if encoded not in (None, ''):
         if not isinstance(encoded, str):
             raise _invalid('contentBase64 must be Base64 text')

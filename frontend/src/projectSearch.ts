@@ -216,3 +216,14 @@ export function projectReferences(project: SearchProject, target: ReferenceTarge
   }
   return results;
 }
+
+/** Warn before Project Explorer removes a task, connection or schema that is
+ * still used. References inside the removed task itself are not counted. */
+export function removalWarning(project: SearchProject, target: AssetReferenceTarget): string {
+  const rows = projectReferences(project, target).filter(row =>
+    target.kind !== "task" || !("id" in row.location) || row.location.kind !== "task" || row.location.id !== target.id);
+  if (!rows.length) return "";
+  const names = [...new Set(rows.map(row => row.kind === "Connection" || row.kind === "Data Format" ? row.name : `${row.name} (${row.detail.split(" · ")[0]})`))];
+  const listed = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+  return `It is used in ${rows.length} place${rows.length === 1 ? "" : "s"}: ${listed}. Removing it leaves ${rows.length === 1 ? "that reference" : "those references"} broken.`;
+}

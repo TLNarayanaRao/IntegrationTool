@@ -1,0 +1,191 @@
+# Reusable job: deploy the `mina-apps` artifact of the calling run to one
+# GitHub Environment (dev, qa, pre or prod). Called by mina-apps-deploy.yml.
+# The target (linux | kubernetes | control-plane) comes from
+# CICD/environments/<env>.yaml (deploy.target) or the MINA_DEPLOY_TARGET variable.
+name: MINA apps deploy environment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      apps:
+        type: string
+        default: ''
+      dry_run:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    # Self-hosted runners that can reach on-prem hosts: set MINA_RUNS_ON to e.g. ["self-hosted","mina-deploy"].
+    runs-on: ${{ fromJSON(vars.MINA_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 60
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.MINA_ENVIRONMENT_URL }}
+    concurrency:
+      group: mina-apps-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write   # push application images to GHCR (Kubernetes target)
+    env:
+      MINA_ENV: ${{ inputs.environment }}
+      MINA_APPS: ${{ inputs.apps }}
+      MINA_DRY_RUN: ${{ inputs.dry_run }}
+      PYTHONHASHSEED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install tooling
+        run: python -m pip install --disable-pip-version-check 'PyYAML>=6.0.2,<7'
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          name: mina-apps
+          path: dist
+
+      - name: Verify checksums
+        run: python CICD/scripts/mina_export.py checksum --dist dist
+
+      - name: Resolve deploy target
+        id: target
+        env:
+          OVERRIDE: ${{ vars.MINA_DEPLOY_TARGET }}
+        run: |
+          target="$OVERRIDE"
+          if [[ -z "$target" ]]; then
+            first="$(ls dist/*/deploy-"$MINA_ENV".env | head -n 1)"
+            target="$(sed -n "s/^MINA_DEPLOY_TARGET=//p" "$first" | tr -d "'")"
+          fi
+          case "$target" in linux|kubernetes|control-plane) ;; *) echo "::error::Unknown deploy target '$target'"; exit 1 ;; esac
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "Deploy target for $MINA_ENV: $target"
+
+      - name: Check required secrets
+        env:
+          MINA_SECRETS_JSON: ${{ secrets.MINA_SECRETS_JSON }}
+        run: |
+          umask 077
+          python CICD/scripts/mina_export.py secrets --dist dist --environment "$MINA_ENV" \
+            --out-dir "$RUNNER_TEMP/mina-secrets"
+
+      - name: Preflight with this environment's secrets
+        run: |
+          python CICD/scripts/mina_export.py verify --dist dist --environment "$MINA_ENV" \
+            --secrets-dir "$RUNNER_TEMP/mina-secrets" --require-secrets \
+            --install-requirements "$RUNNER_TEMP/mina-check-venv"
+
+      # ---------------------------------------------------------------- on-prem Linux
+      - name: Deploy to Linux hosts
+        if: steps.target.outputs.target == 'linux'
+        env:
+          MINA_SSH_PRIVATE_KEY: ${{ secrets.MINA_SSH_PRIVATE_KEY }}
+          MINA_SSH_KNOWN_HOSTS: ${{ vars.MINA_SSH_KNOWN_HOSTS }}
+          MINA_LINUX_HOSTS: ${{ vars.MINA_LINUX_HOSTS }}
+          MINA_SSH_USER: ${{ vars.MINA_SSH_USER || 'mina-deploy' }}
+          MINA_SSH_PORT: ${{ vars.MINA_SSH_PORT || '22' }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/ssh"
+          if [[ "$MINA_DRY_RUN" != true ]]; then
+            [[ -n "$MINA_SSH_PRIVATE_KEY" ]] || { echo "::error::Secret MINA_SSH_PRIVATE_KEY is not set for $MINA_ENV"; exit 1; }
+            [[ -n "$MINA_SSH_KNOWN_HOSTS" ]] || { echo "::error::Variable MINA_SSH_KNOWN_HOSTS is not set for $MINA_ENV"; exit 1; }
+            printf '%s\n' "$MINA_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/id_deploy"
+            printf '%s\n' "$MINA_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          fi
+          unset MINA_SSH_PRIVATE_KEY
+          MINA_SSH_KEY_FILE="$RUNNER_TEMP/ssh/id_deploy" MINA_SSH_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ssh/known_hosts" \
+          MINA_SECRETS_DIR="$RUNNER_TEMP/mina-secrets" bash CICD/linux/deploy-linux.sh dist "$MINA_ENV"
+
+      # ---------------------------------------------------------------- Kubernetes
+      - name: Log in to the image registry
+        if: steps.target.outputs.target == 'kubernetes' && inputs.dry_run != true
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.MINA_REGISTRY || 'ghcr.io' }}
+          username: ${{ secrets.MINA_REGISTRY_USERNAME || github.actor }}
+          password: ${{ secrets.MINA_REGISTRY_PASSWORD || github.token }}
+
+      - name: Deploy to Kubernetes
+        if: steps.target.outputs.target == 'kubernetes'
+        env:
+          MINA_KUBECONFIG_B64: ${{ secrets.MINA_KUBECONFIG }}
+          MINA_IMAGE_REPOSITORY: ${{ vars.MINA_IMAGE_REPOSITORY }}
+          MINA_KUBE_CONTEXT: ${{ vars.MINA_KUBE_CONTEXT }}
+        run: |
+          umask 077
+          if [[ -n "$MINA_KUBECONFIG_B64" ]]; then
+            printf '%s' "$MINA_KUBECONFIG_B64" | base64 --decode > "$RUNNER_TEMP/kubeconfig"
+            export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          elif [[ "$MINA_DRY_RUN" != true ]]; then
+            echo "::error::Secret MINA_KUBECONFIG (base64 kubeconfig) is not set for $MINA_ENV"; exit 1
+          fi
+          unset MINA_KUBECONFIG_B64
+          MINA_SECRETS_DIR="$RUNNER_TEMP/mina-secrets" MINA_RENDER_DIR="$RUNNER_TEMP/rendered" \
+            bash CICD/kubernetes/deploy-k8s.sh dist "$MINA_ENV"
+
+      - name: Upload rendered manifests (Secret data redacted)
+        if: always() && steps.target.outputs.target == 'kubernetes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mina-manifests-${{ inputs.environment }}
+          path: ${{ runner.temp }}/rendered/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      # ---------------------------------------------------------------- MINA Control Plane
+      # Release API (default): upload -> POST /api/releases -> wait for ci.done. Control Plane
+      # promotion stages, approvals, freezes and staged rollouts apply. dry_run uses /api/releases/plan.
+      - name: Deploy through the MINA Control Plane
+        if: steps.target.outputs.target == 'control-plane'
+        env:
+          MINA_CONTROL_PLANE_URL: ${{ vars.MINA_CONTROL_PLANE_URL }}
+          MINA_CONTROL_PLANE_KEY: ${{ secrets.MINA_CONTROL_PLANE_KEY }}
+          MINA_CONTROL_PLANE_MODE_OVERRIDE: ${{ vars.MINA_CONTROL_PLANE_MODE }}
+          MINA_CONTROL_PLANE_CREATE_DATA_PLANE: ${{ vars.MINA_CONTROL_PLANE_CREATE_DATA_PLANE }}
+          MINA_CONTROL_PLANE_CREATE_NAMESPACE: ${{ vars.MINA_CONTROL_PLANE_CREATE_NAMESPACE }}
+          MINA_RELEASE_PLAN_ONLY: ${{ inputs.dry_run }}
+          MINA_DATA_PLANE: ${{ vars.MINA_DATA_PLANE }}
+          MINA_CAPABILITY_ID: ${{ vars.MINA_CAPABILITY_ID }}
+          MINA_NAMESPACE: ${{ vars.MINA_NAMESPACE }}
+          MINA_TEAM_ID: ${{ vars.MINA_TEAM_ID }}
+        run: |
+          [[ -n "$MINA_CAPABILITY_ID" ]] || unset MINA_CAPABILITY_ID
+          [[ -n "$MINA_NAMESPACE" ]] || unset MINA_NAMESPACE
+          [[ -n "$MINA_TEAM_ID" ]] || unset MINA_TEAM_ID
+          [[ -n "$MINA_CONTROL_PLANE_MODE_OVERRIDE" ]] || unset MINA_CONTROL_PLANE_MODE_OVERRIDE
+          if [[ "$MINA_RELEASE_PLAN_ONLY" == true && "${MINA_CONTROL_PLANE_MODE_OVERRIDE:-release}" != release ]]; then
+            echo "Dry run: the legacy deploy mode has no plan endpoint; skipping"; exit 0
+          fi
+          MINA_SECRETS_DIR="$RUNNER_TEMP/mina-secrets" bash CICD/control-plane/deploy-control-plane.sh dist "$MINA_ENV"
+
+      - name: Summary
+        if: always()
+        env:
+          TARGET: ${{ steps.target.outputs.target }}
+        run: |
+          {
+            echo "### MINA deploy: $MINA_ENV ($TARGET)$( [[ "$MINA_DRY_RUN" == true ]] && echo ' - dry run')"
+            echo ""
+            echo "| App | Version | Archive SHA-256 |"
+            echo "|---|---|---|"
+            python -c 'import json; [print("| %s | %s | `%s` |" % (r["app"], r["version"], r["sha256"])) for r in json.load(open("dist/releases.json"))["releases"]]'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Remove credentials from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/mina-secrets" "$RUNNER_TEMP/ssh" "$RUNNER_TEMP/kubeconfig"

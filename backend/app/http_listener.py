@@ -12,6 +12,7 @@ from .http_messages import multi_values
 from .json_exact import dumps_exact
 from .http_policy import client_address, cors_headers, rate_limit, read_precondition_status, trace_context, trace_headers
 from .openapi_xml import mapped_response_xml
+from .api_consumer_policy import admit as admit_api_request
 from .rest_contract import authorize_contract, decode_multipart_form, multipart_contract, validate_parameters,typed_form_body
 
 class HashedBody:
@@ -115,6 +116,7 @@ async def _handle_request(app,scope,receive,send,state):
     from .http_transport import HTTPFault, authorize, boolean, number
     acquired=False;upload=None;stream_path=None;cors={};extra={};response_headers={};method=scope['method'];status=500;body=b''
     stream_offset=0
+    api_grant=None
     pairs=[(k.decode('latin1').lower(),v.decode('latin1')) for k,v in scope.get('headers',[])]
     headers=multi_values(pairs)
     try:
@@ -162,6 +164,8 @@ async def _handle_request(app,scope,receive,send,state):
             response_headers={'Allow':', '.join(sorted(allowed_methods)),**cors}
             await send({'type':'http.response.start','status':204,'headers':encoded_headers(response_headers)})
             await send({'type':'http.response.body','body':b''});return
+        # Consumer API keys, plans and lifecycle; None (no change) without an API policy file.
+        api_grant=admit_api_request(cfg,method,headers,pairs)
         # Reserve bounded admission capacity before yielding to the event loop.
         capacity=int(number(app.connection,'maximumQtpThreads',75,1,10000))+int(number(app.connection,'maxQueueSize',100,0,100000))
         if app.queued>=capacity:
@@ -431,6 +435,7 @@ async def _handle_request(app,scope,receive,send,state):
         key = next(key for key in response_headers if key.lower() == 'vary')
         response_headers[key] = str(response_headers[key]) + ', ' + cors.pop('Vary')
     response_headers.update(cors)
+    if api_grant is not None:api_grant.apply(response_headers)
     if 'content-length' not in response_headers:response_headers['content-length']=str(len(body))
     if status in (204,304):response_headers.pop('content-length',None)
     start={'type':'http.response.start','status':status,'headers':encoded_headers(response_headers)}
@@ -447,6 +452,7 @@ async def _handle_request(app,scope,receive,send,state):
             remaining-=len(chunk)
             await asyncio.wait_for(send({'type':'http.response.body','body':chunk,'more_body':True}),number(cfg,'writeTimeoutMs',60000,1)/1000)
     await send({'type':'http.response.body','body':b'' if stream_path or method=='HEAD' else body})
+    if api_grant is not None:api_grant.finish(status)
 
 
 def encoded_headers(headers):

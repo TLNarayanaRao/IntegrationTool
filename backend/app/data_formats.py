@@ -119,7 +119,6 @@ FORMAT_INPUT_OPTIONS = FORMAT_FIELDS - {'schemaId'} | frozenset(
 
 
 def xml_from_value(name, value, shape=None, *, badger=False, ignore=False, namespaces=None, tree_input=False, generic=False, nil_for_null=True):
-    from lxml import etree
     namespaces = dict(namespaces or {})
     declarations = (value.get('@xmlns') or {}) if badger and isinstance(value, dict) else {}
     if not isinstance(declarations, dict): raise ValueError('Badgerfish @xmlns must be an object')
@@ -223,6 +222,109 @@ def render_xsd_value(shape, value, *, pretty=False, default_namespace=False, nil
 
 
 _INTEGER_TEXT = re.compile(r'\s*[+-]?\d+\s*')
+# ASCII-only numeric field syntax. Python's int()/float() also accept "1_000"
+# and non-ASCII digits, which silently changed values in Parse Data.
+_FIELD_INTEGER = re.compile(r'[+-]?[0-9]+')
+_FIELD_NUMBER = re.compile(r'[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+TYPED_KINDS = frozenset(('integer','int','long','decimal','number','float','double','boolean','bool','json'))
+_BOOLEAN_TEXT = {'true': True, '1': True, 'yes': True, 'y': True, 'false': False, '0': False, 'no': False, 'n': False}
+
+
+def typed_value(value, kind):
+    """Convert one non-empty Parse Data field; raises ValueError naming the problem."""
+    if kind in ('integer','int','long'):
+        text = value.strip()
+        if not _FIELD_INTEGER.fullmatch(text): raise ValueError(f'invalid integer {value!r}')
+        return int(text)
+    if kind in ('decimal','number','float','double'):
+        text = value.strip()
+        if not _FIELD_NUMBER.fullmatch(text):
+            try: special = not math.isfinite(float(text))
+            except ValueError: special = False
+            raise ValueError('Non-finite numeric field' if special else f'invalid {kind} {value!r}')
+        number = float(text)
+        if not math.isfinite(number): raise ValueError('Non-finite numeric field')
+        # Decimal fields keep their exact value (no binary rounding).
+        return exact_number(text, number) if kind in ('decimal','number') else number
+    if kind in ('boolean','bool'):
+        flag = _BOOLEAN_TEXT.get(value.strip().lower())
+        if flag is None: raise ValueError(f'invalid boolean {value!r} (use true/false, yes/no, y/n or 1/0)')
+        return flag
+    from .data_stream import json_value
+    return json_value(value)
+
+
+def _finite_text(value):
+    if not math.isfinite(value): raise ValueError('Render Data cannot write a non-finite number')
+    return str(value)
+
+
+def _decimal_text(value):
+    if not value.is_finite(): raise ValueError('Render Data cannot write a non-finite number')
+    return str(value)
+
+
+_FIELD_TEXT = {str: str, int: str, float: _finite_text, Decimal: _decimal_text, type(None): lambda value: '',
+               bool: lambda value: 'true' if value else 'false'}
+
+
+def render_field_text(value):
+    """Text for one delimited/fixed field: JSON spelling for booleans and containers."""
+    convert = _FIELD_TEXT.get(value.__class__)
+    if convert is not None: return convert(value)
+    if value is None: return ''
+    if isinstance(value, bool): return 'true' if value else 'false'
+    if isinstance(value, (dict, list, tuple)):
+        return dumps_exact(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    finite = value.is_finite() if isinstance(value, Decimal) else math.isfinite(value) if isinstance(value, float) else True
+    if not finite: raise ValueError('Render Data cannot write a non-finite number')
+    return str(value)
+
+
+_XML_NAME_START_CHARS = ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\U00010000-\U000EFFFF'
+_XML_NAME = re.compile('(?:\\{[^{}]*\\})?[' + _XML_NAME_START_CHARS + '][' + _XML_NAME_START_CHARS + '\\-.0-9\u00B7\u0300-\u036F\u203F-\u2040]*')
+_XML_INVALID_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
+
+@lru_cache(maxsize=4096)
+def xml_element_name(name, kind='element'):
+    """Return ``name`` if it is a valid XML (or Clark ``{uri}local``) name; else a clear ValueError."""
+    name = str(name)
+    if not _XML_NAME.fullmatch(name):
+        raise ValueError(f'Invalid XML {kind} name {name!r}; names must start with a letter or underscore and contain no spaces')
+    return name
+
+
+_NO_FIELD = {}  # Read-only "no schema field" marker shared by XML converters.
+_XML_NAME_UNSAFE = re.compile(r'[^A-Za-z0-9_.-]+')
+_XML_NAME_START = re.compile(r'[A-Za-z_]')
+_XML_TEXT_ESCAPES = str.maketrans({'&': '&amp;', '<': '&lt;', '>': '&gt;'})
+
+
+def simple_records_xml(root_name, record_name, records, field_name):
+    """Serialize flat records exactly as ElementTree.tostring(encoding='unicode') would,
+    without building an element tree (Parse Data returns this for every parse)."""
+    if not records: return f'<{root_name} />'
+    parts = [f'<{root_name}>']
+    append = parts.append
+    tags = {}
+    for record in records:
+        if not record:
+            append(f'<{record_name} />'); continue
+        append(f'<{record_name}>')
+        for key, value in record.items():
+            tag = tags.get(key)
+            if tag is None: tag = tags[key] = field_name(key)
+            if value is None: append(f'<{tag} />'); continue
+            text = (('true' if value else 'false') if isinstance(value, bool)
+                    else dumps_exact(value, ensure_ascii=False, separators=(',', ':')) if isinstance(value, (dict, list))
+                    else str(value))
+            if not text: append(f'<{tag} />'); continue
+            if '&' in text or '<' in text or '>' in text: text = text.translate(_XML_TEXT_ESCAPES)
+            append(f'<{tag}>{text}</{tag}>')
+        append(f'</{record_name}>')
+    append(f'</{root_name}>')
+    return ''.join(parts)
 
 
 def exact_number(text, value=None):
@@ -247,7 +349,6 @@ def exact_number(text, value=None):
 
 
 def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None, inherited=None, tree_input=False):
-    from lxml import etree
     def cast(text, field=None):
         kind = (field or {}).get('type')
         if kind == 'integer': return int(text)
@@ -298,7 +399,7 @@ def json_from_xml(element, shape=None, *, badger=False, infer=False, empty=None,
     ordered = [{'#text': element.text}] if mixed and element.text else []
     entries = []
     for child in children:
-        field_key, field = xml_mapping_field(fields, child.tag)
+        field_key, field = xml_mapping_field(fields, child.tag) if fields else (child.tag.rpartition('}')[2], _NO_FIELD)
         key = name(child) if badger else field_key
         counts[key] = counts.get(key, 0) + 1
         entries.append((child, key, field))
@@ -555,7 +656,8 @@ class DataFormats:
             source = xml_from_value(root_name, source, shape, tree_input=True)
             content = etree.tostring(source, encoding='unicode')
         else:
-            content = self.render_xml(source, root_name)
+            # format_xml below re-parses the content, so skip render_xml's own check.
+            content = self.render_xml(source, root_name, verify=False)
         if self.as_bool(cfg.get('validateInput', False)):self.validate_xml_document(content,schema,bundle)
         content = format_xml(content, pretty, self.as_bool(cfg.get('formatUsingDefaultNamespacePrefix')), cfg.get('cdataElements'))
         if not self.as_bool(cfg.get('suppressXmlDeclaration', False)): content = f'<?xml version="1.0" encoding="{encoding}"?>\n{content}'
@@ -600,7 +702,8 @@ class DataFormats:
             order, shape_keys = [], []
             for child in children:
                 if not isinstance(child.tag, str): continue
-                field_key, definition = xml_mapping_field(fields, child.tag)
+                # Without a schema every child maps to its local name (fast path).
+                field_key, definition = xml_mapping_field(fields, child.tag) if fields else (child.tag.rpartition('}')[2], _NO_FIELD)
                 name = field_key if local_names else child.tag
                 order.append(name)
                 shape_keys.append(field_key)
@@ -647,34 +750,45 @@ class DataFormats:
             result['structuredDocument'] = {alias: json_from_xml(root, shape, tree_input=True)}
         return result
 
-    def render_xml(self, source, root_name='root', encoding='unicode', pretty=False):
+    def render_xml(self, source, root_name='root', encoding='unicode', pretty=False, verify=True):
         from xml.etree import ElementTree
         if isinstance(source, dict) and 'root' in source and 'value' in source: root_name, source = source['root'], source['value']
+        def text(value, owner):
+            value = str(value).lower() if isinstance(value, bool) else str(value)
+            bad = _XML_INVALID_CHARS.search(value)
+            if bad: raise ValueError(f'XML {owner} contains character U+{ord(bad.group()):04X}, which XML 1.0 does not allow')
+            return value
         def build(name, value):
+            name = xml_element_name(name)
             element = ElementTree.Element(name)
             if isinstance(value, dict):
                 if '#content' in value:
                     for key,item in value.items():
-                        if key.startswith('@'):element.set(key[1:],str(item))
+                        key = str(key)
+                        if key.startswith('@'):element.set(xml_element_name(key[1:], 'attribute'),text(item, f'attribute {key[1:]!r}'))
                     last=None
                     for part in value['#content']:
                         for key,item in part.items():
                             if key=='#text':
-                                if last is None:element.text=(element.text or '')+str(item)
-                                else:last.tail=(last.tail or '')+str(item)
+                                if last is None:element.text=(element.text or '')+text(item, f'element {name!r}')
+                                else:last.tail=(last.tail or '')+text(item, f'element {name!r}')
                             else:last=build(key,item);element.append(last)
                     return element
                 children = []
                 for key, item in value.items():
-                    if key.startswith('@'): element.set(key[1:], str(item).lower() if isinstance(item,bool) else str(item))
-                    elif key == '#text': element.text = str(item)
+                    key = str(key)
+                    if key.startswith('@'): element.set(xml_element_name(key[1:], 'attribute'), text(item, f'attribute {key[1:]!r}'))
+                    elif key == '#text': element.text = text(item, f'element {name!r}')
                     elif key != XML_ORDER:
                         children.extend((key, build(key, entry)) for entry in (item if isinstance(item, list) else [item]))
                 element.extend(child for _, child in ordered_xml_children(children, value.get(XML_ORDER)))
-            elif value is not None: element.text = str(value).lower() if isinstance(value,bool) else str(value)
+            elif value is not None: element.text = text(value, f'element {name!r}')
             return element
         root = build(root_name, source)
-        ElementTree.fromstring(ElementTree.tostring(root,encoding='utf-8'))
+        # Names and characters are checked above with clear messages; this
+        # re-parse catches what remains (e.g. an undeclared prefix). Callers
+        # that re-parse the result anyway skip it.
+        if verify: ElementTree.fromstring(ElementTree.tostring(root,encoding='utf-8'))
         if pretty: ElementTree.indent(root, space='  ')
         return ElementTree.tostring(root, encoding=encoding).decode(encoding) if encoding != 'unicode' else ElementTree.tostring(root, encoding='unicode')
 
@@ -731,7 +845,8 @@ class DataFormats:
         return self.serialize_json(source, cfg)
 
     def serialize_json(self, source, cfg, pretty_default=True):
-        indent = int(cfg.get('indent', 2)) if self.as_bool(cfg.get('prettyPrint'), pretty_default) else None
+        try: indent = int(cfg.get('indent', 2)) if self.as_bool(cfg.get('prettyPrint'), pretty_default) else None
+        except (TypeError, ValueError): raise ValueError('JSON indent must be an integer between 0 and 16') from None
         if indent is not None and not 0<=indent<=16:raise ValueError('JSON indent must be between 0 and 16')
         content = dumps_exact(source, indent=indent, allow_nan=False,ensure_ascii=self.as_bool(cfg.get('asciiOnly', False)), separators=None if indent is not None else (',', ':'))
         result = {'content': content, 'jsonString': content}
@@ -896,29 +1011,32 @@ class DataFormats:
         if cfg.get('lineSeparator') not in (None, '') and str(cfg['lineSeparator']).lower() not in ('lf','crlf','cr','auto'):
             raise ValueError('Unknown line separator; select Auto, LF, CRLF or CR')
         if line_ending not in ('\n', '\r\n', '\r'): raise ValueError('Unsupported data line ending')
+        trim_values = self.as_bool(cfg.get('trimValues', True))
+        kind_cache = {}  # column index -> type; names are fixed for one parse
         def typed(value, index, name=None):
-            value = value.strip() if self.as_bool(cfg.get('trimValues', True)) else value
-            type_index = field_type_indexes.get(name, index)
-            kind = types[type_index] if type_index < len(types) else 'string'
-            if value == '': return None if kind not in ('string','text') else ''
-            if kind in ('integer','int','long'): return int(value)
-            if kind in ('decimal','number','float','double'):
-                number=float(value)
-                if not math.isfinite(number):raise ValueError('Non-finite numeric field')
-                # Decimal fields keep their exact value (no binary rounding).
-                return exact_number(value, number) if kind in ('decimal','number') else number
-            if kind in ('boolean','bool'):
-                if value.lower() not in ('true','1','yes','y','false','0','no','n'):raise ValueError('Invalid boolean field: '+value)
-                return value.lower() in ('true','1','yes','y')
-            if kind == 'json': return json_value(value)
-            return value
+            if trim_values: value = value.strip()
+            kind = kind_cache.get(index)
+            if kind is None:
+                type_index = field_type_indexes.get(name, index)
+                kind = kind_cache[index] = types[type_index] if type_index < len(types) else 'string'
+            if kind == 'string': return value
+            if value == '': return '' if kind == 'text' else None
+            if kind not in TYPED_KINDS: return value
+            try:
+                return typed_value(value, kind)
+            except ValueError as error:
+                raise ValueError(f'field {name!r}: {error}') from None
         def parsed_xml_result(records, names, errors, done, next_record):
             if cfg.get('_streamRecordsOnly') and not self.as_bool(cfg.get('validateOutput' if parsing else 'validateInput')):
                 return {'records':records,'ErrorRows':{'error':errors},'done':done,'nextRecord':next_record,'fields':names}
-            from xml.etree import ElementTree
+            xml_names = {}
             def xml_name(value, fallback):
-                normalized = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(value or fallback))
-                return normalized if re.match(r'[A-Za-z_]', normalized) else f'_{normalized}'
+                text = str(value or fallback)
+                name = xml_names.get(text)
+                if name is None:
+                    normalized = _XML_NAME_UNSAFE.sub('_', text)
+                    name = xml_names[text] = normalized if _XML_NAME_START.match(normalized) else f'_{normalized}'
+                return name
             root_name = xml_name(cfg.get('rootElement') or self.schema_root_name(schema, bundle), 'records')
             schema_record_name = None
             shape = None
@@ -944,13 +1062,7 @@ class DataFormats:
                         return value
                     xml = etree.tostring(xml_from_value(root_name,{record_name:xml_safe(records)},tree_input=True),encoding='unicode')
                 else:
-                    root = ElementTree.Element(root_name)
-                    for record in records:
-                        item = ElementTree.SubElement(root, record_name)
-                        for key, value in record.items():
-                            child = ElementTree.SubElement(item, xml_name(key, 'field'))
-                            if value is not None: child.text = str(value).lower() if isinstance(value, bool) else str(value)
-                    xml = ElementTree.tostring(root, encoding='unicode')
+                    xml = simple_records_xml(root_name, record_name, records, lambda key: xml_name(key, 'field'))
             flag = 'validateOutput' if parsing else 'validateInput'
             if self.as_bool(cfg.get(flag)):
                 if not isinstance(schema, str) or not schema.lstrip().startswith('<'):
@@ -968,12 +1080,14 @@ class DataFormats:
             fill_value = str(cfg.get('fillCharacter',' ') or ' ')
             if len(fill_value)!=1 or fill_value in '\r\n': raise ValueError('Fixed fill character must be one non-newline character')
             if cfg.get('fieldOffsets'):
-                offsets = [tuple(map(int, part.split(':'))) for part in str(cfg['fieldOffsets']).split(',')]
+                try: offsets = [tuple(map(int, part.split(':'))) for part in str(cfg['fieldOffsets']).split(',')]
+                except ValueError: raise ValueError(f'Field offsets must be comma-separated start:end integers; got {cfg["fieldOffsets"]!r}') from None
             else:
                 offsets, start = [], 0
                 for part in str(cfg.get('widths') or '').split(','):
                     if part.strip():
-                        end = start + int(part)
+                        try: end = start + int(part)
+                        except ValueError: raise ValueError(f'Fixed widths must be comma-separated integers; got {part.strip()!r}') from None
                         offsets.append((start, end))
                         start = end
             if (not fields or len(fields) != len(offsets)
@@ -996,7 +1110,11 @@ class DataFormats:
             limit = int(cfg.get('noOfRecords') if cfg.get('noOfRecords') not in (None,'') else -1)
             if header_chars < 0 or limit < -1: raise ValueError('Header characters and record count must be nonnegative (-1 reads all records)')
             if file_mode and not file_path: raise MinaFault('Parse Data requires a file name', fault_type='FileNotFoundException')
-            if not file_mode and not isinstance(content, str): raise ValueError('Parse Data requires text input')
+            if not file_mode and isinstance(content, (bytes, bytearray)):
+                # Binary payloads (HTTP bodies, message bytes) decode like a file would.
+                content = bytes(content).decode(file_encoding)
+            if not file_mode and not isinstance(content, str):
+                raise ValueError('Parse Data requires text input; received ' + ('nothing' if content is None else type(content).__name__))
             state = ctx.get('formatCursors')
             activity = ctx.get('context', {}).get('activityId')
             automatic = state is not None and activity and cfg.get('startRecord') in (None,'') and not self.as_bool(cfg.get('manualStartRecord')) and limit >= 0
@@ -1041,7 +1159,8 @@ class DataFormats:
                 if recovery not in ('bounded','physical-line'): raise ValueError('Unknown quote recovery mode')
                 maximum = integer(cfg.get('streamMaxRecordBytes'),64*1024**2,64*1024**2)
                 rows = logical_rows(handle,delimiter,str(cfg.get('separatorRule','single')).lower()=='any-character',fixed,maximum,
-                                    integer(cfg.get('maxRecordLines'),1000,10000),recovery,continue_on_error,self.delimited_rows)
+                                    integer(cfg.get('maxRecordLines'),1000,10000),recovery,continue_on_error,self.delimited_rows,
+                                    first_line=0 if resume or header_chars else 1, positions=bool(automatic))
                 if blank_policy == 'skip': rows = (row for row in rows if row.error or row.values)
                 elif blank_policy == 'stop': rows = takewhile(lambda row: bool(row.error or row.values), rows)
                 position = handle.tell()
@@ -1063,10 +1182,15 @@ class DataFormats:
                 records, errors, consumed, used_bytes = [], [], 0, 0
                 strict = self.as_bool(cfg.get('strictColumns'))
                 done = False
+                max_batch = cfg.get('_maxBatchBytes')
+                cancelled = ctx.get('_formatCancelled') if callable(ctx.get('_formatCancelled')) else None
+                # Upper bound of a record's JSON size beyond 6 bytes per input
+                # character: quoted names plus a widened number per field.
+                name_overhead = sum(6 * len(str(name).encode('utf-8')) + 32 for name in names) + 2
                 for token in (rows if limit == -1 else islice(rows, limit)):
-                    if callable(ctx.get('_formatCancelled')) and ctx['_formatCancelled'](): raise ValueError('Data processing cancelled')
-                    size = len(token.raw.encode('utf-8'))
-                    if consumed and cfg.get('_maxBatchBytes') and used_bytes+size > cfg['_maxBatchBytes']:
+                    if cancelled and cancelled(): raise ValueError('Data processing cancelled')
+                    size = len(token.raw.encode('utf-8')) if max_batch else 0
+                    if consumed and max_batch and used_bytes+size > max_batch:
                         break
                     used_bytes += size
                     consumed += 1
@@ -1088,15 +1212,21 @@ class DataFormats:
                             if strict and len(row) != len(names): raise ValueError(f'Column count {len(row)} does not match schema field count {len(names)}')
                             record = {name: typed(row[index] if index < len(row) else '', index, name) for index, name in enumerate(names)}
                         record = nest_record(record,paths) if nested else record
-                        record_size = len(dumps_exact(record,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))
-                        if record_size>maximum: raise ValueError('Parsed record exceeds byte limit')
-                        used_bytes+=max(0,record_size-size)
-                        if consumed>1 and cfg.get('_maxBatchBytes') and used_bytes>cfg['_maxBatchBytes']:
-                            consumed-=1;position=previous_position;break
+                        if max_batch or nested or 6*len(token.raw) + name_overhead > maximum:
+                            record_size = len(dumps_exact(record,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8'))
+                            if record_size>maximum: raise ValueError('Parsed record exceeds byte limit')
+                            used_bytes+=max(0,record_size-size)
+                            if consumed>1 and max_batch and used_bytes>max_batch:
+                                consumed-=1;position=previous_position;break
                         records.append(record)
                     except ValueError as error:
-                        if not continue_on_error: raise
-                        errors.append({'recordNumber': start + consumed, 'message': str(error), 'raw': token.raw})
+                        line = getattr(token, 'line', 0)
+                        if not continue_on_error:
+                            where = f'Record {start + consumed}' + (f' (line {line})' if line else '')
+                            message = str(error)
+                            raise ValueError(message if message.startswith(('Line ', 'Record ')) else f'{where}: {message}') from None
+                        errors.append({'recordNumber': start + consumed, 'message': str(error), 'raw': token.raw,
+                                       **({'lineNumber': line} if line else {})})
                 else:
                     try: done = next(rows, None) is None
                     except ValueError:
@@ -1115,56 +1245,69 @@ class DataFormats:
                 if isinstance(wrapped, list): source = wrapped
         records = source if isinstance(source, list) else [source]
         if any(not isinstance(record, dict) for record in records): raise ValueError('Render Data requires record objects')
-        names = fields or list(records[0].keys() if records else [])
+        if fields: names = fields
+        else:
+            # Every key of every record becomes a column (first-appearance
+            # order); taking only the first record's keys silently dropped data.
+            names = list(dict.fromkeys(key for record in records for key in record))
         if self.as_bool(cfg.get('validateInput')): parsed_xml_result(records, names, [], True, len(records))
         if nested:
             paths = paths_for(names,cfg.get('fieldPaths'))
             records = [flatten_record(record,paths,self.as_bool(cfg.get('strictColumns'))) for record in records]
-        serialized_records = []
-        for record in records:
-            rendered = dict(record)
-            for name,value in record.items():
-                index = field_type_indexes.get(name,-1)
-                if index >= 0 and index < len(types) and types[index] == 'json':
-                    rendered[name] = dumps_exact(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
-            serialized_records.append(rendered)
-        records = serialized_records
         if self.as_bool(cfg.get('strictColumns')) and any(set(record) != set(names) for record in records):
             raise ValueError('Rendered record fields do not match configured field names')
+        # Text cells per record, aligned with the output columns. Booleans
+        # render as true/false and objects/arrays as JSON (not Python repr);
+        # fields absent from a record are empty.
+        columns = fields if fixed else names
+        json_fields = {name for name, index in field_type_indexes.items() if index < len(types) and types[index] == 'json'}
+        def cells(number, record):
+            try:
+                if json_fields:
+                    return [dumps_exact(record.get(name),ensure_ascii=False,allow_nan=False,separators=(',',':')) if name in json_fields
+                            else render_field_text(record.get(name)) for name in columns]
+                return [render_field_text(record.get(name)) for name in columns]
+            except (ValueError, TypeError) as error:
+                raise ValueError(f'Record {number}: {error}') from None
+        rows_text = [cells(number, record) for number, record in enumerate(records, 1)]
         if fixed:
             fill = str(cfg.get('fillCharacter', ' ') or ' ')[0]
-            def fixed_field(record, name, width, index):
-                value = '' if record.get(name) is None else str(record.get(name))
+            strict_width = self.as_bool(cfg.get('strictColumns',False))
+            def fixed_field(value, name, width, index):
                 if '\r' in value or '\n' in value: raise ValueError('Fixed-width fields cannot contain line breaks')
-                if self.as_bool(cfg.get('strictColumns',False)) and len(value)>width:raise ValueError('Value exceeds fixed field width: '+name)
+                if strict_width and len(value)>width:raise ValueError('Value exceeds fixed field width: '+name)
                 value = value[:width]
                 if index < len(types) and types[index] in ('integer','int','long','decimal','number','float','double'):
                     return value.zfill(width) if fill == '0' and value else value.rjust(width, fill)
                 return value.ljust(width, fill)
-            def fixed_line(record):
+            def fixed_line(number, values):
                 line = [fill] * width_total
-                for index, (name, (begin, end)) in enumerate(zip(fields, offsets)):
-                    line[begin:end] = fixed_field(record, name, end - begin, index)
+                try:
+                    for index, (name, (begin, end)) in enumerate(zip(fields, offsets)):
+                        line[begin:end] = fixed_field(values[index], name, end - begin, index)
+                except ValueError as error:
+                    raise ValueError(f'Record {number}: {error}') from None
                 return ''.join(line)
-            content = line_ending.join(fixed_line(record) for record in records)
+            content = line_ending.join(fixed_line(number, values) for number, values in enumerate(rows_text, 1))
             if self.as_bool(cfg.get('includeFinalLineSeparator', False)): content += line_ending
             return {'content': content, 'text':content, 'Text':content, 'recordCount': len(records)}
         if len(delimiter) == 1:
             # Extra record fields are rejected only by strictColumns (checked above),
             # matching multi-character and fixed-width rendering.
-            output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=names, delimiter=delimiter, lineterminator=line_ending, extrasaction='ignore')
-            if self.as_bool(cfg.get('header', True)): writer.writeheader()
-            writer.writerows(records); content = output.getvalue()
+            output = io.StringIO(); writer = csv.writer(output, delimiter=delimiter, lineterminator=line_ending)
+            if self.as_bool(cfg.get('header', True)): writer.writerow(names)
+            writer.writerows(rows_text); content = output.getvalue()
             if not self.as_bool(cfg.get('includeFinalLineSeparator', True)): content = content.removesuffix(line_ending)
         else:
             any_character=str(cfg.get('separatorRule','single')).lower()=='any-character'
             separator=delimiter[0] if any_character and not cfg.get('dataFormatId') else delimiter
             def quote(value):
                 value='' if value is None else str(value)
-                needs_quote=any(char in value for char in ('"','\r','\n')) or (any(char in value for char in delimiter) if any_character else delimiter in value)
+                needs_quote='"' in value or '\r' in value or '\n' in value or (any(char in value for char in delimiter) if any_character else delimiter in value)
                 return '"'+value.replace('"','""')+'"' if needs_quote else value
-            rows = ([separator.join(quote(name) for name in names)] if self.as_bool(cfg.get('header', True)) else []) + [separator.join(quote(record.get(name)) for name in names) for record in records]
+            rows = ([separator.join(quote(name) for name in names)] if self.as_bool(cfg.get('header', True)) else []) + [separator.join(quote(value) for value in values) for values in rows_text]
             content = line_ending.join(rows) + (line_ending if self.as_bool(cfg.get('includeFinalLineSeparator', False)) else '')
+        if not names: content = ''  # No records and no configured fields: no header line either.
         return {'content': content,'text':content, 'Text':content, 'recordCount': len(records), 'fields':names}
 
 
