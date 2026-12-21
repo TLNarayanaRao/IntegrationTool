@@ -17,6 +17,18 @@ C:\ProgramData\MINA Studio\drivers
 
 Set `MINA_DRIVER_HOME` to override the complete root, or enter a **Driver JAR directory** in an individual shared connection. Source checkouts also search `D:\Integration-tool\MINA\drivers` as a development fallback.
 
+### Protecting the shared driver folder
+
+Every user's runtime on the machine loads JARs (and, for SAP, native libraries) from this folder, so only administrators may change it. The installer creates `drivers\jdbc`, `drivers\jms` and `drivers\sap` owned by Administrators, with read and execute access for Users. Copy drivers in from an administrator account.
+
+Before loading anything from `C:\ProgramData\MINA Studio` (or the legacy `C:\ProgramData\Integration Fabric Studio`), the runtime checks that the folder, its subfolders and its files are owned by Administrators, SYSTEM or TrustedInstaller and that no other account can change them. Otherwise the connection fails with "Driver folder … is shared by every user of this machine". To fix it, run this from an elevated PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\secure-driver-folders.ps1
+```
+
+On a single-user machine where you deliberately keep drivers in a folder you own, set `MINA_TRUST_SHARED_DRIVER_FOLDERS=1` instead. A `MINA_DRIVER_HOME` root or a connection's own **Driver JAR directory** is not checked; protect those yourself.
+
 ## EMS / JMS
 
 Place the provider's EMS client and the matching JMS API JAR in the

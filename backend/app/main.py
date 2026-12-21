@@ -2,6 +2,7 @@ import asyncio, io, json, os, socket, sys, tarfile, traceback, zipfile
 import re
 import platform
 import logging
+import time
 import sqlite3
 import threading
 from contextvars import ContextVar
@@ -487,6 +488,64 @@ async def _flush_studio_diagnostics():
     while True:
         await asyncio.to_thread(diagnostics.flush)
         await asyncio.sleep(5)
+
+
+def _debug_idle_timeout() -> float:
+    try:
+        return max(0.0, float(os.environ.get('MINA_DEBUG_IDLE_TIMEOUT', 1800)))
+    except ValueError:
+        return 1800.0
+
+
+def _touch_debug_session(state: dict | None) -> None:
+    if state is not None:
+        state['_lastSeen'] = time.monotonic()
+
+
+async def _expire_idle_debug_sessions(now: float | None = None) -> list[str]:
+    """Stop paused or listening debug sessions that no Studio has looked at for a while.
+
+    A closed browser otherwise leaves a paused job holding JDBC transactions,
+    unacknowledged deliveries and listeners until the runtime restarts.
+    Studio polls an open session every second, so only abandoned ones expire.
+    """
+    timeout = _debug_idle_timeout()
+    if not timeout:
+        return []
+    now = time.monotonic() if now is None else now
+    expired = [session_id for session_id, state in list(debugger.sessions.items())
+               if state.get('status') in ('paused', 'listening') and not state.get('stopRequested')
+               and not state.get('_retainForBatch') and now - state.setdefault('_lastSeen', now) >= timeout]
+    for session_id in expired:
+        state = debugger.sessions.get(session_id)
+        if state is None:
+            continue
+        state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'lifecycle', 'sessionId': session_id,
+                              'message': f'Debug session stopped after {int(timeout)} s without a Studio connection'})
+        try:
+            await _stop_debug_session(session_id)
+        except Exception:
+            logging.getLogger(__name__).exception('Unable to stop idle debug session %s', session_id)
+    return expired
+
+
+async def _sweep_idle_debug_sessions():
+    while True:
+        await asyncio.sleep(60)
+        await _expire_idle_debug_sessions()
+
+
+@app.on_event('startup')
+async def start_debug_idle_sweeper():
+    app.state.debug_sweeper = asyncio.create_task(_sweep_idle_debug_sessions())
+
+
+@app.on_event('shutdown')
+async def stop_debug_idle_sweeper():
+    task = getattr(app.state, 'debug_sweeper', None)
+    if task:
+        await _cancel_and_wait(task)
+        app.state.debug_sweeper = None
 
 
 @app.on_event('startup')
@@ -1792,6 +1851,19 @@ async def _run_loaded(item: Project, http_request: Request, request: SubtaskRunR
             raise HTTPException(409, 'Stop the current project execution before testing a Subtask.')
     else:
         if task.kind != 'starter': raise HTTPException(400, 'Sub Tasks are invoked by a Call Sub Task activity; run a Starter Task')
+        running = active_runs.get(key)
+        if running is not None and not running.done():
+            # A second Run would replace the tracked task and orphan this one,
+            # which Stop could then no longer reach.
+            raise HTTPException(409, 'This project is already running. Stop it before starting another Run.')
+        if key == project_id and _single_debug_active(project_id):
+            # Studio shows one execution per project: a Run replaces a debug
+            # session left open, as a new debug session does, so the old job
+            # cannot keep its transactions and deliveries.
+            for session_id, state in list(debugger.sessions.items()):
+                if (state['project'].id == project_id and not state.get('_retainForBatch') and not state.get('stopRequested')
+                        and state['status'] not in terminal_execution_states):
+                    await _stop_debug_session(session_id, release_listener=bool(state.get('listenerMode')))
         events = effective_event_activities(task.activities, task.transitions)
         if len(events) != 1: raise HTTPException(400, f'Starter Task requires exactly one event activity; found {len(events)}')
         event = events[0]
@@ -3742,12 +3814,19 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
             await _stop_debug_session(session_id)
         elif abandoned:
             await _stop_debug_session(session_id, release_listener=bool(state.get('listenerMode')))
+    running = active_runs.get(key)
+    if running is not None and not running.done() and not any(
+            state['project'].id == project_id and state.get('_executionKey', project_id) == key
+            and state.get('status') not in ('completed', 'failed', 'stopped') for state in debugger.sessions.values()):
+        # A Run (or its listener) still owns this project; Debug would orphan it.
+        raise HTTPException(409, 'Stop the current Run before starting the debugger.')
     task_id = request.task_id or item.active_task_id
     properties = {prop.key: prop.value for prop in item.properties.get(request.environment, [])}
     try:
         view = debugger.start(item, task_id, request.input, {resource.id:resource for resource in item.resources}, properties, request.breakpoints, request.environment, request.breakpoint_conditions, request.watches, request.pause_on_error, request.capture_trace,
                               breakpoint_rules=[rule.model_dump() for rule in request.breakpoint_rules], test_mode=request.test_mode)
-        debugger.sessions[view['sessionId']].update(_executionKey=key, _retainForBatch=key != project_id)
+        debugger.sessions[view['sessionId']].update(_executionKey=key, _retainForBatch=key != project_id,
+                                                    pauseOnUnhandled=bool(request.pause_on_unhandled))
         if request.test_mode:
             test_state = debugger.sessions[view['sessionId']]
             test_state.update(listenerMode=False, status='paused', pauseReason='activity-testing')
@@ -3781,10 +3860,13 @@ async def _debug_loaded(item: Project, http_request: Request, request: DebugRequ
                 raise
         elif event and _is_continuous_event(event) and not request.test_mode:
             _start_continuous_listener(item, task, event, request.environment, view['sessionId'])
-        elif not request.breakpoints and not any(rule.mode == 'pause' for rule in request.breakpoint_rules) and not request.test_mode and not request.pause_at_entry:
-            # Run without breakpoints in the background. This lets the Studio
-            # poll the debug session and paint each activity/parallel branch
-            # while it executes instead of receiving only the final snapshot.
+        elif not request.test_mode and not request.pause_at_entry and not (
+                request.breakpoints or request.breakpoint_conditions or request.breakpoint_rules):
+            # Without breakpoints, run to the end in the background. This lets
+            # the Studio poll the debug session and paint each activity or
+            # parallel branch while it executes instead of receiving only the
+            # final snapshot. With breakpoints the session waits at entry for
+            # Continue or Step, which API clients rely on.
             session_id = view['sessionId']
             state['status'] = 'running'
 
@@ -3980,10 +4062,22 @@ async def debug_input_cases(session_id: str, request: DebugInputCasesRequest):
 
 @_execution_endpoint(app.post('/api/debug/{session_id}/action'))
 async def debug_action(session_id: str, request: DebugAction):
+    _touch_debug_session(debugger.sessions.get(session_id))
     try:
         if request.action == 'stop':
             return await _stop_debug_session(session_id)
-        view = await debugger.action(session_id, request.action, request.model_dump(exclude={'action'}, exclude_unset=True))
+        try:
+            view = await debugger.action(session_id, request.action, request.model_dump(exclude={'action'}, exclude_unset=True))
+        except asyncio.CancelledError:
+            # Stop cancels the driver, which for a held Continue is this request.
+            # Answer with the stopped session instead of aborting the response.
+            stopped = debugger.sessions.get(session_id)
+            current = asyncio.current_task()
+            if not stopped or not stopped.get('stopRequested') or current is None or not hasattr(current, 'uncancel'):
+                raise
+            current.uncancel()
+            # Stop is still waiting for this driver to finish, so do not wait for it here.
+            return debugger.view(stopped)
         state = debugger.sessions[session_id]
         pending = state.get('pendingSapDelivery')
         if pending and state.get('status') in ('listening', 'failed', 'stopped'):
@@ -4011,6 +4105,7 @@ async def debug_trace(session_id: str, before: int | None = Query(None, gt=0),
 def debug_state(session_id: str, known_pause: str | None = None):
     state = debugger.sessions.get(session_id)
     if not state: raise HTTPException(404, 'Debug session not found')
+    _touch_debug_session(state)
     if known_pause and debugger.pause_token(state) == known_pause:
         return Response(status_code=204, headers={'Cache-Control': 'no-store'})
     return _execution_response(debugger.view(state))

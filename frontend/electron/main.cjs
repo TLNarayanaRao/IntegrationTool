@@ -63,6 +63,37 @@ ipcMain.handle('mina:app-info', (event) => {
   requireTrusted(event, 'application information request');
   return { version: app.getVersion(), platform: process.platform, packaged: app.isPackaged };
 });
+// Studio's page origin includes the runtime's port, which Windows assigns anew
+// on every launch, so browser localStorage would start empty each time and
+// fonts, theme and remembered save folders would be lost. The preload keeps a
+// copy here, in the user's own profile, and restores it before Studio starts.
+const rendererStorageLimit = 8 * 1024 * 1024;
+const rendererStoragePath = () => path.join(app.getPath('userData'), 'studio-preferences.json');
+let rendererStorageCache;
+function readRendererStorage() {
+  if (rendererStorageCache) return rendererStorageCache;
+  try {
+    const value = JSON.parse(fs.readFileSync(rendererStoragePath(), 'utf8'));
+    rendererStorageCache = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { rendererStorageCache = {}; }
+  return rendererStorageCache;
+}
+ipcMain.on('mina:renderer-storage-load', (event) => {
+  event.returnValue = trusted(event) ? readRendererStorage() : {};
+});
+ipcMain.on('mina:renderer-storage-save', (event, snapshot) => {
+  if (!trusted(event) || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+  const entries = Object.entries(snapshot).filter(([key, value]) => typeof key === 'string' && typeof value === 'string');
+  const text = JSON.stringify(Object.fromEntries(entries));
+  if (text.length > rendererStorageLimit) return;
+  rendererStorageCache = Object.fromEntries(entries);
+  const target = rendererStoragePath();
+  const temporary = `${target}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temporary, text, 'utf8');
+    fs.renameSync(temporary, target);
+  } catch { try { fs.rmSync(temporary, { force: true }); } catch { /* Preferences must not block Studio. */ } }
+});
 let runtimeProcess;
 let runtimeStartupError;
 let runtimeLogPath;
@@ -177,6 +208,9 @@ function startRuntime(port, token) {
     MINA_PORT: String(port),
     MINA_DATA_DIR: path.join(app.getPath('userData'), 'workspace-data'),
     MINA_LOG_LEVEL: process.env.MINA_LOG_LEVEL || 'warning',
+    // Run/Debug HTTP listeners without a configured host stay on loopback, so
+    // a developer's test endpoints on a shared host are not open to the network.
+    MINA_DEFAULT_LISTENER_HOST: process.env.MINA_DEFAULT_LISTENER_HOST || '127.0.0.1',
     MINA_BUILD_VERSION: app.getVersion(),
     PYTHONUTF8: '1',
     // The runtime stops itself when this process closes its standard input,
@@ -190,7 +224,11 @@ function startRuntime(port, token) {
   let cwd;
   if (app.isPackaged) {
     executable = path.join(process.resourcesPath, 'runtime', 'MINARuntime', process.platform === 'win32' ? 'MINARuntime.exe' : 'MINARuntime');
-    cwd = path.dirname(executable);
+    // Relative paths in projects (SQLite URLs, file activities) resolve here:
+    // the user's own data folder, never the read-only install folder that
+    // every user of a shared host would otherwise share.
+    cwd = environment.MINA_DATA_DIR;
+    fs.mkdirSync(cwd, { recursive: true });
   } else {
     const root = path.resolve(__dirname, '..', '..');
     const windowsPython = path.join(root, 'backend', '.venv', 'Scripts', 'python.exe');

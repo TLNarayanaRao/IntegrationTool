@@ -12,6 +12,9 @@ container image.
 | Variable | Default | Scope and purpose |
 |---|---|---|
 | `MINA_PORT` | `8787` | Backend HTTP port used by `run_sidecar.py`. Installed Studio requests port `0` so the operating system binds an available loopback port. |
+| `MINA_DEFAULT_LISTENER_HOST` | `0.0.0.0`; Studio sets `127.0.0.1` | Interface an HTTP listener binds when its connection names no host. Studio keeps Run/Debug listeners on loopback; deployed applications listen on every interface. |
+| `MINA_TRUST_SHARED_DRIVER_FOLDERS` | unset | Set to `1` only on a single-user machine to load drivers from `C:\ProgramData\MINA Studio\drivers` even when a non-administrator can change it. |
+| `MINA_DEBUG_IDLE_TIMEOUT` | `1800` | Seconds a paused or listening Studio debug session may go without a Studio request before it is stopped and its transactions, locks and deliveries are released. `0` disables the timeout. |
 | `MINA_LOG_LEVEL` | `info` | Uvicorn process log level, for example `debug`, `info`, `warning`, or `error`. |
 | `MINA_DATA_DIR` | `backend/data` | Runtime data root for projects, SAP TID files, and default project logs. |
 | `MINA_WATERMARK_STATE_FILE` | `$MINA_DATA_DIR/watermarks.sqlite3` or `~/.mina/watermarks.sqlite3` | Local SQLite storage for Read Watermark and Save Watermark. An explicit activity store path takes precedence. Use a writable, persistent local volume for deployed flows. |

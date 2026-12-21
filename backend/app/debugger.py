@@ -20,7 +20,8 @@ from .observability import instrument, messaging_carrier
 from .sap import idoc_delivery_details
 from .time_utils import log_timestamp
 from .tracked_fields import evaluate as evaluate_tracked_fields
-from .variable_state import declared_task_variables, initial_task_variables, shadowed_task_variables
+from .variable_state import (JSON_TYPES, declared_task_variables, initial_task_variables, matches_task_variable_type,
+                             shadowed_task_variables, validate_variable_binding)
 
 _activity_log_context = ContextVar('debug_activity_log_context', default=None)
 
@@ -293,11 +294,43 @@ class DebugManager:
         # condition language as transitions and conditional breakpoints.
         if self._PREDICATE.search(re.sub(r'"[^"]*"|\'[^\']*\'', '""', expression)):
             return bool(self.runtime.condition(expression, ctx))
-        if expression.startswith('${') and expression.endswith('}'):
+        if '${' in expression:
             return self.runtime.resolve(expression, ctx)
-        if expression.startswith(('input.', 'last.', 'vars.', 'context.', 'properties.')):
+        if re.fullmatch(r'[\w:-]+\(.*\)', expression, re.S):
+            return self.runtime.evaluate_function_expression(expression, ctx)
+        path = self._EXPRESSION_PATH.fullmatch(expression)
+        if path:
+            if path[1] not in self._EXPRESSION_ROOTS and path[1] not in (ctx.get('activities') or {}):
+                raise ValueError(f'Unknown expression root {path[1]!r}: use input, last, vars, context, '
+                                 'properties, activities, tasks or an executed activity name')
             return self.runtime.resolve('${' + expression + '}', ctx)
-        return self.runtime.resolve(expression, ctx)
+        raise ValueError('Not an expression: use ${...}, a comparison, a function call or a path such as vars.name')
+
+    _EXPRESSION_PATH = re.compile(r'([A-Za-z_][\w-]*)(?:\.[^.\s\[\]]+|\[-?\d+\])*')
+    _EXPRESSION_ROOTS = frozenset({'input', 'last', 'vars', 'context', 'properties', 'activities', 'tasks',
+                                   'attributes', 'connections'})
+
+    @staticmethod
+    def _check_declared_variables(state, context, updated):
+        """A debug edit of a declared Task Variable obeys its type and schema, like Assign."""
+        task = context.get('_process')
+        names = declared_task_variables(task) - shadowed_task_variables(context)
+        current = context.get('vars') or {}
+        declarations = {item.name: item for item in getattr(task, 'task_variables', ())}
+        schemas = None
+        for name in sorted(names):
+            if name not in updated:
+                raise ValueError(f'Task variable "{name}" is declared on the task and cannot be removed')
+            if name in current and updated[name] == current[name]:
+                continue
+            declaration = declarations[name]
+            if not matches_task_variable_type(updated[name], declaration.data_type):
+                actual = JSON_TYPES.get(type(updated[name]), type(updated[name]).__name__)
+                raise ValueError(f'Task variable "{name}" expects {declaration.data_type} but received {actual}')
+            if declaration.schema_id:
+                if schemas is None:
+                    schemas = {item.id: item for item in state['project'].schemas}
+                validate_variable_binding(name, updated[name], (declaration.schema_id, declaration.schema_root), schemas)
 
     @staticmethod
     def _configure_breakpoint_rules(state, rules):
@@ -308,6 +341,44 @@ class DebugManager:
         state['breakpointRules'] = updated
         state['breakpointHits'] = {key: count for key, count in counters.items()
                                    if key in updated and updated[key] == previous.get(key)}
+        DebugManager._warn_unreachable_breakpoints(state, updated)
+
+    @staticmethod
+    def _warn_unreachable_breakpoints(state, rules):
+        """Say once why a breakpoint can never pause, instead of silently ignoring it."""
+        warned = state.setdefault('_breakpointWarnings', set())
+        tasks = {task.id: task for task in state['project'].tasks}
+        for task_id, activity_id, phase in rules:
+            task = tasks.get(task_id)
+            activity = next((item for item in task.activities if item.id == activity_id), None) if task else None
+            reason = None
+            if activity is None:
+                reason = ('it is not in the task this session started with; '
+                          'restart the debugger after adding or renaming activities')
+            else:
+                groups = {group.id: group for group in getattr(task, 'groups', ())}
+                for group in groups.values():
+                    if group.type not in ROUTED_GROUPS:
+                        continue
+                    members = set(group.member_activity_ids)
+                    children = [group.id]
+                    while children:
+                        parent = children.pop()
+                        for child in groups.values():
+                            if child.parent_group_id == parent:
+                                members.update(child.member_activity_ids)
+                                children.append(child.id)
+                    if activity_id in members:
+                        reason = (f'it is inside the {group.name or group.type} group, whose branches run as one '
+                                  'step in Debug; put the breakpoint on the activity after the group')
+                        break
+            key = (task_id, activity_id, phase, reason)
+            if reason and key not in warned:
+                warned.add(key)
+                name = activity.name if activity is not None else activity_id
+                state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', 'sessionId': state['id'],
+                                      'taskId': task_id, 'activityId': activity_id,
+                                      'message': f'Breakpoint on {name} will not pause: {reason}'})
 
     @staticmethod
     def _log_location(state, frame, activity=None):
@@ -408,6 +479,7 @@ class DebugManager:
         task = next(item for item in state['project'].tasks if item.id == frame['taskId'])
         activity = next(item for item in task.activities if item.id == frame['activityId'])
         self.runtime.track_delivery(state['deliveryScope'], output, managed=self.runtime.as_bool(activity.config.get('confirmOnSuccess')))
+        state.pop('lastJobStatus', None)  # Reported for the event job that runs now.
         try:
             return await self._dispatch_event(state, frame, task, activity, output)
         except Exception as exc:
@@ -608,6 +680,7 @@ class DebugManager:
             if options.get('breakpoint_rules') is not None: self._configure_breakpoint_rules(state, options['breakpoint_rules'])
             if options.get('watches') is not None: state['watches'] = list(dict.fromkeys(item for item in options['watches'] if str(item).strip()))
             if options.get('pause_on_error') is not None: state['pauseOnError'] = bool(options['pause_on_error'])
+            if options.get('pause_on_unhandled') is not None: state['pauseOnUnhandled'] = bool(options['pause_on_unhandled'])
             return self.view(state)
         if action == 'evaluate':
             frame = state.get('frames', [])[-1] if state.get('frames') else None
@@ -635,22 +708,19 @@ class DebugManager:
             path = str(options.get('path') or '').strip()
             root, _, child = path.partition('.')
             if not frame or root not in ('input', 'last', 'vars'): raise ValueError('Editable paths are input, last, vars, or their dotted child paths')
-            if root == 'vars':
-                context = frame['context']
-                names = declared_task_variables(context.get('_process')) - shadowed_task_variables(context)
-                if names and (not child or child.split('.', 1)[0].split('[', 1)[0] in names):
-                    raise ValueError('Use Assign to update a declared Task Variable')
             value = deepcopy(options.get('value'))
             if not child and path != root:
                 raise ValueError(f'Invalid path {path!r}')
             if not child:
                 if root == 'vars' and not isinstance(value, dict): raise ValueError('vars must be a JSON object')
-                frame['context'][root] = value
+                updated = value
             else:
-                target = deepcopy(frame['context'].get(root, {}))
-                if not isinstance(target, dict): raise ValueError(f'{root} is not an object; replace the entire {root} value instead')
-                self._set_path(target, child, value, path)
-                frame['context'][root] = target
+                updated = deepcopy(frame['context'].get(root, {}))
+                if not isinstance(updated, dict): raise ValueError(f'{root} is not an object; replace the entire {root} value instead')
+                self._set_path(updated, child, value, path)
+            if root == 'vars':
+                self._check_declared_variables(state, frame['context'], updated)
+            frame['context'][root] = updated
             state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'debug', 'message': f'Debug value changed: {path}', 'sessionId': session_id})
             return self.view(state)
         if state.get('stopRequested') or state['status'] in ('completed', 'failed', 'stopped'):
@@ -681,7 +751,8 @@ class DebugManager:
             raise ValueError('The debugger is already executing. Pause it before stepping.')
         if state.get('pauseReason') == 'entry' and state.get('frames'):
             frame = state['frames'][-1]
-            check_entry = check_entry or (frame['taskId'], frame['activityId'], 'before') in state.get('breakpointRules', {})
+            check_entry = (check_entry or (frame['taskId'], frame['activityId'], 'before') in state.get('breakpointRules', {})
+                           or frame['activityId'] in state.get('breakpoints', ()))
         state['_driver'] = asyncio.current_task()
         state['status'] = 'running'
         trace = state['trace']
@@ -698,6 +769,9 @@ class DebugManager:
         state['_autoContinue'] = not (enter or over)
         state['_ignoreBreakpoints'] = action == 'continue_without_breakpoints'
         try:
+            unhandled = state.pop('pendingUnhandled', None)
+            if unhandled is not None:
+                raise unhandled
             inspect_current = check_entry
             while state['status'] == 'running' and not state.get('stopRequested'):
                 if state.pop('pauseRequested', False):
@@ -748,6 +822,7 @@ class DebugManager:
             current = self.current_activity(state)
             state['logs'].append({'time': log_timestamp(), 'level': 'ERROR', 'message': WorkflowRuntime.error_text(exc), 'activityId': current.id if current else None})
             state['status'] = 'failed'
+            state['pauseReason'] = None
             from .debug_http import finish_request
             finish_request(state,'HTTP debug execution failed')
         finally:
@@ -757,6 +832,10 @@ class DebugManager:
             if state['status'] != 'running':
                 state.pop('pauseRequested', None)
             trace.suspend()
+            if action == 'run_to' and state['status'] in ('completed', 'failed'):
+                state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', 'sessionId': state['id'],
+                                      'activityId': options.get('activity_id'),
+                                      'message': 'Run to Selected ended without reaching the selected activity'})
             if state['status'] in ('completed', 'failed'):
                 await self.runtime.release_delivery_scope(state['deliveryScope'])
                 trace.finish_job(state['status'])
@@ -779,6 +858,19 @@ class DebugManager:
                     frame.pop('parallelStack', None)
             if state.get('listenerMode') and state['status'] == 'completed':
                 self.rearm_listener(state)
+            elif (state.get('listenerMode') and state['status'] == 'failed' and not state.get('oneShotEvent')
+                  and not state.get('stopRequested')):
+                # Like Run, one failed event job does not stop the listener:
+                # keep the failure for inspection and wait for the next event.
+                state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'listener',
+                                      'message': 'Event job failed; the listener is waiting for the next event',
+                                      'taskId': state.get('listenerTaskId'), 'sessionId': state['id']})
+                state['lastJobStatus'] = 'failed'
+                for frame in state['frames']:
+                    transport = frame['context'].get('transport')
+                    if transport is not None:
+                        transport['eventFailed'] = True  # a held delivery is rejected, not acknowledged
+                self.rearm_listener(state, complete_request=False)
             if state['status'] in ('failed', 'completed'):
                 state.pop('applicationVariables', None)
         return self.view(state)
@@ -950,6 +1042,8 @@ class DebugManager:
                     if enter_subtask:
                         state.update(status='paused', pauseReason='step-in')
                     return
+                if target is not None:
+                    self._warn_call_runs_as_one_step(state, activity, target, config, location)
             ctx['context']['activityId'] = activity.id
             if mocked:
                 ctx['last'] = state.pop('_mockOutput')
@@ -977,6 +1071,27 @@ class DebugManager:
                 state['logs'][-1]['message'] += f' ({breakdown})'
         self.runtime.record_activity_output(activity, ctx['last'], ctx, activity_input)
         await self._after_success(state, frame, task, activity)
+
+    def _warn_call_runs_as_one_step(self, state, activity, target, config, location):
+        """A breakpoint in a Sub Task that this call runs as one step cannot pause; say why once."""
+        target_ids = {item.id for item in target.activities}
+        if not (any(key[0] == target.id for key in state.get('breakpointRules', {}))
+                or target_ids & set(state.get('breakpoints', ()))):
+            return
+        warned = state.setdefault('_breakpointWarnings', set())
+        key = ('call', activity.id, target.id)
+        if key in warned:
+            return
+        warned.add(key)
+        if target.library_origin:
+            reason = 'it is a library task'
+        elif self.runtime.as_bool(config.get('spawn')):
+            reason = 'the call is set to spawn'
+        else:
+            reason = 'the call has retry, a circuit breaker, an error policy, payload logging or a declared output variable'
+        state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug', **location,
+                              'message': f'{activity.name} runs {target.name} as one step because {reason}; '
+                                         f'breakpoints inside {target.name} will not pause for this call'})
 
     def _steppable_call(self, activity, ctx) -> bool:
         """Step into a Call Task only when Run would call it exactly once.
@@ -1028,6 +1143,17 @@ class DebugManager:
             fork_fault = None
             boundary = False
             if len(state['frames']) == 1:
+                if state.get('pauseOnError') and state.get('pauseOnUnhandled') and not state.get('_ignoreBreakpoints'):
+                    # Like a Studio debugger's uncaught-exception stop: suspend on
+                    # the failing activity so its variables can be inspected; the
+                    # next Continue or Step fails the job exactly as Run would.
+                    state['pendingUnhandled'] = error
+                    state.update(status='paused', pauseReason='unhandled-exception')
+                    state['logs'].append({'time': log_timestamp(), 'level': 'WARN', 'kind': 'debug',
+                                          'message': f'Paused on unhandled error in {activity.name}; '
+                                                     'Continue or Step to fail the job',
+                                          **self._log_location(state, frame, activity)})
+                    return
                 raise error
             failed = state['frames'].pop()
             self._fail_frame_threads(trace, failed)
@@ -1165,7 +1291,7 @@ class DebugManager:
         completed['context']['tasks'].setdefault(task.id, {'activities': {}})['output'] = output
         project = state['project']
         if not state['frames']:
-            state.update(output=output, status='completed')
+            state.update(output=output, status='completed', pauseReason=None)
             tracked = self._record_tracked_fields(state, task, completed['context'])
             state['logs'].append({'time': log_timestamp(), 'level': 'INFO', 'kind': 'lifecycle', 'message': f'Debug job completed: {project.name} / {task.name}', **self._log_location(state, completed), **tracked})
             return
@@ -1302,4 +1428,4 @@ class DebugManager:
                 'activeThreadId': frame.get('threadId') if frame and state['status'] in ('paused', 'running') else None,
                 'entryTaskId': state['entryTaskId'], 'listenerMode': state['listenerMode'], 'breakOnNextEvent': state.get('breakOnNextEvent', False),
                 'pauseRequested': state.get('pauseRequested', False),
-                'lastActivityTest': state.get('lastActivityTest'), 'testHistory': state.get('testHistory', []), 'sessionId': state['id'], 'status': state['status'], 'pauseReason': state.get('pauseReason'), 'currentActivityId': current.id if current else None, 'currentActivityIds': list(dict.fromkeys(active_ids)), 'currentTaskId': state['frames'][-1]['taskId'] if state['frames'] else None, 'currentGroupIds': [item['id'] for item in group_stack], 'groupIterations': {item['id']: item.get('iteration', 0) for item in group_stack}, 'callStack': [{'taskId': frame['taskId'], 'activityId': frame['activityId'], 'groupIds': [item['id'] for item in frame['context'].get('groupStack', [])]} for frame in state['frames']], 'logs': state['logs'], 'logEntriesDropped':state.get('logEntriesDropped',0), 'output': state.get('output', {}), 'activityOutputs': execution_state.get('activities', {}), 'taskOutputs': execution_state.get('tasks', {}), 'endpoints': state.get('endpoints', []), 'breakpoints': sorted(state.get('breakpoints', set())), 'breakpointConditions': state.get('breakpointConditions', {}), 'pauseOnError': state.get('pauseOnError', True), 'watches': state.get('watches', []), 'watchValues': watch_values, 'variables': {'input': ctx.get('input', {}), 'last': ctx.get('last', {}), 'vars': ctx.get('vars', {}), 'context': ctx.get('context', {})}, 'lastException': state.get('lastException'), 'lastEvaluation': state.get('lastEvaluation')}
+                'lastActivityTest': state.get('lastActivityTest'), 'testHistory': state.get('testHistory', []), 'sessionId': state['id'], 'status': state['status'], 'pauseReason': state.get('pauseReason'), 'lastJobStatus': state.get('lastJobStatus'), 'currentActivityId': current.id if current else None, 'currentActivityIds': list(dict.fromkeys(active_ids)), 'currentTaskId': state['frames'][-1]['taskId'] if state['frames'] else None, 'currentGroupIds': [item['id'] for item in group_stack], 'groupIterations': {item['id']: item.get('iteration', 0) for item in group_stack}, 'callStack': [{'taskId': frame['taskId'], 'activityId': frame['activityId'], 'groupIds': [item['id'] for item in frame['context'].get('groupStack', [])]} for frame in state['frames']], 'logs': state['logs'], 'logEntriesDropped':state.get('logEntriesDropped',0), 'output': state.get('output', {}), 'activityOutputs': execution_state.get('activities', {}), 'taskOutputs': execution_state.get('tasks', {}), 'endpoints': state.get('endpoints', []), 'breakpoints': sorted(state.get('breakpoints', set())), 'breakpointConditions': state.get('breakpointConditions', {}), 'pauseOnError': state.get('pauseOnError', True), 'watches': state.get('watches', []), 'watchValues': watch_values, 'variables': {'input': ctx.get('input', {}), 'last': ctx.get('last', {}), 'vars': ctx.get('vars', {}), 'context': ctx.get('context', {})}, 'lastException': state.get('lastException'), 'lastEvaluation': state.get('lastEvaluation')}

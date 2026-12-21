@@ -34,8 +34,9 @@ class HTTPDebugBridge:
             await self.debugger.stop(state['id'])
             raise
         except Exception:
+            # The debugger records the failed job and re-arms the listener, as
+            # Run keeps serving after one failed request.
             pending.cancel()
-            state['status']='failed'
             raise
         finally:
             state.pop('httpPending',None)

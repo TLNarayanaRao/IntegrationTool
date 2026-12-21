@@ -1,4 +1,5 @@
 import { savedArchiveFormat, archiveName } from "./archiveFormats";
+import { deleteGroup, groupsWithinSelection, pasteGroups, pruneGroupMembers } from "./groupEditing";
 import { securityActivityDefaults, securityActivityIssues } from "./securityActivities";
 import ExecutionDock from "./ExecutionDock";
 import "./execution-history.css";
@@ -774,6 +775,8 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       },
       { type: "avro", operation: "parse", label: "Parse Avro", asset: "data-parse.svg" },
       { type: "avro", operation: "render", label: "Render Avro", asset: "data-render.svg" },
+      { type: "basic", operation: "yaml_parse", label: "Parse YAML", asset: "data-parse.svg" },
+      { type: "basic", operation: "yaml_render", label: "Render YAML", asset: "data-render.svg" },
       { type: "flat", operation: "parse", label: "Parse Data", asset: "data-parse.svg" },
       {
         type: "flat",
@@ -840,6 +843,20 @@ const packs: { name: string; icon: any; items: Def[] }[] = [
       { type: "basic", operation: "claim_check_delete", label: "Claim Check Delete", asset: "pattern-claim-check.svg" },
       { type: "basic", operation: "resequence", label: "Resequence Messages", asset: "pattern-resequence.svg" },
       { type: "basic", operation: "schedule_window", label: "Check Schedule Window", asset: "pattern-schedule-window.svg" },
+      { type: "basic", operation: "signal_wait", label: "Wait for Signal", asset: "general-sleep.svg" },
+      { type: "basic", operation: "signal_notify", label: "Notify Signal", asset: "general-confirm.svg" },
+    ],
+  },
+  {
+    name: "Healthcare and IoT",
+    icon: Cable,
+    items: [
+      { type: "basic", operation: "hl7_parse", label: "Parse HL7 Message", asset: "data-parse.svg" },
+      { type: "basic", operation: "hl7_render", label: "Render HL7 Message", asset: "data-render.svg" },
+      { type: "basic", operation: "hl7_ack", label: "Create HL7 Acknowledgement", asset: "general-confirm.svg" },
+      { type: "basic", operation: "mllp_send", label: "MLLP Send", asset: "http-request.svg" },
+      { type: "basic", operation: "mqtt_publish", label: "MQTT Publish", asset: "amqp-send.svg" },
+      { type: "basic", operation: "mqtt_receive", label: "MQTT Receive", asset: "amqp-receive.svg" },
     ],
   },
   {
@@ -1669,7 +1686,7 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
   task.activities.filter((item) => !reachable.has(item.id)).forEach((item) => add("warning", "Flow", `${item.name} is not on an executable path.`, "Connect it to an upstream activity or remove it.", item.id));
   const groups = task.groups || [], groupIds = new Set(groups.map((group) => group.id)), memberships = new Map<string, string>();
   groups.forEach((group) => {
-    if (!group.member_activity_ids.length) add("error", "Group", `${group.name} is empty.`, "Add one or more connected activities to the group.");
+    if (!group.member_activity_ids.length && !groups.some((child) => child.parent_group_id === group.id)) add("error", "Group", `${group.name} is empty.`, "Add one or more connected activities or child groups to the group.");
     if (group.parent_group_id && !groupIds.has(group.parent_group_id)) add("error", "Group", `${group.name} has a missing parent group.`, "Choose an existing parent group or make it top-level.");
     group.member_activity_ids.forEach((activityId) => {
       if (!ids.has(activityId)) add("error", "Group", `${group.name} references a missing activity.`, "Remove the stale member reference.");
@@ -1679,9 +1696,8 @@ const validateTaskDefinition = (project: Project, task: Task, environment = proj
     if (["if", "while"].includes(group.type) && !String(group.config.condition || "").trim()) add("error", "Group", `${group.name} requires a condition.`, "Configure a boolean condition expression.");
     if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !String(group.config.source ?? group.config.collection ?? "").trim() && !Array.isArray(group.config.source ?? group.config.collection) && !(group.type === "for_each" && group.config.start !== undefined && group.config.end !== undefined)) add("error", "Group", `${group.name} requires an iteration source.`, "Map a collection expression or configure a For Each counter range.");
     if (["for_each", "iterate", "parallel_for_each"].includes(group.type) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(group.config.currentElementName || group.config.itemVariable || "currentElement"))) add("error", "Group", `${group.name} has an invalid current element name.`, "Use a variable name beginning with a letter or underscore.");
-    if (group.type === "repeat" && !String(group.config.condition || "").trim() && group.config.count === undefined) add("error", "Group", `${group.name} requires a stop condition.`, "Configure the Repeat Until True condition.");
+    if (group.type === "repeat" && !String(group.config.condition || "").trim() && group.config.count === undefined && group.config.iterations === undefined) add("error", "Group", `${group.name} requires a stop condition.`, "Configure the Repeat Until True condition.");
     if (group.type === "repeat_on_error" && !group.config.resetOnRetry && !String(group.config.stopCondition || "").trim()) add("error", "Group", `${group.name} requires an error stop condition.`, "Map a boolean stop condition or enable isolated retries.");
-    if (group.type === "repeat_on_error" && (group.config.retryCount === undefined || group.config.retryIntervalSeconds === undefined)) add("error", "Group", `${group.name} requires retry policy expressions.`, "Map retry count and interval from environment properties or constants.");
     if (group.type === "transaction_jdbc") {
       const resourceId = configuredConnectionId(group.config.resourceId);
       if (!group.config.resourceId || resourceId && !project.resources.some((resource) => resource.id === resourceId && resource.type === "jdbc")) add("error", "Group", `${group.name} requires one JDBC connection.`, "Select the JDBC resource used by every JDBC activity in this transaction.");
@@ -2088,7 +2104,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     bwDataFormatPackage = useRef(DEFAULT_PACKAGE),
     schemaImportMode = useRef<"auto" | "sample" | "schema">("auto"),
     drag = useRef<any>(null),
-    activityClipboard = useRef<{ activities: Node[]; transitions: Edge[] } | null>(null),
+    activityClipboard = useRef<{ activities: Node[]; transitions: Edge[]; groups?: GroupDefinition[] } | null>(null),
     explorerClipboard = useRef<{ type: string; value: any } | null>(null),
     projectSaveLocation = useRef<ProjectSaveLocation | null>(entry?.location ?? null);
   const [dragPreview, setDragPreview] = useState<{ projectId: string; taskId: string; positions: Record<string, Node['position']> } | null>(null);
@@ -2982,6 +2998,16 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
       claim_check_delete: { claimStore: "" },
       resequence: { namespace: "default", action: "submit", firstSequence: 1, maxBuffered: 1000, gapTimeoutSeconds: 300 },
       schedule_window: { timezone: "UTC", windows: "Mon-Fri 08:00-18:00", holidays: "", outsideAction: "route" },
+      signal_wait: { timeoutSeconds: 60 },
+      signal_notify: { retainSeconds: 300, broadcast: false },
+      hl7_parse: { hl7DecodeValues: true },
+      hl7_render: { hl7Terminator: "CR", hl7EscapeValues: true },
+      hl7_ack: { ackCode: "AA" },
+      mllp_send: { host: "", port: 2575, tls: false, tlsVerify: true, timeoutSeconds: 30, waitForAck: true },
+      mqtt_publish: { host: "", port: 1883, tls: false, tlsVerify: true, topic: "", qos: 1, retain: false, timeoutSeconds: 30 },
+      mqtt_receive: { host: "", port: 1883, tls: false, tlsVerify: true, topicFilter: "", qos: 1, maxMessages: 1, waitSeconds: 10, parseJson: true, encoding: "utf-8", cleanSession: true },
+      yaml_parse: { yamlMultiDocument: false },
+      yaml_render: { yamlIndent: 2, yamlSortKeys: false, yamlExplicitStart: false, yamlMultiDocument: false },
       render_template: { template: "", escapeMode: "none", outputFormat: "text", missingValues: "fail" },
       json_patch: { patchMode: "apply" },
       query_records: { filter: "", matchMode: "all", sortBy: "", limit: 0 },
@@ -3167,7 +3193,8 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     }
     if (!confirm(targets.length === 1 ? `Delete activity “${targets[0].name}” and its connected transitions?` : `Delete ${targets.length} selected activities and their connected transitions?`)) return;
     const targetIds = new Set(targets.map((item) => item.id));
-    mutateTask((current) => ({ ...current, activities: current.activities.filter((activity) => !targetIds.has(activity.id)), transitions: current.transitions.filter((transition) => !targetIds.has(transition.source) && !targetIds.has(transition.target)) }));
+    mutateTask((current) => ({ ...current, activities: current.activities.filter((activity) => !targetIds.has(activity.id)), transitions: current.transitions.filter((transition) => !targetIds.has(transition.source) && !targetIds.has(transition.target)),
+      ...(current.groups ? { groups: pruneGroupMembers(current.groups, targetIds) } : {}) }));
     const remaining = nodes.filter((activity) => !targetIds.has(activity.id));
     setSelected(remaining[0]?.id || ""); setSelectedIds(remaining[0] ? [remaining[0].id] : []); setSelectedEdge(null); setSelectedResource(null);
   };
@@ -3198,8 +3225,9 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     const activities = nodes.filter((item) => selectedIds.includes(item.id));
     if (!activities.length) { setLogs([{ level: "WARN", message: "Select one or more activities to copy." }]); return; }
     const ids = new Set(activities.map((item) => item.id));
-    activityClipboard.current = { activities: structuredClone(activities), transitions: structuredClone(edges.filter((item) => ids.has(item.source) && ids.has(item.target))) };
-    setLogs([{ level: "INFO", message: `Copied ${activities.length} activit${activities.length === 1 ? "y" : "ies"}.` }]);
+    const groups = groupsWithinSelection(task.groups || [], ids);
+    activityClipboard.current = { activities: structuredClone(activities), transitions: structuredClone(edges.filter((item) => ids.has(item.source) && ids.has(item.target))), groups: structuredClone(groups) };
+    setLogs([{ level: "INFO", message: `Copied ${activities.length} activit${activities.length === 1 ? "y" : "ies"}${groups.length ? ` and ${groups.length} group${groups.length === 1 ? "" : "s"}` : ""}.` }]);
   };
   const pasteSelection = () => {
     const clipboard = activityClipboard.current;
@@ -3209,9 +3237,11 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     clipboard.activities.forEach((item) => { idMap[item.id] = uniqueActivityName(activityReferenceName(`${item.name}-Copy`), usedActivityNames); });
     const pasted = clipboard.activities.map((item) => ({ ...structuredClone(item), id: idMap[item.id], name: idMap[item.id], config: rewriteActivityReference(item.config, item.id, idMap[item.id]), position: { x: item.position.x + 34, y: item.position.y + 34 } }));
     const pastedEdges = clipboard.transitions.map((item, index) => ({ ...structuredClone(item), id: `edge-${now}-${index}`, bw_xpath: rewriteBwEdgeVariables(item, idMap), source: idMap[item.source], target: idMap[item.target] }));
-    mutateTask((current) => ({ ...current, activities: [...current.activities, ...pasted], transitions: [...current.transitions, ...pastedEdges] }));
+    const pastedGroups = pasteGroups(clipboard.groups || [], idMap, (_group, index) => `group-${now}-${index}`);
+    mutateTask((current) => ({ ...current, activities: [...current.activities, ...pasted], transitions: [...current.transitions, ...pastedEdges],
+      ...(pastedGroups.length ? { groups: [...(current.groups || []), ...pastedGroups] } : {}) }));
     setSelected(pasted[0].id); setSelectedIds(pasted.map((item) => item.id)); setSelectedEdge(null); setSelectedResource(null);
-    setLogs([{ level: "INFO", message: `Pasted ${pasted.length} activit${pasted.length === 1 ? "y" : "ies"} with internal transitions.` }]);
+    setLogs([{ level: "INFO", message: `Pasted ${pasted.length} activit${pasted.length === 1 ? "y" : "ies"} with internal transitions${pastedGroups.length ? ` and ${pastedGroups.length} group${pastedGroups.length === 1 ? "" : "s"}` : ""}.` }]);
   };
   const cutSelection = () => { copySelection(); deleteSelectedActivity(); };
   const showValidation = (issues: ValidationIssue[], target?: Task) => {
@@ -3683,7 +3713,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
     breakpoint_rules: breakpointRules.filter(rule => project.tasks.some(item => item.id === rule.task_id && item.activities.some(node => node.id === rule.activity_id))),
     test_mode: launch?.debugTestMode ?? (testMode || !!launch), pause_at_entry: launch?.pauseAtEntry ?? !!launch,
     retain_history_input: launch?.retainHistoryInput ?? false, capture_trace: launch?.capture ?? true,
-    watches: debugWatches, pause_on_error: pauseOnDebugError,
+    watches: debugWatches, pause_on_error: pauseOnDebugError, pause_on_unhandled: pauseOnDebugError,
   });
   const focusBatchTask = (id: string) => {
     selectedBatchTask.current = id; setBatchTaskId(id);
@@ -5856,8 +5886,7 @@ function App({ workspace, entry, appearance }: { workspace: WorkspaceActions; en
           setNewGroup(null);
         }}
         onDelete={(id: string) => {
-          mutateTask(current => ({ ...current, groups: (current.groups || []).filter(item => item.id !== id)
-            .map(item => item.parent_group_id === id ? { ...item, parent_group_id: null } : item) }));
+          mutateTask(current => ({ ...current, groups: deleteGroup(current.groups || [], id) }));
           setGroupEditor(null);
         }}/>}
       {sampleGalleryOpen && <SampleGallery
@@ -5991,10 +6020,11 @@ function GroupExpressionTarget({ label, value, onChange, placeholder, help, kind
 }
 
 function groupConfigDefaults(type: GroupDefinition["type"]) {
-  if (type === "repeat_on_error") return { retryCount: 3, retryIntervalSeconds: 60, stopCondition: "false", indexVariable: "index" };
-  if (type === "parallel_for_each") return { maxConcurrency: 4, batchSize: 1, maxIterations: 10000, indexVariable: "index", currentElementName: "currentElement" };
+  const maxIterations = "${properties.advanced.groupMaxIterations}";
+  if (type === "repeat_on_error") return { retryCount: "${properties.advanced.retryCount}", retryIntervalSeconds: "${properties.advanced.retryIntervalSeconds}", stopCondition: "false", indexVariable: "index" };
+  if (type === "parallel_for_each") return { maxConcurrency: 4, batchSize: 1, maxIterations, indexVariable: "index", currentElementName: "currentElement" };
   if (type === "scatter_gather" || type === "async") return { maxConcurrency: 4 };
-  if (["while", "repeat", "iterate", "for_each"].includes(type)) return { maxIterations: 10000, indexVariable: "index", ...(["iterate", "for_each"].includes(type) ? { currentElementName: "currentElement", itemVariable: "currentElement", ...(type === "for_each" ? { iterationMode: "collection" } : {}) } : {}) };
+  if (["while", "repeat", "iterate", "for_each"].includes(type)) return { maxIterations, indexVariable: "index", ...(["iterate", "for_each"].includes(type) ? { currentElementName: "currentElement", itemVariable: "currentElement", ...(type === "for_each" ? { iterationMode: "collection" } : {}) } : {}) };
   return {};
 }
 
@@ -6064,7 +6094,7 @@ function GroupEditor({ group, isNew, groups, resources, activities, task, tasks,
     return (showUnavailable || !unavailable || draft.member_activity_ids.includes(item.id)) &&
       `${item.name} ${item.type}`.toLowerCase().includes(memberQuery.trim().toLowerCase());
   });
-  const optionalNumbers = ["batchSize", "maxConcurrency", "routeTimeoutSeconds", "maxIterations", "increment"];
+  const optionalNumbers = ["batchSize", "maxConcurrency", "routeTimeoutSeconds", "maxIterations", "increment", "retryCount", "retryIntervalSeconds"];
   const selectedConnection = draft.config.resourceId;
   const configuredConnections = [...new Set(activities.filter((item: Node) => memberIds.has(item.id) && item.type === "jdbc").map((item: Node) => item.config.resourceId).filter(Boolean))];
   const inferredConnection = configuredConnections.length === 1 ? configuredConnections[0] : undefined;

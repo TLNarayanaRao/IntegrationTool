@@ -805,8 +805,11 @@ asyncio.run(main())
         self.assertEqual(start['taskVariables'][0]['value'], 5)
 
         async def check():
-            with self.assertRaisesRegex(ValueError, 'Use Assign'):
-                await manager.action(start['sessionId'], 'set_value', {'path': 'vars.count', 'value': 8})
+            # Declared Task Variables can be edited while paused, but only with a value of their type.
+            with self.assertRaisesRegex(ValueError, 'count'):
+                await manager.action(start['sessionId'], 'set_value', {'path': 'vars.count', 'value': 'eight'})
+            edited = await manager.action(start['sessionId'], 'set_value', {'path': 'vars.count', 'value': 8})
+            self.assertEqual(edited['variables']['vars']['count'], 8)
             stopped = await manager.stop(start['sessionId'])
             self.assertFalse(stopped['taskVariables'])
             self.assertFalse(stopped['variables']['vars'])

@@ -175,7 +175,10 @@ class DeliveryTests(unittest.TestCase):
 
                 with patch.object(runtime, 'messaging', side_effect=broker):
                     view = await debug.trigger_event(session, event)
-                    self.assertEqual(view['status'], 'failed' if i == 0 else 'listening')
+                    # A failed event job is reported, and the listener keeps
+                    # waiting for the next event like a deployed listener.
+                    self.assertEqual(view['status'], 'listening')
+                    self.assertEqual(view['lastJobStatus'], 'failed' if i == 0 else None)
                     self.assertEqual(sent, expected)
                 await debug.stop(session)
 

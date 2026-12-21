@@ -190,7 +190,9 @@ class HTTPExtendedLiveTests(unittest.IsolatedAsyncioTestCase):
             with blocked:
                 server['port'] = port
                 failed_ready = asyncio.Event()
-                with self.assertRaises(OSError):
+                from app.http_transport import HTTPFault
+                # A taken port is reported as a configuration fault that names it.
+                with self.assertRaisesRegex(HTTPFault, f'Port {port}'):
                     await asyncio.wait_for(serve(routes, echo, failed_ready), 5)
                 self.assertFalse(failed_ready.is_set())
                 with socket.socket() as candidate:

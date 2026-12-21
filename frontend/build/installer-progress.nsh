@@ -192,6 +192,27 @@
           ${EndIf}
         !endif
       ${EndIf}
+      ; Every user's runtime loads driver code from ProgramData. Create the
+      ; folders owned by Administrators with read-only access for Users so one
+      ; user cannot place code that runs in another user's session.
+      ReadEnvStr $R7 PROGRAMDATA
+      CreateDirectory "$R7\MINA Studio\drivers\jdbc"
+      CreateDirectory "$R7\MINA Studio\drivers\jms"
+      CreateDirectory "$R7\MINA Studio\drivers\sap"
+      nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$R7\MINA Studio" /setowner *S-1-5-32-544 /T /C /Q'
+      Pop $R6
+      nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$R7\MINA Studio" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /Q'
+      Pop $R6
+      ${If} $R6 != 0
+        !insertmacro MinaSetupError "Setup could not restrict the shared driver folder $R7\MINA Studio."
+      ${EndIf}
+      nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$R7\MINA Studio\*" /reset /T /C /Q'
+      Pop $R6
+      ; Machine-wide listener locks (for example one owner per SAP program ID):
+      ; every user may create and lock files here; nothing here is loaded as code.
+      CreateDirectory "$R7\MINA Studio\locks"
+      nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$R7\MINA Studio\locks" /grant *S-1-5-32-545:(OI)(CI)M /Q'
+      Pop $R6
     !endif
     !insertmacro MinaCompleteStep 6105 "Installation complete."
   !macroend

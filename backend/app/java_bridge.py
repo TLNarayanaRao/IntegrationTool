@@ -5,6 +5,7 @@ from .retry_policy import retry_boolean as flag
 import json
 import base64
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -275,6 +276,10 @@ class SapJcoListener:
         if self._reader.is_alive(): self._reader.join(timeout=1)
         if self._stderr_reader.is_alive(): self._stderr_reader.join(timeout=1)
         self.descriptor.unlink(missing_ok=True)
+        lock = getattr(self, 'machine_lock', None)
+        if lock is not None:
+            self.machine_lock = None
+            lock.release()
 
 
 class SapJcoWorker:
@@ -412,7 +417,7 @@ def _java_command(config: dict[str, Any], classpath: str, descriptor: str, famil
     maximum = max(initial, min(8192, int(config.get("jvmMaximumHeapMb") or 512)))
     native_options: list[str] = []
     if family == "sap":
-        native_directories = [str(path) for path in driver_directories(config, "sap") if path.exists()]
+        native_directories = [str(path) for path in driver_directories_checked(config, "sap") if path.exists()]
         if native_directories:
             native_options.append(f"-Djava.library.path={os.pathsep.join(native_directories)}")
     return [
@@ -425,7 +430,7 @@ def _java_command(config: dict[str, Any], classpath: str, descriptor: str, famil
 def _java_environment(config: dict[str, Any], family: str) -> dict[str, str]:
     environment = os.environ.copy()
     if family == 'sap':
-        directories = [str(path) for path in driver_directories(config, family) if path.is_dir()]
+        directories = [str(path) for path in driver_directories_checked(config, family) if path.is_dir()]
         # java.library.path locates JCo itself. The native linker must also
         # be able to find companion libraries, including SNC libraries.
         variable = 'PATH' if os.name == 'nt' else 'LD_LIBRARY_PATH'
@@ -467,13 +472,123 @@ def driver_directories(config: dict[str, Any], family: str) -> list[Path]:
     return unique
 
 
+def _shared_driver_roots() -> list[Path]:
+    """Machine-wide driver folders that every user's runtime loads code from."""
+    if os.environ.get("MINA_DRIVER_HOME") or os.environ.get("FABRIC_DRIVER_HOME"):
+        return []  # An administrator chose the location; it is not a default shared root.
+    if os.name == "nt" and os.environ.get("PROGRAMDATA"):
+        base = Path(os.environ["PROGRAMDATA"])
+        return [(base / "MINA Studio").resolve(), (base / ("Integration" + " Fabric Studio")).resolve()]
+    if os.name != "nt":
+        return [Path("/opt/mina").resolve(), Path("/opt/integrationfabric").resolve()]
+    return []
+
+
+# Rights that let a principal add, replace or re-permission driver code.
+_WRITE_RIGHTS = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# SYSTEM, Administrators and TrustedInstaller.
+_TRUSTED_SIDS = {"S-1-5-18", "S-1-5-32-544",
+                 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
+
+
+def _windows_untrusted_writer(path: Path) -> str | None:
+    """Name why a non-administrator could change ``path``, or None when it is safe."""
+    import ctypes
+    from ctypes import wintypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    advapi32.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    status = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                            ctypes.byref(descriptor))
+    if status:
+        return f"its permissions could not be read (error {status})"
+
+    def sid_text(sid) -> str:
+        text = wintypes.LPWSTR()
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return "?"
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(text)
+
+    try:
+        owner_sid = sid_text(owner)
+        if owner_sid not in _TRUSTED_SIDS:
+            return f"it is owned by {owner_sid}, not an administrator"
+        if not dacl.value:
+            return "it has no access control list, so everyone can change it"
+        ace_count = ctypes.c_ushort.from_address(dacl.value + 4).value
+        advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        for index in range(ace_count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                return "its access control list could not be read"
+            ace_type = ctypes.c_ubyte.from_address(ace.value).value
+            ace_flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+            if ace_type != 0 or ace_flags & 0x08:  # Only allow-ACEs that apply to this object grant access.
+                continue
+            mask = ctypes.c_uint32.from_address(ace.value + 4).value
+            sid = sid_text(ctypes.c_void_p(ace.value + 8))
+            if mask & _WRITE_RIGHTS and sid not in _TRUSTED_SIDS:
+                return f"{sid} can change it"
+        return None
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _posix_untrusted_writer(path: Path) -> str | None:
+    info = path.stat()
+    if info.st_uid != 0:
+        return f"it is owned by uid {info.st_uid}, not root"
+    if info.st_mode & 0o022:
+        return "group or other users can write to it"
+    return None
+
+
+def _check_shared_driver_folder(directory: Path) -> None:
+    """Refuse driver code that a non-administrator could have placed in a machine-wide folder.
+
+    On a shared host every developer's runtime loads JARs (and for SAP, native
+    libraries) from these folders, so one user able to write there could run
+    code in every other user's session.
+    """
+    if os.environ.get("MINA_TRUST_SHARED_DRIVER_FOLDERS", "").strip().lower() in ("1", "true", "yes"):
+        return
+    root = next((item for item in _shared_driver_roots() if directory == item or item in directory.parents), None)
+    if root is None or not directory.exists():
+        return
+    chain = [root, *[parent for parent in reversed(directory.parents) if root in parent.parents], directory]
+    checked = list(dict.fromkeys([*chain, *sorted(directory.rglob("*"))]))
+    check = _windows_untrusted_writer if os.name == "nt" else _posix_untrusted_writer
+    for path in checked:
+        problem = check(path)
+        if problem:
+            raise JavaBridgeError(
+                f"Driver folder {path} is shared by every user of this machine, but {problem}. "
+                "An administrator must restrict it so only administrators can change it (run "
+                "scripts/secure-driver-folders.ps1 as administrator). On a single-user machine you can set "
+                "MINA_TRUST_SHARED_DRIVER_FOLDERS=1 instead.")
+
+
+def driver_directories_checked(config: dict[str, Any], family: str) -> list[Path]:
+    directories = driver_directories(config, family)
+    for directory in directories:
+        _check_shared_driver_folder(directory)
+    return directories
+
+
 def _classpath(config: dict[str, Any], family: str) -> tuple[str, list[Path]]:
     classes = _bridge_home() / "classes"
     if not classes.exists():
         raise JavaBridgeError(
             f"The Java bridge classes are missing at {classes}. Build scripts/build-java-bridge.ps1 on the build host and set MINA_JAVA_BRIDGE_HOME to the directory containing classes on the runtime."
         )
-    directories = driver_directories(config, family)
+    directories = driver_directories_checked(config, family)
     jars = sorted({jar.resolve() for directory in directories if directory.exists() for jar in directory.rglob("*.jar")})
     if not jars:
         searched = ", ".join(str(item) for item in directories)
@@ -558,9 +673,80 @@ def invoke(command: str, config: dict[str, Any], values: dict[str, Any] | None =
     return output
 
 
+class MachineListenerLock:
+    """A lock every user of the host sees, held for the life of one listener.
+
+    SAP spreads IDocs across every server registered with the same program ID
+    on a gateway. Two developers on one shared host must therefore not register
+    the same program ID, or each silently receives part of the other's data.
+    The Java bridge's own lock lives in the user's %TEMP% and only covers one
+    user, so the runtime also holds this machine-wide lock.
+    """
+
+    def __init__(self, handle, path: Path):
+        self._handle, self.path = handle, path
+
+    @staticmethod
+    def folder() -> Path | None:
+        if os.name == "nt":
+            base = os.environ.get("PROGRAMDATA")
+            # Created by the installer with change rights for Users; absent on development checkouts.
+            return Path(base) / "MINA Studio" / "locks" if base else None
+        return Path(tempfile.gettempdir()) / "mina-listener-locks"
+
+    @classmethod
+    def acquire(cls, name: str, description: str) -> "MachineListenerLock | None":
+        folder = cls.folder()
+        if folder is None:
+            return None
+        if os.name != "nt":
+            try:
+                folder.mkdir(mode=0o1777, exist_ok=True)
+            except OSError:
+                return None
+        elif not folder.is_dir():
+            return None
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name.lower())[:180]
+        path = folder / f"{safe}.lock"
+        try:
+            handle = open(path, "a+b")
+        except OSError:
+            return None  # No shared lock folder access: the per-user bridge lock still applies.
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            raise JavaBridgeError(f"{description} is already registered by another MINA Studio on this machine "
+                                  "(possibly another user's session). Use a different program ID for each developer.") from None
+        return cls(handle, path)
+
+    def release(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            handle.close()
+
+
 def start_sap_listener(config: dict[str, Any], values: dict[str, Any]) -> SapJcoListener:
     classpath, _ = _classpath(config, "sap")
     process_env = _java_environment(config, 'sap')
+    program = str(values.get("jco.server.progid") or "")
+    gateway = f"{values.get('jco.server.gwhost') or ''}:{values.get('jco.server.gwserv') or ''}"
+    machine_lock = MachineListenerLock.acquire(f"sap-{gateway}-{program}", f"SAP program ID '{program}' on gateway {gateway}") if program else None
     descriptor = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".properties", delete=False)
     with descriptor:
         for key, value in {"command": "sap.listen", **values}.items():
@@ -571,11 +757,16 @@ def start_sap_listener(config: dict[str, Any], values: dict[str, Any]) -> SapJco
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=process_env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), bufsize=1,
         )
-    except FileNotFoundError as exc:
+    except BaseException as exc:
         Path(descriptor.name).unlink(missing_ok=True)
-        raise JavaBridgeError("Java runtime is unavailable for the SAP JCo listener") from exc
+        if machine_lock: machine_lock.release()
+        if isinstance(exc, FileNotFoundError):
+            raise JavaBridgeError("Java runtime is unavailable for the SAP JCo listener") from exc
+        raise
     maximum = int(values.get("jco.server.max_pending_events") or max(4, int(values.get("jco.server.connection_count") or 8) * 2))
-    return SapJcoListener(process, Path(descriptor.name), maximum)
+    listener = SapJcoListener(process, Path(descriptor.name), maximum)
+    listener.machine_lock = machine_lock
+    return listener
 
 
 def start_sap_worker(config: dict[str, Any], values: dict[str, Any]) -> SapJcoWorker:

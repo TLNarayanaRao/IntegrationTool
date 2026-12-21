@@ -480,6 +480,8 @@ class DebugRequest(RunRequest):
     breakpoint_rules: list[DebugBreakpointRule] = Field(default_factory=list, max_length=500)
     watches: list[str] = Field(default_factory=list)
     pause_on_error: bool = True
+    # Also stop on an error nothing catches before the job fails (Studio turns this on with Pause on error).
+    pause_on_unhandled: bool = False
 
 class DebugAction(BaseModel):
     action: Literal['continue', 'continue_without_breakpoints', 'pause', 'step_in', 'step_over', 'step_out', 'jump_in', 'jump_out', 'run_to', 'break_next_event', 'configure', 'evaluate', 'set_value', 'load_task_input', 'preview_activity', 'test_activity', 'mock_step', 'stop']
@@ -496,6 +498,7 @@ class DebugAction(BaseModel):
     breakpoint_rules: list[DebugBreakpointRule] | None = Field(default=None, max_length=500)
     watches: list[str] | None = None
     pause_on_error: bool | None = None
+    pause_on_unhandled: bool | None = None
 
 class DebugInputCase(BaseModel):
     name: str = Field(min_length=1, max_length=300)

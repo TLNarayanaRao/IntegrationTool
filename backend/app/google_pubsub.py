@@ -63,9 +63,25 @@ def _merged_ca_bundle(ca_file: str) -> str:
         system_bundle = b""
     merged = system_bundle.rstrip() + b"\n" + custom.lstrip()
     identity = hashlib.sha256(merged).hexdigest()[:24]
-    destination = Path(tempfile.gettempdir()) / f"mina-pubsub-ca-{identity}.pem"
-    if not destination.exists():
-        destination.write_bytes(merged)
+    # The user's own data folder: a shared temp folder (/tmp on Linux) would
+    # let another user plant a bundle with their CA under the expected name.
+    folder = Path(os.environ.get("MINA_DATA_DIR") or Path.home() / ".mina") / "tls"
+    folder.mkdir(parents=True, exist_ok=True)
+    destination = folder / f"pubsub-ca-{identity}.pem"
+    try:
+        if destination.read_bytes() == merged:
+            return str(destination)
+    except OSError:
+        pass
+    # Write then rename, so a concurrent job never reads a half-written bundle.
+    handle, temporary = tempfile.mkstemp(dir=folder, suffix=".pem")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(merged)
+        os.replace(temporary, destination)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     return str(destination)
 
 

@@ -65,8 +65,19 @@ export function describeGroupWiring(type: GroupType, members: ReadonlySet<string
     issues.push("Connect each route exit to the same activity outside the group using Success transitions.");
   }
   if (members.size && !multi && type !== "pick_first") {
+    // As the runtime: an Error transition out of the group is an exception exit
+    // and a conditional transition out is a break; only the unconditional
+    // success path out defines the group's exit activity.
     const internalSources = new Set(internal.map(edge => edge.source));
-    const exits = new Set(leaving.length ? leaving.map(edge => edge.source) : [...members].filter(id => !internalSources.has(id)));
+    const branching = new Set(internal.filter(edge => edge.type !== "error").map(edge => edge.source));
+    const conditional = (edge: Edge) => edge.type === "success_condition" || edge.type === "success_no_match";
+    const plainExits = leaving.filter(edge => edge.type !== "error" && !(conditional(edge) && branching.has(edge.source)));
+    let exits = new Set(plainExits.length ? plainExits.map(edge => edge.source) : [...members].filter(id => !internalSources.has(id)));
+    if (!plainExits.length && exits.size > 1) {
+      const continuing = new Set(leaving.filter(edge => edge.type !== "error").map(edge => edge.source));
+      const narrowed = [...exits].filter(id => continuing.has(id));
+      if (narrowed.length === 1) exits = new Set(narrowed);
+    }
     if (exits.size !== 1) issues.push("Give the group a single exit activity.");
   }
   if (multi && entryIds.length > 1) {

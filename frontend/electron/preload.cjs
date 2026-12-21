@@ -1,5 +1,35 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Studio's origin changes with the runtime port on every launch, so keep
+// localStorage (fonts, theme, layout, remembered save folders) in the user's
+// profile: restore it before Studio's scripts run and save it when it changes.
+if (/^https?:$/.test(location.protocol)) {
+  try {
+    const saved = ipcRenderer.sendSync('mina:renderer-storage-load') || {};
+    for (const [key, value] of Object.entries(saved)) {
+      if (typeof value === 'string' && localStorage.getItem(key) === null) localStorage.setItem(key, value);
+    }
+  } catch { /* A missing copy only means default preferences. */ }
+  let last = '';
+  const save = () => {
+    try {
+      const snapshot = {};
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key !== null) snapshot[key] = localStorage.getItem(key);
+      }
+      const text = JSON.stringify(snapshot);
+      if (text !== last) {
+        last = text;
+        ipcRenderer.send('mina:renderer-storage-save', snapshot);
+      }
+    } catch { /* Storage may be unavailable while the page unloads. */ }
+  };
+  setInterval(save, 3000);
+  window.addEventListener('pagehide', save);
+  window.addEventListener('beforeunload', save);
+}
+
 contextBridge.exposeInMainWorld('minaDesktop', {
   isDesktop: true,
   getAppInfo: () => ipcRenderer.invoke('mina:app-info'),

@@ -44,8 +44,8 @@ async def _serve_with_quic(serve, app, config, sockets, stop):
 
 async def serve_http2(routes,handler,ready):
     from hypercorn.asyncio import serve
-    from hypercorn.config import Config
-    from .http_server import ListenerApp
+    from hypercorn.config import Config, Sockets
+    from .http_server import ListenerApp, bind_exclusive, default_listener_host
     from .http_transport import tls_context, number, HTTPFault
     connection=routes[0][1]
     http3 = str(connection.get('httpVersion')) == '3'
@@ -73,13 +73,12 @@ async def serve_http2(routes,handler,ready):
         def create_ssl_context(self):
             return context
         def create_sockets(self):
-            sockets = prepared if prepared is not None else super().create_sockets()
-            if prepared is None:
-                bound_sockets.extend([*sockets.secure_sockets, *sockets.insecure_sockets])
+            sockets = prepared
             for sock in sockets.secure_sockets:sock.listen(self.backlog)
             ready.set();return sockets
-    config=HTTP2Config();host=str(connection.get('host') or '0.0.0.0');host='['+host+']' if ':' in host else host
-    config.bind=[f"{host}:{int(connection.get('port') or 8080)}"]
+    raw_host=str(connection.get('host') or default_listener_host());port=int(connection.get('port') or 8080)
+    config=HTTP2Config();host='['+raw_host+']' if ':' in raw_host else raw_host
+    config.bind=[f"{host}:{port}"]
     if http3:
         config.certfile = str(connection['certificateFile'])
         config.keyfile = str(connection['privateKeyFile'])
@@ -92,16 +91,32 @@ async def serve_http2(routes,handler,ready):
     app=ListenerApp(routes,handler,connection,verified_mtls=connection.get('clientAuthentication')=='required')
     stop=asyncio.Event()
     try:
+        # Bind exclusively ourselves: Hypercorn sets SO_REUSEADDR, which on
+        # Windows lets another user's process bind the same port and receive
+        # part of this listener's traffic.
+        # HTTP/3 needs the same number for TCP and UDP. With port 0 the system
+        # picks the TCP port, and that UDP port may be taken or reserved, so
+        # try again with another; a configured port must be free for both.
+        for attempt in range(20):
+            tcp_socket = bind_exclusive(raw_host, port)
+            udp_socket = None
+            if http3:
+                try:
+                    udp_socket = bind_exclusive(raw_host, tcp_socket.getsockname()[1], socket.SOCK_DGRAM)
+                except HTTPFault:
+                    tcp_socket.close()
+                    if port == 0 and attempt < 19:
+                        continue
+                    raise
+            break
+        bound_sockets.append(tcp_socket)
+        tcp_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        tcp_socket.setblocking(False)
+        prepared = Sockets([tcp_socket], [], [])
         if http3:
-            prepared = Config.create_sockets(config)
-            bound_sockets.extend([*prepared.secure_sockets, *prepared.insecure_sockets])
-            quic_sockets = []
-            for tcp_socket in prepared.secure_sockets:
-                udp_socket = socket.socket(tcp_socket.family, socket.SOCK_DGRAM)
-                bound_sockets.append(udp_socket)
-                udp_socket.bind(tcp_socket.getsockname())
-                udp_socket.setblocking(False)
-                quic_sockets.append(udp_socket)
+            bound_sockets.append(udp_socket)
+            udp_socket.setblocking(False)
+            quic_sockets = [udp_socket]
             config.alt_svc_headers = [f'{alpn}=\":{sock.getsockname()[1]}\"; ma=3600'
                                       for sock in quic_sockets for alpn in H3_ALPN]
             await _serve_with_quic(serve, app, config, quic_sockets, stop)

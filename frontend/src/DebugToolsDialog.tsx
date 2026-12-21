@@ -36,7 +36,7 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
     const next = { rules: ruleDraft, watches: parsedWatches, pauseOnError: pauseDraft };
     setToolBusy(true);
     try {
-      if (offline || await act("configure", { breakpoint_rules: next.rules, watches: next.watches, pause_on_error: next.pauseOnError })) {
+      if (offline || await act("configure", { breakpoint_rules: next.rules, watches: next.watches, pause_on_error: next.pauseOnError, pause_on_unhandled: next.pauseOnError })) {
         onApply(next);
         setToolMessage("Debugger settings applied.");
       } else setToolError("The debugger could not apply these settings.");
@@ -97,7 +97,7 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
     <header><span><Bug/><span><b>{offline ? "Debug Breakpoints" : "Debug & Activity Testing"}</b>{!offline && <small>Preview mapped inputs, test one activity, or supply a mock result</small>}</span></span><button aria-label="Close debug tools" onClick={onClose}>×</button></header>
     <main>
       <section className="debug-tool-section"><h3>BREAKPOINTS AND LOGPOINTS</h3>
-        <label className="debug-check"><input type="checkbox" checked={pauseDraft} onChange={(event) => setPauseDraft(event.target.checked)}/> Pause when an activity throws an error</label>
+        <label className="debug-check"><input type="checkbox" checked={pauseDraft} onChange={(event) => setPauseDraft(event.target.checked)}/> Pause when an activity throws an error, including an error nothing catches</label>
         {ruleDraft.length ? ruleDraft.map(rule => {
           const key = breakpointKey(rule);
           const owner = tasks.find((item: Task) => item.id === rule.task_id);
@@ -121,7 +121,15 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
             <p>{tasks.find((item: Task) => item.id === state.currentTaskId)?.name || state.currentTaskId}
               {state.activeThreadId ? ` · Thread ${state.activeThreadId}` : ""}</p>}
           {state.taskVariables?.length ? state.taskVariables.map((variable: any) =>
-            <DebugPayloadEditor key={variable.name} title={`${variable.name} · ${variable.dataType}`} value={variable.value} icon={<TaskVariableIcon aria-hidden="true"/>}/>)
+            <div key={variable.name} className="debug-task-variable">
+              <DebugPayloadEditor title={`${variable.name} · ${variable.dataType}`} value={variable.value} icon={<TaskVariableIcon aria-hidden="true"/>}/>
+              <button type="button" disabled={state.status !== "paused"} aria-label={`Edit ${variable.name}`}
+                onClick={() => {
+                  setEditPath(`vars.${variable.name}`);
+                  setEditValue(JSON.stringify(variable.value ?? null));
+                  dialogRef.current?.querySelector<HTMLInputElement>('input[aria-label="Debug value"]')?.focus();
+                }}>Edit</button>
+            </div>)
             : <p>No declared Task Variables in the active scope.</p>}
         </div>
         <div className="debug-task-variables">
@@ -134,7 +142,7 @@ export default function DebugToolsDialog({ state, tasks, activities, rules, watc
         <div className="debug-variable-grid"><DebugPayloadEditor title="INPUT" value={state.variables?.input}/><DebugPayloadEditor title="LAST OUTPUT" value={state.variables?.last}/><DebugPayloadEditor title="VARIABLES" value={state.variables?.vars}/><DebugPayloadEditor title="PROCESS CONTEXT" value={state.variables?.context}/></div>
       </section>
       <section className="debug-tool-section debug-evaluate"><h3>EVALUATE</h3><div><input value={expression} onChange={(event) => setExpression(event.target.value)} placeholder="${last.customer.id}"/><button onClick={() => act("evaluate", { expression })}>Evaluate</button></div>{state.lastEvaluation && <pre>{state.lastEvaluation.error || formatted(state.lastEvaluation.value)}</pre>}</section>
-      <section className="debug-tool-section debug-edit"><h3>EDIT PAUSED VALUE</h3><p>Replace input or last with an object, array, text, or null. Use Assign to update declared Task Variables.</p><div><input aria-label="Debug value path" value={editPath} onChange={(event) => setEditPath(event.target.value)} placeholder="input, last, or input.field"/><input aria-label="Debug value" value={editValue} onChange={(event) => setEditValue(event.target.value)} placeholder='JSON or text value'/><button disabled={state.status !== "paused" || toolBusy} onClick={setRuntimeValue}>Set value</button></div></section>
+      <section className="debug-tool-section debug-edit"><h3>EDIT PAUSED VALUE</h3><p>Replace input, last or a variable with an object, array, text, or null. A declared Task Variable keeps its declared type and schema.</p><div><input aria-label="Debug value path" value={editPath} onChange={(event) => setEditPath(event.target.value)} placeholder="input, last, input.field or vars.name"/><input aria-label="Debug value" value={editValue} onChange={(event) => setEditValue(event.target.value)} placeholder='JSON or text value'/><button disabled={state.status !== "paused" || toolBusy} onClick={setRuntimeValue}>Set value</button></div></section>
       <section className="debug-tool-section debug-activity-test"><h3>ACTIVITY TEST BENCH</h3><p>Pause first. Preview resolves mappings without executing. Run once uses isolated test data and leaves the paused flow in place. Real connector, file, and script actions can change external systems. Work already started can continue after the timeout.</p>
         <div className="debug-test-workspace">
         <DebugActivityTree tasks={tasks} taskId={testTask} activityId={testActivity} busy={toolBusy} onSelect={selectTestTarget}/>

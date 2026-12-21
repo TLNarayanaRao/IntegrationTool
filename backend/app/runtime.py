@@ -474,8 +474,20 @@ class WorkflowRuntime(DataFormats):
                     if not any(candidate.type in MULTI_ROUTE_GROUPS | {'pick_first'} and candidate.id != group.id
                                and targets <= descendants(candidate.id) <= members for candidate in process.groups):
                         raise MinaFault(f'Group {group.name} contains an unscoped parallel fan-out; use a routing group', fault_type='GROUP_UNSUPPORTED')
-            exit_sources = {edge.source for edge in exit_edges}
+            # The group's exit is where its unconditional success path leaves.
+            # A member's error transition out of the group is an exception exit
+            # and a conditional transition out is a break: neither is a second exit.
+            branching = {edge.source for edge in process.transitions
+                         if edge.source in members and edge.target in members and edge.type != 'error'}
+            exit_sources = {edge.source for edge in exit_edges if edge.type != 'error'
+                            and not (edge.type in ('success_condition', 'success_no_match') and edge.source in branching)}
             terminal = {activity.id for activity in process.activities if activity.id in members and not any(edge.target in members for edge in outgoing.get(activity.id, ()))}
+            if group.type not in MULTI_ROUTE_GROUPS | {'pick_first'} and not exit_sources and len(terminal) > 1:
+                # Only breaks and error exits leave: the exit is the terminal member
+                # with a success path out, if exactly one has one.
+                leaving = {edge.source for edge in exit_edges if edge.type != 'error'}
+                if len(terminal & leaving) == 1:
+                    terminal = terminal & leaving
             exits = exit_sources or terminal
             if group.type in ('scope', 'none', 'transaction_jdbc') and any(handler['action'] == 'continue' for handler in config.get('faultHandlers', [])):
                 if len(exit_edges) != 1 or exit_edges[0].type != 'success':
@@ -513,6 +525,22 @@ class WorkflowRuntime(DataFormats):
                     raise MinaFault(f'{group.name}: every route must connect to the continuation', fault_type='GROUP_VALIDATION')
                 plans[group.id].update(routes=routes, continuation=destinations.pop())
         return plans
+
+    @staticmethod
+    def _property_default(ctx: dict, key: str, fallback):
+        """An environment property used as a group default, or ``fallback`` when it is unset."""
+        value = (ctx.get('properties') or {}).get(key)
+        return fallback if value in (None, '') else value
+
+    def _group_limit(self, group: GroupDefinition, cfg: dict, ctx: dict) -> int:
+        """maxIterations; blank or 0 means the environment's advanced.groupMaxIterations (10000)."""
+        default = self._property_default(ctx, 'advanced.groupMaxIterations', 10000)
+        limit = self._group_number(group, 'maximum iterations', cfg.get('maxIterations'), ctx, default)
+        if limit == 0:
+            limit = self._group_number(group, 'maximum iterations', default, ctx, 10000)
+        if limit < 1:
+            raise MinaFault(f'{group.name}: maximum iterations must be at least 1', fault_type='GROUP_VALIDATION')
+        return limit
 
     def _group_number(self, group: GroupDefinition, label: str, raw, ctx: dict, default, *, integer: bool = True):
         """A numeric group setting, or GROUP_VALIDATION naming the setting.
@@ -603,6 +631,11 @@ class WorkflowRuntime(DataFormats):
             try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx),
                                          require_array=cfg.get('requireArray') is True)
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
+            limit = self._group_limit(group, cfg, ctx)
+            if len(items) > limit:
+                # Reject before the first pass instead of after running `limit` bodies.
+                raise MinaFault(f'{group.name} exceeded maxIterations={limit} ({len(items)} items)',
+                                fault_type='GROUP_ITERATION_LIMIT')
             if self.as_bool(cfg.get('preservePayload', False)): state['entryPayload'] = copy.deepcopy(ctx['last'])
             state['items'] = items; should_run = bool(items)
             if should_run:
@@ -616,7 +649,10 @@ class WorkflowRuntime(DataFormats):
                 state['accumulatedOutput'] = []
                 accumulator = str(cfg.get('accumulatorVariable') or f'{group.id}Results')
                 state['accumulatorVariable'] = accumulator
-                if accumulator in declared_task_variables(ctx.get('_process')) or accumulator in shadowed_task_variables(ctx):
+                # A declared Task Variable with the same name gets its value back
+                # when the group ends; otherwise the collected list stays in vars.
+                declared = {item.name for item in getattr(ctx.get('_process'), 'task_variables', ())}
+                if accumulator in declared:
                     self._set_group_variable(state, ctx, accumulator, state['accumulatedOutput'])
                 else:
                     ctx['vars'][accumulator] = state['accumulatedOutput']
@@ -625,14 +661,27 @@ class WorkflowRuntime(DataFormats):
             self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), 1)
             self._set_group_variable(state, ctx, 'currentIndex', 1)
         elif kind == 'repeat_on_error':
+            # Every attempt starts from the group's input, not the previous
+            # attempt's fault document. resetOnRetry also restores variables.
+            state['retryInput'] = copy.deepcopy(ctx['last'])
             if cfg.get('resetOnRetry') is True:
-                state['retryInput'], state['retryVars'] = copy.deepcopy((ctx['last'], ctx['vars']))
-            state['retriesRemaining'] = max(0, self._group_number(group, 'retry count', cfg.get('retryCount', cfg.get('retries', 3)), ctx, 0))
+                state['retryVars'] = copy.deepcopy(ctx['vars'])
+            raw_retries = cfg.get('retryCount', cfg.get('retries'))
+            state['retriesRemaining'] = max(0, self._group_number(
+                group, 'retry count', raw_retries, ctx, self._property_default(ctx, 'advanced.retryCount', 3)))
             self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), 1)
             self._set_group_variable(state, ctx, 'currentIndex', 1)
         elif kind == 'critical_section':
             lock_name = str(self.resolve(cfg.get('lockName'), ctx) or f'{ctx.get("_process").id}:{group.id}')
-            lock = self.group_locks.setdefault(lock_name, asyncio.Lock())
+            held = ctx.get('_heldLocks') or frozenset()
+            state['previousHeldLocks'] = held
+            if lock_name in held:
+                # This job already holds the lock (an enclosing section or the
+                # calling task): re-enter instead of waiting on itself forever.
+                state['lockName'] = lock_name
+                self.log(ctx['logs'], 'DEBUG', f'{group.name}: re-entered critical-section lock {lock_name!r}',
+                         kind='group', groupId=group.id)
+            lock = None if lock_name in held else self.group_locks.setdefault(lock_name, asyncio.Lock())
             # Bound the wait so a leaked or long-held lock surfaces as a fault instead
             # of hanging every later run. 0 (or a negative value) waits indefinitely.
             raw_timeout = cfg.get('lockTimeoutSeconds', cfg.get('timeoutSeconds'))
@@ -640,15 +689,17 @@ class WorkflowRuntime(DataFormats):
                 lock_timeout = float(self.resolve(raw_timeout, ctx)) if raw_timeout not in (None, '') else 600.0
             except (TypeError, ValueError):
                 raise MinaFault(f'{group.name}: lock timeout must be a number of seconds', fault_type='GROUP_VALIDATION')
-            if lock_timeout > 0:
-                try:
-                    await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
-                except asyncio.TimeoutError:
-                    raise MinaFault(f'{group.name}: timed out after {lock_timeout:g}s waiting for critical-section lock {lock_name!r}',
-                                    fault_type='CriticalSectionTimeout') from None
-            else:
-                await lock.acquire()
-            state['lock'] = lock; state['lockName'] = lock_name
+            if lock is not None:
+                if lock_timeout > 0:
+                    try:
+                        await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+                    except asyncio.TimeoutError:
+                        raise MinaFault(f'{group.name}: timed out after {lock_timeout:g}s waiting for critical-section lock {lock_name!r}',
+                                        fault_type='CriticalSectionTimeout') from None
+                else:
+                    await lock.acquire()
+                state['lock'] = lock; state['lockName'] = lock_name
+                ctx['_heldLocks'] = held | {lock_name}
         elif kind == 'transaction_jdbc':
             resource_id = str(self.resolve(cfg.get('resourceId'), ctx) or '')
             jdbc_members = [item for item in ctx.get('_process').activities if item.id in plan['members'] and item.type == 'jdbc']
@@ -748,6 +799,15 @@ class WorkflowRuntime(DataFormats):
             lock = state.pop('lock', None)
             if lock is not None and lock.locked():
                 lock.release()
+            if 'previousHeldLocks' in state:
+                ctx['_heldLocks'] = state['previousHeldLocks']
+            retried = state.get('retriedFault')
+            if success and retried is not None:
+                # A retry succeeded: the earlier attempt's fault is no longer the current error.
+                if ctx['vars'].get('error') is retried and 'error' not in declared_task_variables(ctx.get('_process')):
+                    ctx['vars'].pop('error', None)
+                if ctx['context'].get('error') is retried:
+                    ctx['context'].pop('error', None)
             self._restore_group_variables(state, ctx)
             ctx.get('_iterationFocus', {}).pop(plan['group'].id, None)
             if state.get('previousGroup') is None:
@@ -868,8 +928,8 @@ class WorkflowRuntime(DataFormats):
             source = self.resolve(cfg.get('collection', cfg.get('source')), ctx)
             try: items = iteration_items(source, self.resolve(cfg.get('batchSize', 1), ctx))
             except (TypeError, ValueError, OverflowError) as exc: raise MinaFault(f'{group.name}: {exc}', fault_type='GROUP_VALIDATION') from exc
-            limit = self._group_number(group, 'maximum iterations', cfg.get('maxIterations', 10000), ctx, 10000)
-            if limit < 1 or len(items) > limit:
+            limit = self._group_limit(group, cfg, ctx)
+            if len(items) > limit:
                 raise MinaFault(f'{group.name} exceeded its iteration limit', fault_type='GROUP_ITERATION_LIMIT')
             entry, body = route_processes[0]
             work = [(entry, body, payload) for payload in items]
@@ -950,7 +1010,7 @@ class WorkflowRuntime(DataFormats):
                     if group.type in ('for_each', 'iterate', 'repeat'):
                         self._set_group_variable(state, ctx, str(cfg.get('indexVariable') or 'index'), state['iteration'] + 1)
                         self._set_group_variable(state, ctx, 'currentIndex', state['iteration'] + 1)
-                    maximum = max(1, self._group_number(group, 'maximum iterations', cfg.get('maxIterations', 10000), ctx, 10000) or 10000)
+                    maximum = self._group_limit(group, cfg, ctx)
                     if state['iteration'] >= maximum: raise MinaFault(f'{group.name} exceeded maxIterations={maximum}', fault_type='GROUP_ITERATION_LIMIT')
                     for activity in plan['members']:
                         self.forget_activity_output(activity, ctx)
@@ -970,7 +1030,14 @@ class WorkflowRuntime(DataFormats):
             kind, cfg = plan['group'].type, state['config']
             if kind == 'repeat_on_error' and state.get('retriesRemaining', 0) > 0:
                 condition = cfg.get('stopCondition')
-                if not condition or not self.condition(str(condition), ctx):
+                try:
+                    stop = bool(condition) and self.condition(str(condition), ctx)
+                except Exception as exc:
+                    # A broken stop condition must not replace the fault being handled.
+                    self.log(ctx['logs'], 'WARN', f'{plan["group"].name}: stop condition failed ({self.error_text(exc)}); '
+                             'not retrying', kind='group', groupId=state['id'])
+                    stop = True
+                if not stop:
                     return await self._retry_group(state, plan, ctx, fault)
             handler = scope_fault_action(cfg, fault) if kind in ('scope', 'none', 'transaction_jdbc') else None
             if handler and handler['action'] == 'continue':
@@ -985,8 +1052,10 @@ class WorkflowRuntime(DataFormats):
     async def _retry_group(self, state: dict, plan: dict, ctx: dict, fault: dict) -> str:
         state['retriesRemaining'] -= 1
         state['iteration'] += 1
+        state['retriedFault'] = fault
+        ctx['last'] = copy.deepcopy(state['retryInput'])
         if 'retryVars' in state:
-            ctx['last'], values = copy.deepcopy((state['retryInput'], state['retryVars']))
+            values = copy.deepcopy(state['retryVars'])
             ctx['vars'].clear()
             ctx['vars'].update(values)
             if 'error' not in declared_task_variables(ctx.get('_process')):
@@ -1007,7 +1076,7 @@ class WorkflowRuntime(DataFormats):
 
     @instrument('mina.task', lambda self, process, *_args, **_kwargs: None if process.library_origin else {'mina.task.id': process.id},
                 lambda self, process, initial, *_args, **kwargs: messaging_carrier(kwargs.get('event_output')))
-    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None, lookup_overrides=None, parent_correlation_id=None, defer_process_catch=False, jdbc_transactions=None) -> RunResult:
+    async def run(self, process: ProcessDefinition, initial: dict, resources=None, properties=None, entry_activity_id=None, project: Project | None=None, execution_state: dict | None=None, event_output: Any = _NO_EVENT_OUTPUT, transport: dict | None = None, jms_sender_scope: str | None = None, stop_activity_id=None, branch_context=None, branch_output=None, *, environment=None, debug_session_id=None, capture_branch_variables=False, execution_capture=None, delivery_scope=None, job_variables=None, application_variables=None, variable_environment=None, lookup_overrides=None, parent_correlation_id=None, defer_process_catch=False, jdbc_transactions=None, held_locks=None) -> RunResult:
         run_id, logs = str(uuid.uuid4()), []
         protected = bool(getattr(process, 'library_origin', None))
         started = datetime.now(timezone.utc)
@@ -1053,6 +1122,7 @@ class WorkflowRuntime(DataFormats):
             # A synchronous Sub Task called inside a JDBC transaction group joins
             # that transaction instead of opening a competing connection.
             'jdbcTransactions': {} if jdbc_transactions is None else jdbc_transactions, '_deliveryScope': delivery_scope,
+            '_heldLocks': frozenset(held_locks or ()),
             '_jobVariables': {} if job_variables is None else job_variables,
             '_applicationVariables': application_variables, '_variableEnvironment': variable_environment,
         }
@@ -1902,6 +1972,23 @@ class WorkflowRuntime(DataFormats):
                                         ctx.get('_variableEnvironment') or ctx.get('context', {}).get('environment') or 'local',
                                         origin.get('alias')]
                 return await execute(operation, cfg, cfg.get('payload', ctx['last']))
+            if operation in {'signal_wait', 'signal_notify'}:
+                from .signals import execute
+                # Signals are shared by the jobs of one application, like shared variables.
+                origin = getattr(ctx.get('_process'), 'library_origin', None) or {}
+                cfg['_patternScope'] = [getattr(ctx.get('project'), 'id', None),
+                                        ctx.get('_variableEnvironment') or ctx.get('context', {}).get('environment') or 'local',
+                                        origin.get('alias')]
+                return await execute(operation, cfg, cfg.get('payload', ctx['last']))
+            if operation in {'hl7_parse', 'hl7_render', 'hl7_ack', 'mllp_send'}:
+                from .hl7 import execute
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
+            if operation in {'mqtt_publish', 'mqtt_receive'}:
+                from .mqtt_connector import execute
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
+            if operation in {'yaml_parse', 'yaml_render'}:
+                from .yaml_documents import execute
+                return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
             if operation in {'compress_payload', 'decompress_payload', 'transcode_payload_text', 'pack_zip_payload', 'unpack_zip_payload'}:
                 from .payload_codecs import execute
                 return await asyncio.to_thread(execute, operation, cfg, cfg.get('payload', ctx['last']))
@@ -2397,7 +2484,8 @@ class WorkflowRuntime(DataFormats):
                                   lookup_overrides=ctx.get('_lookupOverrides'),
                                   job_variables=None if self.as_bool(cfg.get('spawn')) else ctx.setdefault('_jobVariables', {}),
                                   application_variables=ctx.get('_applicationVariables'), variable_environment=ctx.get('_variableEnvironment'),
-                                  jdbc_transactions=None if self.as_bool(cfg.get('spawn')) else ctx.setdefault('jdbcTransactions', {}))
+                                  jdbc_transactions=None if self.as_bool(cfg.get('spawn')) else ctx.setdefault('jdbcTransactions', {}),
+                                  held_locks=None if self.as_bool(cfg.get('spawn')) else ctx.get('_heldLocks'))
             if self.as_bool(cfg.get('spawn')):
                 async def run_detached():
                     result = await invocation()

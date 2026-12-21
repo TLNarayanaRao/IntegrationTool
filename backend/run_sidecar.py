@@ -21,6 +21,7 @@ class DesktopAccess:
     """Authorize desktop API requests on the host-wide loopback network."""
 
     header = b'x-mina-desktop-token'
+    schema_routes = frozenset({'/docs', '/redoc', '/openapi.json', '/docs/oauth2-redirect'})
 
     def __init__(self, app, token):
         self.app = app
@@ -29,7 +30,8 @@ class DesktopAccess:
     async def __call__(self, scope, receive, send):
         if scope['type'] in ('http', 'websocket'):
             route = scope['path']
-            if route == '/api' or route.startswith('/api/'):
+            # The API schema pages describe every route; other users of a shared host must not read them either.
+            if route == '/api' or route.startswith('/api/') or route in self.schema_routes or route.startswith('/docs/'):
                 values = [value for key, value in scope['headers'] if key == self.header]
                 if len(values) != 1 or not compare_digest(values[0], self.token):
                     if scope['type'] == 'websocket':
@@ -147,8 +149,57 @@ def watch_parent_lifeline(server, stream, *, grace_seconds=5.0, force_exit=os._e
     return thread
 
 
+def kill_children_with_runtime():
+    """Put this runtime in a Windows job that ends its children when it ends.
+
+    The stdin lifeline covers a normal quit or a crashed Studio. If the runtime
+    itself crashes or is ended from Task Manager, Windows closes the job handle
+    and ends every JVM bridge and worker it started, so none keeps a JMS or SAP
+    registration or a listener port in another user's view of the host.
+    Returns the job handle (kept open for the life of the process) or None.
+    """
+    if os.name != 'nt':
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                    ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                    ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                    ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD), ('SchedulingClass', wintypes.DWORD)]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in ('ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+                                                         'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount')]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [('BasicLimitInformation', BasicLimits), ('IoInfo', IoCounters), ('ProcessMemoryLimit', ctypes.c_size_t),
+                    ('JobMemoryLimit', ctypes.c_size_t), ('PeakProcessMemoryUsed', ctypes.c_size_t),
+                    ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = ExtendedLimits()
+    # KILL_ON_JOB_CLOSE; BREAKAWAY_OK lets a deliberately detached process opt out.
+    limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x800
+    if (not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            or not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess())):
+        kernel32.CloseHandle(job)
+        return None
+    return job
+
+
 if __name__ == '__main__':
     port = int(os.environ.get('MINA_PORT', '8787'))
+    _runtime_job = kill_children_with_runtime() if os.environ.get('MINA_PARENT_LIFELINE') == 'stdin' else None
     token = os.environ.pop('MINA_DESKTOP_TOKEN', '')
     if port == 0 and len(token) < 32:
         raise SystemExit('Dynamic desktop startup requires a per-launch token.')

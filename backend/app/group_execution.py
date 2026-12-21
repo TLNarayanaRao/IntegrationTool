@@ -51,7 +51,9 @@ def iteration_items(source, batch_size=1, *, require_array=False):
     if isinstance(batch_size, bool) or size < 1 or float(batch_size) != size:
         raise ValueError('Group batch size must be a positive integer')
     if isinstance(source, dict):
-        source = list(source.values())
+        # One record is a collection of one, as count() and XPath sequences
+        # treat it; iterating its field values silently split the record.
+        source = [source]
     elif source is None:
         source = []
     elif not isinstance(source, (list, tuple, range)):

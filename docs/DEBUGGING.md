@@ -227,11 +227,11 @@ Open **Debug Tools** from the debug bar to use the following features:
 
 - Right-click a canvas activity and choose **Before**, **After**, or **Both**. Rules belong to the activity in its task, including when two tasks share an activity name. **After** pauses on successful completion before the next transition. Continuing from that pause advances the flow without executing the activity again. For listeners, use **After** to inspect accepted data or **Break on Next Event** to pause before downstream processing.
 - Open **Debug Breakpoints** before starting a session or **Breakpoints** in the Debug ribbon to configure the rules. Conditions use transition expressions such as `${last.amount} > 100`. **Every N matches** acts on each Nth condition match and shows the running count for the session. Changing a rule resets its count. **Log only** records a brief value from the optional log expression in the execution log while the flow continues. An After logpoint can read the activity output through `${last}`.
-- Enable or disable pause-on-error for handled error and retry paths.
+- Enable or disable pause-on-error. In Studio it pauses on handled error and retry paths and also on an error nothing catches: the session stops on the failing activity with reason `unhandled-exception` so you can inspect its variables, and the next Continue or Step fails the job as Run would. API clients get the unhandled stop only when they send `pause_on_unhandled: true`.
 - Add watch expressions such as `${input.orderId}`, `${last.customer.id}`, or `${vars.retryCount}`.
 - Inspect the current input, previous output, task variables, process context, call stack, group iterations, and last exception.
-- Evaluate an expression without modifying the running task.
-- While paused, change a value under `input.*`, `last.*`, or `vars.*`. JSON values are typed; other input is stored as text.
+- Evaluate an expression without modifying the running task. Write `${...}` templates, conditions, function calls, or a bare path such as `input.orderId` or `vars.total`. A path with an unknown root, or text that is not an expression, is reported as an error instead of being echoed back.
+- While paused, change a value under `input.*`, `last.*`, or `vars.*`. JSON values are typed; other input is stored as text. Each declared Task Variable has an **Edit** button. A declared variable keeps its type and schema: a value of the wrong type is refused, and it cannot be removed.
 - Set the Run-once timeout from 0.1 to 60 seconds in the Activity Test Bench. Preview and mock actions leave external connectors untouched.
 
 ### Generated input cases
@@ -259,7 +259,15 @@ Environment properties and connector credentials are intentionally excluded from
 
 ## Continuous starters
 
-An EMS/JMS, Kafka, Pub/Sub, SAP, timer, or file listener displays **ready · waiting for event** until an event arrives. Breakpoints, watches, and pause-on-error remain active for every event. Stopping the session also stops the listener and prevents it from re-arming.
+An EMS/JMS, Kafka, Pub/Sub, SAP, timer, or file listener displays **ready · waiting for event** until an event arrives. Breakpoints, watches, and pause-on-error remain active for every event. When one event's job fails, the session logs "Event job failed; the listener is waiting for the next event" and keeps listening, as a deployed listener does; a failing HTTP request no longer ends an HTTP debug session. Stopping the session also stops the listener and prevents it from re-arming.
+
+### Warnings and limits
+
+- A breakpoint that cannot pause is reported once in the log when the session starts or the rules change: the activity no longer exists, or it sits inside a Parallel For Each, Scatter-Gather, First Successful or Async group, which run as one step.
+- A breakpoint in a sub task that the debugger cannot step into (a library task, a spawned call, or one the call policy runs as one step) is reported when the call runs.
+- **Run to Selected** logs a warning when the job ends without reaching the selected activity.
+- Run and Debug do not overlap: starting a Run stops the project's open debug session, and Debug refuses to start while a Run of the project is still executing.
+- A paused or listening session with no Studio request for 30 minutes is stopped, which releases its transactions, locks and deliveries. Set `MINA_DEBUG_IDLE_TIMEOUT` (seconds, `0` to disable) to change this.
 ## Monitor Run and Debug logs
 
 Select **Execution Monitor** in the Studio ribbon to reopen the monitor during or after a run. Turn on **Keep open after execution** to inspect logs after a Run or Debug session completes, fails, or stops. During Debug, use the current activity button in the monitor to open its configuration.

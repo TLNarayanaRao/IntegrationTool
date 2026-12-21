@@ -9,11 +9,15 @@ MINA groups are persisted execution boundaries, not drawing-only containers. A g
 | Scope / None | Runs the enclosed single-entry, single-exit graph once. |
 | If | Evaluates `condition` before entry and skips the complete group when false. |
 | While | Evaluates `condition` before the first and every following iteration. `maxIterations` prevents runaway execution. |
-| Iterate / For Each | Resolves `source` or `collection`, exposes `itemVariable` and `indexVariable`, and runs once per item. |
+| Iterate / For Each | Resolves `source` or `collection`, exposes `itemVariable` and `indexVariable`, and runs once per item. A single object (not a list) runs one iteration with that object as the item. |
 | Repeat Until True | Runs once, evaluates `condition` at the end, and repeats until true. Legacy count-based definitions remain readable. |
-| Repeat on Error Until True | Retries the complete group after an unhandled member fault while `stopCondition` is false. A true condition propagates the current fault without another attempt. `retryCount` is the mandatory runaway-safety boundary. |
-| Critical Section | Acquires a runtime-wide named lock before entry and releases it on success, fault, or debugger stop. Concurrent jobs using the same lock wait. |
+| Repeat on Error Until True | Retries the complete group after an unhandled member fault while `stopCondition` is false. A true condition propagates the current fault without another attempt. Every attempt starts from the same input the first attempt received. |
+| Critical Section | Acquires a runtime-wide named lock before entry and releases it on success, fault, or debugger stop. Concurrent jobs using the same lock wait. A nested group or sub task of the same job that asks for a lock the job already holds enters without waiting. |
 | JDBC Transaction | Opens one connection for the group, supplies it to every matching JDBC activity, commits only after successful exit, and rolls back on an escaping fault or stopped debugger. |
+| Pick First | Starts every branch and keeps the first one to finish; the others are cancelled and their resources released. |
+| Parallel For Each | Runs the body once per item concurrently, up to the configured parallelism, and collects results in item order. |
+| Scatter-Gather / First Successful | Sends the same input down every branch; Scatter-Gather collects all results, First Successful keeps the first branch that succeeds. |
+| Async | Starts the body in the background and continues the task without waiting. |
 
 Group exceptions first follow an explicit member error transition. Otherwise Repeat on Error gets the nearest retry opportunity. An exhausted/unhandled error unwinds group resources and propagates to the Task Catch handler or caller.
 
@@ -21,36 +25,43 @@ Group exceptions first follow an explicit member error transition. Otherwise Rep
 
 Select connected activities on the Task canvas and choose **Group selected**. The group frame is rendered behind its activities. Select its header to edit its name, type, membership, parent, condition/collection, retry settings, or JDBC resource. Moving selected activities updates the group frame automatically. Group definitions, membership, nesting, and configuration are saved in Task JSON and included in project/deployment archives.
 
+Deleting or cutting an activity removes it from its group. Deleting a group keeps its activities and moves its child groups to its parent. Copying activities also copies every group whose members are all in the selection; the pasted groups are named `<name>-Copy` and keep their nesting.
+
 ## Data-driven group configuration
 
 The group editor uses the same Data, Functions, Constants, and project-property browser as an activity Input tab. Conditions and collections can be dragged from initial Task input, any earlier activity output, a prior-iteration output from inside the group, environment properties, typed constants, built-in functions, or project functions.
 
 - **If** evaluates its mapped boolean before entering the group.
 - **While True** evaluates before the first iteration and again after each completed iteration.
-- **Iterate / For Each** resolves the mapped collection once at group entry and runs exactly `count(collection)` times. For Each can alternatively use an inclusive start/end/increment counter range. The named current element and one-based index are published through the configured variables and through the stable `currentElement` / `currentIndex` aliases. Enclosed activities see these values in their Input Data browser. Optional accumulated output collects the group-exit result from every successful iteration.
+- **Iterate / For Each** resolves the mapped collection once at group entry and runs exactly `count(collection)` times. For Each can alternatively use an inclusive start/end/increment counter range. The named current element and one-based index are published through the configured variables and through the stable `currentElement` / `currentIndex` aliases. Enclosed activities see these values in their Input Data browser. Optional accumulated output collects the group-exit result from every successful iteration into the named Task Variable, which keeps the list after the group ends. When that variable is declared, its type must be array or any.
 - **Repeat Until True** always runs once and evaluates the mapped boolean after the group body.
-- **Repeat on Error Until True** publishes the current fault as `${context.error}` and `${vars.error}` before evaluating the stop condition. False clears failed-attempt activity output and restarts the entire group; true stops retrying and propagates the fault. Retry count and interval accept expressions and default to `${properties.advanced.retryCount}` and `${properties.advanced.retryIntervalSeconds}`.
-- **Critical Section** acquires its named lock before the first enclosed activity and retains ownership until that group execution completes, fails, or is stopped. Other jobs using the same named lock wait.
+- **Repeat on Error Until True** publishes the current fault as `${context.error}` and `${vars.error}` before evaluating the stop condition. False clears failed-attempt activity output and restarts the entire group; true stops retrying and propagates the fault. Retry count and interval accept expressions and default to `${properties.advanced.retryCount}` and `${properties.advanced.retryIntervalSeconds}`. A blank retry count uses the `advanced.retryCount` property (3 when the property is missing). When a retry succeeds, `vars.error` and `context.error` no longer hold the retried fault. If the stop condition itself fails, a warning is logged, retrying stops and the original fault propagates.
+- **Critical Section** acquires its named lock before the first enclosed activity and retains ownership until that group execution completes, fails, or is stopped. Other jobs using the same named lock wait. The lock is re-entrant within one job, so nesting two sections with the same lock, or calling a sub task that uses it, does not deadlock. A spawned sub task is a separate job and waits.
 
-`maxIterations` and `retryCount` are safety boundaries, not substitutes for data conditions. New loop groups default `maxIterations` to `${properties.advanced.groupMaxIterations}`, so each environment can tune the protection without modifying the Task.
+`maxIterations` and `retryCount` are safety boundaries, not substitutes for data conditions. New loop groups default `maxIterations` to `${properties.advanced.groupMaxIterations}`, so each environment can tune the protection without modifying the Task. A blank or `0` limit uses that property (10,000 when it is missing); a negative limit fails validation. Iterate and For Each check the collection size before the first iteration and fail with `GROUP_ITERATION_LIMIT` instead of processing part of it.
+
+## How a group exits
+
+A group normally has one exit activity. Two other ways out are allowed and do not count as extra exits:
+
+- **Error transitions** that leave the group are exception paths. Their sources are not exits.
+- **Conditional transitions** (Success with condition, or No match) that leave the group from an activity that also branches inside it are *breaks*: the group ends early along that path.
+
+When no plain success transition leaves the group, the exit is the member that has a transition leaving the group.
 
 ## Validation rules
 
 - A group must resolve to exactly one graph entry and one graph exit.
 - Direct membership is exclusive. Nest groups with `parent_group_id` instead of assigning an activity twice.
-- Empty groups, missing members/parents, parent cycles, and missing group configuration fail validation.
+- Groups with no activities and no child groups, missing members/parents, parent cycles, and missing group configuration fail validation.
 - Starter/event, End, and Catch activities cannot be direct group members.
 - A JDBC transaction group uses one JDBC resource. Python-native adapters retain one DB-API connection. SQL Server and Oracle Java-driver configurations retain one dedicated bridge worker and one physical JDBC connection for the complete group.
 - Parallel success fan-out inside a group is rejected until deterministic join/cancellation semantics are qualified.
 
 ## Debugging
 
-Step In, Step Over, Continue, and Stop use the same group boundary scheduler as Run. Debug responses include `currentGroupIds`, per-group `groupIterations`, and group IDs in each call-stack frame. Stopping or failing a debug session rolls back active JDBC transactions.
+Step In, Step Over, Continue, and Stop use the same group boundary scheduler as Run. Debug responses include `currentGroupIds`, per-group `groupIterations`, and group IDs in each call-stack frame. Stopping or failing a debug session rolls back active JDBC transactions. Parallel For Each, Scatter-Gather, First Successful and Async groups run as one debugger step; a breakpoint inside one of them does not pause, and the debugger logs a warning when the session starts.
 
 ## Deployment schema
 
 Project and deployment manifests now use format version 2 and advertise `features.groups = runtime-v1`. Each packaged Task JSON carries its `groups` array with membership, nesting, layout, and runtime configuration.
-
-## Deliberately staged
-
-`Pick First` remains visible only for backward compatibility and is disabled in the editor. Runtime validation rejects it with `GROUP_UNSUPPORTED`; it will not be represented as production-ready until concurrent branch cancellation, resource cleanup, and debugger behavior are qualified. Grouped parallel fan-out is likewise rejected explicitly rather than executed with misleading partial semantics.

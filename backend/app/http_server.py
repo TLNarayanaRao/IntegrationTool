@@ -3,6 +3,45 @@ from __future__ import annotations
 import asyncio, re, threading
 from concurrent.futures import ThreadPoolExecutor
 from .http_transport import HTTPFault, boolean, number, tls_context, validate_authentication
+
+
+def default_listener_host() -> str:
+    """Interface a listener binds when its connection names none.
+
+    Deployed applications listen on every interface. Studio sets
+    MINA_DEFAULT_LISTENER_HOST=127.0.0.1 so a developer's Run and Debug
+    listeners on a shared host are not reachable from the network unless the
+    connection names a host.
+    """
+    import os
+    return os.environ.get('MINA_DEFAULT_LISTENER_HOST') or '0.0.0.0'
+
+
+def bind_exclusive(host, port, type_=None):
+    """Bind a listener socket that no other process or user can share.
+
+    On Windows SO_REUSEADDR lets a second process bind the same port and
+    receive part of the first one's traffic; SO_EXCLUSIVEADDRUSE refuses it.
+    A port already in use becomes a clear HTTP_CONFIGURATION fault.
+    """
+    import errno, socket
+    type_ = type_ or socket.SOCK_STREAM
+    address = socket.getaddrinfo(host, port, type=type_, flags=socket.AI_PASSIVE)[0]
+    sock = socket.socket(address[0], address[1], address[2])
+    try:
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        elif type_ == socket.SOCK_STREAM:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # POSIX: only skips TIME_WAIT.
+        sock.bind(address[4])
+    except OSError as error:
+        sock.close()
+        if error.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(error, 'winerror', None) in (10048, 10013):
+            raise HTTPFault(f'Port {port} on {host} is already in use by another program or another user on this machine. '
+                            'Give each developer a different listener port, for example with an environment property.',
+                            'HTTP_CONFIGURATION', 400) from None
+        raise
+    return sock
 from .rest_contract import compatible_security, listener_parameters, operation_config
 from .http_contracts import listener_media_types, media_schema, schema_for_media
 
@@ -167,7 +206,7 @@ async def _serve_prepared_http1(routes,handler,ready=None):
     from .http1_protocol import StatusLineProtocol
     grouped={}
     for metadata,cfg in routes:
-        key=(str(cfg.get('host') or '0.0.0.0'),int(number(cfg,'port',8080,1,65535)))
+        key=(str(cfg.get('host') or default_listener_host()),int(number(cfg,'port',8080,1,65535)))
         grouped.setdefault(key,[]).append((metadata,cfg))
     servers=[];sockets=[];jobs=[];apps=[];signals=[]
     try:
@@ -191,15 +230,12 @@ async def _serve_prepared_http1(routes,handler,ready=None):
             options.http=StatusLineProtocol
             options.load()
             if server_tls(connection):options.ssl=tls_context(connection,server=True)
-            import socket
-            address=socket.getaddrinfo(host,port,type=socket.SOCK_STREAM,flags=socket.AI_PASSIVE)[0]
-            sock=socket.socket(address[0],address[1],address[2])
             try:
                 # On Windows SO_REUSEADDR can hand traffic to either process
                 # when two developers reuse the same configured port.
-                option = getattr(socket, 'SO_EXCLUSIVEADDRUSE', socket.SO_REUSEADDR)
-                sock.setsockopt(socket.SOL_SOCKET, option, 1)
-                sock.bind(address[4]);sock.listen(options.backlog);sock.setblocking(False)
+                sock=bind_exclusive(host,port)
+            except Exception:app.executor.shutdown(wait=False,cancel_futures=True);raise
+            try:sock.listen(options.backlog);sock.setblocking(False)
             except Exception:sock.close();app.executor.shutdown(wait=False,cancel_futures=True);raise
             from contextlib import nullcontext
             signal = asyncio.Event()
@@ -251,7 +287,7 @@ async def serve(routes,handler,ready=None):
     groups={}
     for metadata,connection,activity in routes:
         cfg=listener_config(connection,activity)
-        groups.setdefault((str(cfg.get('host') or '0.0.0.0'),int(cfg.get('port') or 8080)),[]).append((metadata,cfg))
+        groups.setdefault((str(cfg.get('host') or default_listener_host()),int(cfg.get('port') or 8080)),[]).append((metadata,cfg))
     jobs=[];signals=[]
     try:
         for members in groups.values():
